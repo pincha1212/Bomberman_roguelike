@@ -1,6 +1,6 @@
 {
-  "summary": "Plan de implementación actualizado para v6.54.0 que incluye el reseteo estricto del elemento de bomba (eliminando veneno/fuego/hielo al morir y volviendo a normal), junto al escalamiento de canvas para tablets, sistema infalible de apertura de salida, reducción de velocidad enemiga y persistencia en Cloud SQL.",
-  "updatedAt": "2026-11-03T01:31:49.072552591Z",
+  "summary": "Plan de implementación para el rediseño pixel art de 16 bits de paredes y cajas destructibles, reconstrucción del renderizado y poderes de enemigos, letalidad e inmunidad en colapso de mapa, y encuadre total del canvas.",
+  "updatedAt": "2026-11-06T12:11:24.830656599Z",
   "requestFeedback": true,
   "userFacing": true
 }

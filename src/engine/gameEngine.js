@@ -7472,21 +7472,7 @@ function enemyChooseDirectionAtIntersectionV312(e) {
                         addFloatingText(`+${killScore}  +${killCoins}¢`, e.x, e.y, e.elite ? '#fb7185' : '#38bdf8');
                         if (typeof tryUnlockExitCurrentRoom === 'function') tryUnlockExitCurrentRoom();
 
-                        // v6.49.0: Recompensas y botín al derrotar enemigos
-                        if (Math.random() < (e.elite ? 0.75 : 0.35)) {
-                            const pool = typeof getPowerupDropPoolV67 === 'function' ? getPowerupDropPoolV67() : [POWERUPS.SPEED_UP, POWERUPS.HEALTH_UP, POWERUPS.SHIELD_UP];
-                            const dropTileX = Math.max(0, Math.min(gameState.gridWidth - 1, Math.floor(e.x / TILE_SIZE)));
-                            const dropTileY = Math.max(0, Math.min(gameState.gridHeight - 1, Math.floor(e.y / TILE_SIZE)));
-                            if (!gameState.items) gameState.items = [];
-                            if (!gameState.items.some(it => it.x === dropTileX && it.y === dropTileY)) {
-                                gameState.items.push({
-                                    x: dropTileX,
-                                    y: dropTileY,
-                                    type: pool[Math.floor(Math.random() * pool.length)],
-                                    spawnFrame: gameState.animFrame || 0
-                                });
-                            }
-                        }
+
                     }
                 }
 
@@ -10556,11 +10542,13 @@ function triggerBombPlacedFeedback(bomb){
 
 function triggerEnemyDefeatFeedback(e){
     const color = e.elite ? (typeof themeColorV46 === 'function' ? themeColorV46('particleEnemyElite', '#fb7185') : '#fb7185') : (typeof themeColorV46 === 'function' ? themeColorV46('particleEnemy', '#38bdf8') : '#38bdf8');
-    addParticles(e.x, e.y, e.elite ? 'particleEnemyElite' : 'particleEnemy', e.elite ? 22 : 15);
-    addFloatingText(e.elite ? '★ KO ELITE' : 'KO', e.x, e.y - e.height * .55, color);
-    triggerCombatFlash('rgba(56,189,248,1)', e.elite ? .16 : .09, 75);
-    triggerHitStop(50);
-    sfx('enemyKill');
+    addParticles(e.x, e.y, e.elite ? 'particleEnemyElite' : 'particleEnemy', e.elite ? 30 : 20);
+    addParticles(e.x, e.y, 'particleFire', 18);
+    addFloatingText(e.elite ? '💥 ⚡ KO ELITE' : '💥 KO', e.x, e.y - e.height * .55, color);
+    triggerCombatFlash('rgba(251,191,36,0.9)', e.elite ? .24 : .16, 120);
+    if (typeof triggerScreenShake === 'function') triggerScreenShake(e.elite ? 8 : 4, 180);
+    triggerHitStop(60);
+    sfx('explosion');
 }
 
 function triggerBossHitFeedback(b){

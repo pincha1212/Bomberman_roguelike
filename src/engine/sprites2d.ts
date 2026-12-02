@@ -138,31 +138,79 @@ export function drawAuthenticPlayerSprite(
     ctx.filter = 'brightness(2.2) contrast(1.1)';
   }
 
-  // Priority 1: Dynamic canvas keyed directly from /assets/aistudio/1796252942026_5d9efaf1.jpg
-  // Priority 2: Preprocessed transparent full-res PNG
+  // Prefer the compact 4x4 atlas: its 48x48 cells avoid assumptions about
+  // crop offsets in the original high-resolution upload.
+  let drawn = false;
+  if (
+    atlas48SpriteSheet &&
+    atlas48SpriteSheet.complete &&
+    atlas48SpriteSheet.naturalWidth === 192 &&
+    atlas48SpriteSheet.naturalHeight === 192
+  ) {
+    const sourceX = frame * 48;
+    const sourceY = row * 48;
+    ctx.drawImage(
+      atlas48SpriteSheet,
+      sourceX, sourceY, 48, 48,
+      Math.round(cx - 24), Math.round(feetBaseY - 48), 48, 48
+    );
+    drawn = true;
+  }
+
+  // High-resolution fallback for builds where the compact atlas is unavailable.
   const hiResSource: CanvasImageSource | null =
     userPlayerSpriteCanvas ??
-    (preprocessedSpriteSheet && preprocessedSpriteSheet.complete && preprocessedSpriteSheet.naturalWidth >= 600
+    (preprocessedSpriteSheet &&
+    preprocessedSpriteSheet.complete &&
+    preprocessedSpriteSheet.naturalWidth === 2400 &&
+    preprocessedSpriteSheet.naturalHeight === 1792
       ? preprocessedSpriteSheet
       : null);
 
-  if (hiResSource) {
-    // 2400x1792 sheet: each cell is 600x448, character centered at x=300 in cell
-    const sourceX = frame * 600 + 132;
-    const sourceY = row * 448 + 8;
-    const sourceW = 336;
-    const sourceH = 438;
-    ctx.drawImage(hiResSource, sourceX, sourceY, sourceW, sourceH, destX, destY, destW, destH);
-  } else if (atlas48SpriteSheet && atlas48SpriteSheet.complete && atlas48SpriteSheet.naturalWidth >= 192) {
-    // 192x192 4x4 atlas (48x48 per cell)
-    const sourceX = frame * 48;
-    const sourceY = row * 48;
-    ctx.drawImage(atlas48SpriteSheet, sourceX, sourceY, 48, 48, Math.round(cx - 24), Math.round(feetBaseY - 48), 48, 48);
-  } else if (userPlayerRawImage && userPlayerRawImage.complete && userPlayerRawImage.naturalWidth >= 600) {
-    // Direct raw image before offscreen canvas finish
-    const sourceX = frame * 600 + 132;
-    const sourceY = row * 448 + 8;
-    ctx.drawImage(userPlayerRawImage, sourceX, sourceY, 336, 438, destX, destY, destW, destH);
+  if (!drawn && hiResSource) {
+    ctx.drawImage(
+      hiResSource,
+      frame * 600 + 132, row * 448 + 8, 336, 438,
+      destX, destY, destW, destH
+    );
+    drawn = true;
+  }
+
+  if (
+    !drawn &&
+    userPlayerRawImage &&
+    userPlayerRawImage.complete &&
+    userPlayerRawImage.naturalWidth === 2400 &&
+    userPlayerRawImage.naturalHeight === 1792
+  ) {
+    ctx.drawImage(
+      userPlayerRawImage,
+      frame * 600 + 132, row * 448 + 8, 336, 438,
+      destX, destY, destW, destH
+    );
+    drawn = true;
+  }
+
+  // Never hide the player while image files are loading or if an asset path fails.
+  if (!drawn) {
+    const helmet = hitFlash ? '#fecdd3' : '#ffffff';
+    const helmetShade = hitFlash ? '#fda4af' : '#cbd5e1';
+    const tunic = hitFlash ? '#fb7185' : '#2563eb';
+    const accent = hitFlash ? '#fecdd3' : '#f43f5e';
+    drawBombermanRig2D(
+      ctx,
+      cx,
+      feetBaseY - 18,
+      dir,
+      walkCycle,
+      isMoving,
+      false,
+      false,
+      helmet,
+      tunic,
+      helmetShade,
+      accent
+    );
   }
 
   ctx.restore();

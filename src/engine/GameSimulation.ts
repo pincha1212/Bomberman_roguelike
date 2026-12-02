@@ -1015,19 +1015,22 @@ export class GameSimulation {
             p.y = alignedY;
           }
 
-          const updatedCrossCenter = movementDir === 'left' || movementDir === 'right'
-            ? p.y + p.height / 2
-            : p.x + p.width / 2;
-          const turnCenter = (Math.floor(updatedCrossCenter / TILE_SIZE) + 0.5) * TILE_SIZE;
-          const turnError = Math.abs(turnCenter - updatedCrossCenter);
+          // A perpendicular turn is committed only when the player reaches
+          // the center of the tile along the current direction of travel.
+          const alongAxisCenter = movementDir === 'left' || movementDir === 'right'
+            ? p.x + p.width / 2
+            : p.y + p.height / 2;
+          const turnCenter = (Math.floor(alongAxisCenter / TILE_SIZE) + 0.5) * TILE_SIZE;
+          const turnError = Math.abs(turnCenter - alongAxisCenter);
           if (turnError <= Math.max(1.25, stepPx * 0.12)) {
-            // Snap only the tiny remaining error, after verifying the full player body.
+            // Snap only the tiny remaining along-axis error, after verifying the full player body.
+            const snapDelta = turnCenter - alongAxisCenter;
             const snappedX = movementDir === 'left' || movementDir === 'right'
-              ? p.x
-              : p.x + (turnCenter - updatedCrossCenter);
+              ? p.x + snapDelta
+              : p.x;
             const snappedY = movementDir === 'left' || movementDir === 'right'
-              ? p.y + (turnCenter - updatedCrossCenter)
-              : p.y;
+              ? p.y
+              : p.y + snapDelta;
             if (
               canOccupyRect(this.tiles, snappedX, snappedY, p.width, p.height, {
                 bombs: this.bombs,

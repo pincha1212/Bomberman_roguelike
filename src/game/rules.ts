@@ -166,22 +166,45 @@ function moveSingleSubStep(params: {
   insetPx: number;
 }): { x: number; y: number; moved: boolean; hitBomb: BombEntity | null; hitBombDir: Direction | null } {
   const { tiles, width, height, dx, dy, stepPx, assistMarginPx, bombs, ignoreBombIds, insetPx } = params;
-  let { x, y } = params;
-  let moved = false;
-  let hitBomb: BombEntity | null = null;
-  let hitBombDir: Direction | null = null;
-
+  const { x, y } = params;
   const opts = { canFly: false, bombs, ignoreBombIds, insetPx };
   const axis: 'x' | 'y' = dx !== 0 ? 'x' : 'y';
   const delta = (axis === 'x' ? dx : dy) * stepPx;
   const nextX = axis === 'x' ? x + delta : x;
   const nextY = axis === 'y' ? y + delta : y;
 
+  // Forward movement has priority. Centering is applied in the same step
+  // and is discarded if the combined position would collide.
   if (canOccupyRect(tiles, nextX, nextY, width, height, opts)) {
+    const margin = Math.max(0, assistMarginPx);
+    if (margin > 0) {
+      if (axis === 'x') {
+        const centerY = y + height / 2;
+        const laneCenterY = (Math.floor(centerY / TILE_SIZE) + 0.5) * TILE_SIZE;
+        const error = laneCenterY - centerY;
+        if (Math.abs(error) > 0.5 && Math.abs(error) <= margin) {
+          const correction = Math.sign(error) * Math.min(Math.abs(error), stepPx * 1.15);
+          if (canOccupyRect(tiles, nextX, y + correction, width, height, opts)) {
+            return { x: nextX, y: y + correction, moved: true, hitBomb: null, hitBombDir: null };
+          }
+        }
+      } else {
+        const centerX = x + width / 2;
+        const laneCenterX = (Math.floor(centerX / TILE_SIZE) + 0.5) * TILE_SIZE;
+        const error = laneCenterX - centerX;
+        if (Math.abs(error) > 0.5 && Math.abs(error) <= margin) {
+          const correction = Math.sign(error) * Math.min(Math.abs(error), stepPx * 1.15);
+          if (canOccupyRect(tiles, nextX + correction, nextY, width, height, opts)) {
+            return { x: nextX + correction, y: nextY, moved: true, hitBomb: null, hitBombDir: null };
+          }
+        }
+      }
+    }
     return { x: nextX, y: nextY, moved: true, hitBomb: null, hitBombDir: null };
   }
 
-  // Check if blocked directly by an IDLE bomb in our path for Kick detection
+  // A failed forward step must remain blocked; assistance never substitutes
+  // lateral movement for the player's requested direction.
   const leadEdgeX = axis === 'x' ? (delta > 0 ? nextX + width - insetPx : nextX + insetPx) : nextX + width / 2;
   const leadEdgeY = axis === 'y' ? (delta > 0 ? nextY + height - insetPx : nextY + insetPx) : nextY + height / 2;
   const leadGx = Math.floor(leadEdgeX / TILE_SIZE);
@@ -190,76 +213,23 @@ function moveSingleSubStep(params: {
   const curGy = Math.floor((y + height / 2) / TILE_SIZE);
   const frontGx = curGx + dx;
   const frontGy = curGy + dy;
-
   const bumped = bombs.find(
     (b) =>
       b.state === 'IDLE' &&
       !ignoreBombIds.has(b.id) &&
       ((b.gx === leadGx && b.gy === leadGy) || (b.gx === frontGx && b.gy === frontGy))
   );
-  if (bumped) {
-    hitBomb = bumped;
-    hitBombDir = axis === 'x' ? (delta > 0 ? 'right' : 'left') : delta > 0 ? 'down' : 'up';
-  }
+  const hitBombDir: Direction = axis === 'x'
+    ? (delta > 0 ? 'right' : 'left')
+    : (delta > 0 ? 'down' : 'up');
 
-  const effectiveMargin = Math.max(0, assistMarginPx);
-  const slideStep = Math.min(stepPx * 1.15, effectiveMargin);
-
-  if (axis === 'x') {
-    const centerY = y + height / 2;
-    const baseRow = Math.floor(centerY / TILE_SIZE);
-    const targetCol = Math.floor(leadEdgeX / TILE_SIZE);
-    const candidateRows = [baseRow, baseRow - 1, baseRow + 1];
-    let bestDiff: number | null = null;
-
-    for (const row of candidateRows) {
-      if (!canOccupyTile(tiles, targetCol, row, opts)) continue;
-      if (!canOccupyTile(tiles, curGx, row, opts)) continue;
-      const laneCenterY = (row + 0.5) * TILE_SIZE;
-      const diff = laneCenterY - centerY;
-      if (Math.abs(diff) > 0.5 && Math.abs(diff) <= effectiveMargin) {
-        if (bestDiff === null || Math.abs(diff) < Math.abs(bestDiff)) {
-          bestDiff = diff;
-        }
-      }
-    }
-
-    if (bestDiff !== null) {
-      const nudge = Math.sign(bestDiff) * Math.min(Math.abs(bestDiff), slideStep);
-      if (canOccupyRect(tiles, x, y + nudge, width, height, opts)) {
-        y += nudge;
-        moved = true;
-      }
-    }
-  } else {
-    const centerX = x + width / 2;
-    const baseCol = Math.floor(centerX / TILE_SIZE);
-    const targetRow = Math.floor(leadEdgeY / TILE_SIZE);
-    const candidateCols = [baseCol, baseCol - 1, baseCol + 1];
-    let bestDiff: number | null = null;
-
-    for (const col of candidateCols) {
-      if (!canOccupyTile(tiles, col, targetRow, opts)) continue;
-      if (!canOccupyTile(tiles, col, curGy, opts)) continue;
-      const laneCenterX = (col + 0.5) * TILE_SIZE;
-      const diff = laneCenterX - centerX;
-      if (Math.abs(diff) > 0.5 && Math.abs(diff) <= effectiveMargin) {
-        if (bestDiff === null || Math.abs(diff) < Math.abs(bestDiff)) {
-          bestDiff = diff;
-        }
-      }
-    }
-
-    if (bestDiff !== null) {
-      const nudge = Math.sign(bestDiff) * Math.min(Math.abs(bestDiff), slideStep);
-      if (canOccupyRect(tiles, x + nudge, y, width, height, opts)) {
-        x += nudge;
-        moved = true;
-      }
-    }
-  }
-
-  return { x, y, moved, hitBomb, hitBombDir };
+  return {
+    x,
+    y,
+    moved: false,
+    hitBomb: bumped ?? null,
+    hitBombDir: bumped ? hitBombDir : null,
+  };
 }
 
 export function movePlayerWithCornerAssist(params: {

@@ -191,27 +191,10 @@ export function drawAuthenticPlayerSprite(
     drawn = true;
   }
 
-  // Never hide the player while image files are loading or if an asset path fails.
-  if (!drawn) {
-    const helmet = hitFlash ? '#fecdd3' : '#ffffff';
-    const helmetShade = hitFlash ? '#fda4af' : '#cbd5e1';
-    const tunic = hitFlash ? '#fb7185' : '#2563eb';
-    const accent = hitFlash ? '#fecdd3' : '#f43f5e';
-    drawBombermanRig2D(
-      ctx,
-      cx,
-      feetBaseY - 18,
-      dir,
-      walkCycle,
-      isMoving,
-      false,
-      false,
-      helmet,
-      tunic,
-      helmetShade,
-      accent
-    );
-  }
+  // The authored sprite sheet is the only player appearance.
+  // Do not silently replace it with the old geometric/vector rig while assets load
+  // or when a path is broken: that made the game show a different character.
+  // If the image is not ready yet, skip this frame and draw it on the next render.
 
   ctx.restore();
 }

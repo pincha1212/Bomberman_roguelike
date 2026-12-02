@@ -183,7 +183,7 @@ function moveSingleSubStep(params: {
         const laneCenterY = (Math.floor(centerY / TILE_SIZE) + 0.5) * TILE_SIZE;
         const error = laneCenterY - centerY;
         if (Math.abs(error) > 0.5 && Math.abs(error) <= margin) {
-          const correction = Math.sign(error) * Math.min(Math.abs(error), stepPx * 0.65);
+          const correction = Math.sign(error) * Math.min(Math.abs(error), stepPx * 0.45);
           if (canOccupyRect(tiles, nextX, y + correction, width, height, opts)) {
             return { x: nextX, y: y + correction, moved: true, hitBomb: null, hitBombDir: null };
           }
@@ -193,7 +193,7 @@ function moveSingleSubStep(params: {
         const laneCenterX = (Math.floor(centerX / TILE_SIZE) + 0.5) * TILE_SIZE;
         const error = laneCenterX - centerX;
         if (Math.abs(error) > 0.5 && Math.abs(error) <= margin) {
-          const correction = Math.sign(error) * Math.min(Math.abs(error), stepPx * 0.65);
+          const correction = Math.sign(error) * Math.min(Math.abs(error), stepPx * 0.45);
           if (canOccupyRect(tiles, nextX + correction, nextY, width, height, opts)) {
             return { x: nextX + correction, y: nextY, moved: true, hitBomb: null, hitBombDir: null };
           }

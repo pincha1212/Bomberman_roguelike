@@ -965,7 +965,7 @@ export class GameSimulation {
       }
     }
 
-    const assistMarginPx = p.width / 2;
+    const assistMarginPx = 7;
     const moveVec = primaryDir ? DIR_VECTOR[primaryDir] : { dx: 0, dy: 0 };
     let res = movePlayerWithCornerAssist({
       tiles: this.tiles,

@@ -141,16 +141,27 @@ export function drawAuthenticPlayerSprite(
   // Prefer the compact 4x4 atlas: its 48x48 cells avoid assumptions about
   // crop offsets in the original high-resolution upload.
   let drawn = false;
-  if (
+  // Both user-authored PNG exports are 192x192 (a 4x4 grid of 48px cells).
+  // The transparent PNG was previously rejected because this branch incorrectly
+  // expected the dimensions of the original 2400x1792 JPG.
+  const compactSpriteSheet =
     atlas48SpriteSheet &&
     atlas48SpriteSheet.complete &&
     atlas48SpriteSheet.naturalWidth === 192 &&
     atlas48SpriteSheet.naturalHeight === 192
-  ) {
+      ? atlas48SpriteSheet
+      : preprocessedSpriteSheet &&
+        preprocessedSpriteSheet.complete &&
+        preprocessedSpriteSheet.naturalWidth === 192 &&
+        preprocessedSpriteSheet.naturalHeight === 192
+        ? preprocessedSpriteSheet
+        : null;
+
+  if (compactSpriteSheet) {
     const sourceX = frame * 48;
     const sourceY = row * 48;
     ctx.drawImage(
-      atlas48SpriteSheet,
+      compactSpriteSheet,
       sourceX, sourceY, 48, 48,
       Math.round(cx - 24), Math.round(feetBaseY - 48), 48, 48
     );
@@ -160,12 +171,7 @@ export function drawAuthenticPlayerSprite(
   // High-resolution fallback for builds where the compact atlas is unavailable.
   const hiResSource: CanvasImageSource | null =
     userPlayerSpriteCanvas ??
-    (preprocessedSpriteSheet &&
-    preprocessedSpriteSheet.complete &&
-    preprocessedSpriteSheet.naturalWidth === 2400 &&
-    preprocessedSpriteSheet.naturalHeight === 1792
-      ? preprocessedSpriteSheet
-      : null);
+    null;
 
   if (!drawn && hiResSource) {
     ctx.drawImage(

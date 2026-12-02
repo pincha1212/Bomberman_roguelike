@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { User as FirebaseUser } from 'firebase/auth';
-import './index.css';
 import { GameSimulation, ToastNotice } from './engine/GameSimulation';
 import { audioController } from './engine/audioController';
 import { loginWithGoogle, subscribeToAuth } from './firebase/authService';

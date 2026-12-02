@@ -1067,23 +1067,31 @@ export class GameSimulation {
 
     if (!res.moved && !res.hitBomb && fallbackDir) {
       const fbVec = DIR_VECTOR[fallbackDir];
-      const fbRes = movePlayerWithCornerAssist({
-        tiles: this.tiles,
-        x: p.x,
-        y: p.y,
-        width: p.width,
-        height: p.height,
-        dx: fbVec.dx,
-        dy: fbVec.dy,
-        stepPx,
-        assistMarginPx,
-        bombs: this.bombs,
-        ignoreBombIds,
-        insetPx: 2,
-      });
-      if (fbRes.moved || fbRes.hitBomb) {
-        res = fbRes;
-        p.dir = fallbackDir;
+      const currentVec = DIR_VECTOR[movementDir];
+      const fallbackSameAxis =
+        currentVec.dx * fbVec.dx !== 0 || currentVec.dy * fbVec.dy !== 0;
+      // A secondary held direction may reverse the current corridor, but must
+      // not bypass the buffered tile-center rule for perpendicular turns.
+      if (fallbackSameAxis) {
+        const fbRes = movePlayerWithCornerAssist({
+          tiles: this.tiles,
+          x: p.x,
+          y: p.y,
+          width: p.width,
+          height: p.height,
+          dx: fbVec.dx,
+          dy: fbVec.dy,
+          stepPx,
+          assistMarginPx,
+          bombs: this.bombs,
+          ignoreBombIds,
+          insetPx: 2,
+        });
+        if (fbRes.moved || fbRes.hitBomb) {
+          res = fbRes;
+          p.dir = fallbackDir;
+          this.movementDir = fallbackDir;
+        }
       }
     }
 

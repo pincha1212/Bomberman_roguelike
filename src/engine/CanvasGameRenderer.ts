@@ -396,13 +396,19 @@ export class CanvasGameRenderer {
     ctx.scale(this.camZoom, this.camZoom);
     ctx.translate(-this.camX, -this.camY);
 
+    // Soft arena shadow sits below the terrain, so it cannot cover gameplay tiles.
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.30)';
+    drawRoundedRect(ctx, -10, -10, worldW + 20, worldH + 22, 14);
+    ctx.fill();
+
     // 3. Cached static tiles plus the surrounding grass field.
     ctx.drawImage(this.terrainCanvas, -TERRAIN_PADDING_PX, -TERRAIN_PADDING_PX);
 
-    // Subtle dark lip keeps the arena boundary readable over the natural ground.
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
+    // A thin outline remains visible above the natural ground.
+    ctx.strokeStyle = 'rgba(4, 18, 10, 0.55)';
+    ctx.lineWidth = 4;
     drawRoundedRect(ctx, -10, -10, worldW + 20, worldH + 22, 14);
-    ctx.fill();
+    ctx.stroke();
 
     // 4. Revealed Powerups & Spotted Beast Eggs
     for (const item of items) {

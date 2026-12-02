@@ -269,7 +269,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
   return (
     <>
       {/* Touch Gesture Zones (Mobile Playing Only) */}
-      <div className="fixed inset-0 z-10 flex md:hidden" aria-hidden="true">
+      <div className="fixed inset-0 z-10 hidden [@media(hover:none)_and_(pointer:coarse)]:flex" aria-hidden="true">
         <div
           className="w-1/2 h-full touch-none"
           onTouchStart={(e) => {

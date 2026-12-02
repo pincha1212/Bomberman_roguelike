@@ -15,6 +15,28 @@ import {
 } from '../game/types';
 
 const OUTLINE = '#0b1020';
+const TERRAIN_ATLAS: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+if (TERRAIN_ATLAS) {
+  TERRAIN_ATLAS.src = '/assets/sprites/terrain-atlas-48.png';
+}
+
+function drawTerrainAtlasTile(
+  ctx: CanvasRenderingContext2D,
+  index: number,
+  px: number,
+  py: number
+): boolean {
+  if (!TERRAIN_ATLAS || !TERRAIN_ATLAS.complete || TERRAIN_ATLAS.naturalWidth < 192) {
+    return false;
+  }
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(TERRAIN_ATLAS, index * 48, 0, 48, 48, Math.round(px), Math.round(py), 48, 48);
+  ctx.restore();
+  return true;
+}
+
 
 // The player uses the repository's authored 4x4 pixel-art sprite sheet.
 // Keep the vector rig as a fallback and for mounted characters.
@@ -75,6 +97,9 @@ export function drawFloorTile2D(
   py: number,
   pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE
 ): void {
+
+  if (drawTerrainAtlasTile(ctx, 0, px, py)) return;
+
   const seed = tileHash(gx, gy, 1);
 
   // Natural meadow base: no more strong checkerboard seams.
@@ -136,6 +161,10 @@ export function drawWallTile2D(
   py: number,
   _pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE
 ): void {
+
+  const wallSeed = tileHash(gx, gy, 71);
+  if (drawTerrainAtlasTile(ctx, wallSeed % 7 === 0 ? 2 : 1, px, py)) return;
+
   const seed = tileHash(gx, gy, 71);
   const cx = px + TILE_SIZE / 2;
   const cy = py + TILE_SIZE / 2;
@@ -249,6 +278,9 @@ export function drawBlockTile2D(
   py: number,
   _pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE
 ): void {
+
+  if (drawTerrainAtlasTile(ctx, 3, px, py)) return;
+
   const s = TILE_SIZE;
   const cx = px + s / 2;
   const cy = py + s / 2;

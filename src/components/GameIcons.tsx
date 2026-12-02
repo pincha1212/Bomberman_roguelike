@@ -1,0 +1,185 @@
+import React from 'react';
+
+interface IconProps {
+  className?: string;
+}
+
+export const BomberFaceIcon: React.FC<IconProps> = ({ className = 'w-5 h-5' }) => (
+  <svg viewBox="0 0 32 32" fill="none" className={className} aria-hidden="true">
+    <path d="M16 5.5v3" stroke="#15192b" strokeWidth="2.5" strokeLinecap="round" />
+    <circle cx="16" cy="4.2" r="2.8" fill="#ec4899" stroke="#15192b" strokeWidth="1.6" />
+    <ellipse cx="16" cy="18" rx="11" ry="9.8" fill="#f8fafc" stroke="#15192b" strokeWidth="2" />
+    <ellipse cx="16" cy="19" rx="7.6" ry="5.2" fill="#fde2c4" stroke="#e2b48e" strokeWidth="1" />
+    <ellipse cx="13" cy="18.8" rx="1.6" ry="2.8" fill="#15192b" />
+    <ellipse cx="19" cy="18.8" rx="1.6" ry="2.8" fill="#15192b" />
+    <circle cx="12.5" cy="17.8" r="0.6" fill="#ffffff" />
+    <circle cx="18.5" cy="17.8" r="0.6" fill="#ffffff" />
+  </svg>
+);
+
+export const HeartIcon: React.FC<IconProps & { filled?: boolean }> = ({ className = 'w-4 h-4', filled = true }) => (
+  <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+    <path
+      d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.94 0 3.74.99 4.5 2.48C12.76 3.99 14.56 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"
+      fill={filled ? '#ef4444' : '#1e293b'}
+      stroke={filled ? '#fecdd3' : '#475569'}
+      strokeWidth={filled ? 1.3 : 1.8}
+    />
+  </svg>
+);
+
+export const ShieldIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <path
+      d="M12 3l7 3v5c0 4.8-3 8.9-7 10-4-1.1-7-5.2-7-10V6l7-3z"
+      fill="rgba(56, 189, 248, 0.25)"
+      stroke="#38bdf8"
+      strokeWidth={2}
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+export const BombIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <circle cx="11" cy="14" r="7" fill="#0f172a" stroke="#fbbf24" strokeWidth={2} />
+    <path d="M14.5 7.5l2.5-2.5M17 3v2M19 5h2" stroke="#fde047" strokeWidth={2} strokeLinecap="round" />
+    <circle cx="9" cy="12" r="1.5" fill="#fef3c7" />
+  </svg>
+);
+
+export const FlameIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <path
+      d="M12.5 2.5c1.5 3.2 4.5 5 4.5 9.2A5.5 5.5 0 116 11.7c0-2.5 1.3-4.6 2.8-6 .2 1.8 1.2 2.7 2.2 2.7-.2-2 .5-4.3 1.5-5.9z"
+      fill="#fb923c"
+      stroke="#fed7aa"
+      strokeWidth={1.3}
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+export const BoltIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" fill="#38bdf8" stroke="#bae6fd" strokeWidth={1.3} strokeLinejoin="round" />
+  </svg>
+);
+
+export const BootIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <path
+      d="M7 4h6v7l5 2.5V19H5v-3l2-1V4z"
+      fill="rgba(52, 211, 153, 0.25)"
+      stroke="#34d399"
+      strokeWidth={2}
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+export const MountIcon: React.FC<IconProps & { color?: string }> = ({
+  className = 'w-4 h-4',
+  color = '#4ade80',
+}) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <ellipse cx="12" cy="13" rx="7.5" ry="6.5" fill="#f8fafc" stroke="#15192b" strokeWidth={1.8} />
+    <circle cx="9.5" cy="11.5" r="2.1" fill={color} />
+    <circle cx="14.5" cy="14.5" r="2.2" fill={color} />
+    <circle cx="14" cy="9.5" r="1.4" fill={color} />
+  </svg>
+);
+
+export const TrophyIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <path
+      d="M7 4h10v5a5 5 0 01-10 0V4zM7 6H4v2a3 3 0 003 3M17 6h3v2a3 3 0 01-3 3M12 14v5M8 20h8"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+export const SoundIcon: React.FC<IconProps & { muted?: boolean }> = ({ className = 'w-4 h-4', muted = false }) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <path d="M4 9h4l5-4v14l-5-4H4V9z" fill="currentColor" opacity={0.2} stroke="currentColor" strokeWidth={2} strokeLinejoin="round" />
+    {muted ? (
+      <path d="M16 9l5 6M21 9l-5 6" stroke="#fb7185" strokeWidth={2} strokeLinecap="round" />
+    ) : (
+      <path d="M16.5 8.5a5 5 0 010 7M19 6a8.5 8.5 0 010 12" stroke="currentColor" strokeWidth={2} strokeLinecap="round" />
+    )}
+  </svg>
+);
+
+export const PauseIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor" />
+    <rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor" />
+  </svg>
+);
+
+export const InfoIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth={2} />
+    <path d="M12 11v6M12 7.5h.01" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" />
+  </svg>
+);
+
+export const FullscreenIcon: React.FC<IconProps & { active?: boolean }> = ({ className = 'w-4 h-4', active = false }) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    {active ? (
+      <path
+        d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"
+        stroke="currentColor"
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    ) : (
+      <path
+        d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"
+        stroke="currentColor"
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    )}
+  </svg>
+);
+
+export const TitleEmblem: React.FC<{ className?: string }> = ({ className = 'w-14 h-14' }) => (
+  <svg viewBox="0 0 72 72" fill="none" className={className} aria-hidden="true">
+    <defs>
+      <radialGradient id="classicEmblemGlow" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stopColor="#fbbf24" stopOpacity="0.35" />
+        <stop offset="100%" stopColor="#fbbf24" stopOpacity="0" />
+      </radialGradient>
+    </defs>
+    <circle cx="36" cy="36" r="34" fill="url(#classicEmblemGlow)" />
+    {/* Cross flame burst behind crest */}
+    <path
+      d="M36 6l5 17 17-5-10 15 16 7-17 5 6 17-17-10-11 14 2-18-17-4 15-9-11-15 17 4L36 6z"
+      fill="#f97316"
+      stroke="#15192b"
+      strokeWidth="2"
+      strokeLinejoin="round"
+    />
+    {/* Classic Bomberman hero head */}
+    <path d="M32 14l-3-6" stroke="#15192b" strokeWidth="3" strokeLinecap="round" />
+    <circle cx="28.5" cy="7" r="4.5" fill="#ec4899" stroke="#15192b" strokeWidth="2" />
+    <ellipse cx="32" cy="34" rx="18" ry="15.5" fill="#f8fafc" stroke="#15192b" strokeWidth="2.6" />
+    <ellipse cx="32" cy="35.5" rx="12" ry="8.5" fill="#fde2c4" stroke="#e2b48e" strokeWidth="1.2" />
+    <ellipse cx="27.5" cy="35" rx="2.3" ry="4.5" fill="#15192b" />
+    <ellipse cx="36.5" cy="35" rx="2.3" ry="4.5" fill="#15192b" />
+    <circle cx="26.8" cy="33.4" r="0.9" fill="#ffffff" />
+    <circle cx="35.8" cy="33.4" r="0.9" fill="#ffffff" />
+    {/* Glossy lit bomb tucked at bottom-right */}
+    <circle cx="52" cy="50" r="12" fill="#1e293b" stroke="#15192b" strokeWidth="2.4" />
+    <ellipse cx="48" cy="46" rx="3.4" ry="1.9" transform="rotate(-30 48 46)" fill="#ffffff" fillOpacity="0.6" />
+    <path d="M55 38.5c3-4 7-4 10-2" stroke="#fde047" strokeWidth="2.4" strokeLinecap="round" />
+    <circle cx="66" cy="37" r="3.8" fill="#facc15" />
+    <circle cx="66" cy="37" r="1.7" fill="#ffffff" />
+  </svg>
+);

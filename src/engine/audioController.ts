@@ -1,16 +1,20 @@
-// Bomberman Roguelike v6.44.0 - Advanced Chiptune Audio Controller
-// Handles Web Audio context, dedicated Music & SFX Gain nodes,
-// retro synthesized background music (BGM), audio feedback previews, and localStorage persistence.
-
-export interface AudioState {
-  musicVolume: number; // 0 - 100
-  sfxVolume: number;   // 0 - 100
-}
-
 const STORAGE_KEY_MUSIC = 'bomberman_music_volume';
 const STORAGE_KEY_SFX = 'bomberman_sfx_volume';
-const DEFAULT_MUSIC_VOLUME = 70;
-const DEFAULT_SFX_VOLUME = 80;
+const STORAGE_KEY_MUTED = 'bomberman_audio_muted';
+
+export type SfxKind =
+  | 'bomb'
+  | 'boom'
+  | 'pickup'
+  | 'hurt'
+  | 'exit'
+  | 'click'
+  | 'dash'
+  | 'enemyKill'
+  | 'bossHit'
+  | 'bossRoar'
+  | 'death'
+  | 'reward';
 
 class RetroAudioEngine {
   private ctx: AudioContext | null = null;
@@ -18,15 +22,15 @@ class RetroAudioEngine {
   private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
 
-  private musicVolume: number = DEFAULT_MUSIC_VOLUME;
-  private sfxVolume: number = DEFAULT_SFX_VOLUME;
+  private musicVolume = 65;
+  private sfxVolume = 80;
+  private muted = false;
 
-  // Background music scheduler
-  private isMusicPlaying: boolean = false;
-  private isGamePaused: boolean = false;
+  private isMusicPlaying = false;
+  private isGamePaused = false;
   private bgmIntervalId: number | null = null;
-  private currentStep: number = 0;
-  private nextNoteTime: number = 0;
+  private currentStep = 0;
+  private nextNoteTime = 0;
   private previewDebounceTimer: number | null = null;
 
   constructor() {
@@ -36,72 +40,71 @@ class RetroAudioEngine {
   private loadSettings(): void {
     if (typeof window === 'undefined') return;
     try {
-      const savedMusic = localStorage.getItem(STORAGE_KEY_MUSIC);
-      if (savedMusic !== null) {
-        const val = Number(savedMusic);
-        if (!isNaN(val) && val >= 0 && val <= 100) {
-          this.musicVolume = Math.round(val);
-        }
+      const m = localStorage.getItem(STORAGE_KEY_MUSIC);
+      if (m !== null && !Number.isNaN(Number(m))) {
+        this.musicVolume = Math.max(0, Math.min(100, Math.round(Number(m))));
       }
-      const savedSfx = localStorage.getItem(STORAGE_KEY_SFX);
-      if (savedSfx !== null) {
-        const val = Number(savedSfx);
-        if (!isNaN(val) && val >= 0 && val <= 100) {
-          this.sfxVolume = Math.round(val);
-        }
+      const s = localStorage.getItem(STORAGE_KEY_SFX);
+      if (s !== null && !Number.isNaN(Number(s))) {
+        this.sfxVolume = Math.max(0, Math.min(100, Math.round(Number(s))));
       }
-    } catch (_) {}
+      this.muted = localStorage.getItem(STORAGE_KEY_MUTED) === '1';
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  private gestureUnlocked = false;
+  private unlockerAttached = false;
+
+  private attachGestureUnlocker(): void {
+    if (this.unlockerAttached || typeof window === 'undefined') return;
+    this.unlockerAttached = true;
+    const unlock = () => {
+      this.gestureUnlocked = true;
+      window.removeEventListener('pointerdown', unlock, true);
+      window.removeEventListener('keydown', unlock, true);
+      if (this.isMusicPlaying && !this.isGamePaused) {
+        this.startChiptuneLoop();
+      }
+    };
+    window.addEventListener('pointerdown', unlock, { capture: true, passive: true });
+    window.addEventListener('keydown', unlock, { capture: true, passive: true });
   }
 
   public init(): AudioContext | null {
     if (typeof window === 'undefined') return null;
+    const ua = (navigator as Navigator & { userActivation?: { hasBeenActive: boolean } }).userActivation;
+    if (!this.gestureUnlocked && ua && !ua.hasBeenActive) {
+      this.attachGestureUnlocker();
+      return null;
+    }
+    this.gestureUnlocked = true;
     if (!this.ctx) {
       try {
-        const AudioCtor = window.AudioContext || (window as any).webkitAudioContext;
+        const AudioCtor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
         if (!AudioCtor) return null;
         this.ctx = new AudioCtor();
 
         this.masterGain = this.ctx.createGain();
-        this.masterGain.gain.setValueAtTime(1.0, this.ctx.currentTime);
+        this.masterGain.gain.setValueAtTime(this.muted ? 0 : 1, this.ctx.currentTime);
         this.masterGain.connect(this.ctx.destination);
 
         this.musicGain = this.ctx.createGain();
-        const initialMusic = (this.musicVolume / 100) * 0.18; // Soft balanced chiptune level
-        this.musicGain.gain.setValueAtTime(initialMusic, this.ctx.currentTime);
+        this.musicGain.gain.setValueAtTime((this.musicVolume / 100) * 0.16, this.ctx.currentTime);
         this.musicGain.connect(this.masterGain);
 
         this.sfxGain = this.ctx.createGain();
-        const initialSfx = (this.sfxVolume / 100) * 1.0;
-        this.sfxGain.gain.setValueAtTime(initialSfx, this.ctx.currentTime);
+        this.sfxGain.gain.setValueAtTime(this.sfxVolume / 100, this.ctx.currentTime);
         this.sfxGain.connect(this.masterGain);
-      } catch (e) {
-        console.warn('AudioContext initialization failed:', e);
+      } catch {
         return null;
       }
     }
-
     if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
-
     return this.ctx;
-  }
-
-  public getAudioContext(): AudioContext | null {
-    if (!this.ctx) {
-      return this.init();
-    }
-    return this.ctx;
-  }
-
-  public getMusicGainNode(): GainNode | null {
-    this.getAudioContext();
-    return this.musicGain;
-  }
-
-  public getSfxGainNode(): GainNode | null {
-    this.getAudioContext();
-    return this.sfxGain;
   }
 
   public getMusicVolume(): number {
@@ -112,193 +115,184 @@ class RetroAudioEngine {
     return this.sfxVolume;
   }
 
-  public setMusicVolume(volume: number, saveToStorage = true): void {
+  public isMuted(): boolean {
+    return this.muted;
+  }
+
+  public setMuted(muted: boolean): void {
+    this.muted = muted;
+    try {
+      localStorage.setItem(STORAGE_KEY_MUTED, muted ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : 1, this.ctx.currentTime, 0.03);
+    }
+  }
+
+  public toggleMute(): boolean {
+    this.setMuted(!this.muted);
+    return this.muted;
+  }
+
+  public setMusicVolume(volume: number): void {
     const clamped = Math.max(0, Math.min(100, Math.round(volume)));
     this.musicVolume = clamped;
-
-    if (saveToStorage && typeof window !== 'undefined') {
-      try {
-        localStorage.setItem(STORAGE_KEY_MUSIC, String(clamped));
-      } catch (_) {}
+    try {
+      localStorage.setItem(STORAGE_KEY_MUSIC, String(clamped));
+    } catch {
+      // ignore
     }
-
     if (this.musicGain && this.ctx) {
-      const now = this.ctx.currentTime;
-      // Effective gain: 0 at 0%, max 0.22 at 100% for comfortable listening
-      const targetGain = (clamped / 100) * 0.22;
-      this.musicGain.gain.cancelScheduledValues(now);
-      this.musicGain.gain.setTargetAtTime(targetGain, now, 0.05);
+      const target = (clamped / 100) * 0.18 * (this.isGamePaused ? 0.25 : 1);
+      this.musicGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.05);
     }
   }
 
-  public setSfxVolume(volume: number, saveToStorage = true): void {
+  public setSfxVolume(volume: number): void {
     const clamped = Math.max(0, Math.min(100, Math.round(volume)));
     this.sfxVolume = clamped;
-
-    if (saveToStorage && typeof window !== 'undefined') {
-      try {
-        localStorage.setItem(STORAGE_KEY_SFX, String(clamped));
-      } catch (_) {}
+    try {
+      localStorage.setItem(STORAGE_KEY_SFX, String(clamped));
+    } catch {
+      // ignore
     }
-
     if (this.sfxGain && this.ctx) {
-      const now = this.ctx.currentTime;
-      const targetGain = (clamped / 100);
-      this.sfxGain.gain.cancelScheduledValues(now);
-      this.sfxGain.gain.setTargetAtTime(targetGain, now, 0.05);
+      this.sfxGain.gain.setTargetAtTime(clamped / 100, this.ctx.currentTime, 0.05);
     }
   }
 
-  // Interactive preview sound when adjusting SFX in the pause menu
   public playPreviewSfx(): void {
-    if (this.sfxVolume <= 0) return;
-    const ctx = this.getAudioContext();
-    if (!ctx) return;
-    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
-
-    // Debounce rapid slider events so they don't flood the audio thread
+    if (this.sfxVolume <= 0 || this.muted) return;
     if (this.previewDebounceTimer !== null) {
       window.clearTimeout(this.previewDebounceTimer);
     }
-
     this.previewDebounceTimer = window.setTimeout(() => {
-      try {
-        const now = ctx.currentTime;
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-
-        // Pleasant retro double-beep
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(440, now);
-        osc.frequency.exponentialRampToValueAtTime(880, now + 0.06);
-
-        const currentVol = (this.sfxVolume / 100);
-        gain.gain.setValueAtTime(0.0001, now);
-        gain.gain.exponentialRampToValueAtTime(0.08 * currentVol, now + 0.01);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
-
-        osc.connect(gain);
-        if (this.sfxGain) {
-          gain.connect(this.sfxGain);
-        } else {
-          gain.connect(ctx.destination);
-        }
-
-        osc.start(now);
-        osc.stop(now + 0.14);
-      } catch (_) {}
+      this.playSfx('pickup');
     }, 40);
   }
 
-  // --- RETRO CHIPTUNE BGM SYNTHESIZER ---
-  // A jaunty, memorable 8-bit Bomberman-inspired dungeon theme
-  // Bass progression: A2 -> F2 -> C3 -> G2
-  // Melody: Arpeggiated pulse lead + chiptune snare noise
-  private startChiptuneLoop(): void {
-    if (this.bgmIntervalId !== null) return;
-    this.isMusicPlaying = true;
-    this.currentStep = 0;
+  public playSfx(kind: SfxKind): void {
+    if (this.muted || this.sfxVolume <= 0) return;
+    const ctx = this.init();
+    if (!ctx || !this.sfxGain) return;
 
-    const ctx = this.getAudioContext();
+    const presets: Record<SfxKind, [number, number, OscillatorType, number]> = {
+      bomb: [88, 0.08, 'square', 0.06],
+      boom: [60, 0.26, 'sawtooth', 0.09],
+      pickup: [540, 0.11, 'triangle', 0.06],
+      hurt: [115, 0.2, 'sawtooth', 0.08],
+      exit: [360, 0.34, 'triangle', 0.07],
+      click: [260, 0.05, 'square', 0.04],
+      dash: [420, 0.1, 'sine', 0.05],
+      enemyKill: [460, 0.09, 'square', 0.06],
+      bossHit: [220, 0.12, 'square', 0.07],
+      bossRoar: [52, 0.45, 'sawtooth', 0.09],
+      death: [70, 0.5, 'sawtooth', 0.09],
+      reward: [620, 0.18, 'triangle', 0.07],
+    };
+
+    const [baseFreq, dur, wave, amp] = presets[kind] || presets.click;
+    // Slight +-8% pitch variation so repeated SFX never sound robotic
+    const jitter = 0.92 + Math.random() * 0.16;
+    const freq = baseFreq * jitter;
+
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = wave;
+      osc.frequency.setValueAtTime(freq, now);
+      if (kind === 'pickup' || kind === 'reward' || kind === 'exit') {
+        osc.frequency.exponentialRampToValueAtTime(freq * 1.45, now + dur);
+      } else {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(30, freq * 0.52), now + dur);
+      }
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(amp, now + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + dur + 0.02);
+    } catch {
+      // ignore Web Audio glitches
+    }
+  }
+
+  private startChiptuneLoop(): void {
+    this.isMusicPlaying = true;
+    if (this.bgmIntervalId !== null) return;
+    const ctx = this.init();
     if (!ctx) return;
+
+    this.currentStep = 0;
     this.nextNoteTime = ctx.currentTime + 0.05;
 
-    // Run scheduler at 50ms intervals looking ahead ~100ms
-    const tempo = 128; // BPM
-    const stepDuration = 60 / tempo / 4; // 16th note in seconds (~0.117s)
-
+    const tempo = 128;
+    const stepDuration = 60 / tempo / 4;
     const bassNotes = [
-      110.00, 110.00, 164.81, 110.00,  87.31,  87.31, 130.81,  87.31,
-      130.81, 130.81, 196.00, 130.81,  98.00,  98.00, 146.83,  98.00
+      110.0, 110.0, 164.81, 110.0, 87.31, 87.31, 130.81, 87.31,
+      130.81, 130.81, 196.0, 130.81, 98.0, 98.0, 146.83, 98.0,
     ];
-
     const leadMelody = [
-      440.00,      0, 523.25, 659.25, 698.46, 659.25, 523.25,      0,
-      523.25, 587.33, 659.25,      0, 587.33, 523.25, 493.88, 523.25,
-      659.25,      0, 698.46, 783.99, 880.00, 783.99, 659.25,      0,
-      587.33, 659.25, 698.46, 587.33, 523.25, 493.88, 440.00,      0
+      440.0, 0, 523.25, 659.25, 698.46, 659.25, 523.25, 0,
+      523.25, 587.33, 659.25, 0, 587.33, 523.25, 493.88, 523.25,
+      659.25, 0, 698.46, 783.99, 880.0, 783.99, 659.25, 0,
+      587.33, 659.25, 698.46, 587.33, 523.25, 493.88, 440.0, 0,
     ];
 
-    const scheduleNotes = () => {
-      if (!this.isMusicPlaying || this.isGamePaused) return;
-      if (!this.ctx || !this.musicGain) return;
-      if (this.musicVolume <= 0) return;
-
-      const currentTime = this.ctx.currentTime;
-      while (this.nextNoteTime < currentTime + 0.15) {
+    this.bgmIntervalId = window.setInterval(() => {
+      if (!this.isMusicPlaying || this.isGamePaused || !this.ctx || !this.musicGain) return;
+      if (this.ctx.state !== 'running') return;
+      if (this.musicVolume <= 0 || this.muted) {
+        this.nextNoteTime = this.ctx.currentTime + 0.05;
+        return;
+      }
+      const now = this.ctx.currentTime;
+      if (this.nextNoteTime < now - 0.3) {
+        this.nextNoteTime = now + 0.02;
+      }
+      while (this.nextNoteTime < now + 0.14) {
         const t = this.nextNoteTime;
         const step = this.currentStep;
 
-        // 1. Bassline (triangle wave)
         const bassFreq = bassNotes[step % bassNotes.length];
         if (bassFreq > 0) {
-          try {
-            const bassOsc = this.ctx.createOscillator();
-            const bassGain = this.ctx.createGain();
-            bassOsc.type = 'triangle';
-            bassOsc.frequency.setValueAtTime(bassFreq, t);
-
-            bassGain.gain.setValueAtTime(0.0001, t);
-            bassGain.gain.linearRampToValueAtTime(0.25, t + 0.01);
-            bassGain.gain.exponentialRampToValueAtTime(0.001, t + stepDuration * 0.9);
-
-            bassOsc.connect(bassGain);
-            bassGain.connect(this.musicGain);
-
-            bassOsc.start(t);
-            bassOsc.stop(t + stepDuration);
-          } catch (_) {}
+          const osc = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(bassFreq, t);
+          g.gain.setValueAtTime(0.0001, t);
+          g.gain.linearRampToValueAtTime(0.22, t + 0.01);
+          g.gain.exponentialRampToValueAtTime(0.001, t + stepDuration * 0.88);
+          osc.connect(g);
+          g.connect(this.musicGain);
+          osc.start(t);
+          osc.stop(t + stepDuration);
         }
 
-        // 2. Melody Lead (square / pulse wave)
         const leadFreq = leadMelody[step % leadMelody.length];
         if (leadFreq > 0) {
-          try {
-            const leadOsc = this.ctx.createOscillator();
-            const leadGain = this.ctx.createGain();
-            leadOsc.type = 'square';
-            leadOsc.frequency.setValueAtTime(leadFreq, t);
-
-            leadGain.gain.setValueAtTime(0.0001, t);
-            leadGain.gain.linearRampToValueAtTime(0.14, t + 0.012);
-            leadGain.gain.exponentialRampToValueAtTime(0.001, t + stepDuration * 0.85);
-
-            leadOsc.connect(leadGain);
-            leadGain.connect(this.musicGain);
-
-            leadOsc.start(t);
-            leadOsc.stop(t + stepDuration);
-          } catch (_) {}
-        }
-
-        // 3. Retro Percussion Beat (every 4th step: snare, every 2nd step: hi-hat)
-        if (step % 4 === 2) {
-          // Snare noise
-          try {
-            const snareOsc = this.ctx.createOscillator();
-            const snareGain = this.ctx.createGain();
-            snareOsc.type = 'sawtooth';
-            snareOsc.frequency.setValueAtTime(140, t);
-            snareOsc.frequency.exponentialRampToValueAtTime(40, t + 0.05);
-
-            snareGain.gain.setValueAtTime(0.0001, t);
-            snareGain.gain.linearRampToValueAtTime(0.08, t + 0.005);
-            snareGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.06);
-
-            snareOsc.connect(snareGain);
-            snareGain.connect(this.musicGain);
-
-            snareOsc.start(t);
-            snareOsc.stop(t + 0.07);
-          } catch (_) {}
+          const osc = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          osc.type = 'square';
+          osc.frequency.setValueAtTime(leadFreq, t);
+          g.gain.setValueAtTime(0.0001, t);
+          g.gain.linearRampToValueAtTime(0.11, t + 0.012);
+          g.gain.exponentialRampToValueAtTime(0.001, t + stepDuration * 0.82);
+          osc.connect(g);
+          g.connect(this.musicGain);
+          osc.start(t);
+          osc.stop(t + stepDuration);
         }
 
         this.nextNoteTime += stepDuration;
         this.currentStep = (this.currentStep + 1) % 64;
       }
-    };
-
-    this.bgmIntervalId = window.setInterval(scheduleNotes, 45);
+    }, 45);
   }
 
   private stopChiptuneLoop(): void {
@@ -309,29 +303,24 @@ class RetroAudioEngine {
     this.isMusicPlaying = false;
   }
 
-  // --- GAME LIFECYCLE HOOKS ---
   public onGameStart(): void {
     this.init();
     this.isGamePaused = false;
+    this.setMusicVolume(this.musicVolume);
     this.startChiptuneLoop();
   }
 
   public onPause(): void {
     this.isGamePaused = true;
     if (this.ctx && this.musicGain) {
-      // Smoothly lower music while paused
-      const now = this.ctx.currentTime;
-      const dimmedGain = (this.musicVolume / 100) * 0.05;
-      this.musicGain.gain.setTargetAtTime(dimmedGain, now, 0.1);
+      this.musicGain.gain.setTargetAtTime((this.musicVolume / 100) * 0.04, this.ctx.currentTime, 0.08);
     }
   }
 
   public onResume(): void {
     this.isGamePaused = false;
     if (this.ctx && this.musicGain) {
-      const now = this.ctx.currentTime;
-      const targetGain = (this.musicVolume / 100) * 0.22;
-      this.musicGain.gain.setTargetAtTime(targetGain, now, 0.1);
+      this.musicGain.gain.setTargetAtTime((this.musicVolume / 100) * 0.18, this.ctx.currentTime, 0.08);
     }
     if (!this.isMusicPlaying) {
       this.startChiptuneLoop();
@@ -343,29 +332,4 @@ class RetroAudioEngine {
   }
 }
 
-// Global Singleton
 export const audioController = new RetroAudioEngine();
-
-// Expose globally for both React and gameEngine.js
-if (typeof window !== 'undefined') {
-  (window as any).BOMBER_AUDIO = {
-    initAudio: () => audioController.init(),
-    getAudioContext: () => audioController.getAudioContext(),
-    getMusicGainNode: () => audioController.getMusicGainNode(),
-    getSfxGainNode: () => audioController.getSfxGainNode(),
-    getMusicVolume: () => audioController.getMusicVolume(),
-    getSfxVolume: () => audioController.getSfxVolume(),
-    setMusicVolume: (v: number) => audioController.setMusicVolume(v),
-    setSfxVolume: (v: number) => audioController.setSfxVolume(v),
-    playPreviewSfx: () => audioController.playPreviewSfx(),
-    onGameStart: () => audioController.onGameStart(),
-    onPause: () => audioController.onPause(),
-    onResume: () => audioController.onResume(),
-    onGameOver: () => audioController.onGameOver(),
-    vibrate: (pattern?: number | number[]) => {
-      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-        try { navigator.vibrate(pattern || 35); } catch (_) {}
-      }
-    },
-  };
-}

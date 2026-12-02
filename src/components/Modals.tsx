@@ -1,0 +1,232 @@
+import React from 'react';
+import { User as FirebaseUser } from 'firebase/auth';
+import { GameSummary } from '../game/types';
+import { TrophyIcon } from './GameIcons';
+
+interface PauseModalProps {
+  musicVolume: number;
+  sfxVolume: number;
+  onMusicVolumeChange: (val: number) => void;
+  onSfxVolumeChange: (val: number) => void;
+  onResume: () => void;
+  onReturnToTitle: () => void;
+  onHardReset: () => void;
+}
+
+export const PauseModal: React.FC<PauseModalProps> = ({
+  musicVolume,
+  sfxVolume,
+  onMusicVolumeChange,
+  onSfxVolumeChange,
+  onResume,
+  onReturnToTitle,
+  onHardReset,
+}) => (
+  <div className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-[#070a14]/75 overflow-y-auto" role="dialog" aria-label="Partida pausada">
+    <div className="w-full max-w-[390px] rounded-2xl bg-[#12182b] border-2 border-[#f59e0b]/60 shadow-[0_24px_60px_rgba(0,0,0,0.85),0_8px_0_#070a14] p-5 flex flex-col gap-4 text-slate-100">
+      <div className="text-center">
+        <p className="font-mono-tabular text-[10px] uppercase tracking-[0.2em] text-amber-400">PARTIDA PAUSADA</p>
+        <h2 className="font-display text-lg text-slate-50 mt-1">PAUSA</h2>
+      </div>
+
+      <div className="rounded-xl bg-[#0b101d] border border-[#243150] p-3.5 flex flex-col gap-3">
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between text-xs font-semibold">
+            <label htmlFor="range-music-volume" className="text-slate-200">
+              MÚSICA
+            </label>
+            <span className="font-mono-tabular text-sky-300">{musicVolume}%</span>
+          </div>
+          <input
+            id="range-music-volume"
+            type="range"
+            min={0}
+            max={100}
+            step={1}
+            value={musicVolume}
+            onChange={(e) => onMusicVolumeChange(Number(e.target.value))}
+            className="arcade-slider"
+            style={{
+              background: `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${musicVolume}%, #1e293b ${musicVolume}%, #1e293b 100%)`,
+            }}
+          />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between text-xs font-semibold">
+            <label htmlFor="range-sfx-volume" className="text-slate-200">
+              EFECTOS (SFX)
+            </label>
+            <span className="font-mono-tabular text-amber-300">{sfxVolume}%</span>
+          </div>
+          <input
+            id="range-sfx-volume"
+            type="range"
+            min={0}
+            max={100}
+            step={1}
+            value={sfxVolume}
+            onChange={(e) => onSfxVolumeChange(Number(e.target.value))}
+            className="arcade-slider"
+            style={{
+              background: `linear-gradient(to right, #fbbf24 0%, #fbbf24 ${sfxVolume}%, #1e293b ${sfxVolume}%, #1e293b 100%)`,
+            }}
+          />
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <button
+          id="btn-resume"
+          type="button"
+          onClick={onResume}
+          className="w-full py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#12182b] font-display text-xs tracking-wider shadow-[0_4px_0_#b45309] transition cursor-pointer"
+        >
+          CONTINUAR
+        </button>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={onReturnToTitle}
+            className="py-2.5 px-2 rounded-xl bg-[#1b243d] hover:bg-[#253154] border border-[#32436e] text-xs font-semibold text-slate-200 transition cursor-pointer"
+          >
+            MENÚ PRINCIPAL
+          </button>
+          <button
+            type="button"
+            onClick={onHardReset}
+            className="py-2.5 px-2 rounded-xl bg-rose-950/75 hover:bg-rose-900/80 border border-rose-500/45 text-xs font-semibold text-rose-200 transition cursor-pointer"
+          >
+            REINICIAR PARTIDA
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+);
+
+interface GameOverModalProps {
+  summary: GameSummary;
+  currentUser: FirebaseUser | null;
+  submissionStatus: 'idle' | 'sending' | 'saved' | 'pending';
+  onLoginAndSubmit: () => void;
+  onRetrySubmission: () => void;
+  onRestart: () => void;
+  onHardReset: () => void;
+}
+
+export const GameOverModal: React.FC<GameOverModalProps> = ({
+  summary,
+  currentUser,
+  submissionStatus,
+  onLoginAndSubmit,
+  onRetrySubmission,
+  onRestart,
+  onHardReset,
+}) => (
+  <div className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-[#070a14]/85 overflow-y-auto" role="dialog" aria-label="Fin de la partida">
+    <div className="w-full max-w-[480px] my-auto max-h-[94dvh] overflow-y-auto rounded-2xl bg-[#12182b] border-2 border-rose-500/55 shadow-[0_24px_60px_rgba(0,0,0,0.85),0_8px_0_#070a14] p-4 sm:p-5 flex flex-col gap-3 text-slate-100">
+      <div className="text-center">
+        <p className="font-mono-tabular text-[10px] tracking-[0.2em] uppercase text-rose-400">
+          PARTIDA FINALIZADA
+        </p>
+        <h2 className="font-display text-lg sm:text-xl text-slate-50 mt-1">
+          {summary.victory ? '¡VICTORIA ARCADE!' : 'GAME OVER'}
+        </h2>
+        <p className="text-xs text-slate-300 mt-1">
+          Causa: <strong className="text-rose-300">{summary.causeOfDeath}</strong>
+        </p>
+      </div>
+
+      {/* Key Metrics */}
+      <div className="grid grid-cols-3 gap-2 font-mono-tabular">
+        <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
+          <div className="text-[10px] text-slate-400">NIVEL</div>
+          <div className="text-sm font-bold text-sky-300">{summary.level}</div>
+        </div>
+        <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
+          <div className="text-[10px] text-slate-400">PUNTAJE</div>
+          <div className="text-sm font-bold text-amber-300">{summary.score.toLocaleString()}</div>
+        </div>
+        <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
+          <div className="text-[10px] text-slate-400">TIEMPO</div>
+          <div className="text-sm font-bold text-slate-100">{summary.runTimeFormatted}</div>
+        </div>
+        <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
+          <div className="text-[10px] text-slate-400">ENEMIGOS</div>
+          <div className="text-sm font-bold text-rose-300">{summary.kills}</div>
+        </div>
+        <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
+          <div className="text-[10px] text-slate-400">MEJOR PUNTAJE</div>
+          <div className="text-sm font-bold text-amber-200">{summary.bestScore.toLocaleString()}</div>
+        </div>
+        <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
+          <div className="text-[10px] text-slate-400">RÉCORD</div>
+          <div className="text-sm font-bold text-emerald-300">N{summary.bestLevel}</div>
+        </div>
+      </div>
+
+      {/* Global Leaderboard Sync */}
+      <div className="rounded-xl bg-[#0b101d] border border-[#243150] p-3 flex flex-col gap-2">
+        <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-300 tracking-wider uppercase">
+          <TrophyIcon className="w-3.5 h-3.5" />
+          <span>Clasificación global</span>
+        </div>
+        {currentUser ? (
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="text-slate-300">
+              {submissionStatus === 'saved'
+                ? `Registrado para ${currentUser.displayName || 'vos'}.`
+                : submissionStatus === 'sending'
+                  ? 'Enviando puntuación...'
+                  : 'Pendiente de sincronización.'}
+            </span>
+            {submissionStatus !== 'saved' && (
+              <button
+                type="button"
+                onClick={onRetrySubmission}
+                disabled={submissionStatus === 'sending'}
+                className="px-2.5 py-1 rounded bg-sky-500/20 border border-sky-400/50 text-[11px] font-semibold text-sky-200 cursor-pointer"
+              >
+                REINTENTAR
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-2">
+            <p className="text-[11px] text-slate-400">Conectá Google para guardar este récord en el ranking.</p>
+            <button
+              type="button"
+              onClick={onLoginAndSubmit}
+              className="px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/50 text-xs font-semibold text-sky-100 shrink-0 cursor-pointer"
+            >
+              REGISTRAR CON GOOGLE
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="flex flex-col sm:flex-row gap-2 pt-1">
+        <button
+          id="btn-restart"
+          type="button"
+          data-start="true"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onRestart();
+          }}
+          className="flex-1 py-3 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#12182b] font-display text-xs tracking-wider shadow-[0_5px_0_#b45309] cursor-pointer"
+        >
+          NUEVA PARTIDA
+        </button>
+        <button
+          type="button"
+          onClick={onHardReset}
+          className="py-3 px-3 rounded-xl bg-rose-950/75 hover:bg-rose-900 border border-rose-500/45 text-xs font-semibold text-rose-200 cursor-pointer"
+        >
+          BORRAR PROGRESO
+        </button>
+      </div>
+    </div>
+  </div>
+);

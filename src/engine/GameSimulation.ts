@@ -1,0 +1,1920 @@
+import { createRng, generateArcadeStage } from '../game/dungeon';
+import {
+  CLASSIC_ARENA_PALETTE,
+  CLASSIC_ENEMY_PROFILES,
+  MOUNT_DEFS,
+  POWERUP_META,
+  applyPowerupToPlayer,
+  getEffectivePlayerStats,
+} from '../game/powerups';
+import {
+  BOSS_CONFIG,
+  ENEMY_BASE_STATS,
+  ENEMY_BEHAVIOR_PARAMS,
+  buildCollapseRingTiles,
+  canOccupyRect,
+  canOccupyTile,
+  chooseEnemyDirection,
+  computeExplosionCells,
+  findMountJumpLandingTile,
+  findSafeCenterTile,
+  findThrowLandingTile,
+  formatRunDuration,
+  getBossPhase,
+  initMapCollapse,
+  isBossStage,
+  movePlayerWithCornerAssist,
+  pickEnemyBehavior,
+} from '../game/rules';
+import {
+  BombEntity,
+  BossEntity,
+  CameraMode,
+  CapabilityId,
+  Direction,
+  EnemyEntity,
+  ExplosionEntity,
+  FloatingText,
+  GamePhase,
+  GameSummary,
+  GridPoint,
+  HudSnapshot,
+  ItemPickup,
+  MapCollapseState,
+  MountId,
+  PlayerState,
+  PowerupId,
+  QualityLevel,
+  TILE_SIZE,
+  TileType,
+} from '../game/types';
+import { audioController } from './audioController';
+import { CanvasGameRenderer } from './CanvasGameRenderer';
+
+const STORAGE_BEST_LEVEL = 'bombermanBestLevelV10';
+const STORAGE_BEST_SCORE = 'bombermanBestScoreV10';
+const STORAGE_SAVED_GAME = 'bombermanArcadeSaveV10';
+const STORAGE_QUALITY = 'bombermanQualityV63';
+
+interface SavedArcadePayload {
+  seed: string;
+  level: number;
+  score: number;
+  kills: number;
+  blocksBroken: number;
+  elapsedMs: number;
+  player: {
+    maxBombs: number;
+    bombRange: number;
+    speed: number;
+    health: number;
+    maxHealth: number;
+    hasShield: boolean;
+    mount: MountId | null;
+    capabilities: CapabilityId[];
+  };
+}
+
+export interface ToastNotice {
+  icon: string;
+  name: string;
+  desc: string;
+  color: string;
+}
+
+export interface SimulationCallbacks {
+  onHudChange: (snapshot: HudSnapshot) => void;
+  onToast: (toast: ToastNotice) => void;
+  onGameFinished: (summary: GameSummary) => void;
+  onToggleInfoShortcut?: () => void;
+}
+
+const OPPOSITE_DIR: Record<Direction, Direction> = {
+  up: 'down',
+  down: 'up',
+  left: 'right',
+  right: 'left',
+};
+
+const DIR_VECTOR: Record<Direction, { dx: number; dy: number }> = {
+  up: { dx: 0, dy: -1 },
+  down: { dx: 0, dy: 1 },
+  left: { dx: -1, dy: 0 },
+  right: { dx: 1, dy: 0 },
+};
+
+export class GameSimulation {
+  private mountEl: HTMLElement;
+  private callbacks: SimulationCallbacks;
+  private renderer: CanvasGameRenderer;
+
+  private lastFrameMs = 0;
+  private animTimeMs = 0;
+  private hudThrottleMs = 0;
+  private lastHudHash = '';
+  private cameraMode: CameraMode = 'tactical';
+
+  private phase: GamePhase = 'title';
+  private quality: QualityLevel = 'medium';
+  private seed = 'boot';
+  private level = 1;
+  private score = 0;
+  private bestScore = 0;
+  private bestLevel = 0;
+  private kills = 0;
+  private blocksBroken = 0;
+  private elapsedMs = 0;
+  private currentIsBoss = false;
+
+  private tiles: TileType[][] = [];
+  private gridRevision = 0;
+  private collapse: MapCollapseState = initMapCollapse(false);
+
+  private player: PlayerState;
+
+  private bombs: BombEntity[] = [];
+  private explosions: ExplosionEntity[] = [];
+  private items: ItemPickup[] = [];
+  private enemies: EnemyEntity[] = [];
+  private boss: BossEntity | null = null;
+  private floaters: FloatingText[] = [];
+  private nextIdCounter = 1;
+
+  private hitstopMs = 0;
+  private shakeTrauma = 0;
+
+  private keysPressed = new Set<string>();
+  private dirOrder: Direction[] = [];
+  private touchVector = { x: 0, y: 0 };
+  private keyDownBound: (e: KeyboardEvent) => void;
+  private keyUpBound: (e: KeyboardEvent) => void;
+  private blurBound: () => void;
+  private visibilityBound: () => void;
+
+  private deathCooldownMs = 0;
+  private stageClearTimerMs = 0;
+  private pendingDeathCause = '';
+
+  constructor(mountEl: HTMLElement, callbacks: SimulationCallbacks) {
+    this.mountEl = mountEl;
+    this.callbacks = callbacks;
+    this.renderer = new CanvasGameRenderer(mountEl);
+
+    this.loadPersistentMeta();
+    this.player = this.createInitialPlayer();
+
+    this.keyDownBound = this.handleKeyDown.bind(this);
+    this.keyUpBound = this.handleKeyUp.bind(this);
+    this.blurBound = this.clearAllInputs.bind(this);
+    this.visibilityBound = () => {
+      if (document.hidden) this.clearAllInputs();
+    };
+  }
+
+  private createInitialPlayer(): PlayerState {
+    return {
+      x: TILE_SIZE + 8,
+      y: TILE_SIZE + 8,
+      width: 32,
+      height: 32,
+      dir: 'down',
+      isMoving: false,
+      walkCycle: 0,
+      speed: 2.8,
+      maxBombs: 1,
+      bombRange: 1,
+      health: 3,
+      maxHealth: 3,
+      hasShield: false,
+      mount: null,
+      capabilities: [],
+      dashEnergy: 100,
+      maxDashEnergy: 100,
+      isDashing: false,
+      dashTimerMs: 0,
+      isJumping: false,
+      jumpProgress: 0,
+      jumpDurationMs: 240,
+      jumpStartPx: TILE_SIZE + 8,
+      jumpStartPy: TILE_SIZE + 8,
+      jumpTargetPx: TILE_SIZE + 8,
+      jumpTargetPy: TILE_SIZE + 8,
+      dashGhostTrails: [],
+      isInvincible: false,
+      invincibleTimerMs: 0,
+      hitFlashMs: 0,
+      squashX: 1,
+      squashY: 1,
+      carryingBombId: null,
+      godMode: false,
+    };
+  }
+
+  private loadPersistentMeta(): void {
+    try {
+      this.bestLevel = Math.max(0, Number(localStorage.getItem(STORAGE_BEST_LEVEL) || 0));
+      this.bestScore = Math.max(0, Number(localStorage.getItem(STORAGE_BEST_SCORE) || 0));
+      const savedQuality = localStorage.getItem(STORAGE_QUALITY) as QualityLevel | null;
+      if (savedQuality === 'low' || savedQuality === 'medium' || savedQuality === 'high') {
+        this.quality = savedQuality;
+      }
+    } catch {
+      // ignore localStorage access failures
+    }
+  }
+
+  public mount(): void {
+    window.addEventListener('keydown', this.keyDownBound);
+    window.addEventListener('keyup', this.keyUpBound);
+    window.addEventListener('blur', this.blurBound);
+    document.addEventListener('visibilitychange', this.visibilityBound);
+
+    this.startTitleShowcase();
+    this.lastFrameMs = performance.now();
+    this.loop(this.lastFrameMs);
+  }
+
+  public unmount(): void {
+    this.renderer.cancelScheduledFrame();
+    this.renderer.dispose();
+    window.removeEventListener('keydown', this.keyDownBound);
+    window.removeEventListener('keyup', this.keyUpBound);
+    window.removeEventListener('blur', this.blurBound);
+    document.removeEventListener('visibilitychange', this.visibilityBound);
+  }
+
+  public getPhase(): GamePhase {
+    return this.phase;
+  }
+
+  public getQuality(): QualityLevel {
+    return this.quality;
+  }
+
+  public setQuality(quality: QualityLevel): void {
+    this.quality = quality;
+    try {
+      localStorage.setItem(STORAGE_QUALITY, quality);
+    } catch {
+      // ignore
+    }
+    this.emitHud(true);
+  }
+
+  public hasSavedGame(): boolean {
+    try {
+      return Boolean(localStorage.getItem(STORAGE_SAVED_GAME));
+    } catch {
+      return false;
+    }
+  }
+
+  public startTitleShowcase(): void {
+    this.phase = 'title';
+    this.clearAllInputs();
+    this.level = 1;
+    this.currentIsBoss = false;
+    this.player = this.createInitialPlayer();
+    this.loadLevel(1, 'showcase-classic-01');
+    this.emitHud(true);
+  }
+
+  public startNewGame(): void {
+    this.clearAllInputs();
+    this.clearSavedGame();
+
+    this.seed = `${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    this.level = 1;
+    this.score = 0;
+    this.kills = 0;
+    this.blocksBroken = 0;
+    this.elapsedMs = 0;
+    this.player = this.createInitialPlayer();
+    this.deathCooldownMs = 0;
+    this.pendingDeathCause = '';
+
+    this.loadLevel(1, this.seed);
+    this.phase = 'playing';
+    audioController.onGameStart();
+    audioController.playSfx('click');
+    this.saveGame();
+    this.emitHud(true);
+    this.mountEl.focus();
+  }
+
+  public resumeSavedGame(): boolean {
+    try {
+      const raw = localStorage.getItem(STORAGE_SAVED_GAME);
+      if (!raw) return false;
+      const saved = JSON.parse(raw) as SavedArcadePayload;
+      if (!saved || typeof saved.level !== 'number') return false;
+
+      this.clearAllInputs();
+      this.seed = saved.seed || String(Date.now());
+      this.level = Math.max(1, saved.level);
+      this.score = Math.max(0, saved.score || 0);
+      this.kills = Math.max(0, saved.kills || 0);
+      this.blocksBroken = Math.max(0, saved.blocksBroken || 0);
+      this.elapsedMs = Math.max(0, saved.elapsedMs || 0);
+
+      this.player = this.createInitialPlayer();
+      this.player.maxBombs = saved.player.maxBombs;
+      this.player.bombRange = saved.player.bombRange;
+      this.player.speed = saved.player.speed;
+      this.player.health = Math.max(1, saved.player.health);
+      this.player.maxHealth = saved.player.maxHealth;
+      this.player.hasShield = saved.player.hasShield;
+      this.player.mount = saved.player.mount === 'dino' || saved.player.mount === 'louie' ? saved.player.mount : null;
+      this.player.capabilities = Array.isArray(saved.player.capabilities) ? saved.player.capabilities : [];
+
+      this.loadLevel(this.level, this.seed);
+      this.phase = 'playing';
+      audioController.onGameStart();
+      audioController.playSfx('click');
+      this.emitHud(true);
+      this.mountEl.focus();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public hardResetAll(): void {
+    try {
+      localStorage.removeItem(STORAGE_SAVED_GAME);
+    } catch {
+      // ignore
+    }
+    this.startNewGame();
+  }
+
+  public pause(): void {
+    if (this.phase !== 'playing') return;
+    this.clearAllInputs();
+    this.phase = 'paused';
+    audioController.onPause();
+    audioController.playSfx('click');
+    this.emitHud(true);
+  }
+
+  public resume(): void {
+    if (this.phase !== 'paused') return;
+    this.clearAllInputs();
+    this.phase = 'playing';
+    audioController.onResume();
+    audioController.playSfx('click');
+    this.emitHud(true);
+    this.mountEl.focus();
+  }
+
+  public togglePause(): void {
+    if (this.phase === 'playing') this.pause();
+    else if (this.phase === 'paused') this.resume();
+  }
+
+  public returnToTitle(): void {
+    this.clearAllInputs();
+    audioController.onGameOver();
+    this.startTitleShowcase();
+  }
+
+  public toggleCameraMode(): CameraMode {
+    this.cameraMode = this.cameraMode === 'tactical' ? 'action' : 'tactical';
+    audioController.playSfx('click');
+    this.callbacks.onToast({
+      icon: '🎥',
+      name: this.cameraMode === 'tactical' ? 'CÁMARA TABLERO' : 'CÁMARA ZOOM 2D',
+      desc: this.cameraMode === 'tactical' ? 'Vista panorámica completa del tablero.' : 'Seguimiento cercano sobre tu Bomberman.',
+      color: '#38bdf8',
+    });
+    this.emitHud(true);
+    return this.cameraMode;
+  }
+
+  public toggleGodMode(): boolean {
+    this.player.godMode = !this.player.godMode;
+    audioController.playSfx('click');
+    this.emitHud(true);
+    return this.player.godMode;
+  }
+
+  public setTouchVector(x: number, y: number): void {
+    this.touchVector.x = Math.max(-1, Math.min(1, x));
+    this.touchVector.y = Math.max(-1, Math.min(1, y));
+  }
+
+  public triggerPrimaryAction(): void {
+    if (this.phase !== 'playing' || this.deathCooldownMs > 0 || this.player.isJumping) return;
+
+    // 1. Throw carried bomb if carrying one
+    if (this.player.carryingBombId) {
+      const carried = this.bombs.find((b) => b.id === this.player.carryingBombId);
+      if (carried) {
+        this.player.carryingBombId = null;
+        const vec = DIR_VECTOR[this.player.dir];
+        const canThrow = this.player.capabilities.includes('THROW');
+        if (canThrow) {
+          const dest = findThrowLandingTile(this.tiles, this.bombs, carried.gx, carried.gy, vec.dx, vec.dy, 3);
+          carried.state = 'THROWN';
+          carried.startPx = this.player.x + this.player.width / 2;
+          carried.startPy = this.player.y + this.player.height / 2;
+          carried.targetGx = dest.x;
+          carried.targetGy = dest.y;
+          carried.arcProgress = 0;
+          carried.arcDurationMs = 300;
+          audioController.playSfx('dash');
+        } else {
+          const pgx = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
+          const pgy = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
+          carried.gx = pgx;
+          carried.gy = pgy;
+          carried.px = (pgx + 0.5) * TILE_SIZE;
+          carried.py = (pgy + 0.5) * TILE_SIZE;
+          carried.state = 'IDLE';
+          carried.passThroughOwners = ['player'];
+          audioController.playSfx('bomb');
+        }
+        this.emitHud(true);
+        return;
+      }
+      this.player.carryingBombId = null;
+    }
+
+    // 2. Grab bomb in current or facing tile if GRAB capability is active
+    const pgx = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
+    const pgy = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
+    const facing = DIR_VECTOR[this.player.dir];
+
+    if (this.player.capabilities.includes('GRAB')) {
+      const targetBomb = this.bombs.find(
+        (b) =>
+          b.state === 'IDLE' &&
+          ((b.gx === pgx && b.gy === pgy) || (b.gx === pgx + facing.dx && b.gy === pgy + facing.dy))
+      );
+      if (targetBomb) {
+        targetBomb.state = 'CARRIED';
+        this.player.carryingBombId = targetBomb.id;
+        audioController.playSfx('pickup');
+        this.emitHud(true);
+        return;
+      }
+    }
+
+    // 3. Otherwise place a new classic bomb with effective range (x3 when mounted!)
+    const effective = getEffectivePlayerStats(this.player);
+    this.placeBomb(pgx, pgy, 'player', effective.bombRange);
+  }
+
+  public triggerDash(): void {
+    if (this.phase !== 'playing' || this.deathCooldownMs > 0) return;
+    if (this.player.dashEnergy < this.player.maxDashEnergy || this.player.isDashing || this.player.isJumping) return;
+
+    // Mounted on a Beast: Dash becomes an airborne Salto/Jump over bombs, blocks, and flames!
+    if (this.player.mount) {
+      const p = this.player;
+      const curGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
+      const curGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+      const vec = DIR_VECTOR[p.dir];
+      const dest = findMountJumpLandingTile(this.tiles, this.bombs, curGx, curGy, vec.dx, vec.dy, 3);
+      if (dest.x === curGx && dest.y === curGy) {
+        // Check if blocked immediately by border/wall; short vertical hop in place to dodge explosion timing
+        p.dashEnergy = 0;
+        p.isJumping = true;
+        p.jumpProgress = 0;
+        p.jumpDurationMs = 240;
+        p.jumpStartPx = p.x;
+        p.jumpStartPy = p.y;
+        p.jumpTargetPx = p.x;
+        p.jumpTargetPy = p.y;
+      } else {
+        p.dashEnergy = 0;
+        p.isJumping = true;
+        p.jumpProgress = 0;
+        p.jumpDurationMs = 240;
+        p.jumpStartPx = p.x;
+        p.jumpStartPy = p.y;
+        p.jumpTargetPx = dest.x * TILE_SIZE + (TILE_SIZE - p.width) / 2;
+        p.jumpTargetPy = dest.y * TILE_SIZE + (TILE_SIZE - p.height) / 2;
+      }
+      p.squashX = 0.84;
+      p.squashY = 1.24;
+      audioController.playSfx('dash');
+      this.renderer.spawnBurstPx(
+        p.x + p.width / 2,
+        p.y + p.height / 2,
+        MOUNT_DEFS[p.mount].bodyColor,
+        12,
+        0.9
+      );
+      this.emitHud(true);
+      return;
+    }
+
+    // Classic on-foot burst dash
+    this.player.dashEnergy = 0;
+    this.player.isDashing = true;
+    this.player.dashTimerMs = 155;
+    this.player.isInvincible = true;
+    this.player.invincibleTimerMs = Math.max(this.player.invincibleTimerMs, 210);
+    this.player.squashX = 1.24;
+    this.player.squashY = 0.8;
+    audioController.playSfx('dash');
+    this.renderer.spawnBurstPx(
+      this.player.x + this.player.width / 2,
+      this.player.y + this.player.height / 2,
+      '#38bdf8',
+      10,
+      0.85
+    );
+    this.emitHud(true);
+  }
+
+  private advanceToNextLevel(): void {
+    this.clearAllInputs();
+    const stageClearBonus = 200 + this.level * 50;
+    this.addScore(stageClearBonus);
+    audioController.playSfx('reward');
+
+    const clearedLevel = this.level;
+    this.level += 1;
+    this.loadLevel(this.level, this.seed);
+    this.phase = 'playing';
+    this.saveGame();
+    this.callbacks.onToast({
+      icon: '★',
+      name: `NIVEL ${String(clearedLevel).padStart(2, '0')} SUPERADO`,
+      desc: `+${stageClearBonus} PTS · Entrando al Nivel ${String(this.level).padStart(2, '0')}`,
+      color: '#facc15',
+    });
+    this.emitHud(true);
+    this.mountEl.focus();
+  }
+
+  private loadLevel(level: number, seed: string): void {
+    this.currentIsBoss = isBossStage(level);
+    const stageRng = createRng(`${seed}|level:${level}`);
+
+    const generated = generateArcadeStage({
+      seed,
+      level,
+      isBoss: this.currentIsBoss,
+    });
+
+    this.tiles = generated.tiles;
+    this.gridRevision += 1;
+    this.renderer.invalidateTerrain();
+
+    // Place player cleanly at spawn (preserve equipped mount across stages!)
+    this.player.x = generated.playerSpawn.x * TILE_SIZE + (TILE_SIZE - this.player.width) / 2;
+    this.player.y = generated.playerSpawn.y * TILE_SIZE + (TILE_SIZE - this.player.height) / 2;
+    this.player.dir = 'down';
+    this.player.isMoving = false;
+    this.player.isDashing = false;
+    this.player.isJumping = false;
+    this.player.jumpProgress = 0;
+    this.player.dashEnergy = this.player.maxDashEnergy;
+    this.player.carryingBombId = null;
+    this.player.dashGhostTrails = [];
+
+    this.bombs = [];
+    this.explosions = [];
+    this.floaters = [];
+    this.renderer.clearParticles();
+
+    this.items = generated.itemSpawns.map((sp) => ({
+      id: `item_${this.nextIdCounter++}`,
+      gx: sp.gx,
+      gy: sp.gy,
+      powerupId: sp.powerupId,
+      bobPhase: Math.random() * Math.PI * 2,
+    }));
+
+    // Spawn Enemies with crisp classic arcade colors
+    const enemySpeedScale = 1 + (level - 1) * 0.032;
+    this.enemies = generated.enemySpawns.map((sp, idx) => {
+      const base = ENEMY_BASE_STATS[sp.type];
+      const profile = CLASSIC_ENEMY_PROFILES[sp.type];
+      const behavior = pickEnemyBehavior(sp.type, level, stageRng.next());
+      const behaviorParams = ENEMY_BEHAVIOR_PARAMS[behavior];
+      const size = sp.type === 'ESPECIAL' ? 34 : 30;
+
+      return {
+        id: `enemy_${level}_${idx}_${this.nextIdCounter++}`,
+        type: sp.type,
+        behavior,
+        name: profile.name,
+        x: sp.gx * TILE_SIZE + (TILE_SIZE - size) / 2,
+        y: sp.gy * TILE_SIZE + (TILE_SIZE - size) / 2,
+        width: size,
+        height: size,
+        dir: (['up', 'down', 'left', 'right'] as Direction[])[idx % 4],
+        speed: base.speed * behaviorParams.speedMult * enemySpeedScale,
+        hp: base.hp + (level >= 9 && sp.type === 'ESPECIAL' ? 1 : 0),
+        maxHp: base.hp + (level >= 9 && sp.type === 'ESPECIAL' ? 1 : 0),
+        canFly: base.canFly,
+        turnCommitMs: 0,
+        hitFlashMs: 0,
+        stunTimerMs: 0,
+        koTimerMs: 0,
+        dying: false,
+        recentTiles: [],
+        bodyColor: profile.body,
+        shadeColor: profile.shade,
+        accentColor: profile.accent,
+      };
+    });
+
+    // Spawn Arena Boss every 4th level
+    if (this.currentIsBoss) {
+      const tier = Math.max(1, Math.floor(level / 4));
+      const hp = 6 + (tier - 1) * 2;
+      const centerPx = Math.floor(generated.width / 2) * TILE_SIZE;
+      const centerPy = Math.floor(generated.height / 2) * TILE_SIZE;
+      const bossName = `Coloso Nivel ${level}`;
+      this.boss = {
+        id: `boss_${level}`,
+        name: bossName,
+        x: centerPx - 4,
+        y: centerPy - 4,
+        width: 56,
+        height: 56,
+        hp,
+        maxHp: hp,
+        trailingHp: hp,
+        phase: 1,
+        dir: 'left',
+        speed: 1.45 + Math.min(0.6, tier * 0.08),
+        hitFlashMs: 0,
+        bombCooldownMs: 1800,
+        slamCooldownMs: 3600,
+        telegraphMs: 0,
+        pendingAttack: null,
+        telegraphCells: [],
+        defeated: false,
+        koTimerMs: 0,
+      };
+      if (this.phase !== 'title') {
+        audioController.playSfx('bossRoar');
+        this.callbacks.onToast({
+          icon: '☠',
+          name: bossName.toUpperCase(),
+          desc: 'Jefe de nivel · esquivá sus ataques telegrafiados.',
+          color: '#fb7185',
+        });
+      }
+    } else {
+      this.boss = null;
+    }
+
+    this.stageClearTimerMs = 0;
+    this.collapse = initMapCollapse(this.currentIsBoss);
+    this.updateCamera();
+  }
+
+  private keyCodeToDir(code: string): Direction | null {
+    switch (code) {
+      case 'ArrowLeft':
+      case 'KeyA':
+        return 'left';
+      case 'ArrowRight':
+      case 'KeyD':
+        return 'right';
+      case 'ArrowUp':
+      case 'KeyW':
+        return 'up';
+      case 'ArrowDown':
+      case 'KeyS':
+        return 'down';
+      default:
+        return null;
+    }
+  }
+
+  private isDirHeld(dir: Direction): boolean {
+    switch (dir) {
+      case 'left':
+        return this.keysPressed.has('ArrowLeft') || this.keysPressed.has('KeyA');
+      case 'right':
+        return this.keysPressed.has('ArrowRight') || this.keysPressed.has('KeyD');
+      case 'up':
+        return this.keysPressed.has('ArrowUp') || this.keysPressed.has('KeyW');
+      case 'down':
+        return this.keysPressed.has('ArrowDown') || this.keysPressed.has('KeyS');
+    }
+  }
+
+  private clearAllInputs(): void {
+    this.keysPressed.clear();
+    this.dirOrder = [];
+    this.touchVector.x = 0;
+    this.touchVector.y = 0;
+  }
+
+  private handleKeyDown(e: KeyboardEvent): void {
+    const code = e.code;
+
+    const target = e.target as HTMLElement | null;
+    const isInputTarget =
+      target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA');
+
+    if (this.phase === 'title') {
+      if ((code === 'Enter' || code === 'Space') && !isInputTarget) {
+        const active = document.activeElement as HTMLElement | null;
+        if (!active || active === document.body || active.dataset.start === 'true') {
+          e.preventDefault();
+          this.startNewGame();
+        }
+      }
+      return;
+    }
+
+    if (code === 'KeyM' && !isInputTarget) {
+      e.preventDefault();
+      audioController.toggleMute();
+      this.emitHud(true);
+      return;
+    }
+
+    if (code === 'KeyI' && !isInputTarget && this.phase === 'playing') {
+      e.preventDefault();
+      this.callbacks.onToggleInfoShortcut?.();
+      return;
+    }
+
+    if (code === 'Escape' || code === 'KeyP') {
+      if (this.phase === 'playing' || this.phase === 'paused') {
+        e.preventDefault();
+        this.togglePause();
+        return;
+      }
+    }
+
+    if (this.phase !== 'playing') return;
+
+    if (
+      ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(code)
+    ) {
+      e.preventDefault();
+    }
+
+    const wasDown = this.keysPressed.has(code);
+    this.keysPressed.add(code);
+
+    const mappedDir = this.keyCodeToDir(code);
+    if (mappedDir && !wasDown) {
+      this.dirOrder = this.dirOrder.filter((d) => d !== mappedDir);
+      this.dirOrder.push(mappedDir);
+    }
+
+    if (!wasDown) {
+      if (code === 'Space' || code === 'KeyZ') {
+        this.triggerPrimaryAction();
+      } else if (code === 'ShiftLeft' || code === 'ShiftRight' || code === 'KeyX') {
+        this.triggerDash();
+      } else if (code === 'KeyC' && !isInputTarget) {
+        this.toggleCameraMode();
+      }
+    }
+  }
+
+  private handleKeyUp(e: KeyboardEvent): void {
+    this.keysPressed.delete(e.code);
+    const mappedDir = this.keyCodeToDir(e.code);
+    if (mappedDir && !this.isDirHeld(mappedDir)) {
+      this.dirOrder = this.dirOrder.filter((d) => d !== mappedDir);
+    }
+  }
+
+  private loop = (nowMs: number): void => {
+    const rawDtSec = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
+    this.lastFrameMs = nowMs;
+    const dtMs = rawDtSec * 1000;
+    this.animTimeMs += dtMs;
+
+    if (this.phase === 'title') {
+      this.updateTitleShowcase(dtMs, rawDtSec);
+    } else if (this.phase === 'playing') {
+      this.updateSimulation(dtMs, rawDtSec);
+    }
+
+    this.renderFrame(rawDtSec);
+    this.renderer.scheduleNextFrame(this.loop);
+  };
+
+  private updateTitleShowcase(dtMs: number, dtSec: number): void {
+    this.updateEnemies(dtMs, dtSec);
+    this.updateCamera();
+  }
+
+  private updateSimulation(dtMs: number, dtSec: number): void {
+    if (this.deathCooldownMs > 0) {
+      this.deathCooldownMs -= dtMs;
+      this.shakeTrauma = Math.max(0, this.shakeTrauma - dtSec * 1.9);
+      this.updateFloaters(dtMs);
+      if (this.deathCooldownMs <= 0) {
+        this.finalizeGameOver();
+      }
+      return;
+    }
+
+    if (this.stageClearTimerMs > 0) {
+      this.stageClearTimerMs -= dtMs;
+      this.shakeTrauma = Math.max(0, this.shakeTrauma - dtSec * 2.2);
+      this.updateFloaters(dtMs);
+      this.updateExplosions(dtMs);
+      this.updateEnemies(dtMs, dtSec);
+      this.updateBoss(dtMs, dtSec);
+      if (this.stageClearTimerMs <= 0) {
+        this.advanceToNextLevel();
+      }
+      return;
+    }
+
+    this.elapsedMs += dtMs;
+    this.updateFloaters(dtMs);
+    this.shakeTrauma = Math.max(0, this.shakeTrauma - dtSec * 2.2);
+
+    if (this.hitstopMs > 0) {
+      this.hitstopMs = Math.max(0, this.hitstopMs - dtMs);
+      this.player.hitFlashMs = Math.max(0, this.player.hitFlashMs - dtMs);
+      return;
+    }
+
+    this.updatePlayer(dtMs, dtSec);
+    this.updateBombs(dtMs, dtSec);
+    this.updateExplosions(dtMs);
+    this.updateEnemies(dtMs, dtSec);
+    this.updateBoss(dtMs, dtSec);
+    this.updateCollapse(dtMs);
+    this.checkStageClear();
+    this.updateCamera();
+
+    this.hudThrottleMs += dtMs;
+    if (this.hudThrottleMs >= 100) {
+      this.hudThrottleMs = 0;
+      this.emitHud(false);
+    }
+  }
+
+  private updatePlayer(dtMs: number, dtSec: number): void {
+    const p = this.player;
+
+    p.squashX += (1 - p.squashX) * Math.min(1, dtSec * 14);
+    p.squashY += (1 - p.squashY) * Math.min(1, dtSec * 14);
+    p.hitFlashMs = Math.max(0, p.hitFlashMs - dtMs);
+
+    if (p.invincibleTimerMs > 0) {
+      p.invincibleTimerMs -= dtMs;
+      if (p.invincibleTimerMs <= 0) {
+        p.invincibleTimerMs = 0;
+        p.isInvincible = false;
+      }
+    }
+
+    if (p.dashEnergy < p.maxDashEnergy && !p.isDashing && !p.isJumping) {
+      p.dashEnergy = Math.min(p.maxDashEnergy, p.dashEnergy + dtSec * 34);
+    }
+
+    for (let i = p.dashGhostTrails.length - 1; i >= 0; i--) {
+      p.dashGhostTrails[i].ttlMs -= dtMs;
+      if (p.dashGhostTrails[i].ttlMs <= 0) {
+        p.dashGhostTrails.splice(i, 1);
+      }
+    }
+
+    // Beast airborne leap over bombs/blocks/explosions
+    if (p.isJumping) {
+      const prevProg = p.jumpProgress;
+      p.jumpProgress = Math.min(1, p.jumpProgress + dtMs / Math.max(1, p.jumpDurationMs));
+      const ease = 1 - Math.pow(1 - p.jumpProgress, 2);
+      p.x = p.jumpStartPx + (p.jumpTargetPx - p.jumpStartPx) * ease;
+      p.y = p.jumpStartPy + (p.jumpTargetPy - p.jumpStartPy) * ease;
+      p.isMoving = true;
+
+      if (Math.floor(prevProg * 4) !== Math.floor(p.jumpProgress * 4)) {
+        p.dashGhostTrails.push({ x: p.x, y: p.y, dir: p.dir, alpha: 0.45, ttlMs: 200 });
+      }
+
+      if (p.jumpProgress >= 1) {
+        p.isJumping = false;
+        p.jumpProgress = 0;
+        p.x = p.jumpTargetPx;
+        p.y = p.jumpTargetPy;
+        p.squashX = 1.24;
+        p.squashY = 0.78;
+        if (p.mount) {
+          this.renderer.spawnBurstPx(
+            p.x + p.width / 2,
+            p.y + p.height / 2,
+            MOUNT_DEFS[p.mount].bodyColor,
+            8,
+            0.7
+          );
+        }
+        this.checkPlayerItemPickup();
+      }
+      return;
+    }
+
+    if (p.isDashing) {
+      p.dashTimerMs -= dtMs;
+      if (p.dashTimerMs <= 0) {
+        p.isDashing = false;
+      } else if (Math.floor(p.dashTimerMs / 36) !== Math.floor((p.dashTimerMs + dtMs) / 36)) {
+        p.dashGhostTrails.push({ x: p.x, y: p.y, dir: p.dir, alpha: 0.55, ttlMs: 240 });
+      }
+    }
+
+    const activeDirs = this.dirOrder.filter((d) => this.isDirHeld(d));
+    const filteredDirs = activeDirs.filter((d) => !activeDirs.includes(OPPOSITE_DIR[d]));
+
+    let primaryDir: Direction | null = filteredDirs.length > 0 ? filteredDirs[filteredDirs.length - 1] : null;
+    let fallbackDir: Direction | null = filteredDirs.length > 1 ? filteredDirs[filteredDirs.length - 2] : null;
+
+    if (!primaryDir && (Math.abs(this.touchVector.x) > 0.15 || Math.abs(this.touchVector.y) > 0.15)) {
+      if (Math.abs(this.touchVector.x) >= Math.abs(this.touchVector.y)) {
+        primaryDir = this.touchVector.x > 0 ? 'right' : 'left';
+      } else {
+        primaryDir = this.touchVector.y > 0 ? 'down' : 'up';
+      }
+    }
+
+    if (!primaryDir && p.isDashing) {
+      primaryDir = p.dir;
+    }
+
+    if (primaryDir) {
+      p.dir = primaryDir;
+    }
+
+    const effective = getEffectivePlayerStats(p);
+    const pxPerSec = effective.speed * TILE_SIZE * 1.15 * (p.isDashing ? 2.45 : 1);
+    const stepPx = pxPerSec * dtSec;
+
+    const ignoreBombIds = new Set<string>();
+    for (const bomb of this.bombs) {
+      if (bomb.passThroughOwners.includes('player')) {
+        const bx = bomb.gx * TILE_SIZE;
+        const by = bomb.gy * TILE_SIZE;
+        const overlaps =
+          p.x < bx + TILE_SIZE - 4 && p.x + p.width > bx + 4 && p.y < by + TILE_SIZE - 4 && p.y + p.height > by + 4;
+        if (overlaps) {
+          ignoreBombIds.add(bomb.id);
+        } else {
+          bomb.passThroughOwners = bomb.passThroughOwners.filter((o) => o !== 'player');
+        }
+      }
+    }
+
+    const assistMarginPx = 22;
+    const moveVec = primaryDir ? DIR_VECTOR[primaryDir] : { dx: 0, dy: 0 };
+    let res = movePlayerWithCornerAssist({
+      tiles: this.tiles,
+      x: p.x,
+      y: p.y,
+      width: p.width,
+      height: p.height,
+      dx: moveVec.dx,
+      dy: moveVec.dy,
+      stepPx,
+      assistMarginPx,
+      bombs: this.bombs,
+      ignoreBombIds,
+      insetPx: 2,
+    });
+
+    if (!res.moved && !res.hitBomb && fallbackDir) {
+      const fbVec = DIR_VECTOR[fallbackDir];
+      const fbRes = movePlayerWithCornerAssist({
+        tiles: this.tiles,
+        x: p.x,
+        y: p.y,
+        width: p.width,
+        height: p.height,
+        dx: fbVec.dx,
+        dy: fbVec.dy,
+        stepPx,
+        assistMarginPx,
+        bombs: this.bombs,
+        ignoreBombIds,
+        insetPx: 2,
+      });
+      if (fbRes.moved || fbRes.hitBomb) {
+        res = fbRes;
+        p.dir = fallbackDir;
+      }
+    }
+
+    p.x = res.x;
+    p.y = res.y;
+    p.isMoving = res.moved && Boolean(primaryDir);
+    if (p.isMoving) {
+      p.walkCycle += dtSec * (p.isDashing ? 16 : p.mount ? 13.5 : 9.5);
+    }
+
+    // Kick bomb mechanic (active via KICK capability OR whenever riding a Beast mount)
+    if (res.hitBomb && res.hitBombDir && effective.canKick) {
+      const b = res.hitBomb;
+      const vec = DIR_VECTOR[res.hitBombDir];
+      const nextGx = b.gx + vec.dx;
+      const nextGy = b.gy + vec.dy;
+      if (canOccupyTile(this.tiles, nextGx, nextGy, { bombs: this.bombs })) {
+        b.state = 'SLIDING';
+        const kickSpeed = p.mount ? 380 : 320;
+        b.vx = vec.dx * kickSpeed;
+        b.vy = vec.dy * kickSpeed;
+        b.passThroughOwners = [];
+        audioController.playSfx('click');
+      }
+    }
+
+    this.checkPlayerItemPickup();
+  }
+
+  private checkPlayerItemPickup(): void {
+    const p = this.player;
+    const curGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
+    const curGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const item = this.items[i];
+      if (item.gx === curGx && item.gy === curGy && this.tiles[item.gy]?.[item.gx] !== TileType.BLOCK) {
+        this.collectItem(item);
+        this.items.splice(i, 1);
+      }
+    }
+  }
+
+  private collectItem(item: ItemPickup): void {
+    const meta = POWERUP_META[item.powerupId];
+    const appliedDesc = applyPowerupToPlayer(this.player, item.powerupId);
+
+    this.addScore(item.powerupId.startsWith('MOUNT_') ? 120 : 60);
+    audioController.playSfx('pickup');
+    this.renderer.spawnBurstPx((item.gx + 0.5) * TILE_SIZE, (item.gy + 0.5) * TILE_SIZE, meta.color, 14, 0.95);
+    this.spawnFloater(
+      item.powerupId.startsWith('MOUNT_') ? `${meta.label} x3!` : meta.label,
+      (item.gx + 0.5) * TILE_SIZE,
+      item.gy * TILE_SIZE,
+      meta.color
+    );
+    this.callbacks.onToast({
+      icon: meta.shortTag,
+      name: meta.label,
+      desc: appliedDesc,
+      color: meta.color,
+    });
+    this.emitHud(true);
+  }
+
+  private placeBomb(
+    gx: number,
+    gy: number,
+    owner: 'player' | 'boss',
+    range: number,
+    fuseOverrideMs?: number
+  ): BombEntity | null {
+    if (this.tiles[gy]?.[gx] === TileType.WALL || this.tiles[gy]?.[gx] === TileType.BLOCK) {
+      return null;
+    }
+
+    if (owner === 'player') {
+      const effective = getEffectivePlayerStats(this.player);
+      const activePlayerBombs = this.bombs.filter((b) => b.owner === 'player').length;
+      if (activePlayerBombs >= effective.maxBombs) return null;
+      const occupied = this.bombs.some((b) => b.state !== 'CARRIED' && b.state !== 'THROWN' && b.gx === gx && b.gy === gy);
+      if (occupied) return null;
+    }
+
+    const baseFuse = owner === 'boss' ? BOSS_CONFIG.bombFuseMs : 2400;
+    const fuseTotalMs = fuseOverrideMs ?? baseFuse;
+
+    const bomb: BombEntity = {
+      id: `bomb_${this.nextIdCounter++}`,
+      owner,
+      gx,
+      gy,
+      px: (gx + 0.5) * TILE_SIZE,
+      py: (gy + 0.5) * TILE_SIZE,
+      range,
+      timerMs: fuseTotalMs,
+      fuseTotalMs,
+      state: 'IDLE',
+      vx: 0,
+      vy: 0,
+      passThroughOwners: owner === 'player' ? ['player'] : [],
+    };
+
+    this.bombs.push(bomb);
+    if (owner === 'player') {
+      audioController.playSfx('bomb');
+      this.player.squashX = 0.86;
+      this.player.squashY = 1.15;
+    }
+    this.emitHud(true);
+    return bomb;
+  }
+
+  private updateBombs(dtMs: number, dtSec: number): void {
+    for (let i = this.bombs.length - 1; i >= 0; i--) {
+      const b = this.bombs[i];
+      if (!b) continue;
+
+      if (b.state === 'CARRIED') {
+        b.timerMs -= dtMs * 0.45;
+        if (b.timerMs <= 0) {
+          this.player.carryingBombId = null;
+          b.gx = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
+          b.gy = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
+          b.px = (b.gx + 0.5) * TILE_SIZE;
+          b.py = (b.gy + 0.5) * TILE_SIZE;
+          b.state = 'IDLE';
+          this.detonateBomb(b);
+        }
+        continue;
+      }
+
+      if (b.state === 'THROWN') {
+        const duration = b.arcDurationMs ?? 300;
+        b.arcProgress = Math.min(1, (b.arcProgress ?? 0) + dtMs / duration);
+        const startX = b.startPx ?? b.px;
+        const startY = b.startPy ?? b.py;
+        const endX = ((b.targetGx ?? b.gx) + 0.5) * TILE_SIZE;
+        const endY = ((b.targetGy ?? b.gy) + 0.5) * TILE_SIZE;
+        b.px = startX + (endX - startX) * b.arcProgress;
+        b.py = startY + (endY - startY) * b.arcProgress;
+
+        if (b.arcProgress >= 1) {
+          b.gx = b.targetGx ?? b.gx;
+          b.gy = b.targetGy ?? b.gy;
+          b.px = (b.gx + 0.5) * TILE_SIZE;
+          b.py = (b.gy + 0.5) * TILE_SIZE;
+          b.state = 'IDLE';
+          const pgxNow = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
+          const pgyNow = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
+          b.passThroughOwners = b.gx === pgxNow && b.gy === pgyNow ? ['player'] : [];
+        }
+        continue;
+      }
+
+      if (b.state === 'SLIDING') {
+        const nextPx = b.px + b.vx * dtSec;
+        const nextPy = b.py + b.vy * dtSec;
+        const leadGx = Math.floor((nextPx + Math.sign(b.vx) * 20) / TILE_SIZE);
+        const leadGy = Math.floor((nextPy + Math.sign(b.vy) * 20) / TILE_SIZE);
+
+        const blockedByBomb = this.bombs.some(
+          (other) => other.id !== b.id && other.state === 'IDLE' && other.gx === leadGx && other.gy === leadGy
+        );
+        const blockedByEnemy = this.enemies.some(
+          (e) =>
+            !e.dying &&
+            Math.floor((e.x + e.width / 2) / TILE_SIZE) === leadGx &&
+            Math.floor((e.y + e.height / 2) / TILE_SIZE) === leadGy
+        );
+        const blockedByBoss =
+          this.boss &&
+          !this.boss.defeated &&
+          this.rectsOverlap(nextPx - 14, nextPy - 14, 28, 28, this.boss.x, this.boss.y, this.boss.width, this.boss.height);
+
+        if (blockedByBomb || blockedByEnemy || blockedByBoss || !canOccupyTile(this.tiles, leadGx, leadGy)) {
+          b.state = 'IDLE';
+          b.vx = 0;
+          b.vy = 0;
+          b.px = (b.gx + 0.5) * TILE_SIZE;
+          b.py = (b.gy + 0.5) * TILE_SIZE;
+        } else {
+          b.px = nextPx;
+          b.py = nextPy;
+          b.gx = Math.floor(b.px / TILE_SIZE);
+          b.gy = Math.floor(b.py / TILE_SIZE);
+        }
+      }
+
+      b.timerMs -= dtMs;
+      if (b.timerMs <= 0) {
+        this.detonateBomb(b);
+      }
+    }
+  }
+
+  private detonateBomb(bomb: BombEntity): void {
+    const idx = this.bombs.findIndex((x) => x.id === bomb.id);
+    if (idx === -1) return;
+    this.bombs.splice(idx, 1);
+
+    const cells = computeExplosionCells(this.tiles, bomb.gx, bomb.gy, bomb.range);
+    const exp: ExplosionEntity = {
+      id: `exp_${this.nextIdCounter++}`,
+      owner: bomb.owner,
+      cells,
+      timerMs: 360,
+      durationMs: 360,
+      hitTargetIds: new Set<string>(),
+    };
+    this.explosions.push(exp);
+
+    audioController.playSfx('boom');
+    this.hitstopMs = Math.max(this.hitstopMs, 32);
+    this.shakeTrauma = Math.min(1, this.shakeTrauma + (bomb.owner === 'boss' ? 0.55 : 0.35));
+    this.renderer.spawnBurstPx(bomb.px, bomb.py, CLASSIC_ARENA_PALETTE.particleFire, 18, 1.2);
+
+    let blocksDestroyedThisBlast = 0;
+    for (const cell of cells) {
+      const tile = this.tiles[cell.gy]?.[cell.gx];
+      if (tile === TileType.BLOCK) {
+        this.tiles[cell.gy][cell.gx] = TileType.EMPTY;
+        this.gridRevision += 1;
+        this.blocksBroken += 1;
+        blocksDestroyedThisBlast += 1;
+        this.addScore(20);
+        this.renderer.spawnBurstPx(
+          (cell.gx + 0.5) * TILE_SIZE,
+          (cell.gy + 0.5) * TILE_SIZE,
+          CLASSIC_ARENA_PALETTE.particleBlock,
+          12,
+          0.95
+        );
+        this.maybeSpawnDropFromBlock(cell.gx, cell.gy);
+      }
+    }
+
+    if (blocksDestroyedThisBlast > 0) {
+      this.renderer.invalidateTerrain();
+    }
+
+    const cellKeys = new Set(cells.map((c) => `${c.gx},${c.gy}`));
+    const chained = this.bombs.filter(
+      (other) => other.state !== 'CARRIED' && other.state !== 'THROWN' && cellKeys.has(`${other.gx},${other.gy}`)
+    );
+    for (const other of chained) {
+      this.detonateBomb(other);
+    }
+
+    this.applyExplosionDamage(exp);
+    this.emitHud(true);
+  }
+
+  private maybeSpawnDropFromBlock(gx: number, gy: number): void {
+    if (this.items.some((it) => it.gx === gx && it.gy === gy)) return;
+
+    const dropChance = this.currentIsBoss ? 0.45 : 0.36;
+    if (Math.random() > dropChance) return;
+
+    const commonPool: PowerupId[] = ['BOMB_UP', 'FIRE_UP', 'SPEED_UP', 'HEALTH_UP', 'SHIELD_UP'];
+    const capPool: PowerupId[] = ['KICK', 'GRAB'];
+    if (this.player.capabilities.includes('GRAB')) {
+      capPool.push('THROW');
+    }
+    const mountPool: PowerupId[] = ['MOUNT_DINO', 'MOUNT_LOUIE'];
+
+    const roll = Math.random();
+    let powerupId: PowerupId;
+    if (roll < 0.55) {
+      powerupId = commonPool[Math.floor(Math.random() * commonPool.length)];
+    } else if (roll < 0.8) {
+      powerupId = mountPool[Math.floor(Math.random() * mountPool.length)];
+    } else {
+      powerupId = capPool[Math.floor(Math.random() * capPool.length)];
+    }
+
+    this.items.push({
+      id: `item_${this.nextIdCounter++}`,
+      gx,
+      gy,
+      powerupId,
+      bobPhase: Math.random() * Math.PI * 2,
+    });
+  }
+
+  private updateExplosions(dtMs: number): void {
+    for (let i = this.explosions.length - 1; i >= 0; i--) {
+      const exp = this.explosions[i];
+      exp.timerMs -= dtMs;
+      this.applyExplosionDamage(exp);
+      if (exp.timerMs <= 0) {
+        this.explosions.splice(i, 1);
+      }
+    }
+  }
+
+  private applyExplosionDamage(exp: ExplosionEntity): void {
+    const cellKeys = new Set(exp.cells.map((c) => `${c.gx},${c.gy}`));
+    if (!exp.hitTargetIds) exp.hitTargetIds = new Set<string>();
+    const hits = exp.hitTargetIds;
+
+    // Player hit check (jumping over flames on a beast mount avoids explosion!)
+    if (!this.player.isJumping) {
+      const pgx = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
+      const pgy = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
+      if (cellKeys.has(`${pgx},${pgy}`)) {
+        const reason = exp.owner === 'boss' ? 'Ataque de jefe' : 'Propia explosión';
+        this.damagePlayer(reason);
+      }
+    }
+
+    for (const enemy of this.enemies) {
+      if (enemy.dying || hits.has(enemy.id)) continue;
+      const egx = Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE);
+      const egy = Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE);
+      if (cellKeys.has(`${egx},${egy}`)) {
+        hits.add(enemy.id);
+        this.damageEnemy(enemy, 1);
+      }
+    }
+
+    if (this.boss && !this.boss.defeated && exp.owner === 'player' && !hits.has(this.boss.id)) {
+      const hitBoss = this.isRectTouchingCells(this.boss.x, this.boss.y, this.boss.width, this.boss.height, cellKeys);
+      if (hitBoss) {
+        hits.add(this.boss.id);
+        this.damageBoss(1);
+      }
+    }
+  }
+
+  private isRectTouchingCells(x: number, y: number, w: number, h: number, cellKeys: Set<string>): boolean {
+    const minGx = Math.floor(x / TILE_SIZE);
+    const maxGx = Math.floor((x + w) / TILE_SIZE);
+    const minGy = Math.floor(y / TILE_SIZE);
+    const maxGy = Math.floor((y + h) / TILE_SIZE);
+    for (let gy = minGy; gy <= maxGy; gy++) {
+      for (let gx = minGx; gx <= maxGx; gx++) {
+        if (cellKeys.has(`${gx},${gy}`)) return true;
+      }
+    }
+    return false;
+  }
+
+  private updateEnemies(dtMs: number, dtSec: number): void {
+    const pgx = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
+    const pgy = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
+
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const e = this.enemies[i];
+      e.hitFlashMs = Math.max(0, e.hitFlashMs - dtMs);
+
+      if (e.dying) {
+        e.koTimerMs -= dtMs;
+        if (e.koTimerMs <= 0) {
+          this.enemies.splice(i, 1);
+        }
+        continue;
+      }
+
+      if (e.stunTimerMs > 0) {
+        e.stunTimerMs = Math.max(0, e.stunTimerMs - dtMs);
+        continue;
+      }
+
+      const egx = Math.floor((e.x + e.width / 2) / TILE_SIZE);
+      const egy = Math.floor((e.y + e.height / 2) / TILE_SIZE);
+      const stepPx = e.speed * TILE_SIZE * 1.15 * dtSec;
+
+      e.turnCommitMs = Math.max(0, e.turnCommitMs - dtMs);
+      const centerPx = (egx + 0.5) * TILE_SIZE;
+      const centerPy = (egy + 0.5) * TILE_SIZE;
+      const eCx = e.x + e.width / 2;
+      const eCy = e.y + e.height / 2;
+      const nearTileCenter = Math.abs(eCx - centerPx) < 4 && Math.abs(eCy - centerPy) < 4;
+
+      const vec = DIR_VECTOR[e.dir];
+      const nextX = e.x + vec.dx * stepPx;
+      const nextY = e.y + vec.dy * stepPx;
+      const canContinue = canOccupyRect(this.tiles, nextX, nextY, e.width, e.height, {
+        canFly: e.canFly,
+        bombs: this.bombs,
+      });
+
+      if (!canContinue || (nearTileCenter && e.turnCommitMs <= 0)) {
+        const nextDir = chooseEnemyDirection(e, this.tiles, this.bombs, { x: pgx, y: pgy });
+        if (nextDir !== e.dir) {
+          e.dir = nextDir;
+          e.turnCommitMs = ENEMY_BEHAVIOR_PARAMS[e.behavior].turnCommitMs;
+          e.x = centerPx - e.width / 2;
+          e.y = centerPy - e.height / 2;
+        }
+        const tKey = `${egx},${egy}`;
+        if (e.recentTiles[e.recentTiles.length - 1] !== tKey) {
+          e.recentTiles.push(tKey);
+          if (e.recentTiles.length > 4) e.recentTiles.shift();
+        }
+      }
+
+      const moveVec = DIR_VECTOR[e.dir];
+      const mx = e.x + moveVec.dx * stepPx;
+      const my = e.y + moveVec.dy * stepPx;
+      if (canOccupyRect(this.tiles, mx, my, e.width, e.height, { canFly: e.canFly, bombs: this.bombs })) {
+        e.x = mx;
+        e.y = my;
+      } else {
+        e.dir = OPPOSITE_DIR[e.dir];
+      }
+
+      if (
+        this.phase === 'playing' &&
+        !this.player.isJumping &&
+        this.rectsOverlap(
+          this.player.x + 3,
+          this.player.y + 3,
+          this.player.width - 6,
+          this.player.height - 6,
+          e.x + 2,
+          e.y + 2,
+          e.width - 4,
+          e.height - 4
+        )
+      ) {
+        this.damagePlayer(`Contacto con ${e.name}`);
+      }
+    }
+  }
+
+  private damageEnemy(enemy: EnemyEntity, dmg: number): void {
+    enemy.hp -= dmg;
+    enemy.hitFlashMs = 150;
+    if (enemy.hp <= 0) {
+      enemy.dying = true;
+      enemy.koTimerMs = 320;
+      this.kills += 1;
+      const pts = 50;
+      this.addScore(pts);
+      audioController.playSfx('enemyKill');
+      this.renderer.spawnBurstPx(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2, enemy.bodyColor, 16, 1.05);
+      this.spawnFloater(`+${pts}`, enemy.x + enemy.width / 2, enemy.y, '#fde047');
+    } else {
+      audioController.playSfx('bossHit');
+    }
+  }
+
+  private updateBoss(dtMs: number, dtSec: number): void {
+    const boss = this.boss;
+    if (!boss) return;
+
+    boss.hitFlashMs = Math.max(0, boss.hitFlashMs - dtMs);
+    boss.trailingHp += (boss.hp - boss.trailingHp) * Math.min(1, dtSec * 4.5);
+
+    if (boss.defeated) {
+      boss.koTimerMs = Math.max(0, boss.koTimerMs - dtMs);
+      return;
+    }
+
+    const nextPhase = getBossPhase(boss.hp, boss.maxHp);
+    if (nextPhase !== boss.phase) {
+      boss.phase = nextPhase;
+      audioController.playSfx('bossRoar');
+      this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.5);
+      this.spawnFloater(`FASE ${nextPhase}`, boss.x + boss.width / 2, boss.y - 8, '#fb7185');
+    }
+
+    if (boss.pendingAttack) {
+      boss.telegraphMs -= dtMs;
+      if (boss.telegraphMs <= 0) {
+        if (boss.pendingAttack === 'bomb-throw') {
+          for (const c of boss.telegraphCells) {
+            this.placeBomb(c.x, c.y, 'boss', BOSS_CONFIG.bombRange[boss.phase]);
+          }
+        } else if (boss.pendingAttack === 'ground-slam') {
+          const cells = boss.telegraphCells.map((c) => ({ gx: c.x, gy: c.y, isCenter: false }));
+          this.explosions.push({
+            id: `exp_slam_${this.nextIdCounter++}`,
+            owner: 'boss',
+            cells,
+            timerMs: 360,
+            durationMs: 360,
+          });
+          audioController.playSfx('boom');
+          this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.65);
+        }
+        boss.pendingAttack = null;
+        boss.telegraphCells = [];
+      }
+      return;
+    }
+
+    const pcx = this.player.x + this.player.width / 2;
+    const pcy = this.player.y + this.player.height / 2;
+    const bcx = boss.x + boss.width / 2;
+    const bcy = boss.y + boss.height / 2;
+    const dx = pcx - bcx;
+    const dy = pcy - bcy;
+    const dist = Math.hypot(dx, dy) || 1;
+    const stepPx = boss.speed * BOSS_CONFIG.phaseSpeedMult[boss.phase] * TILE_SIZE * dtSec;
+
+    const nx = boss.x + (dx / dist) * stepPx;
+    const ny = boss.y + (dy / dist) * stepPx;
+    if (canOccupyRect(this.tiles, nx, boss.y, boss.width, boss.height, { canFly: false })) {
+      boss.x = nx;
+    }
+    if (canOccupyRect(this.tiles, boss.x, ny, boss.width, boss.height, { canFly: false })) {
+      boss.y = ny;
+    }
+
+    if (
+      !this.player.isJumping &&
+      this.rectsOverlap(
+        this.player.x + 3,
+        this.player.y + 3,
+        this.player.width - 6,
+        this.player.height - 6,
+        boss.x + 4,
+        boss.y + 4,
+        boss.width - 8,
+        boss.height - 8
+      )
+    ) {
+      this.damagePlayer(`Embestida de ${boss.name}`);
+    }
+
+    boss.bombCooldownMs -= dtMs;
+    boss.slamCooldownMs -= dtMs;
+
+    const bossActiveBombs = this.bombs.filter((b) => b.owner === 'boss').length;
+    if (boss.bombCooldownMs <= 0 && bossActiveBombs < BOSS_CONFIG.bombCap) {
+      boss.bombCooldownMs = BOSS_CONFIG.bombIntervalMs[boss.phase];
+      const count = BOSS_CONFIG.bombThrowCount[boss.phase];
+      const pgx = Math.floor(pcx / TILE_SIZE);
+      const pgy = Math.floor(pcy / TILE_SIZE);
+      const targets: GridPoint[] = [];
+      const offsets = [
+        [0, 0],
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ];
+      for (const [ox, oy] of offsets) {
+        if (targets.length >= count) break;
+        const tx = Math.max(1, Math.min(13, pgx + ox));
+        const ty = Math.max(1, Math.min(13, pgy + oy));
+        if (this.tiles[ty]?.[tx] !== TileType.WALL && this.tiles[ty]?.[tx] !== TileType.BLOCK) {
+          targets.push({ x: tx, y: ty });
+        }
+      }
+      if (targets.length > 0) {
+        boss.pendingAttack = 'bomb-throw';
+        boss.telegraphMs = BOSS_CONFIG.telegraphMs;
+        boss.telegraphCells = targets;
+      }
+    } else if (boss.slamCooldownMs <= 0 && dist < TILE_SIZE * 4.5) {
+      boss.slamCooldownMs = BOSS_CONFIG.slamIntervalMs[boss.phase];
+      const bgx = Math.floor(bcx / TILE_SIZE);
+      const bgy = Math.floor(bcy / TILE_SIZE);
+      const slamCells = computeExplosionCells(this.tiles, bgx, bgy, BOSS_CONFIG.slamRange[boss.phase]).map((c) => ({
+        x: c.gx,
+        y: c.gy,
+      }));
+      boss.pendingAttack = 'ground-slam';
+      boss.telegraphMs = BOSS_CONFIG.telegraphMs;
+      boss.telegraphCells = slamCells;
+    }
+  }
+
+  private damageBoss(dmg: number): void {
+    const boss = this.boss;
+    if (!boss || boss.defeated) return;
+    boss.hp = Math.max(0, boss.hp - dmg);
+    boss.hitFlashMs = 220;
+    audioController.playSfx('bossHit');
+    this.hitstopMs = Math.max(this.hitstopMs, 42);
+    this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.45);
+    this.renderer.spawnBurstPx(boss.x + boss.width / 2, boss.y + boss.height / 2, '#fb7185', 18, 1.15);
+
+    if (boss.hp <= 0) {
+      boss.defeated = true;
+      boss.koTimerMs = 600;
+      boss.pendingAttack = null;
+      boss.telegraphCells = [];
+      this.kills += 1;
+      const pts = 500;
+      this.addScore(pts);
+      audioController.playSfx('bossRoar');
+      this.spawnFloater(`+${pts}`, boss.x + boss.width / 2, boss.y, '#facc15');
+    }
+    this.emitHud(true);
+  }
+
+  private updateCollapse(dtMs: number): void {
+    this.collapse.elapsedMs += dtMs;
+    const remainingMs = this.collapse.timeToCollapseMs - this.collapse.elapsedMs;
+
+    if (!this.collapse.announcedWarning && remainingMs <= 15000 && remainingMs > 0) {
+      this.collapse.announcedWarning = true;
+      this.callbacks.onToast({
+        icon: '⏱',
+        name: 'COLAPSO INMINENTE',
+        desc: 'Movete hacia el centro de la arena.',
+        color: '#f87171',
+      });
+    }
+
+    if (remainingMs <= 0) {
+      if (!this.collapse.active) {
+        this.collapse.active = true;
+        this.collapse.pendingQueue = buildCollapseRingTiles(this.tiles, this.collapse.ringIndex);
+        this.collapse.ringTimerMs = this.collapse.ringIntervalMs;
+        this.collapse.stepTimerMs = 0;
+      }
+
+      this.collapse.ringTimerMs -= dtMs;
+      if (this.collapse.ringTimerMs <= 0) {
+        this.collapse.ringTimerMs = this.collapse.ringIntervalMs;
+        this.collapse.ringIndex += 1;
+        const nextRing = buildCollapseRingTiles(this.tiles, this.collapse.ringIndex);
+        this.collapse.pendingQueue.push(...nextRing);
+      }
+
+      if (this.collapse.pendingQueue.length > 0) {
+        this.collapse.stepTimerMs -= dtMs;
+        if (this.collapse.stepTimerMs <= 0) {
+          this.collapse.stepTimerMs = 170;
+          const pt = this.collapse.pendingQueue.shift()!;
+          if (this.tiles[pt.y]?.[pt.x] !== TileType.WALL) {
+            this.collapse.fallingBlocks.push({ gx: pt.x, gy: pt.y, progress: 0 });
+          }
+        }
+      }
+    }
+
+    for (let i = this.collapse.fallingBlocks.length - 1; i >= 0; i--) {
+      const fb = this.collapse.fallingBlocks[i];
+      fb.progress += dtMs / 460;
+      if (fb.progress >= 1) {
+        this.collapse.fallingBlocks.splice(i, 1);
+        if (this.tiles[fb.gy]?.[fb.gx] !== undefined) {
+          this.tiles[fb.gy][fb.gx] = TileType.WALL;
+          this.gridRevision += 1;
+          this.renderer.invalidateTerrain();
+
+          const pgx = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
+          const pgy = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
+          if (pgx === fb.gx && pgy === fb.gy) {
+            const safe = findSafeCenterTile(this.tiles, this.collapse.fallingBlocks);
+            this.player.x = safe.x * TILE_SIZE + (TILE_SIZE - this.player.width) / 2;
+            this.player.y = safe.y * TILE_SIZE + (TILE_SIZE - this.player.height) / 2;
+            this.damagePlayer('Aplastado por el colapso');
+          }
+
+          this.enemies = this.enemies.filter((e) => {
+            const egx = Math.floor((e.x + e.width / 2) / TILE_SIZE);
+            const egy = Math.floor((e.y + e.height / 2) / TILE_SIZE);
+            return !(egx === fb.gx && egy === fb.gy);
+          });
+          this.bombs = this.bombs.filter((b) => !(b.gx === fb.gx && b.gy === fb.gy));
+        }
+      }
+    }
+  }
+
+  private checkStageClear(): void {
+    if (this.stageClearTimerMs > 0) return;
+    const aliveEnemies = this.enemies.filter((e) => !e.dying).length;
+    const bossAlive = Boolean(this.boss && !this.boss.defeated);
+
+    if (aliveEnemies === 0 && !bossAlive) {
+      this.stageClearTimerMs = this.boss ? 580 : 380;
+    }
+  }
+
+  private damagePlayer(cause: string): void {
+    const p = this.player;
+    if (p.godMode || p.isInvincible || this.deathCooldownMs > 0 || this.stageClearTimerMs > 0) return;
+
+    if (p.hasShield) {
+      p.hasShield = false;
+      p.isInvincible = true;
+      p.invincibleTimerMs = 1100;
+      p.hitFlashMs = 200;
+      p.squashX = 0.8;
+      p.squashY = 1.2;
+      audioController.playSfx('hurt');
+      this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.35);
+      this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, '#38bdf8', 14, 1);
+      this.spawnFloater('ESCUDO', p.x + p.width / 2, p.y, '#38bdf8');
+      this.emitHud(true);
+      return;
+    }
+
+    // Beast mount absorbs one hit and dismounts cleanly (classic Bomberman rule)
+    if (p.mount) {
+      const mountDef = MOUNT_DEFS[p.mount];
+      p.mount = null;
+      p.isJumping = false;
+      p.isInvincible = true;
+      p.invincibleTimerMs = 1300;
+      p.hitFlashMs = 220;
+      p.squashX = 0.78;
+      p.squashY = 1.24;
+      this.hitstopMs = 45;
+      audioController.playSfx('hurt');
+      this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.45);
+      this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, mountDef.bodyColor, 18, 1.15);
+      this.spawnFloater(`${mountDef.name.toUpperCase()} PERDIDO`, p.x + p.width / 2, p.y, mountDef.bodyColor);
+      this.emitHud(true);
+      return;
+    }
+
+    p.health = Math.max(0, p.health - 1);
+    p.isInvincible = true;
+    p.invincibleTimerMs = 1250;
+    p.hitFlashMs = 240;
+    p.squashX = 0.78;
+    p.squashY = 1.24;
+    this.hitstopMs = 55;
+    this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.58);
+    this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, '#f87171', 18, 1.1);
+
+    if (p.health <= 0) {
+      audioController.playSfx('death');
+      this.pendingDeathCause = cause;
+      this.deathCooldownMs = 450;
+      this.emitHud(true);
+    } else {
+      audioController.playSfx('hurt');
+      this.spawnFloater('-1 ♥', p.x + p.width / 2, p.y, '#f87171');
+      this.emitHud(true);
+    }
+  }
+
+  private finalizeGameOver(): void {
+    this.clearAllInputs();
+    this.phase = 'gameover';
+    audioController.onGameOver();
+
+    if (this.score > this.bestScore) {
+      this.bestScore = this.score;
+      try {
+        localStorage.setItem(STORAGE_BEST_SCORE, String(this.bestScore));
+      } catch {
+        // ignore
+      }
+    }
+    if (this.level > this.bestLevel) {
+      this.bestLevel = this.level;
+      try {
+        localStorage.setItem(STORAGE_BEST_LEVEL, String(this.bestLevel));
+      } catch {
+        // ignore
+      }
+    }
+
+    this.clearSavedGame();
+    this.emitHud(true);
+
+    this.callbacks.onGameFinished({
+      score: this.score,
+      bestScore: this.bestScore,
+      level: this.level,
+      bestLevel: this.bestLevel,
+      elapsedMs: this.elapsedMs,
+      runTimeFormatted: formatRunDuration(this.elapsedMs),
+      kills: this.kills,
+      causeOfDeath: this.pendingDeathCause || 'Daño recibido',
+      victory: false,
+    });
+  }
+
+  private saveGame(): void {
+    try {
+      const payload: SavedArcadePayload = {
+        seed: this.seed,
+        level: this.level,
+        score: this.score,
+        kills: this.kills,
+        blocksBroken: this.blocksBroken,
+        elapsedMs: this.elapsedMs,
+        player: {
+          maxBombs: this.player.maxBombs,
+          bombRange: this.player.bombRange,
+          speed: this.player.speed,
+          health: this.player.health,
+          maxHealth: this.player.maxHealth,
+          hasShield: this.player.hasShield,
+          mount: this.player.mount,
+          capabilities: [...this.player.capabilities],
+        },
+      };
+      localStorage.setItem(STORAGE_SAVED_GAME, JSON.stringify(payload));
+    } catch {
+      // ignore
+    }
+  }
+
+  private clearSavedGame(): void {
+    try {
+      localStorage.removeItem(STORAGE_SAVED_GAME);
+    } catch {
+      // ignore
+    }
+  }
+
+  private addScore(points: number): void {
+    this.score += Math.max(0, Math.round(points));
+  }
+
+  private spawnFloater(text: string, x: number, y: number, color: string): void {
+    this.floaters.push({
+      id: this.nextIdCounter++,
+      text,
+      x,
+      y,
+      color,
+      lifeMs: 750,
+      maxLifeMs: 750,
+    });
+  }
+
+  private updateFloaters(dtMs: number): void {
+    for (let i = this.floaters.length - 1; i >= 0; i--) {
+      const fl = this.floaters[i];
+      fl.lifeMs -= dtMs;
+      fl.y -= (dtMs / 1000) * 28;
+      if (fl.lifeMs <= 0) {
+        this.floaters.splice(i, 1);
+      }
+    }
+  }
+
+  private rectsOverlap(ax: number, ay: number, aw: number, ah: number, bx: number, by: number, bw: number, bh: number): boolean {
+    return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+  }
+
+  private updateCamera(): void {
+    // Camera smoothing is handled inside CanvasGameRenderer
+  }
+
+  private renderFrame(dtSec: number): void {
+    this.renderer.render({
+      phase: this.phase,
+      cameraMode: this.cameraMode,
+      tiles: this.tiles,
+      gridRevision: this.gridRevision,
+      bombs: this.bombs,
+      explosions: this.explosions,
+      items: this.items,
+      enemies: this.enemies,
+      boss: this.boss,
+      player: this.player,
+      fallingBlocks: this.collapse.fallingBlocks,
+      floaters: this.floaters,
+      shakeTrauma: this.shakeTrauma,
+      animTimeMs: this.animTimeMs,
+      dtSec,
+      quality: this.quality,
+    });
+  }
+
+  public getHudSnapshot(): HudSnapshot {
+    const activePlayerBombs = this.bombs.filter((b) => b.owner === 'player').length;
+    const remainingCollapseSec = Math.max(0, Math.ceil((this.collapse.timeToCollapseMs - this.collapse.elapsedMs) / 1000));
+    const effective = getEffectivePlayerStats(this.player);
+
+    return {
+      phase: this.phase,
+      level: this.level,
+      score: Math.round(this.score),
+      bestScore: Math.round(Math.max(this.bestScore, this.score)),
+      bestLevel: Math.max(this.bestLevel, this.level),
+      elapsedMs: Math.round(this.elapsedMs),
+      kills: this.kills,
+      blocksBroken: this.blocksBroken,
+      health: this.player.health,
+      maxHealth: this.player.maxHealth,
+      hasShield: this.player.hasShield,
+      dashEnergy: Math.round(this.player.dashEnergy),
+      bombsAvailable: Math.max(0, effective.maxBombs - activePlayerBombs),
+      maxBombs: effective.maxBombs,
+      bombRange: effective.bombRange,
+      speed: effective.speed,
+      baseMaxBombs: this.player.maxBombs,
+      baseBombRange: this.player.bombRange,
+      baseSpeed: Number(this.player.speed.toFixed(1)),
+      mount: this.player.mount,
+      canKick: effective.canKick,
+      capabilities: [...this.player.capabilities],
+      isBossStage: this.currentIsBoss,
+      collapseSecondsLeft: remainingCollapseSec,
+      collapseActive: this.collapse.active,
+      boss:
+        this.boss && !this.boss.defeated
+          ? {
+              name: this.boss.name,
+              hp: this.boss.hp,
+              maxHp: this.boss.maxHp,
+              trailingHp: this.boss.trailingHp,
+              phase: this.boss.phase,
+            }
+          : null,
+      godMode: this.player.godMode,
+      quality: this.quality,
+      carryingBomb: Boolean(this.player.carryingBombId),
+      cameraMode: this.cameraMode,
+    };
+  }
+
+  private emitHud(force: boolean): void {
+    const snap = this.getHudSnapshot();
+    const hash = `${snap.phase}|${snap.level}|${snap.score}|${snap.health}|${snap.hasShield}|${Math.floor(snap.dashEnergy / 10)}|${snap.bombsAvailable}/${snap.maxBombs}|${snap.bombRange}|${snap.speed}|${snap.mount ?? 'none'}|${snap.capabilities.join(',')}|${snap.collapseSecondsLeft}|${snap.boss?.hp ?? -1}|${snap.godMode}|${snap.carryingBomb}|${snap.cameraMode}`;
+    if (!force && hash === this.lastHudHash) return;
+    this.lastHudHash = hash;
+    this.callbacks.onHudChange(snap);
+  }
+}

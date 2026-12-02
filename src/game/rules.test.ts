@@ -1,0 +1,153 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildCollapseRingTiles,
+  chooseEnemyDirection,
+  computeExplosionCells,
+  findMountJumpLandingTile,
+  getBossPhase,
+  initMapCollapse,
+  isBossStage,
+  pickEnemyBehavior,
+} from './rules';
+import { activateCapability } from './powerups';
+import { BombEntity, EnemyEntity, TileType } from './types';
+
+function makeOpenGrid(size = 9): TileType[][] {
+  return Array.from({ length: size }, (_, y) =>
+    Array.from({ length: size }, (__, x) =>
+      x === 0 || y === 0 || x === size - 1 || y === size - 1 ? TileType.WALL : TileType.EMPTY
+    )
+  );
+}
+
+test('classic explosion stops at first destructible block and solid walls', () => {
+  const grid = makeOpenGrid(9);
+  grid[4][5] = TileType.BLOCK;
+  grid[4][6] = TileType.BLOCK;
+  grid[3][4] = TileType.WALL;
+
+  const cells = computeExplosionCells(grid, 4, 4, 3);
+  const coords = new Set(cells.map((c) => `${c.gx},${c.gy}`));
+
+  assert.equal(coords.has('4,4'), true);
+  assert.equal(coords.has('5,4'), true); // hits first block
+  assert.equal(coords.has('6,4'), false); // stopped after first block
+  assert.equal(coords.has('4,3'), false); // blocked by wall
+  assert.equal(coords.has('4,5'), true);
+  assert.equal(coords.has('4,6'), true);
+  assert.equal(coords.has('4,7'), true);
+});
+
+test('findMountJumpLandingTile leaps over bombs and soft blocks while stopping before solid walls', () => {
+  const grid = makeOpenGrid(11);
+  grid[3][4] = TileType.BLOCK;
+  const bombAtTile3: BombEntity = {
+    id: 'b_jump',
+    owner: 'player',
+    gx: 3,
+    gy: 3,
+    px: 3 * 48 + 24,
+    py: 3 * 48 + 24,
+    range: 2,
+    timerMs: 2000,
+    fuseTotalMs: 2400,
+    state: 'IDLE',
+    vx: 0,
+    vy: 0,
+    passThroughOwners: [],
+  };
+
+  // Starting at (2,3) facing right: step 1 has bomb (3,3), step 2 has block (4,3), step 3 is open (5,3)!
+  const leapOverBoth = findMountJumpLandingTile(grid, [bombAtTile3], 2, 3, 1, 0, 3);
+  assert.deepEqual(leapOverBoth, { x: 5, y: 3 });
+
+  // Starting at (2,3) facing right with open (4,3) prefers crisp 2-tile tactical jump
+  grid[3][4] = TileType.EMPTY;
+  const standardLeap = findMountJumpLandingTile(grid, [bombAtTile3], 2, 3, 1, 0, 3);
+  assert.deepEqual(standardLeap, { x: 4, y: 3 });
+
+  // Wall immediately ahead blocks jump across solid wall
+  grid[3][3] = TileType.WALL;
+  const wallBlocked = findMountJumpLandingTile(grid, [], 2, 3, 1, 0, 3);
+  assert.deepEqual(wallBlocked, { x: 2, y: 3 });
+});
+
+test('capability progression requires GRAB before THROW and prevents duplicates', () => {
+  const r1 = activateCapability([], 'THROW');
+  assert.equal(r1.added, false);
+
+  const r2 = activateCapability([], 'GRAB');
+  assert.equal(r2.added, true);
+  assert.deepEqual(r2.next, ['GRAB']);
+
+  const r3 = activateCapability(r2.next, 'THROW');
+  assert.equal(r3.added, true);
+  assert.deepEqual(r3.next, ['GRAB', 'THROW']);
+
+  const r4 = activateCapability(r3.next, 'GRAB');
+  assert.equal(r4.added, false);
+});
+
+test('map collapse preserves central 5x5 safe zone and respects boss grace period', () => {
+  const normalCollapse = initMapCollapse(false);
+  const bossCollapse = initMapCollapse(true);
+  assert.equal(normalCollapse.timeToCollapseMs, 105000);
+  assert.equal(bossCollapse.timeToCollapseMs, 135000);
+
+  const grid = makeOpenGrid(15);
+  const centerX = 7;
+  const centerY = 7;
+
+  for (let ring = 1; ring <= 6; ring++) {
+    const tiles = buildCollapseRingTiles(grid, ring);
+    for (const t of tiles) {
+      const inSafeCenter = Math.abs(t.x - centerX) <= 2 && Math.abs(t.y - centerY) <= 2;
+      assert.equal(inSafeCenter, false, `Ring ${ring} invaded central 5x5 safe zone at (${t.x},${t.y})`);
+    }
+  }
+});
+
+test('stages guarantee BOSS every 4th level and distinct enemy AI behaviors', () => {
+  assert.equal(isBossStage(1), false);
+  assert.equal(isBossStage(4), true);
+  assert.equal(isBossStage(8), true);
+
+  assert.equal(getBossPhase(100, 100), 1);
+  assert.equal(getBossPhase(60, 100), 2);
+  assert.equal(getBossPhase(30, 100), 3);
+
+  assert.equal(pickEnemyBehavior('VOLADOR', 1, 0.5), 'flyer');
+  assert.equal(pickEnemyBehavior('ESPECIAL', 1, 0.5), 'aggressive');
+  assert.equal(pickEnemyBehavior('RASTRERO', 1, 0.2), 'chaser');
+  assert.equal(pickEnemyBehavior('RASTRERO', 1, 0.6), 'patroller');
+  assert.equal(pickEnemyBehavior('RASTRERO', 1, 0.9), 'evasive');
+
+  const grid = makeOpenGrid(9);
+  const evasive: EnemyEntity = {
+    id: 'e1',
+    type: 'RASTRERO',
+    behavior: 'evasive',
+    name: 'Globo',
+    x: 4 * 48,
+    y: 4 * 48,
+    width: 34,
+    height: 34,
+    dir: 'right',
+    speed: 1,
+    hp: 1,
+    maxHp: 1,
+    canFly: false,
+    turnCommitMs: 0,
+    hitFlashMs: 0,
+    stunTimerMs: 0,
+    koTimerMs: 0,
+    dying: false,
+    recentTiles: [],
+    bodyColor: '#fff',
+    shadeColor: '#ccc',
+    accentColor: '#000',
+  };
+  const dir = chooseEnemyDirection(evasive, grid, [], { x: 6, y: 4 }, () => 0);
+  assert.notEqual(dir, 'right');
+});

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { User as FirebaseUser } from 'firebase/auth';
-import { loginWithGoogle, loginAsGuest, logout } from '../firebase/authService';
+import { loginAsGuest, loginWithGoogle, logout } from '../firebase/authService';
 
 interface AuthBarProps {
   currentUser: FirebaseUser | null;
@@ -17,11 +17,10 @@ export const AuthBar: React.FC<AuthBarProps> = ({ currentUser, onLoginSuccess })
       setErrorMsg(null);
       await loginWithGoogle();
       onLoginSuccess?.();
-    } catch (err: any) {
-      console.error('Login error:', err);
-      // If popup closed or blocked, report cleanly
-      if (err?.code !== 'auth/popup-closed-by-user') {
-        setErrorMsg('Error al iniciar sesión con Google.');
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      if (code !== 'auth/popup-closed-by-user') {
+        setErrorMsg('No se pudo iniciar sesión con Google.');
       }
     } finally {
       setLoading(false);
@@ -34,8 +33,7 @@ export const AuthBar: React.FC<AuthBarProps> = ({ currentUser, onLoginSuccess })
       setErrorMsg(null);
       await loginAsGuest();
       onLoginSuccess?.();
-    } catch (err) {
-      console.error('Guest login error:', err);
+    } catch {
       setErrorMsg('No se pudo conectar como invitado.');
     } finally {
       setLoading(false);
@@ -45,8 +43,8 @@ export const AuthBar: React.FC<AuthBarProps> = ({ currentUser, onLoginSuccess })
   const handleLogout = async () => {
     try {
       await logout();
-    } catch (err) {
-      console.error('Logout error:', err);
+    } catch {
+      // ignore logout error
     }
   };
 
@@ -56,23 +54,26 @@ export const AuthBar: React.FC<AuthBarProps> = ({ currentUser, onLoginSuccess })
     const photo = currentUser.photoURL;
 
     return (
-      <div className="auth-header-strip">
-        <div className="auth-user-info">
+      <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-slate-900/90 border border-slate-700/80">
+        <div className="flex items-center gap-2.5 min-w-0">
           {photo ? (
-            <img src={photo} alt={name} className="auth-avatar" />
+            <img src={photo} alt={name} className="w-8 h-8 rounded-md object-cover border border-sky-400/40 shrink-0" />
           ) : (
-            <div className="auth-avatar">{isGuest ? '👤' : '💣'}</div>
+            <div className="w-8 h-8 rounded-md bg-slate-800 border border-slate-600 flex items-center justify-center text-xs font-bold text-sky-300 shrink-0">
+              {isGuest ? 'INV' : 'BM'}
+            </div>
           )}
-          <div className="auth-name-wrap">
-            <span className="auth-name" title={name}>{name}</span>
-            <span className="auth-badge">{isGuest ? 'INVITADO' : 'CONECTADO 🏆'}</span>
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-slate-100 truncate">{name}</div>
+            <div className="text-[10px] font-mono-tabular uppercase tracking-wider text-sky-300/85">
+              {isGuest ? 'Cuenta invitado' : 'Conectado al ranking'}
+            </div>
           </div>
         </div>
         <button
-          className="btn-auth-logout"
-          onClick={handleLogout}
           type="button"
-          title="Cerrar sesión"
+          onClick={handleLogout}
+          className="px-2.5 py-1.5 rounded-md text-[11px] font-semibold tracking-wide bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-600/80 transition cursor-pointer shrink-0"
         >
           SALIR
         </button>
@@ -81,27 +82,27 @@ export const AuthBar: React.FC<AuthBarProps> = ({ currentUser, onLoginSuccess })
   }
 
   return (
-    <div className="auth-header-strip flex-col gap-2">
-      <div className="flex items-center justify-between w-full gap-2">
+    <div className="flex flex-col gap-1.5">
+      <div className="grid grid-cols-[1fr_auto] gap-2">
         <button
-          className="btn-auth-google"
+          type="button"
           onClick={handleGoogleLogin}
           disabled={loading}
-          type="button"
+          className="px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 border border-sky-400/35 text-xs font-semibold text-slate-100 flex items-center justify-center gap-2 transition cursor-pointer"
         >
-          <span>🌐</span>
-          <span>{loading ? 'CONECTANDO...' : 'INICIAR CON GOOGLE'}</span>
+          <span className="w-2 h-2 rounded-xs bg-sky-400 inline-block" aria-hidden="true" />
+          <span>{loading ? 'CONECTANDO...' : 'ENTRAR CON GOOGLE'}</span>
         </button>
         <button
-          className="btn-auth-logout"
+          type="button"
           onClick={handleGuestLogin}
           disabled={loading}
-          type="button"
+          className="px-3 py-2 rounded-lg bg-slate-900/80 hover:bg-slate-800 disabled:opacity-60 border border-slate-700 text-xs font-semibold text-slate-300 transition cursor-pointer"
         >
           INVITADO
         </button>
       </div>
-      {errorMsg && <small className="text-red-400 text-xs text-center">{errorMsg}</small>}
+      {errorMsg && <p className="text-[11px] text-rose-400 text-center">{errorMsg}</p>}
     </div>
   );
 };

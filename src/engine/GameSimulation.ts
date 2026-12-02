@@ -147,6 +147,7 @@ export class GameSimulation {
   private dirOrder: Direction[] = [];
   private touchVector = { x: 0, y: 0 };
   private movementDir: Direction = 'down';
+  private pendingTurn: Direction | null = null;
   private keyDownBound: (e: KeyboardEvent) => void;
   private keyUpBound: (e: KeyboardEvent) => void;
   private blurBound: () => void;
@@ -710,6 +711,8 @@ export class GameSimulation {
     this.dirOrder = [];
     this.touchVector.x = 0;
     this.touchVector.y = 0;
+    this.pendingTurn = null;
+    this.movementDir = this.player?.dir ?? 'down';
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
@@ -968,80 +971,100 @@ export class GameSimulation {
     }
 
     let movementDir = this.movementDir;
-    if (primaryDir) {
-      const current = DIR_VECTOR[movementDir];
-      const requested = DIR_VECTOR[primaryDir];
-      const sameAxis = current.dx * requested.dx !== 0 || current.dy * requested.dy !== 0;
+    let waitingForTurn = false;
 
-      if (sameAxis) {
-        // Reversing along the same corridor remains immediate.
-        movementDir = primaryDir;
-      } else {
-        const centerX = p.x + p.width / 2;
-        const centerY = p.y + p.height / 2;
-        const gx = Math.floor(centerX / TILE_SIZE);
-        const gy = Math.floor(centerY / TILE_SIZE);
-        const turnGx = gx + requested.dx;
-        const turnGy = gy + requested.dy;
-        const canTurnIntoRequestedLane =
-          canOccupyTile(this.tiles, gx, gy, { bombs: this.bombs, ignoreBombIds }) &&
-          canOccupyTile(this.tiles, turnGx, turnGy, { bombs: this.bombs, ignoreBombIds });
+    if (!primaryDir) {
+      this.pendingTurn = null;
+    } else if (!this.pendingTurn && !p.isMoving) {
+      // A fresh input after standing still starts in the requested direction.
+      movementDir = primaryDir;
+    } else if (primaryDir === movementDir) {
+      this.pendingTurn = null;
+    } else if (primaryDir === OPPOSITE_DIR[movementDir]) {
+      // Reversing along the same corridor remains immediate.
+      movementDir = primaryDir;
+      this.pendingTurn = null;
+    } else {
+      this.pendingTurn = primaryDir;
+    }
 
-        if (canTurnIntoRequestedLane) {
-          // While continuing forward, gently center the player on the corridor.
-          // This correction is collision-checked and never replaces forward movement.
-          const laneCenter = movementDir === 'left' || movementDir === 'right'
-            ? (Math.floor(centerY / TILE_SIZE) + 0.5) * TILE_SIZE
-            : (Math.floor(centerX / TILE_SIZE) + 0.5) * TILE_SIZE;
-          const crossAxisDiff = movementDir === 'left' || movementDir === 'right'
-            ? laneCenter - centerY
-            : laneCenter - centerX;
-          const alignmentStep = Math.min(Math.abs(crossAxisDiff), stepPx * 0.45);
-          const alignedX = movementDir === 'left' || movementDir === 'right'
-            ? p.x
-            : p.x + Math.sign(crossAxisDiff) * alignmentStep;
-          const alignedY = movementDir === 'left' || movementDir === 'right'
-            ? p.y + Math.sign(crossAxisDiff) * alignmentStep
-            : p.y;
-          if (
-            alignmentStep > 0 &&
-            canOccupyRect(this.tiles, alignedX, alignedY, p.width, p.height, {
-              bombs: this.bombs,
-              ignoreBombIds,
-              insetPx: 2,
-            })
-          ) {
-            p.x = alignedX;
-            p.y = alignedY;
-          }
+    if (this.pendingTurn) {
+      const requested = DIR_VECTOR[this.pendingTurn];
+      const movingHorizontally = movementDir === 'left' || movementDir === 'right';
+      const alongAxisCenter = movingHorizontally ? p.x + p.width / 2 : p.y + p.height / 2;
+      let turnCenter = (Math.floor(alongAxisCenter / TILE_SIZE) + 0.5) * TILE_SIZE;
 
-          // A perpendicular turn is committed only when the player reaches
-          // the center of the tile along the current direction of travel.
-          const alongAxisCenter = movementDir === 'left' || movementDir === 'right'
-            ? p.x + p.width / 2
-            : p.y + p.height / 2;
-          const turnCenter = (Math.floor(alongAxisCenter / TILE_SIZE) + 0.5) * TILE_SIZE;
-          const turnError = Math.abs(turnCenter - alongAxisCenter);
-          if (turnError <= Math.max(1.25, stepPx * 0.12)) {
-            // Snap only the tiny remaining along-axis error, after verifying the full player body.
-            const snapDelta = turnCenter - alongAxisCenter;
-            const snappedX = movementDir === 'left' || movementDir === 'right'
-              ? p.x + snapDelta
-              : p.x;
-            const snappedY = movementDir === 'left' || movementDir === 'right'
-              ? p.y
-              : p.y + snapDelta;
-            if (
-              canOccupyRect(this.tiles, snappedX, snappedY, p.width, p.height, {
+      // Select the next center in the direction of travel, not a center already passed.
+      if ((movementDir === 'right' || movementDir === 'down') && alongAxisCenter > turnCenter) {
+        turnCenter += TILE_SIZE;
+      } else if ((movementDir === 'left' || movementDir === 'up') && alongAxisCenter < turnCenter) {
+        turnCenter -= TILE_SIZE;
+      }
+
+      const distanceToTurn = turnCenter - alongAxisCenter;
+      // Include one full frame of travel so a fast frame cannot skip the turn point.
+      if (Math.abs(distanceToTurn) <= Math.max(stepPx, 2)) {
+        const snappedX = movingHorizontally ? p.x + distanceToTurn : p.x;
+        const snappedY = movingHorizontally ? p.y : p.y + distanceToTurn;
+        if (canOccupyRect(this.tiles, snappedX, snappedY, p.width, p.height, {
+          bombs: this.bombs,
+          ignoreBombIds,
+          insetPx: 2,
+        })) {
+          p.x = snappedX;
+          p.y = snappedY;
+
+          const centerX = p.x + p.width / 2;
+          const centerY = p.y + p.height / 2;
+          const currentGx = Math.floor(centerX / TILE_SIZE);
+          const currentGy = Math.floor(centerY / TILE_SIZE);
+          const nextGx = currentGx + requested.dx;
+          const nextGy = currentGy + requested.dy;
+          const turnTileIsFree =
+            canOccupyTile(this.tiles, currentGx, currentGy, { bombs: this.bombs, ignoreBombIds }) &&
+            canOccupyTile(this.tiles, nextGx, nextGy, { bombs: this.bombs, ignoreBombIds });
+
+          if (turnTileIsFree) {
+            const crossCenter = movingHorizontally ? centerY : centerX;
+            const laneCenter = (Math.floor(crossCenter / TILE_SIZE) + 0.5) * TILE_SIZE;
+            const laneError = laneCenter - crossCenter;
+            const alignmentTolerance = 2.5;
+
+            if (Math.abs(laneError) > alignmentTolerance) {
+              const correction = Math.sign(laneError) * Math.min(Math.abs(laneError), Math.max(1, stepPx * 1.15));
+              const alignedX = movingHorizontally ? p.x : p.x + correction;
+              const alignedY = movingHorizontally ? p.y + correction : p.y;
+              if (canOccupyRect(this.tiles, alignedX, alignedY, p.width, p.height, {
                 bombs: this.bombs,
                 ignoreBombIds,
                 insetPx: 2,
-              })
-            ) {
-              p.x = snappedX;
-              p.y = snappedY;
-              movementDir = primaryDir;
+              })) {
+                p.x = alignedX;
+                p.y = alignedY;
+                waitingForTurn = true;
+              } else {
+                this.pendingTurn = null;
+              }
+            } else {
+              const probeDistance = Math.min(Math.max(stepPx, 1), 4);
+              const canEnterTurn = canOccupyRect(
+                this.tiles,
+                p.x + requested.dx * probeDistance,
+                p.y + requested.dy * probeDistance,
+                p.width,
+                p.height,
+                { bombs: this.bombs, ignoreBombIds, insetPx: 2 }
+              );
+              if (canEnterTurn) {
+                movementDir = this.pendingTurn;
+                this.pendingTurn = null;
+              } else {
+                this.pendingTurn = null;
+              }
             }
+          } else {
+            // A blocked side lane must not steal the current forward movement.
+            this.pendingTurn = null;
           }
         }
       }
@@ -1049,8 +1072,15 @@ export class GameSimulation {
 
     this.movementDir = movementDir;
     const assistMarginPx = p.width / 2;
-    const moveVec = primaryDir ? DIR_VECTOR[movementDir] : { dx: 0, dy: 0 };
-    let res = movePlayerWithCornerAssist({
+    const moveVec = primaryDir && !waitingForTurn ? DIR_VECTOR[movementDir] : { dx: 0, dy: 0 };
+    const stoppedResult = {
+      x: p.x,
+      y: p.y,
+      moved: false,
+      hitBomb: null as BombEntity | null,
+      hitBombDir: null as Direction | null,
+    };
+    let res = waitingForTurn ? stoppedResult : movePlayerWithCornerAssist({
       tiles: this.tiles,
       x: p.x,
       y: p.y,
@@ -1065,7 +1095,7 @@ export class GameSimulation {
       insetPx: 2,
     });
 
-    if (!res.moved && !res.hitBomb && fallbackDir) {
+    if (!waitingForTurn && !res.moved && !res.hitBomb && fallbackDir) {
       const fbVec = DIR_VECTOR[fallbackDir];
       const currentVec = DIR_VECTOR[movementDir];
       const fallbackSameAxis =

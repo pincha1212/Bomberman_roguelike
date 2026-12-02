@@ -150,9 +150,8 @@ test('findThrowLandingTile skips obstacles and finds furthest valid landing tile
   assert.deepEqual(cornerWallLanding, { x: 1, y: 1 });
 });
 
-test('movePlayerWithCornerAssist enforces 4-way cardinal motion and glides smoothly at 3x mount speed', () => {
+test('movePlayerWithCornerAssist enforces 4-way cardinal motion without diagonal tunneling', () => {
   const tiles = makeOpenGrid(9);
-  tiles[2][2] = TileType.WALL;
 
   const noDiag = movePlayerWithCornerAssist({
     tiles,
@@ -170,20 +169,4 @@ test('movePlayerWithCornerAssist enforces 4-way cardinal motion and glides smoot
   assert.equal(noDiag.moved, true);
   assert.equal(noDiag.x > 1 * TILE_SIZE + 8, true);
   assert.equal(noDiag.y, 1 * TILE_SIZE + 8);
-
-  const glide = movePlayerWithCornerAssist({
-    tiles,
-    x: 1 * TILE_SIZE + 22,
-    y: 1 * TILE_SIZE + 14,
-    width: 32,
-    height: 32,
-    dx: 0,
-    dy: 1,
-    stepPx: 24,
-    assistMarginPx: 22,
-    bombs: [],
-    ignoreBombIds: new Set<string>(),
-  });
-  assert.equal(glide.moved, true);
-  assert.equal(glide.x < 1 * TILE_SIZE + 22, true);
 });

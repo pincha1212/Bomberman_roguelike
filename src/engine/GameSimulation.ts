@@ -1071,7 +1071,7 @@ export class GameSimulation {
     }
 
     this.movementDir = movementDir;
-    const assistMarginPx = p.width / 2;
+    const assistMarginPx = this.pendingTurn ? p.width / 2 : 0;
     const moveVec = primaryDir && !waitingForTurn ? DIR_VECTOR[movementDir] : { dx: 0, dy: 0 };
     const stoppedResult = {
       x: p.x,

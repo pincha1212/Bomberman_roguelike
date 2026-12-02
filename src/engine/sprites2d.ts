@@ -18,7 +18,7 @@ const OUTLINE = '#0b1020';
 const TERRAIN_ATLAS: HTMLImageElement | null =
   typeof Image !== 'undefined' ? new Image() : null;
 if (TERRAIN_ATLAS) {
-  TERRAIN_ATLAS.src = '/assets/sprites/terrain-atlas-48.png';
+  TERRAIN_ATLAS.src = '/assets/sprites/terrain-atlas-48.svg';
 }
 
 function drawTerrainAtlasTile(

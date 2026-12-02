@@ -202,7 +202,7 @@ function moveSingleSubStep(params: {
     hitBombDir = axis === 'x' ? (delta > 0 ? 'right' : 'left') : delta > 0 ? 'down' : 'up';
   }
 
-  const effectiveMargin = Math.max(assistMarginPx, 18);
+  const effectiveMargin = Math.max(0, assistMarginPx);
   const slideStep = Math.min(stepPx * 1.15, effectiveMargin);
 
   if (axis === 'x') {

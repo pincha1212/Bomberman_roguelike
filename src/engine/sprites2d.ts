@@ -16,6 +16,24 @@ import {
 
 const OUTLINE = '#0b1020';
 
+// The player uses the repository's authored 4x4 pixel-art sprite sheet.
+// Keep the vector rig as a fallback and for mounted characters.
+const playerSpriteSheet: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+if (playerSpriteSheet) {
+  playerSpriteSheet.src = '/assets/sprites/bomberman-walk-48.png';
+}
+
+function getPlayerSpriteRow(dir: Direction): number {
+  switch (dir) {
+    case 'down': return 0;
+    case 'left': return 1;
+    case 'right': return 2;
+    case 'up': return 3;
+  }
+}
+
+
 function tileHash(gx: number, gy: number, salt = 0): number {
   let h = (
     Math.imul(gx + 127, 73856093) ^
@@ -1063,20 +1081,50 @@ export function drawPlayer2D(ctx: CanvasRenderingContext2D, player: PlayerState,
 
   // When riding a Beast, Bomberman sits higher in the saddle!
   const riderCy = player.mount ? effectiveCy - 12 : effectiveCy;
-  drawBombermanRig2D(
-    ctx,
-    cx,
-    riderCy,
-    player.dir,
-    player.walkCycle,
-    player.mount ? false : player.isMoving,
-    Boolean(player.carryingBombId),
-    player.godMode,
-    helmet,
-    tunic,
-    helmetShade,
-    accent
+  const spriteReady = Boolean(
+    !player.mount &&
+    playerSpriteSheet &&
+    playerSpriteSheet.complete &&
+    playerSpriteSheet.naturalWidth >= 192 &&
+    playerSpriteSheet.naturalHeight >= 192
   );
+
+  if (spriteReady && playerSpriteSheet) {
+    // Four directions × four animation frames; keep source pixels crisp.
+    const frame = player.isMoving
+      ? Math.floor((Math.abs(Math.sin(player.walkCycle)) * 3.99))
+      : 0;
+    const sourceX = frame * 48;
+    const sourceY = getPlayerSpriteRow(player.dir) * 48;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(
+      playerSpriteSheet,
+      sourceX,
+      sourceY,
+      48,
+      48,
+      cx - 24,
+      effectiveCy - 24,
+      48,
+      48
+    );
+    ctx.imageSmoothingEnabled = true;
+  } else {
+    drawBombermanRig2D(
+      ctx,
+      cx,
+      riderCy,
+      player.dir,
+      player.walkCycle,
+      player.mount ? false : player.isMoving,
+      Boolean(player.carryingBombId),
+      player.godMode,
+      helmet,
+      tunic,
+      helmetShade,
+      accent
+    );
+  }
   ctx.restore();
 }
 

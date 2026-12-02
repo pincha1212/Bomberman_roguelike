@@ -5,16 +5,12 @@ interface IconProps {
 }
 
 export const BomberFaceIcon: React.FC<IconProps> = ({ className = 'w-5 h-5' }) => (
-  <svg viewBox="0 0 32 32" fill="none" className={className} aria-hidden="true">
-    <path d="M16 5.5v3" stroke="#15192b" strokeWidth="2.5" strokeLinecap="round" />
-    <circle cx="16" cy="4.2" r="2.8" fill="#ec4899" stroke="#15192b" strokeWidth="1.6" />
-    <ellipse cx="16" cy="18" rx="11" ry="9.8" fill="#f8fafc" stroke="#15192b" strokeWidth="2" />
-    <ellipse cx="16" cy="19" rx="7.6" ry="5.2" fill="#fde2c4" stroke="#e2b48e" strokeWidth="1" />
-    <ellipse cx="13" cy="18.8" rx="1.6" ry="2.8" fill="#15192b" />
-    <ellipse cx="19" cy="18.8" rx="1.6" ry="2.8" fill="#15192b" />
-    <circle cx="12.5" cy="17.8" r="0.6" fill="#ffffff" />
-    <circle cx="18.5" cy="17.8" r="0.6" fill="#ffffff" />
-  </svg>
+  <img
+    src="/assets/sprites/bomberman-avatar.png"
+    alt="Bomberman"
+    className={`${className} object-contain`}
+    style={{ imageRendering: 'pixelated' }}
+  />
 );
 
 export const HeartIcon: React.FC<IconProps & { filled?: boolean }> = ({ className = 'w-4 h-4', filled = true }) => (
@@ -166,15 +162,15 @@ export const TitleEmblem: React.FC<{ className?: string }> = ({ className = 'w-1
       strokeWidth="2"
       strokeLinejoin="round"
     />
-    {/* Classic Bomberman hero head */}
-    <path d="M32 14l-3-6" stroke="#15192b" strokeWidth="3" strokeLinecap="round" />
-    <circle cx="28.5" cy="7" r="4.5" fill="#ec4899" stroke="#15192b" strokeWidth="2" />
-    <ellipse cx="32" cy="34" rx="18" ry="15.5" fill="#f8fafc" stroke="#15192b" strokeWidth="2.6" />
-    <ellipse cx="32" cy="35.5" rx="12" ry="8.5" fill="#fde2c4" stroke="#e2b48e" strokeWidth="1.2" />
-    <ellipse cx="27.5" cy="35" rx="2.3" ry="4.5" fill="#15192b" />
-    <ellipse cx="36.5" cy="35" rx="2.3" ry="4.5" fill="#15192b" />
-    <circle cx="26.8" cy="33.4" r="0.9" fill="#ffffff" />
-    <circle cx="35.8" cy="33.4" r="0.9" fill="#ffffff" />
+    {/* Authentic user Bomberman pixel art avatar centered in crest */}
+    <image
+      href="/assets/sprites/bomberman-avatar.png"
+      x="17"
+      y="12"
+      width="38"
+      height="45"
+      style={{ imageRendering: 'pixelated' }}
+    />
     {/* Glossy lit bomb tucked at bottom-right */}
     <circle cx="52" cy="50" r="12" fill="#1e293b" stroke="#15192b" strokeWidth="2.4" />
     <ellipse cx="48" cy="46" rx="3.4" ry="1.9" transform="rotate(-30 48 46)" fill="#ffffff" fillOpacity="0.6" />

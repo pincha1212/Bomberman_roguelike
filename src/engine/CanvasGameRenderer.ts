@@ -99,7 +99,7 @@ export class CanvasGameRenderer {
     if (!ctx) {
       throw new Error('2D canvas context unavailable');
     }
-    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingEnabled = false;
     this.ctx = ctx;
 
     this.terrainCanvas = document.createElement('canvas');
@@ -107,7 +107,7 @@ export class CanvasGameRenderer {
     if (!tCtx) {
       throw new Error('Offscreen 2D canvas context unavailable');
     }
-    tCtx.imageSmoothingEnabled = true;
+    tCtx.imageSmoothingEnabled = false;
     this.terrainCtx = tCtx;
 
     this.resizeBound = () => this.handleResize();

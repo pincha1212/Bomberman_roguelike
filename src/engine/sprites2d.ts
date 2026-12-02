@@ -38,21 +38,134 @@ function drawTerrainAtlasTile(
 }
 
 
-// The player uses the repository's authored 4x4 pixel-art sprite sheet.
-// Keep the vector rig as a fallback and for mounted characters.
-const playerSpriteSheet: HTMLImageElement | null =
+// Direct reference to the authored sprite sheet uploaded by the user:
+// 4x4 grid (UP, DOWN, LEFT, RIGHT x 4 walk cycle animation frames).
+export const USER_PLAYER_SPRITE_SRC = '/assets/aistudio/1796252942026_5d9efaf1.jpg';
+export const USER_PLAYER_TRANSPARENT_SRC = '/assets/sprites/bomberman-user-sprite.png';
+export const USER_PLAYER_ATLAS_48_SRC = '/assets/sprites/bomberman-walk-48.png';
+
+let userPlayerSpriteCanvas: HTMLCanvasElement | null = null;
+const userPlayerRawImage: HTMLImageElement | null =
   typeof Image !== 'undefined' ? new Image() : null;
-if (playerSpriteSheet) {
-  playerSpriteSheet.src = '/assets/sprites/bomberman-walk-48.png';
+
+if (userPlayerRawImage) {
+  userPlayerRawImage.src = USER_PLAYER_SPRITE_SRC;
+  userPlayerRawImage.onload = () => {
+    try {
+      const oc = document.createElement('canvas');
+      oc.width = userPlayerRawImage.naturalWidth;
+      oc.height = userPlayerRawImage.naturalHeight;
+      const octx = oc.getContext('2d', { willReadFrequently: true });
+      if (!octx) return;
+      octx.drawImage(userPlayerRawImage, 0, 0);
+      const imgData = octx.getImageData(0, 0, oc.width, oc.height);
+      const d = imgData.data;
+      // Chroma-key background slate around rgb(65, 68, 77) with distance threshold
+      for (let i = 0; i < d.length; i += 4) {
+        const dr = d[i] - 65;
+        const dg = d[i + 1] - 68;
+        const db = d[i + 2] - 77;
+        if (dr * dr + dg * dg + db * db < 650) {
+          d[i + 3] = 0;
+        }
+      }
+      octx.putImageData(imgData, 0, 0);
+      userPlayerSpriteCanvas = oc;
+    } catch {
+      // Ignored if canvas cross-origin or security restriction
+    }
+  };
 }
 
-function getPlayerSpriteRow(dir: Direction): number {
+const preprocessedSpriteSheet: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+if (preprocessedSpriteSheet) {
+  preprocessedSpriteSheet.src = USER_PLAYER_TRANSPARENT_SRC;
+}
+
+const atlas48SpriteSheet: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+if (atlas48SpriteSheet) {
+  atlas48SpriteSheet.src = USER_PLAYER_ATLAS_48_SRC;
+}
+
+/**
+ * Row mapping matching the uploaded Bomberman sprite sheet:
+ * Row 0: Facing UP (back view)
+ * Row 1: Facing DOWN (front view)
+ * Row 2: Facing LEFT
+ * Row 3: Facing RIGHT
+ */
+export function getPlayerSpriteRow(dir: Direction): number {
   switch (dir) {
-    case 'down': return 0;
-    case 'left': return 1;
-    case 'right': return 2;
-    case 'up': return 3;
+    case 'up': return 0;
+    case 'down': return 1;
+    case 'left': return 2;
+    case 'right': return 3;
   }
+}
+
+/**
+ * Renders the exact Bomberman sprite provided by the user, preserving authentic
+ * pixel-art proportions, walk cycle frames, and directional stances.
+ */
+export function drawAuthenticPlayerSprite(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  feetBaseY: number,
+  dir: Direction,
+  walkCycle: number,
+  isMoving: boolean,
+  alpha = 1,
+  hitFlash = false
+): void {
+  const row = getPlayerSpriteRow(dir);
+  const frame = isMoving ? (Math.floor(walkCycle * 1.3) % 4 + 4) % 4 : 0;
+
+  // Authentic character sprite dimensions:
+  // Tile size is 48; Bomberman is 38px wide by 50px tall (proportional to 336x438 source)
+  const destW = 38;
+  const destH = 50;
+  const destX = Math.round(cx - destW / 2);
+  const destY = Math.round(feetBaseY - destH);
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  if (alpha < 1) {
+    ctx.globalAlpha = Math.max(0, Math.min(1, ctx.globalAlpha * alpha));
+  }
+  if (hitFlash) {
+    ctx.filter = 'brightness(2.2) contrast(1.1)';
+  }
+
+  // Priority 1: Dynamic canvas keyed directly from /assets/aistudio/1796252942026_5d9efaf1.jpg
+  // Priority 2: Preprocessed transparent full-res PNG
+  const hiResSource: CanvasImageSource | null =
+    userPlayerSpriteCanvas ??
+    (preprocessedSpriteSheet && preprocessedSpriteSheet.complete && preprocessedSpriteSheet.naturalWidth >= 600
+      ? preprocessedSpriteSheet
+      : null);
+
+  if (hiResSource) {
+    // 2400x1792 sheet: each cell is 600x448, character centered at x=300 in cell
+    const sourceX = frame * 600 + 132;
+    const sourceY = row * 448 + 8;
+    const sourceW = 336;
+    const sourceH = 438;
+    ctx.drawImage(hiResSource, sourceX, sourceY, sourceW, sourceH, destX, destY, destW, destH);
+  } else if (atlas48SpriteSheet && atlas48SpriteSheet.complete && atlas48SpriteSheet.naturalWidth >= 192) {
+    // 192x192 4x4 atlas (48x48 per cell)
+    const sourceX = frame * 48;
+    const sourceY = row * 48;
+    ctx.drawImage(atlas48SpriteSheet, sourceX, sourceY, 48, 48, Math.round(cx - 24), Math.round(feetBaseY - 48), 48, 48);
+  } else if (userPlayerRawImage && userPlayerRawImage.complete && userPlayerRawImage.naturalWidth >= 600) {
+    // Direct raw image before offscreen canvas finish
+    const sourceX = frame * 600 + 132;
+    const sourceY = row * 448 + 8;
+    ctx.drawImage(userPlayerRawImage, sourceX, sourceY, 336, 438, destX, destY, destW, destH);
+  }
+
+  ctx.restore();
 }
 
 
@@ -1043,25 +1156,19 @@ export function drawPlayer2D(ctx: CanvasRenderingContext2D, player: PlayerState,
     return;
   }
 
-  // Smooth translucent dash/jump afterimages
+  // Smooth translucent dash/jump afterimages using the authentic sprite
   for (const ghost of player.dashGhostTrails) {
-    ctx.save();
-    ctx.globalAlpha = Math.max(0, (ghost.ttlMs / 240) * 0.42);
-    drawBombermanRig2D(
+    const ghostAlpha = Math.max(0, (ghost.ttlMs / 240) * 0.45);
+    drawAuthenticPlayerSprite(
       ctx,
       ghost.x + player.width / 2,
-      ghost.y + player.height / 2,
+      ghost.y + player.height + 2,
       ghost.dir,
       0,
       false,
-      false,
-      false,
-      player.mount ? MOUNT_DEFS[player.mount].bodyColor : '#38bdf8',
-      '#0284c7',
-      '#7dd3fc',
-      '#0284c7'
+      ghostAlpha,
+      false
     );
-    ctx.restore();
   }
 
   const cx = player.x + player.width / 2;
@@ -1089,14 +1196,17 @@ export function drawPlayer2D(ctx: CanvasRenderingContext2D, player: PlayerState,
     ctx.stroke();
   }
 
+  if (player.godMode) {
+    ctx.strokeStyle = '#34d399';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(cx, effectiveCy - 2, 26, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
   ctx.translate(cx, effectiveCy + 4);
   ctx.scale(player.squashX, player.squashY);
   ctx.translate(-cx, -(effectiveCy + 4));
-
-  const helmet = player.hitFlashMs > 0 ? '#fecdd3' : '#ffffff';
-  const helmetShade = player.hitFlashMs > 0 ? '#fda4af' : '#cbd5e1';
-  const tunic = player.hitFlashMs > 0 ? '#fb7185' : '#2563eb';
-  const accent = player.hitFlashMs > 0 ? '#fecdd3' : '#f43f5e';
 
   if (player.mount) {
     drawMountBeast2D(
@@ -1111,52 +1221,21 @@ export function drawPlayer2D(ctx: CanvasRenderingContext2D, player: PlayerState,
     );
   }
 
-  // When riding a Beast, Bomberman sits higher in the saddle!
-  const riderCy = player.mount ? effectiveCy - 12 : effectiveCy;
-  const spriteReady = Boolean(
-    !player.mount &&
-    playerSpriteSheet &&
-    playerSpriteSheet.complete &&
-    playerSpriteSheet.naturalWidth >= 192 &&
-    playerSpriteSheet.naturalHeight >= 192
+  // When riding a Beast, Bomberman sits higher in the saddle
+  const feetY = player.mount ? effectiveCy + 6 : effectiveCy + 18;
+  const isHit = player.hitFlashMs > 0 && Math.floor(timeMs / 45) % 2 === 0;
+
+  drawAuthenticPlayerSprite(
+    ctx,
+    cx,
+    feetY,
+    player.dir,
+    player.walkCycle,
+    player.isMoving,
+    1,
+    isHit
   );
 
-  if (spriteReady && playerSpriteSheet) {
-    // Four directions × four animation frames; keep source pixels crisp.
-    const frame = player.isMoving
-      ? Math.floor((Math.abs(Math.sin(player.walkCycle)) * 3.99))
-      : 0;
-    const sourceX = frame * 48;
-    const sourceY = getPlayerSpriteRow(player.dir) * 48;
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(
-      playerSpriteSheet,
-      sourceX,
-      sourceY,
-      48,
-      48,
-      cx - 24,
-      effectiveCy - 24,
-      48,
-      48
-    );
-    ctx.imageSmoothingEnabled = true;
-  } else {
-    drawBombermanRig2D(
-      ctx,
-      cx,
-      riderCy,
-      player.dir,
-      player.walkCycle,
-      player.mount ? false : player.isMoving,
-      Boolean(player.carryingBombId),
-      player.godMode,
-      helmet,
-      tunic,
-      helmetShade,
-      accent
-    );
-  }
   ctx.restore();
 }
 

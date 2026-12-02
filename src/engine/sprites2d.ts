@@ -16,6 +16,17 @@ import {
 
 const OUTLINE = '#0b1020';
 
+function tileHash(gx: number, gy: number, salt = 0): number {
+  let h = (
+    Math.imul(gx + 127, 73856093) ^
+    Math.imul(gy + 311, 19349663) ^
+    Math.imul(salt + 17, 83492791)
+  ) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 1274126177);
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
 export function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -46,32 +57,57 @@ export function drawFloorTile2D(
   py: number,
   pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE
 ): void {
-  const isEven = (gx + gy) % 2 === 0;
-  ctx.fillStyle = isEven ? pal.floorA : pal.floorB;
+  const seed = tileHash(gx, gy, 1);
+
+  // Natural meadow base: no more strong checkerboard seams.
+  ctx.fillStyle = (seed & 1) === 0 ? pal.floorA : pal.floorB;
   ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
 
-  // Soft tile bevel seams
-  ctx.fillStyle = pal.floorHighlight;
-  ctx.fillRect(px, py, TILE_SIZE, 1.5);
-  ctx.fillRect(px, py, 1.5, TILE_SIZE);
-
-  ctx.fillStyle = pal.floorShadow;
-  ctx.fillRect(px, py + TILE_SIZE - 1.5, TILE_SIZE, 1.5);
-  ctx.fillRect(px + TILE_SIZE - 1.5, py, 1.5, TILE_SIZE);
-
-  // Subtle organic turf tufts / pebbles
-  const hash = ((gx * 73856093) ^ (gy * 19349663)) >>> 0;
-  if (hash % 4 === 0) {
-    ctx.fillStyle = pal.floorHighlight;
-    ctx.beginPath();
-    ctx.ellipse(px + 14 + (hash % 18), py + 15 + ((hash >> 4) % 16), 3.2, 2, 0.3, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (hash % 5 === 0) {
-    ctx.fillStyle = pal.floorShadow;
-    ctx.beginPath();
-    ctx.ellipse(px + 16 + (hash % 16), py + 24 + ((hash >> 3) % 12), 2.8, 1.8, -0.2, 0, Math.PI * 2);
-    ctx.fill();
+  // Deterministic grass and soil variation; generated once in the terrain cache.
+  for (let i = 0; i < 3; i++) {
+    const h = tileHash(gx, gy, i + 11);
+    const patchX = px + 4 + (h % 39);
+    const patchY = py + 4 + ((h >>> 8) % 39);
+    ctx.fillStyle = (h & 1) === 0
+      ? 'rgba(10, 48, 22, 0.16)'
+      : 'rgba(177, 218, 123, 0.13)';
+    ctx.fillRect(patchX, patchY, 2 + (h % 3), 1 + ((h >>> 5) % 3));
   }
+
+  // Small, pixel-like grass tufts.
+  if (seed % 3 !== 0) {
+    const tx = px + 7 + ((seed >>> 4) % 30);
+    const ty = py + 7 + ((seed >>> 10) % 30);
+    ctx.fillStyle = 'rgba(17, 67, 31, 0.72)';
+    ctx.fillRect(tx, ty + 3, 7, 2);
+    ctx.fillRect(tx + 2, ty, 2, 5);
+    ctx.fillRect(tx + 5, ty + 1, 2, 4);
+    ctx.fillStyle = 'rgba(138, 190, 86, 0.72)';
+    ctx.fillRect(tx + 2, ty + 1, 1, 3);
+    ctx.fillRect(tx + 5, ty + 2, 1, 2);
+  }
+
+  // Rare pebble or flower details keep the ground from looking tiled.
+  if (seed % 13 === 0) {
+    const sx = px + 9 + ((seed >>> 6) % 24);
+    const sy = py + 10 + ((seed >>> 12) % 23);
+    ctx.fillStyle = 'rgba(18, 54, 29, 0.55)';
+    ctx.fillRect(sx, sy, 4, 2);
+    ctx.fillStyle = 'rgba(183, 190, 139, 0.7)';
+    ctx.fillRect(sx + 1, sy - 1, 2, 2);
+  } else if (seed % 31 === 0) {
+    const fx = px + 12 + ((seed >>> 7) % 20);
+    const fy = py + 12 + ((seed >>> 13) % 20);
+    ctx.fillStyle = '#f4df9b';
+    ctx.fillRect(fx, fy, 2, 2);
+    ctx.fillStyle = '#f6f0ce';
+    ctx.fillRect(fx - 1, fy + 1, 1, 1);
+    ctx.fillRect(fx + 2, fy + 1, 1, 1);
+  }
+
+  ctx.fillStyle = 'rgba(7, 35, 16, 0.08)';
+  ctx.fillRect(px, py + TILE_SIZE - 1, TILE_SIZE, 1);
+  ctx.fillRect(px + TILE_SIZE - 1, py, 1, TILE_SIZE);
 }
 
 export function drawWallTile2D(
@@ -80,123 +116,177 @@ export function drawWallTile2D(
   gy: number,
   px: number,
   py: number,
-  pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE
+  _pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE
 ): void {
-  const s = TILE_SIZE;
-  const skirtH = 11;
-  const capH = s - skirtH;
+  const seed = tileHash(gx, gy, 71);
+  const cx = px + TILE_SIZE / 2;
+  const cy = py + TILE_SIZE / 2;
 
-  // Ground shadow
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
-  drawRoundedRect(ctx, px + 3, py + s - 4, s - 6, 7, 3.5);
-  ctx.fill();
-
-  // Outer carved stone pillar with rounded corners (classic SB4 pedestal silhouette)
-  ctx.fillStyle = OUTLINE;
-  drawRoundedRect(ctx, px + 1, py + 1, s - 2, s - 2, 8);
-  ctx.fill();
-
-  // South 2.5D apron
-  ctx.fillStyle = pal.wallDeep;
-  drawRoundedRect(ctx, px + 2.5, py + capH - 4, s - 5, skirtH + 1.5, 6);
-  ctx.fill();
-
-  // Upper shadow rim
-  ctx.fillStyle = pal.wallShadow;
-  drawRoundedRect(ctx, px + 2.5, py + 2.5, s - 5, capH, 6.5);
-  ctx.fill();
-
-  // Main beveled top face
-  ctx.fillStyle = pal.wallBase;
-  drawRoundedRect(ctx, px + 4.5, py + 4, s - 9, capH - 5, 5.5);
-  ctx.fill();
-
-  // Top specular rim curve
-  ctx.strokeStyle = pal.wallHighlight;
-  ctx.lineWidth = 2;
+  // Impassable cells become environmental objects: weathered boulders and stumps.
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.30)';
   ctx.beginPath();
-  ctx.moveTo(px + 9, py + 5.5);
-  ctx.lineTo(px + s - 9, py + 5.5);
-  ctx.stroke();
-
-  // Recessed armored emblem socket
-  ctx.fillStyle = pal.wallInset;
-  drawRoundedRect(ctx, px + 10, py + 9.5, s - 20, capH - 15, 4);
+  ctx.ellipse(cx, py + TILE_SIZE - 5, 19, 6, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = OUTLINE;
-  ctx.lineWidth = 1.4;
-  ctx.stroke();
 
-  // Corner rivets + classic SB4 rounded ring detail
-  ctx.fillStyle = pal.wallHighlight;
-  for (const [rx, ry] of [
-    [px + 7.5, py + 7.5],
-    [px + s - 7.5, py + 7.5],
-  ]) {
+  if (seed % 6 === 0) {
+    const rx = 17 + (seed % 3);
+    const ry = 14 + ((seed >>> 4) % 3);
+
+    ctx.fillStyle = '#39291d';
     ctx.beginPath();
-    ctx.arc(rx, ry, 1.8, 0, Math.PI * 2);
+    ctx.ellipse(cx, cy + 3, rx + 2, ry + 2, -0.04, 0, Math.PI * 2);
     ctx.fill();
+
+    ctx.fillStyle = '#74502f';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, -0.04, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#bd9458';
+    ctx.beginPath();
+    ctx.ellipse(cx - 1, cy - 2, rx - 2, ry - 2, -0.04, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#805b36';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(cx - 1, cy - 2, rx - 6, ry - 5, -0.04, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(231, 194, 126, 0.82)';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.ellipse(cx - 2, cy - 3, rx - 10, ry - 8, -0.04, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = '#3b2b20';
+    ctx.beginPath();
+    ctx.ellipse(cx + 1, cy - 1, 6.2, 4.8, 0.08, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(244, 215, 160, 0.75)';
+    ctx.fillRect(cx - 10, cy - 10, 4, 2);
+    ctx.fillRect(cx + 5, cy + 7, 3, 2);
+    return;
   }
-  const shift = ((gx + gy) & 1) * 1.2;
-  ctx.strokeStyle = pal.wallAccent;
-  ctx.lineWidth = 2;
+
+  const points = 10;
   ctx.beginPath();
-  ctx.ellipse(px + 24, py + 18.5 + shift * 0.3, 8, 5, 0, 0, Math.PI * 2);
+  for (let i = 0; i < points; i++) {
+    const angle = (Math.PI * 2 * i) / points - Math.PI / 2;
+    const h = tileHash(gx, gy, i + 90);
+    const radius = 16.5 * (0.78 + (h % 100) / 420);
+    const x = cx + Math.cos(angle) * radius * 1.08;
+    const y = cy + Math.sin(angle) * radius * 0.88;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+
+  const rockGradient = ctx.createLinearGradient(px + 5, py + 3, px + 41, py + 44);
+  rockGradient.addColorStop(0, '#b0b8a7');
+  rockGradient.addColorStop(0.34, '#778b83');
+  rockGradient.addColorStop(0.72, '#536b68');
+  rockGradient.addColorStop(1, '#344b4a');
+  ctx.fillStyle = rockGradient;
+  ctx.fill();
+  ctx.strokeStyle = '#263b3b';
+  ctx.lineWidth = 3;
   ctx.stroke();
+
+  ctx.fillStyle = 'rgba(207, 216, 190, 0.58)';
+  ctx.beginPath();
+  ctx.moveTo(cx - 12, cy - 11);
+  ctx.lineTo(cx - 3, cy - 16);
+  ctx.lineTo(cx + 5, cy - 11);
+  ctx.lineTo(cx - 2, cy - 5);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = 'rgba(31, 54, 52, 0.42)';
+  ctx.beginPath();
+  ctx.moveTo(cx + 5, cy - 1);
+  ctx.lineTo(cx + 15, cy - 7);
+  ctx.lineTo(cx + 12, cy + 9);
+  ctx.lineTo(cx + 2, cy + 12);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(224, 228, 204, 0.55)';
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.moveTo(cx - 11, cy - 9);
+  ctx.lineTo(cx - 6, cy - 4);
+  ctx.lineTo(cx - 8, cy + 1);
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgba(20, 42, 39, 0.55)';
+  ctx.fillRect(cx + 8, cy + 8, 4, 2);
+  ctx.fillRect(cx - 14, cy + 5, 3, 2);
 }
 
 export function drawBlockTile2D(
   ctx: CanvasRenderingContext2D,
   px: number,
   py: number,
-  pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE
+  _pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE
 ): void {
   const s = TILE_SIZE;
   const cx = px + s / 2;
   const cy = py + s / 2;
 
-  // Soft elliptical ground shadow
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+  // Destructible wooden crate with visible boards, grain and metal nails.
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
   ctx.beginPath();
-  ctx.ellipse(cx, py + s - 5, 19, 6.5, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx, py + s - 4, 19, 6, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Rounded wood crate / soft brick block with smooth bevels
-  const bx = px + 3;
-  const by = py + 3;
-  const bw = s - 6;
-  const bh = s - 6;
-
-  ctx.fillStyle = OUTLINE;
-  drawRoundedRect(ctx, bx, by, bw, bh, 9);
+  ctx.fillStyle = '#352319';
+  drawRoundedRect(ctx, px + 3, py + 3, s - 6, s - 7, 5);
   ctx.fill();
 
-  ctx.fillStyle = pal.blockShadow;
-  drawRoundedRect(ctx, bx + 2, by + 2, bw - 4, bh - 4, 7.5);
+  ctx.fillStyle = '#87512b';
+  drawRoundedRect(ctx, px + 5, py + 5, s - 10, s - 13, 4);
   ctx.fill();
 
-  ctx.fillStyle = pal.blockBase;
-  drawRoundedRect(ctx, bx + 2, by + 2, bw - 4, bh - 8, 7);
-  ctx.fill();
+  for (let i = 0; i < 3; i++) {
+    const boardY = py + 7 + i * 10;
+    ctx.fillStyle = i === 0 ? '#b8793e' : i === 1 ? '#a46835' : '#93582d';
+    drawRoundedRect(ctx, px + 7, boardY, s - 14, 8, 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(47, 28, 17, 0.52)';
+    ctx.fillRect(px + 9, boardY + 7, s - 18, 1);
+  }
 
-  ctx.fillStyle = pal.blockHighlight;
-  drawRoundedRect(ctx, bx + 5, by + 4, bw - 10, 4, 2);
-  ctx.fill();
+  ctx.fillStyle = '#d2a064';
+  ctx.fillRect(px + 8, py + 8, 4, s - 17);
+  ctx.fillRect(px + s - 12, py + 8, 4, s - 17);
+  ctx.fillStyle = '#57351f';
+  ctx.fillRect(cx - 1, py + 8, 2, s - 17);
 
-  // Warm plank / brick detail inside rounded frame
-  ctx.fillStyle = pal.blockSecondary;
-  drawRoundedRect(ctx, bx + 6, by + 10, 13, 8, 3);
-  ctx.fill();
-  drawRoundedRect(ctx, bx + 23, by + 10, 13, 8, 3);
-  ctx.fill();
-  drawRoundedRect(ctx, bx + 11, by + 21, 20, 8, 3);
-  ctx.fill();
-
-  ctx.fillStyle = pal.blockAccent;
+  ctx.strokeStyle = 'rgba(61, 35, 20, 0.58)';
+  ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.arc(cx - 6, cy - 3, 2, 0, Math.PI * 2);
-  ctx.arc(cx + 7, cy + 6, 2, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.moveTo(px + 14, py + 13);
+  ctx.lineTo(px + 22, py + 15);
+  ctx.moveTo(px + 15, py + 24);
+  ctx.lineTo(px + 26, py + 22);
+  ctx.moveTo(px + 18, py + 33);
+  ctx.lineTo(px + 29, py + 31);
+  ctx.stroke();
+
+  ctx.fillStyle = '#e7c18a';
+  for (const [nx, ny] of [
+    [px + 9, py + 9],
+    [px + s - 9, py + 9],
+    [px + 9, py + s - 10],
+    [px + s - 9, py + s - 10],
+  ]) {
+    ctx.fillRect(nx - 1, ny - 1, 3, 3);
+    ctx.fillStyle = '#5b3a24';
+    ctx.fillRect(nx, ny, 1, 1);
+    ctx.fillStyle = '#e7c18a';
+  }
 }
 
 export function drawPickup2D(ctx: CanvasRenderingContext2D, item: ItemPickup, timeMs: number): void {

@@ -46,6 +46,9 @@ export interface RenderFrameInput {
   quality: QualityLevel;
 }
 
+const TERRAIN_PADDING_TILES = 4;
+const TERRAIN_PADDING_PX = TERRAIN_PADDING_TILES * TILE_SIZE;
+
 interface Particle2D {
   x: number;
   y: number;
@@ -220,19 +223,32 @@ export class CanvasGameRenderer {
 
     const worldW = gridW * TILE_SIZE;
     const worldH = gridH * TILE_SIZE;
-    if (this.terrainCanvas.width !== worldW || this.terrainCanvas.height !== worldH) {
-      this.terrainCanvas.width = worldW;
-      this.terrainCanvas.height = worldH;
+    const canvasW = worldW + TERRAIN_PADDING_PX * 2;
+    const canvasH = worldH + TERRAIN_PADDING_PX * 2;
+    if (this.terrainCanvas.width !== canvasW || this.terrainCanvas.height !== canvasH) {
+      this.terrainCanvas.width = canvasW;
+      this.terrainCanvas.height = canvasH;
     }
 
     const tCtx = this.terrainCtx;
-    tCtx.clearRect(0, 0, worldW, worldH);
+    tCtx.clearRect(0, 0, canvasW, canvasH);
+    tCtx.save();
+    tCtx.translate(TERRAIN_PADDING_PX, TERRAIN_PADDING_PX);
 
+    // A grass field extends outside the arena to connect the play area to its world.
+    for (let gy = -TERRAIN_PADDING_TILES; gy < gridH + TERRAIN_PADDING_TILES; gy++) {
+      for (let gx = -TERRAIN_PADDING_TILES; gx < gridW + TERRAIN_PADDING_TILES; gx++) {
+        drawTileAt(tCtx, TileType.EMPTY, gx, gy, CLASSIC_ARENA_PALETTE);
+      }
+    }
+
+    // Existing collision tiles are painted over the scenery without changing gameplay data.
     for (let gy = 0; gy < gridH; gy++) {
       for (let gx = 0; gx < gridW; gx++) {
         drawTileAt(tCtx, tiles[gy][gx], gx, gy, CLASSIC_ARENA_PALETTE);
       }
     }
+    tCtx.restore();
   }
 
   private updateParticles(dtSec: number): void {
@@ -380,13 +396,13 @@ export class CanvasGameRenderer {
     ctx.scale(this.camZoom, this.camZoom);
     ctx.translate(-this.camX, -this.camY);
 
-    // Board outer arcade bezel
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    // 3. Cached static tiles plus the surrounding grass field.
+    ctx.drawImage(this.terrainCanvas, -TERRAIN_PADDING_PX, -TERRAIN_PADDING_PX);
+
+    // Subtle dark lip keeps the arena boundary readable over the natural ground.
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
     drawRoundedRect(ctx, -10, -10, worldW + 20, worldH + 22, 14);
     ctx.fill();
-
-    // 3. Cached static tiles (floor, indestructible walls, destructible blocks)
-    ctx.drawImage(this.terrainCanvas, 0, 0);
 
     // 4. Revealed Powerups & Spotted Beast Eggs
     for (const item of items) {

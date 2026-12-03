@@ -14,7 +14,7 @@ import {
   TileType,
 } from '../game/types';
 
-const publicAsset = (path: string): string => `${import.meta.env.BASE_URL}${path.replace(/^\\/+/, '')}`;
+const publicAsset = (path: string): string => `${import.meta.env.BASE_URL}${path}`;
 
 const OUTLINE = '#0b1020';
 const TERRAIN_ATLAS: HTMLImageElement | null =

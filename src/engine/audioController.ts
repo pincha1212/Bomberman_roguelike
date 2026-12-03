@@ -13,6 +13,7 @@ export type SfxKind =
   | 'enemyKill'
   | 'bossHit'
   | 'bossRoar'
+  | 'bossLunge'
   | 'death'
   | 'reward';
 
@@ -189,6 +190,7 @@ class RetroAudioEngine {
       enemyKill: [460, 0.09, 'square', 0.06],
       bossHit: [220, 0.12, 'square', 0.07],
       bossRoar: [52, 0.45, 'sawtooth', 0.09],
+      bossLunge: [145, 0.16, 'sawtooth', 0.065],
       death: [70, 0.5, 'sawtooth', 0.09],
       reward: [620, 0.18, 'triangle', 0.07],
     };

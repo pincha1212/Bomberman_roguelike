@@ -630,7 +630,7 @@ export class GameSimulation {
       const hp = 6 + (tier - 1) * 2;
       const centerPx = Math.floor(generated.width / 2) * TILE_SIZE;
       const centerPy = Math.floor(generated.height / 2) * TILE_SIZE;
-      const bossName = `Coloso Nivel ${level}`;
+      const bossName = `Araña Madre · Nv.${level}`;
       this.boss = {
         id: `boss_${level}`,
         name: bossName,
@@ -642,23 +642,31 @@ export class GameSimulation {
         maxHp: hp,
         trailingHp: hp,
         phase: 1,
-        dir: 'left',
-        speed: 1.45 + Math.min(0.6, tier * 0.08),
+        dir: 'down',
+        speed: 1.48 + Math.min(0.6, tier * 0.08),
         hitFlashMs: 0,
-        bombCooldownMs: 1800,
-        slamCooldownMs: 3600,
-        telegraphMs: 0,
-        pendingAttack: null,
-        telegraphCells: [],
         defeated: false,
         koTimerMs: 0,
+        aiState: 'stalk',
+        aiStateTimerMs: 1850,
+        walkCycle: 0,
+        stridePhase: 0,
+        isMoving: false,
+        stepDustCooldownMs: 0,
+        lungeDirX: 0,
+        lungeDirY: 1,
+        twitchTimerMs: 360,
+        twitchAngle: 0,
+        squashX: 1,
+        squashY: 1,
+        patrolTarget: null,
       };
       if (this.phase !== 'title') {
         audioController.playSfx('bossRoar');
         this.callbacks.onToast({
-          icon: '☠',
-          name: bossName.toUpperCase(),
-          desc: 'Jefe de nivel · esquivá sus ataques telegrafiados.',
+          icon: '🕷',
+          name: 'ARAÑA MADRE MUTANTE',
+          desc: 'Bestia arácnida · acecha en la arena y embiste con estampidas repentinas.',
           color: '#fb7185',
         });
       }
@@ -1084,7 +1092,7 @@ export class GameSimulation {
       if (occupied) return null;
     }
 
-    const baseFuse = owner === 'boss' ? BOSS_CONFIG.bombFuseMs : 2400;
+    const baseFuse = 2400;
     const fuseTotalMs = fuseOverrideMs ?? baseFuse;
 
     const bomb: BombEntity = {
@@ -1444,67 +1452,268 @@ export class GameSimulation {
     }
   }
 
+  private pickBossStalkTarget(bcx: number, bcy: number, pcx: number, pcy: number): GridPoint {
+    const gridH = this.tiles.length;
+    const gridW = this.tiles[0]?.length ?? 15;
+    const candidates: GridPoint[] = [];
+    for (let attempt = 0; attempt < 18; attempt++) {
+      const gx = 1 + Math.floor(Math.random() * Math.max(1, gridW - 2));
+      const gy = 1 + Math.floor(Math.random() * Math.max(1, gridH - 2));
+      if (this.tiles[gy]?.[gx] !== TileType.EMPTY) continue;
+      const tx = (gx + 0.5) * TILE_SIZE;
+      const ty = (gy + 0.5) * TILE_SIZE;
+      const distPlayer = Math.hypot(tx - pcx, ty - pcy);
+      const distSelf = Math.hypot(tx - bcx, ty - bcy);
+      if (distPlayer >= TILE_SIZE * 3 && distSelf >= TILE_SIZE * 2) {
+        candidates.push({ x: gx, y: gy });
+      }
+    }
+    if (candidates.length > 0) {
+      return candidates[Math.floor(Math.random() * candidates.length)];
+    }
+    return {
+      x: Math.floor(gridW / 2),
+      y: Math.floor(gridH / 2),
+    };
+  }
+
   private updateBoss(dtMs: number, dtSec: number): void {
     const boss = this.boss;
     if (!boss) return;
 
     boss.hitFlashMs = Math.max(0, boss.hitFlashMs - dtMs);
     boss.trailingHp += (boss.hp - boss.trailingHp) * Math.min(1, dtSec * 4.5);
+    boss.squashX += (1 - boss.squashX) * Math.min(1, dtSec * 12);
+    boss.squashY += (1 - boss.squashY) * Math.min(1, dtSec * 12);
+    boss.twitchAngle *= Math.max(0, 1 - dtSec * 18);
+    boss.stepDustCooldownMs = Math.max(0, boss.stepDustCooldownMs - dtMs);
 
     if (boss.defeated) {
       boss.koTimerMs = Math.max(0, boss.koTimerMs - dtMs);
+      boss.isMoving = false;
       return;
     }
 
     const nextPhase = getBossPhase(boss.hp, boss.maxHp);
     if (nextPhase !== boss.phase) {
       boss.phase = nextPhase;
+      boss.squashX = 1.24;
+      boss.squashY = 0.78;
+      boss.twitchAngle = (Math.random() < 0.5 ? -1 : 1) * 0.16;
       audioController.playSfx('bossRoar');
       this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.5);
       this.spawnFloater(`FASE ${nextPhase}`, boss.x + boss.width / 2, boss.y - 8, '#fb7185');
+      // Enraged phase shift triggers a sharp windup into an immediate hunt!
+      boss.aiState = 'windup';
+      boss.aiStateTimerMs = BOSS_CONFIG.windupDurationMs[boss.phase];
     }
 
-    if (boss.pendingAttack) {
-      boss.telegraphMs -= dtMs;
-      if (boss.telegraphMs <= 0) {
-        if (boss.pendingAttack === 'bomb-throw') {
-          for (const c of boss.telegraphCells) {
-            this.placeBomb(c.x, c.y, 'boss', BOSS_CONFIG.bombRange[boss.phase]);
-          }
-        } else if (boss.pendingAttack === 'ground-slam') {
-          const cells = boss.telegraphCells.map((c) => ({ gx: c.x, gy: c.y, isCenter: false }));
-          this.explosions.push({
-            id: `exp_slam_${this.nextIdCounter++}`,
-            owner: 'boss',
-            cells,
-            timerMs: 360,
-            durationMs: 360,
-          });
-          audioController.playSfx('boom');
-          this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.65);
-        }
-        boss.pendingAttack = null;
-        boss.telegraphCells = [];
-      }
-      return;
+    // Sudden arachnid micro-twitches for unsettling organic feel
+    boss.twitchTimerMs -= dtMs;
+    if (boss.twitchTimerMs <= 0) {
+      const fastTwitch = boss.aiState === 'windup' || boss.aiState === 'chase';
+      boss.twitchTimerMs = fastTwitch ? 130 + Math.random() * 200 : 340 + Math.random() * 580;
+      boss.twitchAngle = (Math.random() < 0.5 ? -1 : 1) * (fastTwitch ? 0.12 : 0.065);
     }
 
     const pcx = this.player.x + this.player.width / 2;
     const pcy = this.player.y + this.player.height / 2;
     const bcx = boss.x + boss.width / 2;
     const bcy = boss.y + boss.height / 2;
-    const dx = pcx - bcx;
-    const dy = pcy - bcy;
-    const dist = Math.hypot(dx, dy) || 1;
-    const stepPx = boss.speed * BOSS_CONFIG.phaseSpeedMult[boss.phase] * TILE_SIZE * dtSec;
+    const dxToPlayer = pcx - bcx;
+    const dyToPlayer = pcy - bcy;
+    const distToPlayer = Math.hypot(dxToPlayer, dyToPlayer) || 1;
 
-    const nx = boss.x + (dx / dist) * stepPx;
-    const ny = boss.y + (dy / dist) * stepPx;
-    if (canOccupyRect(this.tiles, nx, boss.y, boss.width, boss.height, { canFly: false })) {
-      boss.x = nx;
+    boss.aiStateTimerMs -= dtMs;
+    const phaseMult = BOSS_CONFIG.phaseSpeedMult[boss.phase];
+    let moveVecX = 0;
+    let moveVecY = 0;
+    let targetSpeedMult = 0;
+    let strideFreqHz = 5.0;
+
+    if (boss.aiState === 'stalk') {
+      // Stalks/prowls around the arena WITHOUT chasing the player continuously
+      if (
+        !boss.patrolTarget ||
+        Math.hypot((boss.patrolTarget.x + 0.5) * TILE_SIZE - bcx, (boss.patrolTarget.y + 0.5) * TILE_SIZE - bcy) <
+          TILE_SIZE * 0.75
+      ) {
+        boss.patrolTarget = this.pickBossStalkTarget(bcx, bcy, pcx, pcy);
+      }
+
+      // Brief eerie stare pauses while stalking
+      const pauseWindow = boss.aiStateTimerMs > 450 && Math.floor(boss.aiStateTimerMs / 650) % 3 === 1;
+      if (!pauseWindow) {
+        const tx = (boss.patrolTarget.x + 0.5) * TILE_SIZE;
+        const ty = (boss.patrolTarget.y + 0.5) * TILE_SIZE;
+        const pdx = tx - bcx;
+        const pdy = ty - bcy;
+        const pDist = Math.hypot(pdx, pdy) || 1;
+        moveVecX = pdx / pDist;
+        moveVecY = pdy / pDist;
+        targetSpeedMult = BOSS_CONFIG.stalkSpeedMult;
+        strideFreqHz = 5.4;
+      }
+
+      if (boss.aiStateTimerMs <= 0) {
+        // Snap abruptly into rear-up windup before a chase burst!
+        boss.aiState = 'windup';
+        boss.aiStateTimerMs = BOSS_CONFIG.windupDurationMs[boss.phase];
+        boss.squashX = 1.22;
+        boss.squashY = 0.8;
+        boss.twitchAngle = (Math.random() < 0.5 ? -1 : 1) * 0.14;
+        this.renderer.spawnBurstPx(bcx, bcy + boss.height * 0.35, '#9f1239', 10, 0.75);
+      }
+    } else if (boss.aiState === 'windup') {
+      // Freezes and rears up menacingly with horned head raised before surging
+      targetSpeedMult = 0;
+      if (boss.aiStateTimerMs <= 0) {
+        boss.aiState = 'chase';
+        boss.aiStateTimerMs = BOSS_CONFIG.chaseDurationMs[boss.phase];
+        boss.squashX = 0.82;
+        boss.squashY = 1.24;
+        boss.patrolTarget = null;
+        audioController.playSfx('bossLunge');
+        this.renderer.spawnBurstPx(bcx, bcy + boss.height * 0.38, '#52525b', 10, 0.85);
+      }
+    } else if (boss.aiState === 'chase') {
+      // Intermittent active pursuit with erratic arachnid weave and sudden lunge
+      const dirX = dxToPlayer / distToPlayer;
+      const dirY = dyToPlayer / distToPlayer;
+      const weave = Math.sin(boss.stridePhase * Math.PI * 2.5) * 0.28;
+      moveVecX = dirX - dirY * weave;
+      moveVecY = dirY + dirX * weave;
+      const norm = Math.hypot(moveVecX, moveVecY) || 1;
+      moveVecX /= norm;
+      moveVecY /= norm;
+      targetSpeedMult = BOSS_CONFIG.chaseSpeedMult[boss.phase];
+      strideFreqHz = 9.2;
+
+      const elapsedChase = BOSS_CONFIG.chaseDurationMs[boss.phase] - boss.aiStateTimerMs;
+      if (distToPlayer < TILE_SIZE * 2.4 && elapsedChase > 480) {
+        // Sudden abrupt claw-lunge at close range!
+        boss.aiState = 'lunge';
+        boss.aiStateTimerMs = BOSS_CONFIG.lungeDurationMs;
+        boss.lungeDirX = dirX;
+        boss.lungeDirY = dirY;
+        boss.squashX = 0.78;
+        boss.squashY = 1.28;
+        boss.twitchAngle = (Math.random() < 0.5 ? -1 : 1) * 0.15;
+        audioController.playSfx('bossLunge');
+        this.renderer.spawnBurstPx(bcx, bcy + boss.height * 0.3, '#f43f5e', 12, 1.0);
+      } else if (boss.aiStateTimerMs <= 0) {
+        boss.aiState = 'recover';
+        boss.aiStateTimerMs = BOSS_CONFIG.recoverDurationMs[boss.phase];
+        boss.squashX = 1.15;
+        boss.squashY = 0.86;
+      }
+    } else if (boss.aiState === 'lunge') {
+      // Abrupt high-speed claw slash lunge
+      moveVecX = boss.lungeDirX;
+      moveVecY = boss.lungeDirY;
+      targetSpeedMult = BOSS_CONFIG.lungeSpeedMult;
+      strideFreqHz = 13.0;
+
+      if (boss.aiStateTimerMs <= 0) {
+        boss.aiState = 'recover';
+        boss.aiStateTimerMs = BOSS_CONFIG.recoverDurationMs[boss.phase];
+        boss.squashX = 1.22;
+        boss.squashY = 0.8;
+      }
+    } else if (boss.aiState === 'recover') {
+      // Post-chase cooldown: NOT chasing! Slowly prowls away or catches breath
+      if (distToPlayer < TILE_SIZE * 2.8 && boss.aiStateTimerMs > 420) {
+        moveVecX = -(dxToPlayer / distToPlayer) * 0.6;
+        moveVecY = -(dyToPlayer / distToPlayer) * 0.6;
+        targetSpeedMult = 0.42;
+        strideFreqHz = 4.4;
+      }
+      if (boss.aiStateTimerMs <= 0) {
+        const [minS, maxS] = BOSS_CONFIG.stalkDurationMs[boss.phase];
+        boss.aiState = 'stalk';
+        boss.aiStateTimerMs = minS + Math.random() * (maxS - minS);
+        boss.patrolTarget = this.pickBossStalkTarget(bcx, bcy, pcx, pcy);
+      }
     }
-    if (canOccupyRect(this.tiles, boss.x, ny, boss.width, boss.height, { canFly: false })) {
-      boss.y = ny;
+
+    // Step-burst walking gait: instead of smooth linear gliding, spider steps surge & plant abruptly
+    let movedDist = 0;
+    if (targetSpeedMult > 0 && (moveVecX !== 0 || moveVecY !== 0)) {
+      const prevHalfCycle = Math.floor(boss.stridePhase * 2);
+      boss.stridePhase += dtSec * strideFreqHz;
+      const nextHalfCycle = Math.floor(boss.stridePhase * 2);
+
+      // Sharp step pulse: surges hard during 68% of stride, plants firmly during 32%
+      const cycleFrac = boss.stridePhase % 1;
+      const gaitPulse =
+        boss.aiState === 'lunge'
+          ? 1.0
+          : cycleFrac < 0.68
+            ? 1.38
+            : 0.16;
+
+      if (nextHalfCycle !== prevHalfCycle && boss.stepDustCooldownMs <= 0) {
+        boss.stepDustCooldownMs = boss.aiState === 'chase' ? 95 : 175;
+        boss.squashX = 1.08;
+        boss.squashY = 0.92;
+        if (boss.aiState === 'chase' || boss.aiState === 'lunge') {
+          this.renderer.spawnBurstPx(
+            bcx + (Math.random() - 0.5) * 28,
+            boss.y + boss.height - 2,
+            '#3f3f46',
+            3,
+            0.45
+          );
+        }
+      }
+
+      const stepPx = boss.speed * phaseMult * targetSpeedMult * gaitPulse * TILE_SIZE * dtSec;
+      const nx = boss.x + moveVecX * stepPx;
+      const ny = boss.y + moveVecY * stepPx;
+      const prevX = boss.x;
+      const prevY = boss.y;
+
+      let movedX = false;
+      let movedY = false;
+      if (canOccupyRect(this.tiles, nx, boss.y, boss.width, boss.height, { canFly: false })) {
+        boss.x = nx;
+        movedX = true;
+      } else if (boss.aiState === 'stalk') {
+        boss.patrolTarget = null;
+      }
+      if (canOccupyRect(this.tiles, boss.x, ny, boss.width, boss.height, { canFly: false })) {
+        boss.y = ny;
+        movedY = true;
+      } else if (boss.aiState === 'stalk') {
+        boss.patrolTarget = null;
+      }
+
+      // During stampede (chase/lunge), slide slightly around 1-tile corners if one axis is blocked
+      if ((boss.aiState === 'chase' || boss.aiState === 'lunge') && !movedX && Math.abs(moveVecX) > 0.2) {
+        const nudgeY = (moveVecY >= 0 ? 1 : -1) * stepPx * 0.85;
+        if (canOccupyRect(this.tiles, boss.x, boss.y + nudgeY, boss.width, boss.height, { canFly: false })) {
+          boss.y += nudgeY;
+        }
+      }
+      if ((boss.aiState === 'chase' || boss.aiState === 'lunge') && !movedY && Math.abs(moveVecY) > 0.2) {
+        const nudgeX = (moveVecX >= 0 ? 1 : -1) * stepPx * 0.85;
+        if (canOccupyRect(this.tiles, boss.x + nudgeX, boss.y, boss.width, boss.height, { canFly: false })) {
+          boss.x += nudgeX;
+        }
+      }
+
+      movedDist = Math.hypot(boss.x - prevX, boss.y - prevY);
+      boss.isMoving = movedDist > 0.08;
+      if (boss.isMoving) {
+        boss.walkCycle += movedDist / 13;
+        if (Math.abs(moveVecX) > Math.abs(moveVecY)) {
+          boss.dir = moveVecX >= 0 ? 'right' : 'left';
+        } else {
+          boss.dir = moveVecY >= 0 ? 'down' : 'up';
+        }
+      }
+    } else {
+      boss.isMoving = false;
     }
 
     if (
@@ -1522,49 +1731,6 @@ export class GameSimulation {
     ) {
       this.damagePlayer(`Embestida de ${boss.name}`);
     }
-
-    boss.bombCooldownMs -= dtMs;
-    boss.slamCooldownMs -= dtMs;
-
-    const bossActiveBombs = this.bombs.filter((b) => b.owner === 'boss').length;
-    if (boss.bombCooldownMs <= 0 && bossActiveBombs < BOSS_CONFIG.bombCap) {
-      boss.bombCooldownMs = BOSS_CONFIG.bombIntervalMs[boss.phase];
-      const count = BOSS_CONFIG.bombThrowCount[boss.phase];
-      const pgx = Math.floor(pcx / TILE_SIZE);
-      const pgy = Math.floor(pcy / TILE_SIZE);
-      const targets: GridPoint[] = [];
-      const offsets = [
-        [0, 0],
-        [1, 0],
-        [-1, 0],
-        [0, 1],
-        [0, -1],
-      ];
-      for (const [ox, oy] of offsets) {
-        if (targets.length >= count) break;
-        const tx = Math.max(1, Math.min(13, pgx + ox));
-        const ty = Math.max(1, Math.min(13, pgy + oy));
-        if (this.tiles[ty]?.[tx] !== TileType.WALL && this.tiles[ty]?.[tx] !== TileType.BLOCK) {
-          targets.push({ x: tx, y: ty });
-        }
-      }
-      if (targets.length > 0) {
-        boss.pendingAttack = 'bomb-throw';
-        boss.telegraphMs = BOSS_CONFIG.telegraphMs;
-        boss.telegraphCells = targets;
-      }
-    } else if (boss.slamCooldownMs <= 0 && dist < TILE_SIZE * 4.5) {
-      boss.slamCooldownMs = BOSS_CONFIG.slamIntervalMs[boss.phase];
-      const bgx = Math.floor(bcx / TILE_SIZE);
-      const bgy = Math.floor(bcy / TILE_SIZE);
-      const slamCells = computeExplosionCells(this.tiles, bgx, bgy, BOSS_CONFIG.slamRange[boss.phase]).map((c) => ({
-        x: c.gx,
-        y: c.gy,
-      }));
-      boss.pendingAttack = 'ground-slam';
-      boss.telegraphMs = BOSS_CONFIG.telegraphMs;
-      boss.telegraphCells = slamCells;
-    }
   }
 
   private damageBoss(dmg: number): void {
@@ -1580,8 +1746,6 @@ export class GameSimulation {
     if (boss.hp <= 0) {
       boss.defeated = true;
       boss.koTimerMs = 600;
-      boss.pendingAttack = null;
-      boss.telegraphCells = [];
       this.kills += 1;
       const pts = 500;
       this.addScore(pts);

@@ -143,6 +143,8 @@ export interface EnemyEntity {
   recentTiles: string[];
 }
 
+export type BossAiState = 'stalk' | 'windup' | 'chase' | 'lunge' | 'recover';
+
 export interface BossEntity {
   id: string;
   name: string;
@@ -157,13 +159,21 @@ export interface BossEntity {
   dir: Direction;
   speed: number;
   hitFlashMs: number;
-  bombCooldownMs: number;
-  slamCooldownMs: number;
-  telegraphMs: number;
-  pendingAttack: 'bomb-throw' | 'ground-slam' | null;
-  telegraphCells: GridPoint[];
   defeated: boolean;
   koTimerMs: number;
+  aiState: BossAiState;
+  aiStateTimerMs: number;
+  walkCycle: number;
+  stridePhase: number;
+  isMoving: boolean;
+  stepDustCooldownMs: number;
+  lungeDirX: number;
+  lungeDirY: number;
+  twitchTimerMs: number;
+  twitchAngle: number;
+  squashX: number;
+  squashY: number;
+  patrolTarget: GridPoint | null;
 }
 
 export interface CollapseBlock {

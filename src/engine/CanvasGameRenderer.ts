@@ -25,6 +25,7 @@ import {
   drawRoundedRect,
   drawTileAt,
   drawWallTile2D,
+  getTerrainSpriteVersion,
 } from './sprites2d';
 
 export interface RenderFrameInput {
@@ -75,6 +76,7 @@ export class CanvasGameRenderer {
   private dpr = 1;
 
   private cachedTerrainRevision = -1;
+  private cachedTerrainSpriteVersion = -1;
   private cachedGridW = 0;
   private cachedGridH = 0;
   private cachedBgGrad: CanvasGradient | null = null;
@@ -209,8 +211,10 @@ export class CanvasGameRenderer {
     const gridW = tiles[0]?.length ?? 0;
     if (gridW === 0 || gridH === 0) return;
 
+    const spriteVersion = getTerrainSpriteVersion();
     if (
       this.cachedTerrainRevision === gridRevision &&
+      this.cachedTerrainSpriteVersion === spriteVersion &&
       this.cachedGridW === gridW &&
       this.cachedGridH === gridH
     ) {
@@ -218,6 +222,7 @@ export class CanvasGameRenderer {
     }
 
     this.cachedTerrainRevision = gridRevision;
+    this.cachedTerrainSpriteVersion = spriteVersion;
     this.cachedGridW = gridW;
     this.cachedGridH = gridH;
 
@@ -245,7 +250,7 @@ export class CanvasGameRenderer {
     // Existing collision tiles are painted over the scenery without changing gameplay data.
     for (let gy = 0; gy < gridH; gy++) {
       for (let gx = 0; gx < gridW; gx++) {
-        drawTileAt(tCtx, tiles[gy][gx], gx, gy, CLASSIC_ARENA_PALETTE);
+        drawTileAt(tCtx, tiles[gy][gx], gx, gy, CLASSIC_ARENA_PALETTE, tiles);
       }
     }
     tCtx.restore();
@@ -397,18 +402,12 @@ export class CanvasGameRenderer {
     ctx.translate(-this.camX, -this.camY);
 
     // Soft arena shadow sits below the terrain, so it cannot cover gameplay tiles.
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.30)';
-    drawRoundedRect(ctx, -10, -10, worldW + 20, worldH + 22, 14);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
+    drawRoundedRect(ctx, -6, -6, worldW + 12, worldH + 14, 10);
     ctx.fill();
 
     // 3. Cached static tiles plus the surrounding grass field.
     ctx.drawImage(this.terrainCanvas, -TERRAIN_PADDING_PX, -TERRAIN_PADDING_PX);
-
-    // A thin outline remains visible above the natural ground.
-    ctx.strokeStyle = 'rgba(4, 18, 10, 0.55)';
-    ctx.lineWidth = 4;
-    drawRoundedRect(ctx, -10, -10, worldW + 20, worldH + 22, 14);
-    ctx.stroke();
 
     // 4. Revealed Powerups & Spotted Beast Eggs
     for (const item of items) {
@@ -456,7 +455,7 @@ export class CanvasGameRenderer {
       ctx.fillRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4);
       ctx.save();
       ctx.globalAlpha = Math.min(1, 0.35 + fb.progress * 0.65);
-      drawWallTile2D(ctx, fb.gx, fb.gy, px, py - dropOffset, CLASSIC_ARENA_PALETTE);
+      drawWallTile2D(ctx, fb.gx, fb.gy, px, py - dropOffset, CLASSIC_ARENA_PALETTE, tiles);
       ctx.restore();
     }
 
@@ -471,11 +470,6 @@ export class CanvasGameRenderer {
 
     // 11. Floating combat/pickup text
     drawFloaters2D(ctx, floaters);
-
-    // Subtle crisp frame outline around the arena
-    ctx.strokeStyle = 'rgba(250, 204, 21, 0.25)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(-1, -1, worldW + 2, worldH + 2);
 
     ctx.restore();
   }

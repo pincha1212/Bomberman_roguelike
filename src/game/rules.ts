@@ -36,15 +36,15 @@ export const ENEMY_BEHAVIOR_PARAMS: Record<
 
 export const BOSS_CONFIG = {
   phaseThresholds: { phase2: 0.66, phase3: 0.33 },
-  telegraphMs: 650,
-  bombCap: 4,
-  bombFuseMs: 2100,
-  bombThrowCount: { 1: 1, 2: 2, 3: 2 } as Record<1 | 2 | 3, number>,
-  bombIntervalMs: { 1: 2900, 2: 2450, 3: 2050 } as Record<1 | 2 | 3, number>,
-  bombRange: { 1: 2, 2: 3, 3: 4 } as Record<1 | 2 | 3, number>,
-  slamIntervalMs: { 1: 5400, 2: 4700, 3: 4000 } as Record<1 | 2 | 3, number>,
-  slamRange: { 1: 4, 2: 5, 3: 6 } as Record<1 | 2 | 3, number>,
-  phaseSpeedMult: { 1: 1.0, 2: 1.08, 3: 1.16 } as Record<1 | 2 | 3, number>,
+  phaseSpeedMult: { 1: 1.0, 2: 1.12, 3: 1.24 } as Record<1 | 2 | 3, number>,
+  stalkDurationMs: { 1: [2100, 3100], 2: [1600, 2400], 3: [1200, 1850] } as Record<1 | 2 | 3, [number, number]>,
+  windupDurationMs: { 1: 520, 2: 430, 3: 350 } as Record<1 | 2 | 3, number>,
+  chaseDurationMs: { 1: 1850, 2: 2150, 3: 2450 } as Record<1 | 2 | 3, number>,
+  lungeDurationMs: 320,
+  recoverDurationMs: { 1: 1450, 2: 1180, 3: 920 } as Record<1 | 2 | 3, number>,
+  stalkSpeedMult: 0.54,
+  chaseSpeedMult: { 1: 1.58, 2: 1.76, 3: 1.96 } as Record<1 | 2 | 3, number>,
+  lungeSpeedMult: 2.65,
 };
 
 export function isBossStage(level: number): boolean {

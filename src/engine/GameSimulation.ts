@@ -1,4 +1,4 @@
-import { createRng, generateArcadeStage } from '../game/dungeon';
+import { createRng, generateArcadeStage, hashSeed } from '../game/dungeon';
 import {
   CLASSIC_ARENA_PALETTE,
   SPIDER_ENEMY_PROFILE,
@@ -50,6 +50,7 @@ import {
 } from '../game/types';
 import { audioController } from './audioController';
 import { CanvasGameRenderer } from './CanvasGameRenderer';
+import { getDestructibleParticleColor } from './sprites2d';
 
 const STORAGE_BEST_LEVEL = 'bombermanBestLevelV10';
 const STORAGE_BEST_SCORE = 'bombermanBestScoreV10';
@@ -128,6 +129,7 @@ export class GameSimulation {
 
   private tiles: TileType[][] = [];
   private gridRevision = 0;
+  private mapVisualSalt = 0;
   private collapse: MapCollapseState = initMapCollapse(false);
 
   private player: PlayerState;
@@ -566,6 +568,7 @@ export class GameSimulation {
 
     this.tiles = generated.tiles;
     this.gridRevision += 1;
+    this.mapVisualSalt = hashSeed(`${seed}|level:${level}|destructibles`) & 0x7fffffff;
     this.renderer.invalidateTerrain();
 
     // Place player cleanly at spawn (preserve equipped mount across stages!)
@@ -1237,7 +1240,7 @@ export class GameSimulation {
         this.renderer.spawnBurstPx(
           (cell.gx + 0.5) * TILE_SIZE,
           (cell.gy + 0.5) * TILE_SIZE,
-          CLASSIC_ARENA_PALETTE.particleBlock,
+          getDestructibleParticleColor(cell.gx, cell.gy, this.mapVisualSalt),
           12,
           0.95
         );
@@ -2010,6 +2013,7 @@ export class GameSimulation {
       cameraMode: this.cameraMode,
       tiles: this.tiles,
       gridRevision: this.gridRevision,
+      mapSalt: this.mapVisualSalt,
       bombs: this.bombs,
       explosions: this.explosions,
       items: this.items,

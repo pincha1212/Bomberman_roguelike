@@ -33,6 +33,7 @@ export interface RenderFrameInput {
   cameraMode: CameraMode;
   tiles: TileType[][];
   gridRevision: number;
+  mapSalt?: number;
   bombs: BombEntity[];
   explosions: ExplosionEntity[];
   items: ItemPickup[];
@@ -77,6 +78,7 @@ export class CanvasGameRenderer {
 
   private cachedTerrainRevision = -1;
   private cachedTerrainSpriteVersion = -1;
+  private cachedMapSalt = 0;
   private cachedGridW = 0;
   private cachedGridH = 0;
   private cachedBgGrad: CanvasGradient | null = null;
@@ -206,7 +208,7 @@ export class CanvasGameRenderer {
     }
   }
 
-  private ensureTerrainCache(tiles: TileType[][], gridRevision: number): void {
+  private ensureTerrainCache(tiles: TileType[][], gridRevision: number, mapSalt = 0): void {
     const gridH = tiles.length;
     const gridW = tiles[0]?.length ?? 0;
     if (gridW === 0 || gridH === 0) return;
@@ -215,6 +217,7 @@ export class CanvasGameRenderer {
     if (
       this.cachedTerrainRevision === gridRevision &&
       this.cachedTerrainSpriteVersion === spriteVersion &&
+      this.cachedMapSalt === mapSalt &&
       this.cachedGridW === gridW &&
       this.cachedGridH === gridH
     ) {
@@ -223,6 +226,7 @@ export class CanvasGameRenderer {
 
     this.cachedTerrainRevision = gridRevision;
     this.cachedTerrainSpriteVersion = spriteVersion;
+    this.cachedMapSalt = mapSalt;
     this.cachedGridW = gridW;
     this.cachedGridH = gridH;
 
@@ -250,7 +254,7 @@ export class CanvasGameRenderer {
     // Existing collision tiles are painted over the scenery without changing gameplay data.
     for (let gy = 0; gy < gridH; gy++) {
       for (let gx = 0; gx < gridW; gx++) {
-        drawTileAt(tCtx, tiles[gy][gx], gx, gy, CLASSIC_ARENA_PALETTE, tiles);
+        drawTileAt(tCtx, tiles[gy][gx], gx, gy, CLASSIC_ARENA_PALETTE, tiles, mapSalt);
       }
     }
     tCtx.restore();
@@ -327,6 +331,7 @@ export class CanvasGameRenderer {
       cameraMode,
       tiles,
       gridRevision,
+      mapSalt = 0,
       bombs,
       explosions,
       items,
@@ -347,7 +352,7 @@ export class CanvasGameRenderer {
     const worldW = gridW * TILE_SIZE;
     const worldH = gridH * TILE_SIZE;
 
-    this.ensureTerrainCache(tiles, gridRevision);
+    this.ensureTerrainCache(tiles, gridRevision, mapSalt);
     this.updateParticles(dtSec);
     const { topInset } = this.updateCamera2D(
       phase,

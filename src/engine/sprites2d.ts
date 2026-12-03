@@ -20,6 +20,8 @@ const TERRAIN_ATLAS: HTMLImageElement | null =
   typeof Image !== 'undefined' ? new Image() : null;
 export const USER_ROCK_SPRITE_SRC = publicAsset('assets/aistudio/1796300412643_d2657ecf.jpg');
 export const ROCK_WALL_ATLAS_SRC = publicAsset('assets/sprites/rock-walls-96.png');
+export const DESTRUCTIBLES_ATLAS_SRC = publicAsset('assets/sprites/destructibles-96.png');
+export const DESTRUCTIBLE_VARIANT_COUNT = 57;
 
 let terrainSpriteVersion = 0;
 export function getTerrainSpriteVersion(): number {
@@ -40,6 +42,15 @@ if (ROCK_WALL_ATLAS) {
     terrainSpriteVersion += 1;
   };
   ROCK_WALL_ATLAS.src = ROCK_WALL_ATLAS_SRC;
+}
+
+const DESTRUCTIBLES_ATLAS: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+if (DESTRUCTIBLES_ATLAS) {
+  DESTRUCTIBLES_ATLAS.onload = () => {
+    terrainSpriteVersion += 1;
+  };
+  DESTRUCTIBLES_ATLAS.src = DESTRUCTIBLES_ATLAS_SRC;
 }
 
 const USER_ROCK_RAW_IMAGE: HTMLImageElement | null =
@@ -87,6 +98,53 @@ function drawRockAtlasCell(
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(
       ROCK_WALL_ATLAS,
+      col * 96,
+      row * 96,
+      96,
+      96,
+      Math.round(px + offsetX),
+      Math.round(py + offsetY),
+      destW,
+      destH
+    );
+    ctx.restore();
+    return true;
+  }
+  return false;
+}
+
+export function getDestructibleVariantIndex(gx: number, gy: number, mapSalt = 0): number {
+  return tileHash(gx, gy, 307 + (mapSalt | 0)) % DESTRUCTIBLE_VARIANT_COUNT;
+}
+
+export function getDestructibleParticleColor(gx: number, gy: number, mapSalt = 0): string {
+  const idx = getDestructibleVariantIndex(gx, gy, mapSalt);
+  if (idx < 23) return '#b8793e';
+  if (idx < 38) return '#d98a5b';
+  if (idx < 44) return '#d6c3a5';
+  if (idx === 50) return '#c86e4b';
+  if (idx < 53) return '#8da27c';
+  return '#5c9e49';
+}
+
+function drawDestructibleAtlasCell(
+  ctx: CanvasRenderingContext2D,
+  variantIndex: number,
+  px: number,
+  py: number,
+  destW = TILE_SIZE,
+  destH = TILE_SIZE,
+  offsetX = 0,
+  offsetY = 0
+): boolean {
+  if (DESTRUCTIBLES_ATLAS && DESTRUCTIBLES_ATLAS.complete && DESTRUCTIBLES_ATLAS.naturalWidth >= 768) {
+    const col = variantIndex % 8;
+    const row = Math.floor(variantIndex / 8);
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(
+      DESTRUCTIBLES_ATLAS,
       col * 96,
       row * 96,
       96,
@@ -844,67 +902,31 @@ export function drawBlockTile2D(
   ctx: CanvasRenderingContext2D,
   px: number,
   py: number,
-  _pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE
+  _pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE,
+  gx = 0,
+  gy = 0,
+  mapSalt = 0
 ): void {
-
-  if (drawTerrainAtlasTile(ctx, 3, px, py)) return;
-
   const s = TILE_SIZE;
   const cx = px + s / 2;
-  const cy = py + s / 2;
+  const variant = getDestructibleVariantIndex(gx, gy, mapSalt);
 
-  // Destructible wooden crate with visible boards, grain and metal nails.
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
+  // Ground shadow proportioned to item category (vases/amphorae have a narrower footprint)
+  const isVase = variant >= 23 && variant < 38;
+  const shadowRx = isVase ? 14 : 18;
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
   ctx.beginPath();
-  ctx.ellipse(cx, py + s - 4, 19, 6, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx, py + s - 4.5, shadowRx, 5.2, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.fillStyle = '#352319';
-  drawRoundedRect(ctx, px + 3, py + 3, s - 6, s - 7, 5);
-  ctx.fill();
-
-  ctx.fillStyle = '#87512b';
-  drawRoundedRect(ctx, px + 5, py + 5, s - 10, s - 13, 4);
-  ctx.fill();
-
-  for (let i = 0; i < 3; i++) {
-    const boardY = py + 7 + i * 10;
-    ctx.fillStyle = i === 0 ? '#b8793e' : i === 1 ? '#a46835' : '#93582d';
-    drawRoundedRect(ctx, px + 7, boardY, s - 14, 8, 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(47, 28, 17, 0.52)';
-    ctx.fillRect(px + 9, boardY + 7, s - 18, 1);
+  if (drawDestructibleAtlasCell(ctx, variant, px, py, s, s, 0, -1)) {
+    return;
   }
 
-  ctx.fillStyle = '#d2a064';
-  ctx.fillRect(px + 8, py + 8, 4, s - 17);
-  ctx.fillRect(px + s - 12, py + 8, 4, s - 17);
-  ctx.fillStyle = '#57351f';
-  ctx.fillRect(cx - 1, py + 8, 2, s - 17);
-
-  ctx.strokeStyle = 'rgba(61, 35, 20, 0.58)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(px + 14, py + 13);
-  ctx.lineTo(px + 22, py + 15);
-  ctx.moveTo(px + 15, py + 24);
-  ctx.lineTo(px + 26, py + 22);
-  ctx.moveTo(px + 18, py + 33);
-  ctx.lineTo(px + 29, py + 31);
-  ctx.stroke();
-
-  ctx.fillStyle = '#e7c18a';
-  for (const [nx, ny] of [
-    [px + 9, py + 9],
-    [px + s - 9, py + 9],
-    [px + 9, py + s - 10],
-    [px + s - 9, py + s - 10],
-  ]) {
-    ctx.fillRect(nx - 1, ny - 1, 3, 3);
-    ctx.fillStyle = '#5b3a24';
-    ctx.fillRect(nx, ny, 1, 1);
-    ctx.fillStyle = '#e7c18a';
-  }
+  // Minimal silhouette placeholder only while destructibles-96.png decodes on frame 0
+  ctx.fillStyle = '#3b332b';
+  drawRoundedRect(ctx, px + 7, py + 7, s - 14, s - 12, 6);
+  ctx.fill();
 }
 
 export function drawPickup2D(ctx: CanvasRenderingContext2D, item: ItemPickup, timeMs: number): void {
@@ -2054,7 +2076,8 @@ export function drawTileAt(
   gx: number,
   gy: number,
   pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE,
-  tiles?: TileType[][]
+  tiles?: TileType[][],
+  mapSalt = 0
 ): void {
   const px = gx * TILE_SIZE;
   const py = gy * TILE_SIZE;
@@ -2062,6 +2085,6 @@ export function drawTileAt(
   if (tile === TileType.WALL) {
     drawWallTile2D(ctx, gx, gy, px, py, pal, tiles);
   } else if (tile === TileType.BLOCK) {
-    drawBlockTile2D(ctx, px, py, pal);
+    drawBlockTile2D(ctx, px, py, pal, gx, gy, mapSalt);
   }
 }

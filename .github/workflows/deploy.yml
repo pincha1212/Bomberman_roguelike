@@ -32,6 +32,10 @@ jobs:
       - name: Install dependencies
         run: npm ci || npm install
 
+      - name: Validate spider sprite atlas
+        run: |
+          node -e "const fs = require('node:fs'); const b = fs.readFileSync('public/assets/sprites/spider-walk-48.png'); if (b.toString('ascii', 1, 4) !== 'PNG' || b.readUInt32BE(16) !== 192 || b.readUInt32BE(20) !== 42) throw new Error('Spider atlas must be a valid 192x42 PNG');"
+
       - name: Build project
         run: npm run build
 

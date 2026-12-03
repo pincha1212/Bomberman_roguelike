@@ -92,6 +92,9 @@ export const ThrowIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
 export const POWERUP_SPRITE_PATHS: Record<string, string> = {
   BOMB_UP: 'assets/sprites/powerup-bomb-up-96.png',
   FIRE_UP: 'assets/sprites/powerup-fire-up-96.png',
+  SPEED_UP: 'assets/sprites/powerup-speed-up.svg',
+  HEALTH_UP: 'assets/sprites/powerup-health-up.svg',
+  SHIELD_UP: 'assets/sprites/powerup-shield-up.svg',
   GRAB: 'assets/sprites/powerup-grab-96.png',
   THROW: 'assets/sprites/powerup-throw-96.png',
   KICK: 'assets/sprites/powerup-kick-96.png',

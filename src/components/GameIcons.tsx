@@ -1,6 +1,6 @@
 import React from 'react';
 
-const publicAsset = (path: string): string => `${import.meta.env.BASE_URL}${path.replace(/^\\/+/, '')}`;
+const publicAsset = (path: string): string => `${import.meta.env.BASE_URL}${path}`;
 
 interface IconProps {
   className?: string;
@@ -8,7 +8,7 @@ interface IconProps {
 
 export const BomberFaceIcon: React.FC<IconProps> = ({ className = 'w-5 h-5' }) => (
   <img
-    src=publicAsset('assets/sprites/bomberman-avatar.png')
+    src={publicAsset('assets/sprites/bomberman-avatar.png')}
     alt="Bomberman"
     className={`${className} object-contain`}
     style={{ imageRendering: 'pixelated' }}
@@ -166,7 +166,7 @@ export const TitleEmblem: React.FC<{ className?: string }> = ({ className = 'w-1
     />
     {/* Authentic user Bomberman pixel art avatar centered in crest */}
     <image
-      href=publicAsset('assets/sprites/bomberman-avatar.png')
+      href={publicAsset('assets/sprites/bomberman-avatar.png')}
       x="17"
       y="12"
       width="38"

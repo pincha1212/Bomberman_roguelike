@@ -40,6 +40,7 @@ test('player always spawns at (1,1) with >=2 open escape tiles and pre-seeded Be
 
     // Every enemy spawns at Manhattan distance >= 5 from playerSpawn and is reachable
     for (const enemy of map.enemySpawns) {
+      assert.equal(enemy.type, 'ARANA', 'All spawned enemies must use the single spider model');
       const dist = Math.abs(enemy.gx - 1) + Math.abs(enemy.gy - 1);
       assert.ok(dist >= 5, `Enemy at (${enemy.gx},${enemy.gy}) too close to spawn (${dist})`);
       assert.equal(

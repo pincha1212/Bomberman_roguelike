@@ -117,18 +117,17 @@ test('stages guarantee BOSS every 4th level and distinct enemy AI behaviors', ()
   assert.equal(getBossPhase(60, 100), 2);
   assert.equal(getBossPhase(30, 100), 3);
 
-  assert.equal(pickEnemyBehavior('VOLADOR', 1, 0.5), 'flyer');
-  assert.equal(pickEnemyBehavior('ESPECIAL', 1, 0.5), 'aggressive');
-  assert.equal(pickEnemyBehavior('RASTRERO', 1, 0.2), 'chaser');
-  assert.equal(pickEnemyBehavior('RASTRERO', 1, 0.6), 'patroller');
-  assert.equal(pickEnemyBehavior('RASTRERO', 1, 0.9), 'evasive');
+  assert.equal(pickEnemyBehavior(3, 0.1), 'aggressive');
+  assert.equal(pickEnemyBehavior(1, 0.2), 'chaser');
+  assert.equal(pickEnemyBehavior(1, 0.6), 'patroller');
+  assert.equal(pickEnemyBehavior(1, 0.9), 'evasive');
 
   const grid = makeOpenGrid(9);
   const evasive: EnemyEntity = {
     id: 'e1',
-    type: 'RASTRERO',
+    type: 'ARANA',
     behavior: 'evasive',
-    name: 'Globo',
+    name: 'Araña',
     x: 4 * 48,
     y: 4 * 48,
     width: 34,
@@ -144,9 +143,6 @@ test('stages guarantee BOSS every 4th level and distinct enemy AI behaviors', ()
     koTimerMs: 0,
     dying: false,
     recentTiles: [],
-    bodyColor: '#fff',
-    shadeColor: '#ccc',
-    accentColor: '#000',
   };
   const dir = chooseEnemyDirection(evasive, grid, [], { x: 6, y: 4 }, () => 0);
   assert.notEqual(dir, 'right');

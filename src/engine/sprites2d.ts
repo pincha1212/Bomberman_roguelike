@@ -23,6 +23,12 @@ if (TERRAIN_ATLAS) {
   TERRAIN_ATLAS.src = publicAsset('assets/sprites/terrain-atlas-48.svg');
 }
 
+const SPIDER_ENEMY_ATLAS: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+if (SPIDER_ENEMY_ATLAS) {
+  SPIDER_ENEMY_ATLAS.src = publicAsset('assets/sprites/spider-walk-48.png');
+}
+
 function drawTerrainAtlasTile(
   ctx: CanvasRenderingContext2D,
   index: number,
@@ -1498,226 +1504,37 @@ export function drawEnemy2D(
 
   const cx = enemy.x + enemy.width / 2;
   const cy = enemy.y + enemy.height / 2;
-  const hover = enemy.canFly
-    ? Math.sin(timeMs * 0.0085 + cx * 0.05) * 4.5
-    : Math.abs(Math.sin(timeMs * 0.011 + cx * 0.04)) * 2.5;
-  const stride = Math.sin(timeMs * 0.012 + cy * 0.04) * 3.2;
 
   ctx.save();
   if (enemy.dying) {
-    const k = Math.max(0, enemy.koTimerMs / 320);
-    ctx.globalAlpha = k;
+    const progress = Math.max(0, enemy.koTimerMs / 320);
+    ctx.globalAlpha = progress;
     ctx.translate(cx, cy);
-    ctx.scale(1.35 - k * 0.35, k);
+    ctx.scale(1.35 - progress * 0.35, progress);
     ctx.translate(-cx, -cy);
   }
 
-  // Full-tile ground shadow
+  // Ground shadow is retained, but the enemy itself is always the authored sprite.
   ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
   ctx.beginPath();
   ctx.ellipse(cx, enemy.y + enemy.height + 5, 19, 6, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  const body = enemy.hitFlashMs > 0 ? '#ffffff' : enemy.bodyColor;
-  const shade = enemy.hitFlashMs > 0 ? '#fecdd3' : enemy.shadeColor;
-  const accent = enemy.hitFlashMs > 0 ? '#fef08a' : enemy.accentColor;
-
-  const shiftX = enemy.dir === 'left' ? -3.5 : enemy.dir === 'right' ? 3.5 : 0;
-  const shiftY = enemy.dir === 'up' ? -2 : enemy.dir === 'down' ? 1.5 : 0;
-  const ey = cy - 3 - hover;
-
-  if (enemy.type === 'VOLADOR') {
-    const flap = Math.sin(timeMs * 0.018 + cx * 0.1) * 7;
-
-    for (const side of [-1, 1]) {
-      ctx.fillStyle = OUTLINE;
-      ctx.beginPath();
-      ctx.moveTo(cx + side * 8, ey - 2);
-      ctx.quadraticCurveTo(cx + side * 26, ey - 18 - flap, cx + side * 23, ey + 6 - flap * 0.4);
-      ctx.quadraticCurveTo(cx + side * 15, ey + 8, cx + side * 8, ey + 5);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.fillStyle = accent;
-      ctx.beginPath();
-      ctx.moveTo(cx + side * 9, ey - 1);
-      ctx.quadraticCurveTo(cx + side * 23, ey - 14 - flap, cx + side * 20, ey + 4 - flap * 0.4);
-      ctx.quadraticCurveTo(cx + side * 14, ey + 6, cx + side * 9, ey + 4);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    ctx.fillStyle = OUTLINE;
-    ctx.beginPath();
-    ctx.ellipse(cx, ey, 17, 15.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    const grad = ctx.createRadialGradient(cx - 4, ey - 5, 2, cx, ey, 16);
-    grad.addColorStop(0, body);
-    grad.addColorStop(0.7, body);
-    grad.addColorStop(1, shade);
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.ellipse(cx, ey, 15, 13.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    for (const side of [-1, 1]) {
-      ctx.fillStyle = OUTLINE;
-      ctx.beginPath();
-      ctx.moveTo(cx + side * 6, ey - 12);
-      ctx.lineTo(cx + side * 12, ey - 22);
-      ctx.lineTo(cx + side * 2, ey - 14);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = accent;
-      ctx.beginPath();
-      ctx.moveTo(cx + side * 6, ey - 12.5);
-      ctx.lineTo(cx + side * 10.5, ey - 19.5);
-      ctx.lineTo(cx + side * 3.5, ey - 14);
-      ctx.closePath();
-      ctx.fill();
-    }
-  } else if (enemy.type === 'ESPECIAL') {
-    for (const [bx, by] of [
-      [cx - 8, ey + 15 + stride * 0.5],
-      [cx + 8, ey + 15 - stride * 0.5],
-    ]) {
-      ctx.fillStyle = OUTLINE;
-      ctx.beginPath();
-      ctx.ellipse(bx, by, 7, 5, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = accent;
-      ctx.beginPath();
-      ctx.ellipse(bx, by - 0.6, 5.2, 3.4, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    for (const side of [-1, 1]) {
-      ctx.fillStyle = OUTLINE;
-      ctx.beginPath();
-      ctx.moveTo(cx + side * 10, ey - 13);
-      ctx.quadraticCurveTo(cx + side * 21, ey - 24, cx + side * 16, ey - 6);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = accent;
-      ctx.beginPath();
-      ctx.moveTo(cx + side * 10.5, ey - 13);
-      ctx.quadraticCurveTo(cx + side * 18.5, ey - 21, cx + side * 14.5, ey - 8);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    ctx.fillStyle = OUTLINE;
-    ctx.beginPath();
-    ctx.ellipse(cx, ey, 21.5, 19, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    const grad = ctx.createRadialGradient(cx - 5, ey - 6, 3, cx, ey, 20);
-    grad.addColorStop(0, body);
-    grad.addColorStop(0.68, body);
-    grad.addColorStop(1, shade);
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.ellipse(cx, ey, 19.5, 17, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = accent;
-    ctx.beginPath();
-    ctx.ellipse(cx + shiftX * 0.5, ey + 8, 9, 5, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = OUTLINE;
-    drawRoundedRect(ctx, cx - 13 + shiftX * 0.7, ey - 7.5 + shiftY, 26, 10, 5);
-    ctx.fill();
-  } else {
-    for (const [bx, by] of [
-      [cx - 7.5, ey + 14 + stride * 0.55],
-      [cx + 7.5, ey + 14 - stride * 0.55],
-    ]) {
-      ctx.fillStyle = OUTLINE;
-      ctx.beginPath();
-      ctx.ellipse(bx, by, 6.5, 4.8, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = shade;
-      ctx.beginPath();
-      ctx.ellipse(bx, by - 0.5, 4.8, 3.2, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    ctx.fillStyle = OUTLINE;
-    ctx.beginPath();
-    ctx.moveTo(cx - 4, ey - 16);
-    ctx.lineTo(cx, ey - 24);
-    ctx.lineTo(cx + 5, ey - 16);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = accent;
-    ctx.beginPath();
-    ctx.moveTo(cx - 2.5, ey - 16);
-    ctx.lineTo(cx, ey - 21.5);
-    ctx.lineTo(cx + 3, ey - 16);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = OUTLINE;
-    ctx.beginPath();
-    ctx.ellipse(cx, ey, 19.5, 17.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    const grad = ctx.createRadialGradient(cx - 5, ey - 6, 3, cx, ey, 18.5);
-    grad.addColorStop(0, body);
-    grad.addColorStop(0.68, body);
-    grad.addColorStop(1, shade);
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.ellipse(cx, ey, 17.5, 15.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
-    ctx.beginPath();
-    ctx.ellipse(cx + shiftX * 0.4, ey + 6.5, 10, 6, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
-  ctx.beginPath();
-  ctx.ellipse(cx - 6, ey - 9, 5.5, 2.4, -0.35, 0, Math.PI * 2);
-  ctx.fill();
-
-  if (enemy.type === 'ESPECIAL') {
-    for (const side of [-1, 1]) {
-      const ex = cx + side * 5.8 + shiftX * 0.7;
-      const eyeY = ey - 2.5 + shiftY;
-      ctx.fillStyle = accent;
-      ctx.beginPath();
-      ctx.ellipse(ex, eyeY, 3.4, 2.6, side * -0.25, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#fef08a';
-      ctx.beginPath();
-      ctx.arc(ex + shiftX * 0.25, eyeY, 1.3, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  } else {
-    for (const side of [-1, 1]) {
-      const ex = cx + side * 6 + shiftX * 0.85;
-      const eyeY = ey - 2 + shiftY;
-      ctx.fillStyle = OUTLINE;
-      ctx.beginPath();
-      ctx.ellipse(ex, eyeY, 4.6, 5.2, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.ellipse(ex, eyeY, 3.6, 4.3, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = OUTLINE;
-      ctx.beginPath();
-      ctx.ellipse(ex + shiftX * 0.35, eyeY + shiftY * 0.25, 1.9, 2.6, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(ex - 0.8, eyeY - 1.5, 0.9, 0, Math.PI * 2);
-      ctx.fill();
-    }
+  if (
+    SPIDER_ENEMY_ATLAS &&
+    SPIDER_ENEMY_ATLAS.complete &&
+    SPIDER_ENEMY_ATLAS.naturalWidth === 192 &&
+    SPIDER_ENEMY_ATLAS.naturalHeight === 42
+  ) {
+    const frame = Math.floor(timeMs / 150) % 4;
+    ctx.imageSmoothingEnabled = false;
+    ctx.filter = enemy.hitFlashMs > 0 ? 'brightness(1.8) saturate(0.25)' : 'none';
+    ctx.drawImage(
+      SPIDER_ENEMY_ATLAS,
+      frame * 48, 0, 48, 42,
+      Math.round(cx - 24), Math.round(cy - 21), 48, 42
+    );
+    ctx.filter = 'none';
   }
 
   if (enemy.stunTimerMs > 0) {
@@ -1725,9 +1542,9 @@ export function drawEnemy2D(
     ctx.strokeStyle = OUTLINE;
     ctx.lineWidth = 1.2;
     for (let s = 0; s < 3; s++) {
-      const a = timeMs * 0.012 + (s * Math.PI * 2) / 3;
-      const sx = cx + Math.cos(a) * 14;
-      const sy = ey - 19 + Math.sin(a) * 4;
+      const angle = timeMs * 0.012 + (s * Math.PI * 2) / 3;
+      const sx = cx + Math.cos(angle) * 14;
+      const sy = cy - 24 + Math.sin(angle) * 4;
       ctx.beginPath();
       ctx.arc(sx, sy, 3.2, 0, Math.PI * 2);
       ctx.fill();
@@ -1737,14 +1554,14 @@ export function drawEnemy2D(
 
   if (enemy.maxHp > 1 && !enemy.dying) {
     for (let h = 0; h < enemy.maxHp; h++) {
-      const px0 = cx - enemy.maxHp * 4.5 + h * 9;
+      const px = cx - enemy.maxHp * 4.5 + h * 9;
       ctx.fillStyle = OUTLINE;
       ctx.beginPath();
-      ctx.arc(px0 + 3.5, ey - 24, 3.6, 0, Math.PI * 2);
+      ctx.arc(px + 3.5, cy - 27, 3.6, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = h < enemy.hp ? '#fb7185' : '#1e293b';
       ctx.beginPath();
-      ctx.arc(px0 + 3.5, ey - 24, 2.4, 0, Math.PI * 2);
+      ctx.arc(px + 3.5, cy - 27, 2.4, 0, Math.PI * 2);
       ctx.fill();
     }
   }

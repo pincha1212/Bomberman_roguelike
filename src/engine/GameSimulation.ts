@@ -1,7 +1,7 @@
 import { createRng, generateArcadeStage } from '../game/dungeon';
 import {
   CLASSIC_ARENA_PALETTE,
-  CLASSIC_ENEMY_PROFILES,
+  SPIDER_ENEMY_PROFILE,
   MOUNT_DEFS,
   POWERUP_META,
   applyPowerupToPlayer,
@@ -589,38 +589,34 @@ export class GameSimulation {
       bobPhase: Math.random() * Math.PI * 2,
     }));
 
-    // Spawn Enemies with crisp classic arcade colors
+    // Spawn the single authored spider enemy with independent AI behavior variants.
     const enemySpeedScale = 1 + (level - 1) * 0.032;
     this.enemies = generated.enemySpawns.map((sp, idx) => {
       const base = ENEMY_BASE_STATS[sp.type];
-      const profile = CLASSIC_ENEMY_PROFILES[sp.type];
-      const behavior = pickEnemyBehavior(sp.type, level, stageRng.next());
+      const behavior = pickEnemyBehavior(level, stageRng.next());
       const behaviorParams = ENEMY_BEHAVIOR_PARAMS[behavior];
-      const size = sp.type === 'ESPECIAL' ? 34 : 30;
+      const size = 30;
 
       return {
         id: `enemy_${level}_${idx}_${this.nextIdCounter++}`,
-        type: sp.type,
+        type: 'ARANA',
         behavior,
-        name: profile.name,
+        name: SPIDER_ENEMY_PROFILE.name,
         x: sp.gx * TILE_SIZE + (TILE_SIZE - size) / 2,
         y: sp.gy * TILE_SIZE + (TILE_SIZE - size) / 2,
         width: size,
         height: size,
         dir: (['up', 'down', 'left', 'right'] as Direction[])[idx % 4],
         speed: base.speed * behaviorParams.speedMult * enemySpeedScale,
-        hp: base.hp + (level >= 9 && sp.type === 'ESPECIAL' ? 1 : 0),
-        maxHp: base.hp + (level >= 9 && sp.type === 'ESPECIAL' ? 1 : 0),
-        canFly: base.canFly,
+        hp: base.hp,
+        maxHp: base.hp,
+        canFly: false,
         turnCommitMs: 0,
         hitFlashMs: 0,
         stunTimerMs: 0,
         koTimerMs: 0,
         dying: false,
         recentTiles: [],
-        bodyColor: profile.body,
-        shadeColor: profile.shade,
-        accentColor: profile.accent,
       };
     });
 

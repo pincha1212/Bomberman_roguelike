@@ -1,6 +1,5 @@
 import {
   CapabilityId,
-  EnemyTypeId,
   MountId,
   PowerupId,
 } from './types';
@@ -63,11 +62,7 @@ export const CLASSIC_ARENA_PALETTE: BaseArenaPalette = {
   particleFire: '#fb923c',
 };
 
-export const CLASSIC_ENEMY_PROFILES: Record<EnemyTypeId, { name: string; body: string; shade: string; accent: string }> = {
-  RASTRERO: { name: 'Globo', body: '#ef4444', shade: '#991b1b', accent: '#fde047' },
-  VOLADOR: { name: 'Alado', body: '#38bdf8', shade: '#1d4ed8', accent: '#e0f2fe' },
-  ESPECIAL: { name: 'Blindado', body: '#a855f7', shade: '#581c87', accent: '#facc15' },
-};
+export const SPIDER_ENEMY_PROFILE = { name: 'Araña' } as const;
 
 export interface MountDef {
   id: MountId;

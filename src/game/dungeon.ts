@@ -165,14 +165,8 @@ export function generateArcadeStage(params: {
   for (let i = 0; i < baseCount && pool.length > 0; i++) {
     const idx = rng.int(0, pool.length - 1);
     const cell = pool.splice(idx, 1)[0];
-    const roll = rng.next();
-    let type: EnemyTypeId = 'RASTRERO';
-    if (level >= 2 && roll > 0.68) {
-      type = 'VOLADOR';
-    } else if (level >= 3 && roll > 0.48 && roll <= 0.68) {
-      type = 'ESPECIAL';
-    }
-    enemySpawns.push({ gx: cell.x, gy: cell.y, type });
+    rng.next(); // Preserve the seeded random sequence after removing enemy archetype rolls.
+    enemySpawns.push({ gx: cell.x, gy: cell.y, type: 'ARANA' });
   }
 
   // Pre-seed 1 Beast Mount Egg (alternating Dino Verde & Bestia Rosa) + 1 classic upgrade hidden in destructible blocks

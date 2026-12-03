@@ -14,9 +14,7 @@ import {
 } from './types';
 
 export const ENEMY_BASE_STATS: Record<EnemyTypeId, { speed: number; canFly: boolean; hp: number }> = {
-  RASTRERO: { speed: 0.8, canFly: false, hp: 1 },
-  VOLADOR: { speed: 0.65, canFly: true, hp: 1 },
-  ESPECIAL: { speed: 1.1, canFly: false, hp: 2 },
+  ARANA: { speed: 0.8, canFly: false, hp: 1 },
 };
 
 export const ENEMY_BEHAVIOR_PARAMS: Record<
@@ -34,7 +32,6 @@ export const ENEMY_BEHAVIOR_PARAMS: Record<
   patroller: { turnCommitMs: 320, speedMult: 0.9, distanceWeight: 1.25, sameDirBonus: 4.4, reversePenalty: 27 },
   evasive: { turnCommitMs: 190, speedMult: 0.95, distanceWeight: 1.4, sameDirBonus: 2.2, reversePenalty: 10, fleeRadius: 5 },
   aggressive: { turnCommitMs: 145, speedMult: 1.04, distanceWeight: 3.35, sameDirBonus: 1.8, reversePenalty: 8 },
-  flyer: { turnCommitMs: 180, speedMult: 0.92, distanceWeight: 3.05, sameDirBonus: 2.5, reversePenalty: 14 },
 };
 
 export const BOSS_CONFIG = {
@@ -62,9 +59,7 @@ export function getBossPhase(hp: number, maxHp: number): 1 | 2 | 3 {
   return 1;
 }
 
-export function pickEnemyBehavior(type: EnemyTypeId, level: number, roll: number): EnemyBehaviorId {
-  if (type === 'VOLADOR') return 'flyer';
-  if (type === 'ESPECIAL') return 'aggressive';
+export function pickEnemyBehavior(level: number, roll: number): EnemyBehaviorId {
   if (level >= 3 && roll < 0.18) return 'aggressive';
   if (roll < 0.48) return 'chaser';
   if (roll < 0.74) return 'patroller';

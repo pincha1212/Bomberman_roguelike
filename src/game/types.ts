@@ -16,9 +16,9 @@ export type MountId = 'dino' | 'louie';
 
 export type CapabilityId = 'KICK' | 'GRAB' | 'THROW';
 
-export type EnemyTypeId = 'RASTRERO' | 'VOLADOR' | 'ESPECIAL';
+export type EnemyTypeId = 'ARANA';
 
-export type EnemyBehaviorId = 'chaser' | 'patroller' | 'evasive' | 'aggressive' | 'flyer';
+export type EnemyBehaviorId = 'chaser' | 'patroller' | 'evasive' | 'aggressive';
 
 export type PowerupId =
   | 'BOMB_UP'
@@ -142,9 +142,6 @@ export interface EnemyEntity {
   koTimerMs: number;
   dying: boolean;
   recentTiles: string[];
-  bodyColor: string;
-  shadeColor: string;
-  accentColor: string;
 }
 
 export interface BossEntity {

@@ -136,7 +136,7 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
               title={mountDef.desc}
             >
               <MountIcon className="w-3.5 h-3.5" color={mountDef.bodyColor} />
-              <span className="sm:hidden">{mountDef.id === 'dino' ? 'DINO x3' : 'ROSA x3'}</span>
+              <span className="sm:hidden">BESTIA x3</span>
               <span className="hidden sm:inline">{mountDef.name.toUpperCase()} x3</span>
             </div>
           )}

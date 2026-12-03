@@ -67,11 +67,9 @@ test('applyPowerupToPlayer handles classic powerups, caps, capabilities, and Bea
   applyPowerupToPlayer(player, 'GRAB');
   assert.deepEqual(player.capabilities, ['KICK', 'GRAB', 'THROW']);
 
-  // Beast Mount pickups equip dino / louie
-  applyPowerupToPlayer(player, 'MOUNT_DINO');
-  assert.equal(player.mount, 'dino');
-  applyPowerupToPlayer(player, 'MOUNT_LOUIE');
-  assert.equal(player.mount, 'louie');
+  // Beast Mount pickup equips the single beast
+  applyPowerupToPlayer(player, 'MOUNT_BEAST');
+  assert.equal(player.mount, 'beast');
 });
 
 test('getEffectivePlayerStats triples bombs, range, and speed and enables bomb kicking while mounted', () => {
@@ -84,21 +82,13 @@ test('getEffectivePlayerStats triples bombs, range, and speed and enables bomb k
   assert.equal(onFoot.speed, 2.5);
   assert.equal(onFoot.canKick, false);
 
-  applyPowerupToPlayer(player, 'MOUNT_DINO');
-  const mountedDino = getEffectivePlayerStats(player);
-  assert.equal(mountedDino.multiplier, 3);
-  assert.equal(mountedDino.maxBombs, 3);
-  assert.equal(mountedDino.bombRange, 6);
-  assert.equal(mountedDino.speed, 7.5);
-  assert.equal(mountedDino.canKick, true);
-
-  applyPowerupToPlayer(player, 'MOUNT_LOUIE');
-  const mountedLouie = getEffectivePlayerStats(player);
-  assert.equal(mountedLouie.multiplier, 3);
-  assert.equal(mountedLouie.maxBombs, 3);
-  assert.equal(mountedLouie.bombRange, 6);
-  assert.equal(mountedLouie.speed, 7.5);
-  assert.equal(mountedLouie.canKick, true);
+  applyPowerupToPlayer(player, 'MOUNT_BEAST');
+  const mountedBeast = getEffectivePlayerStats(player);
+  assert.equal(mountedBeast.multiplier, 3);
+  assert.equal(mountedBeast.maxBombs, 3);
+  assert.equal(mountedBeast.bombRange, 6);
+  assert.equal(mountedBeast.speed, 7.5);
+  assert.equal(mountedBeast.canKick, true);
 });
 
 test('movePlayerWithCornerAssist detects adjacent IDLE bomb for KICK', () => {

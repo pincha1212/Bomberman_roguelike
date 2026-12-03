@@ -78,7 +78,7 @@ export const BootIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
 
 export const MountIcon: React.FC<IconProps & { color?: string }> = ({
   className = 'w-4 h-4',
-  color = '#4ade80',
+  color = '#f59e0b',
 }) => (
   <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
     <ellipse cx="12" cy="13" rx="7.5" ry="6.5" fill="#f8fafc" stroke="#15192b" strokeWidth={1.8} />

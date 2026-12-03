@@ -50,10 +50,9 @@ test('player always spawns at (1,1) with >=2 open escape tiles and pre-seeded Be
       );
     }
 
-    // Odd levels seed MOUNT_DINO, even levels seed MOUNT_LOUIE inside a destructible block
-    const expectedMount = level % 2 === 1 ? 'MOUNT_DINO' : 'MOUNT_LOUIE';
-    const mountSpawn = map.itemSpawns.find((it) => it.powerupId === expectedMount);
-    assert.ok(mountSpawn, `Level ${level} must pre-seed ${expectedMount}`);
+    // Every level pre-seeds MOUNT_BEAST inside a destructible block
+    const mountSpawn = map.itemSpawns.find((it) => it.powerupId === 'MOUNT_BEAST');
+    assert.ok(mountSpawn, `Level ${level} must pre-seed MOUNT_BEAST`);
     assert.equal(map.tiles[mountSpawn.gy][mountSpawn.gx], TileType.BLOCK);
   }
 });

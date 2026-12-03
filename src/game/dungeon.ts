@@ -169,7 +169,7 @@ export function generateArcadeStage(params: {
     enemySpawns.push({ gx: cell.x, gy: cell.y, type: 'ARANA' });
   }
 
-  // Pre-seed 1 Beast Mount Egg (alternating Dino Verde & Bestia Rosa) + 1 classic upgrade hidden in destructible blocks
+  // Pre-seed 1 Beast Mount Egg + 1 classic upgrade hidden in destructible blocks
   const itemSpawns: Array<{ gx: number; gy: number; powerupId: PowerupId }> = [];
   const blockCells: GridPoint[] = [];
   for (let y = 1; y < height - 1; y++) {
@@ -184,11 +184,10 @@ export function generateArcadeStage(params: {
     );
     const mountCell = rng.pick(nearBlocks.length > 0 ? nearBlocks : blockCells);
     if (mountCell) {
-      const mountPowerup: PowerupId = level % 2 === 1 ? 'MOUNT_DINO' : 'MOUNT_LOUIE';
       itemSpawns.push({
         gx: mountCell.x,
         gy: mountCell.y,
-        powerupId: mountPowerup,
+        powerupId: 'MOUNT_BEAST',
       });
     }
 

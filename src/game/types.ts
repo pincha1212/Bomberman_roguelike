@@ -12,7 +12,7 @@ export type Direction = 'up' | 'down' | 'left' | 'right';
 
 export type QualityLevel = 'low' | 'medium' | 'high';
 
-export type MountId = 'dino' | 'louie';
+export type MountId = 'beast';
 
 export type CapabilityId = 'KICK' | 'GRAB' | 'THROW';
 
@@ -29,8 +29,7 @@ export type PowerupId =
   | 'KICK'
   | 'GRAB'
   | 'THROW'
-  | 'MOUNT_DINO'
-  | 'MOUNT_LOUIE';
+  | 'MOUNT_BEAST';
 
 export interface GridPoint {
   x: number;

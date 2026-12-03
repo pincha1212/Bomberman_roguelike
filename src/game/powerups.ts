@@ -77,27 +77,16 @@ export interface MountDef {
 }
 
 export const MOUNT_DEFS: Record<MountId, MountDef> = {
-  dino: {
-    id: 'dino',
-    name: 'Dino Verde',
+  beast: {
+    id: 'beast',
+    name: 'Bestia',
     statMultiplier: 3,
     grantsKick: true,
-    bodyColor: '#4ade80',
-    shadeColor: '#15803d',
-    accentColor: '#e879f9',
-    bellyColor: '#fef08a',
-    desc: 'Bestia acorazada: triplica bombas, alcance y velocidad, patea bombas y salta obstáculos.',
-  },
-  louie: {
-    id: 'louie',
-    name: 'Bestia Rosa',
-    statMultiplier: 3,
-    grantsKick: true,
-    bodyColor: '#f472b6',
-    shadeColor: '#be185d',
+    bodyColor: '#f59e0b',
+    shadeColor: '#b45309',
     accentColor: '#fde047',
-    bellyColor: '#fce7f3',
-    desc: 'Bestia ágil: triplica bombas, alcance y velocidad, patea bombas y salta obstáculos.',
+    bellyColor: '#fef3c7',
+    desc: 'Bestia compañera: triplica bombas, alcance y velocidad, patea bombas y salta obstáculos.',
   },
 };
 
@@ -118,19 +107,12 @@ export const POWERUP_META: Record<PowerupId, PowerupMeta> = {
   KICK: { id: 'KICK', label: 'PATADA', shortTag: '👟', color: '#67e8f9', desc: 'Pateá bombas al chocar contra ellas.' },
   GRAB: { id: 'GRAB', label: 'AGARRE', shortTag: '🧤', color: '#22d3ee', desc: 'Levantá y transportá bombas con Espacio.' },
   THROW: { id: 'THROW', label: 'LANZAMIENTO', shortTag: '➜', color: '#a5f3fc', desc: 'Lanzá la bomba que transportás.' },
-  MOUNT_DINO: {
-    id: 'MOUNT_DINO',
-    label: 'DINO VERDE',
+  MOUNT_BEAST: {
+    id: 'MOUNT_BEAST',
+    label: 'BESTIA',
     shortTag: 'x3',
-    color: '#4ade80',
-    desc: 'Montura: triplica tus estadísticas, patea bombas y salta con Shift.',
-  },
-  MOUNT_LOUIE: {
-    id: 'MOUNT_LOUIE',
-    label: 'BESTIA ROSA',
-    shortTag: 'x3',
-    color: '#f472b6',
-    desc: 'Montura: triplica tus estadísticas, patea bombas y salta con Shift.',
+    color: '#f59e0b',
+    desc: 'Mascota bestia: triplica tus estadísticas, patea bombas y salta con Shift.',
   },
 };
 
@@ -200,11 +182,8 @@ export function applyPowerupToPlayer(
     case 'SHIELD_UP':
       player.hasShield = true;
       break;
-    case 'MOUNT_DINO':
-      player.mount = 'dino';
-      break;
-    case 'MOUNT_LOUIE':
-      player.mount = 'louie';
+    case 'MOUNT_BEAST':
+      player.mount = 'beast';
       break;
     case 'KICK':
     case 'GRAB':

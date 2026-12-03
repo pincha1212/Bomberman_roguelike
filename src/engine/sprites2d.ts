@@ -1,4 +1,4 @@
-import { CLASSIC_ARENA_PALETTE, MOUNT_DEFS, POWERUP_META, BaseArenaPalette } from '../game/powerups';
+import { CLASSIC_ARENA_PALETTE, POWERUP_META, BaseArenaPalette } from '../game/powerups';
 import {
   BombEntity,
   BossEntity,
@@ -7,7 +7,6 @@ import {
   ExplosionEntity,
   FloatingText,
   ItemPickup,
-  MountId,
   PlayerState,
   PowerupId,
   TILE_SIZE,
@@ -95,6 +94,150 @@ const atlas48SpriteSheet: HTMLImageElement | null =
   typeof Image !== 'undefined' ? new Image() : null;
 if (atlas48SpriteSheet) {
   atlas48SpriteSheet.src = USER_PLAYER_ATLAS_48_SRC;
+}
+
+// Direct reference to the authored beast/pet sprite sheet uploaded by the user:
+// 4x4 grid (DOWN, UP, LEFT, RIGHT x 4 walk cycle animation frames) on magenta background.
+export const USER_BEAST_SPRITE_SRC = '/assets/aistudio/1796259845886_7d755031.jpg';
+
+let userBeastSpriteCanvas: HTMLCanvasElement | null = null;
+const userBeastRawImage: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+
+if (userBeastRawImage) {
+  userBeastRawImage.src = USER_BEAST_SPRITE_SRC;
+  userBeastRawImage.onload = () => {
+    try {
+      const W = userBeastRawImage.naturalWidth;
+      const H = userBeastRawImage.naturalHeight;
+      if (!W || !H) return;
+      const oc = document.createElement('canvas');
+      oc.width = W;
+      oc.height = H;
+      const octx = oc.getContext('2d', { willReadFrequently: true });
+      if (!octx) return;
+      octx.drawImage(userBeastRawImage, 0, 0);
+      const imgData = octx.getImageData(0, 0, W, H);
+      const d = imgData.data;
+      const total = W * H;
+
+      // Flood-fill removal of neon magenta (#FF00FF) background & enclosed ear gaps
+      // while preserving interior pinkish ear/nose pixels.
+      const isBg = new Uint8Array(total);
+      const queue = new Int32Array(total);
+      let head = 0;
+      let tail = 0;
+
+      for (let i = 0; i < total; i++) {
+        const pi = i << 2;
+        const r = d[pi];
+        const g = d[pi + 1];
+        const b = d[pi + 2];
+        if (r >= 210 && b >= 210 && g <= 50) {
+          isBg[i] = 1;
+          queue[tail++] = i;
+        }
+      }
+
+      while (head < tail) {
+        const idx = queue[head++];
+        const x = idx % W;
+        const y = (idx - x) / W;
+
+        if (x > 0) {
+          const ni = idx - 1;
+          if (!isBg[ni]) {
+            const pi = ni << 2;
+            const r = d[pi], g = d[pi + 1], b = d[pi + 2];
+            if (r > 110 && b > 110 && g < 80 && r - g > 65 && b - g > 65 && Math.abs(r - b) < 70) {
+              isBg[ni] = 1;
+              queue[tail++] = ni;
+            }
+          }
+        }
+        if (x + 1 < W) {
+          const ni = idx + 1;
+          if (!isBg[ni]) {
+            const pi = ni << 2;
+            const r = d[pi], g = d[pi + 1], b = d[pi + 2];
+            if (r > 110 && b > 110 && g < 80 && r - g > 65 && b - g > 65 && Math.abs(r - b) < 70) {
+              isBg[ni] = 1;
+              queue[tail++] = ni;
+            }
+          }
+        }
+        if (y > 0) {
+          const ni = idx - W;
+          if (!isBg[ni]) {
+            const pi = ni << 2;
+            const r = d[pi], g = d[pi + 1], b = d[pi + 2];
+            if (r > 110 && b > 110 && g < 80 && r - g > 65 && b - g > 65 && Math.abs(r - b) < 70) {
+              isBg[ni] = 1;
+              queue[tail++] = ni;
+            }
+          }
+        }
+        if (y + 1 < H) {
+          const ni = idx + W;
+          if (!isBg[ni]) {
+            const pi = ni << 2;
+            const r = d[pi], g = d[pi + 1], b = d[pi + 2];
+            if (r > 110 && b > 110 && g < 80 && r - g > 65 && b - g > 65 && Math.abs(r - b) < 70) {
+              isBg[ni] = 1;
+              queue[tail++] = ni;
+            }
+          }
+        }
+      }
+
+      for (let i = 0; i < total; i++) {
+        if (isBg[i]) {
+          d[(i << 2) + 3] = 0;
+        }
+      }
+
+      // 2-pass magenta fringe cleanup & edge despill on outline pixels touching transparency
+      const toClear: number[] = [];
+      for (let pass = 0; pass < 2; pass++) {
+        toClear.length = 0;
+        for (let y = 0; y < H; y++) {
+          const rowOff = y * W;
+          for (let x = 0; x < W; x++) {
+            const idx = rowOff + x;
+            const pi = idx << 2;
+            if (d[pi + 3] === 0) continue;
+            const adjBg =
+              (x > 0 && d[((idx - 1) << 2) + 3] === 0) ||
+              (x + 1 < W && d[((idx + 1) << 2) + 3] === 0) ||
+              (y > 0 && d[((idx - W) << 2) + 3] === 0) ||
+              (y + 1 < H && d[((idx + W) << 2) + 3] === 0);
+            if (!adjBg) continue;
+
+            const r = d[pi];
+            const g = d[pi + 1];
+            const b = d[pi + 2];
+            if (r > g + 35 && b > g + 35 && Math.abs(r - b) < 70 && g < 90) {
+              toClear.push(idx);
+            } else if (b > r + 15 && b > g + 25 && r < 100) {
+              d[pi] = Math.min(r, g + 8);
+              d[pi + 2] = Math.min(b, g + 16);
+            } else if (r > g + 20 && b > g + 20 && r < 140 && b < 140) {
+              d[pi] = Math.min(r, g + 10);
+              d[pi + 2] = Math.min(b, g + 14);
+            }
+          }
+        }
+        for (let k = 0; k < toClear.length; k++) {
+          d[(toClear[k] << 2) + 3] = 0;
+        }
+      }
+
+      octx.putImageData(imgData, 0, 0);
+      userBeastSpriteCanvas = oc;
+    } catch {
+      // Ignored if canvas cross-origin or security restriction
+    }
+  };
 }
 
 /**
@@ -512,11 +655,10 @@ export function drawPickup2D(ctx: CanvasRenderingContext2D, item: ItemPickup, ti
   ctx.ellipse(cx, py + TILE_SIZE - 5, 16, 4.5, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Super Bomberman 4 spotted Beast Eggs for mounts!
-  if (item.powerupId === 'MOUNT_DINO' || item.powerupId === 'MOUNT_LOUIE') {
-    const isDino = item.powerupId === 'MOUNT_DINO';
-    const spotColor = isDino ? '#22c55e' : '#ec4899';
-    const spotShade = isDino ? '#15803d' : '#be185d';
+  // Spotted Beast Egg for the single beast mount
+  if (item.powerupId === 'MOUNT_BEAST') {
+    const spotColor = '#f59e0b';
+    const spotShade = '#b45309';
 
     // Animated SB4 yellow energy crackles around the egg
     const sparkFlip = Math.floor(timeMs / 130) % 2 === 0;
@@ -923,276 +1065,68 @@ export function drawExplosion2D(ctx: CanvasRenderingContext2D, exp: ExplosionEnt
 }
 
 /**
- * Renders the Super Bomberman 4 Beast Mounts (Dino Verde Triceratops & Bestia Rosa Louie)
- * smoothly beneath Bomberman with animated stride, tail wag, and jump posture.
+ * Row mapping matching the uploaded Beast sprite sheet:
+ * Row 0: Facing DOWN (front view)
+ * Row 1: Facing UP (back view)
+ * Row 2: Facing LEFT
+ * Row 3: Facing RIGHT
  */
-function drawMountBeast2D(
+export function getBeastSpriteRow(dir: Direction): number {
+  switch (dir) {
+    case 'down': return 0;
+    case 'up': return 1;
+    case 'left': return 2;
+    case 'right': return 3;
+  }
+}
+
+/**
+ * Renders the single authentic beast sprite provided by the user with its
+ * magenta background keyed out, preserving directional rows and walk cycles.
+ */
+export function drawAuthenticBeastSprite(
   ctx: CanvasRenderingContext2D,
   cx: number,
-  cy: number,
+  feetBaseY: number,
   dir: Direction,
   walkCycle: number,
   isMoving: boolean,
-  isJumping: boolean,
-  mountId: MountId
+  alpha = 1,
+  hitFlash = false
 ): void {
-  const def = MOUNT_DEFS[mountId];
-  const stride = isMoving ? Math.sin(walkCycle) * 4.5 : 0;
-  const hopBob = isJumping ? -2 : isMoving ? Math.abs(Math.cos(walkCycle)) * 2.5 : 0;
-  const by = cy + 6 - hopBob;
-  const facing = dir === 'left' ? -1 : dir === 'right' ? 1 : 0;
+  if (!userBeastSpriteCanvas) return;
+
+  const row = getBeastSpriteRow(dir);
+  const frame = isMoving ? (Math.floor(walkCycle * 1.3) % 4 + 4) % 4 : 0;
+  const cellW = userBeastSpriteCanvas.width / 4;
+  const cellH = userBeastSpriteCanvas.height / 4;
+
+  const destW = 54;
+  const destH = 54;
+  const destX = Math.round(cx - destW / 2);
+  const destY = Math.round(feetBaseY - destH);
 
   ctx.save();
-  if (mountId === 'dino') {
-    // --- DINO VERDE (SB4 Green Spiky Triceratops with Magenta Dorsal Plates & Cream Horns/Frill) ---
-    // Tail pointing opposite facing direction
-    const tailDir = facing !== 0 ? -facing : dir === 'up' ? 1 : -1;
-    if (dir !== 'down') {
-      ctx.fillStyle = OUTLINE;
-      ctx.beginPath();
-      ctx.moveTo(cx + tailDir * 10, by + 2);
-      ctx.quadraticCurveTo(cx + tailDir * 25, by + 1, cx + tailDir * 24, by + 10);
-      ctx.quadraticCurveTo(cx + tailDir * 14, by + 11, cx + tailDir * 8, by + 8);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.fillStyle = def.bodyColor;
-      ctx.beginPath();
-      ctx.moveTo(cx + tailDir * 10, by + 3.5);
-      ctx.quadraticCurveTo(cx + tailDir * 22, by + 2.5, cx + tailDir * 21.5, by + 8.5);
-      ctx.quadraticCurveTo(cx + tailDir * 14, by + 9.5, cx + tailDir * 9, by + 7);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    // Chunky clawed dino feet
-    const footSpread = facing !== 0 ? 9 : 11;
-    for (const [fx, fy] of [
-      [cx - footSpread, by + 12 + stride * 0.55],
-      [cx + footSpread, by + 12 - stride * 0.55],
-    ]) {
-      ctx.fillStyle = OUTLINE;
-      ctx.beginPath();
-      ctx.ellipse(fx, fy, 7.5, 5.2, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = def.shadeColor;
-      ctx.beginPath();
-      ctx.ellipse(fx, fy - 0.6, 5.6, 3.6, 0, 0, Math.PI * 2);
-      ctx.fill();
-      // Cream claws
-      ctx.fillStyle = '#fef9c3';
-      ctx.beginPath();
-      ctx.arc(fx + (facing >= 0 ? 3.2 : -3.2), fy + 1.2, 1.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Plump armored Triceratops torso
-    ctx.fillStyle = OUTLINE;
-    ctx.beginPath();
-    ctx.ellipse(cx, by + 3, 21.5, 13.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    const bodyGrad = ctx.createRadialGradient(cx - 4, by - 2, 3, cx, by + 3, 20);
-    bodyGrad.addColorStop(0, '#86efac');
-    bodyGrad.addColorStop(0.55, def.bodyColor);
-    bodyGrad.addColorStop(1, def.shadeColor);
-    ctx.fillStyle = bodyGrad;
-    ctx.beginPath();
-    ctx.ellipse(cx, by + 3, 19.5, 11.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Cream segmented belly plate
-    ctx.fillStyle = def.bellyColor;
-    ctx.beginPath();
-    ctx.ellipse(cx + facing * 3, by + 8, 12, 4.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Magenta dorsal spine crest plates along back
-    for (const dx of [-8, -1, 6]) {
-      ctx.fillStyle = OUTLINE;
-      ctx.beginPath();
-      ctx.moveTo(cx + dx - 3.5, by - 7);
-      ctx.lineTo(cx + dx, by - 14.5);
-      ctx.lineTo(cx + dx + 3.5, by - 7);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = def.accentColor;
-      ctx.beginPath();
-      ctx.moveTo(cx + dx - 2.2, by - 7.5);
-      ctx.lineTo(cx + dx, by - 12.5);
-      ctx.lineTo(cx + dx + 2.2, by - 7.5);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    // Triceratops head, frill & twin cream horns
-    const headX = cx + facing * 13;
-    const headY = dir === 'down' ? by + 4 : dir === 'up' ? by - 6 : by - 1;
-    // Frill
-    ctx.fillStyle = OUTLINE;
-    ctx.beginPath();
-    ctx.ellipse(headX - facing * 4, headY - 2, 11, 10, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = def.accentColor;
-    ctx.beginPath();
-    ctx.ellipse(headX - facing * 4, headY - 2, 8.8, 7.8, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Snout
-    ctx.fillStyle = OUTLINE;
-    ctx.beginPath();
-    ctx.ellipse(headX + facing * 2, headY + 1, 10.5, 8.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = def.bodyColor;
-    ctx.beginPath();
-    ctx.ellipse(headX + facing * 2, headY + 1, 8.6, 6.8, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Cream horns (brow + nose)
-    if (dir !== 'up') {
-      const hDir = facing === 0 ? 0 : facing;
-      ctx.fillStyle = OUTLINE;
-      ctx.beginPath();
-      ctx.moveTo(headX + hDir * 5, headY - 3);
-      ctx.lineTo(headX + hDir * 12, headY - 11);
-      ctx.lineTo(headX + hDir * 9, headY - 1);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = '#fef9c3';
-      ctx.beginPath();
-      ctx.moveTo(headX + hDir * 5.8, headY - 3.2);
-      ctx.lineTo(headX + hDir * 10.8, headY - 9.2);
-      ctx.lineTo(headX + hDir * 8.4, headY - 1.8);
-      ctx.closePath();
-      ctx.fill();
-
-      // Expressive Dino eye
-      const eyeX = headX + facing * 3;
-      const eyeY = headY - 1.5;
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.ellipse(eyeX, eyeY, 2.8, 3.2, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = OUTLINE;
-      ctx.beginPath();
-      ctx.arc(eyeX + facing * 0.7, eyeY, 1.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  } else {
-    // --- BESTIA ROSA / LOUIE (SB4 Pink Kangaroo Mount with Long Ears & Springy Hind Feet) ---
-    // Big springy Kangaroo tail
-    const tailSide = facing !== 0 ? -facing : -1;
-    if (dir !== 'down') {
-      ctx.fillStyle = OUTLINE;
-      ctx.beginPath();
-      ctx.moveTo(cx + tailSide * 9, by + 5);
-      ctx.quadraticCurveTo(cx + tailSide * 26, by + 9, cx + tailSide * 24, by - 2);
-      ctx.quadraticCurveTo(cx + tailSide * 17, by + 1, cx + tailSide * 8, by + 1);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = def.bodyColor;
-      ctx.beginPath();
-      ctx.moveTo(cx + tailSide * 9, by + 4.5);
-      ctx.quadraticCurveTo(cx + tailSide * 23, by + 7, cx + tailSide * 21.5, by - 0.5);
-      ctx.quadraticCurveTo(cx + tailSide * 16, by + 2, cx + tailSide * 9, by + 2);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    // Long springy kangaroo hind feet
-    const footSpread = facing !== 0 ? 8 : 11;
-    for (const [fx, fy] of [
-      [cx - footSpread, by + 12 + stride * 0.65],
-      [cx + footSpread, by + 12 - stride * 0.65],
-    ]) {
-      ctx.fillStyle = OUTLINE;
-      ctx.beginPath();
-      ctx.ellipse(fx + facing * 3, fy, 9.5, 5, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#fef3c7';
-      ctx.beginPath();
-      ctx.ellipse(fx + facing * 3, fy - 0.5, 7.5, 3.5, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Plump Pink Louie Torso
-    ctx.fillStyle = OUTLINE;
-    ctx.beginPath();
-    ctx.ellipse(cx, by + 2, 19.5, 13.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    const louieGrad = ctx.createRadialGradient(cx - 4, by - 3, 3, cx, by + 2, 19);
-    louieGrad.addColorStop(0, '#f9a8d4');
-    louieGrad.addColorStop(0.55, def.bodyColor);
-    louieGrad.addColorStop(1, def.shadeColor);
-    ctx.fillStyle = louieGrad;
-    ctx.beginPath();
-    ctx.ellipse(cx, by + 2, 17.5, 11.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Soft cream belly pouch
-    ctx.fillStyle = def.bellyColor;
-    ctx.beginPath();
-    ctx.ellipse(cx + facing * 3, by + 6, 10.5, 5.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Kangaroo head + muzzle + tall floppy ears
-    const headX = cx + facing * 11;
-    const headY = dir === 'down' ? by + 3 : dir === 'up' ? by - 7 : by - 2;
-    const earSwing = isMoving ? Math.sin(walkCycle) * 2.5 : 0;
-
-    // Long tall ears
-    for (const earOffset of [-3.5, 3.5]) {
-      const ex = headX + earOffset * (facing === 0 ? 1.4 : 0.6);
-      ctx.fillStyle = OUTLINE;
-      ctx.beginPath();
-      ctx.ellipse(ex - facing * 2, headY - 12 + earSwing * 0.4, 4.2, 9.5, -facing * 0.25, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = def.bodyColor;
-      ctx.beginPath();
-      ctx.ellipse(ex - facing * 2, headY - 12 + earSwing * 0.4, 2.7, 7.6, -facing * 0.25, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#fbcfe8';
-      ctx.beginPath();
-      ctx.ellipse(ex - facing * 2, headY - 11 + earSwing * 0.4, 1.3, 4.8, -facing * 0.25, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Round head & cream muzzle
-    ctx.fillStyle = OUTLINE;
-    ctx.beginPath();
-    ctx.ellipse(headX, headY, 9.5, 8.2, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = def.bodyColor;
-    ctx.beginPath();
-    ctx.ellipse(headX, headY, 7.8, 6.6, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    if (dir !== 'up') {
-      ctx.fillStyle = def.bellyColor;
-      ctx.beginPath();
-      ctx.ellipse(headX + facing * 3.5, headY + 2, 5.2, 3.8, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Cute pink/dark nose
-      ctx.fillStyle = def.shadeColor;
-      ctx.beginPath();
-      ctx.arc(headX + facing * 5.8, headY + 0.5, 1.8, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Expressive Louie eyes
-      const eyeX = headX + facing * 2.2;
-      const eyeY = headY - 2;
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.ellipse(eyeX, eyeY, 2.6, 3.1, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = OUTLINE;
-      ctx.beginPath();
-      ctx.arc(eyeX + facing * 0.6, eyeY, 1.4, 0, Math.PI * 2);
-      ctx.fill();
-    }
+  ctx.imageSmoothingEnabled = false;
+  if (alpha < 1) {
+    ctx.globalAlpha = Math.max(0, Math.min(1, ctx.globalAlpha * alpha));
   }
+  if (hitFlash) {
+    ctx.filter = 'brightness(2.2) contrast(1.1)';
+  }
+
+  ctx.drawImage(
+    userBeastSpriteCanvas,
+    frame * cellW,
+    row * cellH,
+    cellW,
+    cellH,
+    destX,
+    destY,
+    destW,
+    destH
+  );
+
   ctx.restore();
 }
 
@@ -1201,19 +1135,41 @@ export function drawPlayer2D(ctx: CanvasRenderingContext2D, player: PlayerState,
     return;
   }
 
-  // Smooth translucent dash/jump afterimages using the authentic sprite
+  // Smooth translucent dash/jump afterimages using the authentic sprites
   for (const ghost of player.dashGhostTrails) {
     const ghostAlpha = Math.max(0, (ghost.ttlMs / 240) * 0.45);
-    drawAuthenticPlayerSprite(
-      ctx,
-      ghost.x + player.width / 2,
-      ghost.y + player.height + 2,
-      ghost.dir,
-      0,
-      false,
-      ghostAlpha,
-      false
-    );
+    const gCx = ghost.x + player.width / 2;
+    const gCy = ghost.y + player.height / 2;
+    if (player.mount) {
+      if (ghost.dir === 'down') {
+        drawAuthenticPlayerSprite(ctx, gCx, gCy + 2, ghost.dir, 0, false, ghostAlpha, false);
+        drawAuthenticBeastSprite(ctx, gCx, gCy + 25, ghost.dir, 0, false, ghostAlpha, false);
+      } else {
+        drawAuthenticBeastSprite(ctx, gCx, gCy + 24, ghost.dir, 0, false, ghostAlpha, false);
+        const riderShiftX = ghost.dir === 'left' ? 4 : ghost.dir === 'right' ? -4 : 0;
+        drawAuthenticPlayerSprite(
+          ctx,
+          gCx + riderShiftX,
+          gCy + (ghost.dir === 'up' ? 3 : 5),
+          ghost.dir,
+          0,
+          false,
+          ghostAlpha,
+          false
+        );
+      }
+    } else {
+      drawAuthenticPlayerSprite(
+        ctx,
+        gCx,
+        ghost.y + player.height + 2,
+        ghost.dir,
+        0,
+        false,
+        ghostAlpha,
+        false
+      );
+    }
   }
 
   const cx = player.x + player.width / 2;
@@ -1225,7 +1181,7 @@ export function drawPlayer2D(ctx: CanvasRenderingContext2D, player: PlayerState,
   // Grounded oval shadow under boots / Beast
   ctx.fillStyle = 'rgba(0, 0, 0, 0.44)';
   ctx.beginPath();
-  ctx.ellipse(cx, player.y + player.height + 5, (player.mount ? 21 : 17) * shadowScale, 6 * shadowScale, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx, player.y + player.height + 5, (player.mount ? 22 : 17) * shadowScale, 6 * shadowScale, 0, 0, Math.PI * 2);
   ctx.fill();
 
   const effectiveCy = cy - jumpLiftPx;
@@ -1253,33 +1209,72 @@ export function drawPlayer2D(ctx: CanvasRenderingContext2D, player: PlayerState,
   ctx.scale(player.squashX, player.squashY);
   ctx.translate(-cx, -(effectiveCy + 4));
 
+  const isHit = player.hitFlashMs > 0 && Math.floor(timeMs / 45) % 2 === 0;
+
   if (player.mount) {
-    drawMountBeast2D(
+    const hopBob = player.isJumping
+      ? -2
+      : player.isMoving
+        ? Math.abs(Math.cos(player.walkCycle)) * 2
+        : 0;
+    if (player.dir === 'down') {
+      // Facing camera: draw rider slightly behind/above the beast's head so both faces are visible
+      drawAuthenticPlayerSprite(
+        ctx,
+        cx,
+        effectiveCy + 2 - hopBob,
+        player.dir,
+        player.walkCycle,
+        player.isMoving,
+        1,
+        isHit
+      );
+      drawAuthenticBeastSprite(
+        ctx,
+        cx,
+        effectiveCy + 25 - hopBob,
+        player.dir,
+        player.walkCycle,
+        player.isMoving,
+        1,
+        isHit
+      );
+    } else {
+      drawAuthenticBeastSprite(
+        ctx,
+        cx,
+        effectiveCy + 24 - hopBob,
+        player.dir,
+        player.walkCycle,
+        player.isMoving,
+        1,
+        isHit
+      );
+      const riderShiftX = player.dir === 'left' ? 4 : player.dir === 'right' ? -4 : 0;
+      const riderFeetY = effectiveCy + (player.dir === 'up' ? 3 : 5) - hopBob;
+      drawAuthenticPlayerSprite(
+        ctx,
+        cx + riderShiftX,
+        riderFeetY,
+        player.dir,
+        player.walkCycle,
+        player.isMoving,
+        1,
+        isHit
+      );
+    }
+  } else {
+    drawAuthenticPlayerSprite(
       ctx,
       cx,
-      effectiveCy,
+      effectiveCy + 18,
       player.dir,
       player.walkCycle,
       player.isMoving,
-      player.isJumping,
-      player.mount
+      1,
+      isHit
     );
   }
-
-  // When riding a Beast, Bomberman sits higher in the saddle
-  const feetY = player.mount ? effectiveCy + 6 : effectiveCy + 18;
-  const isHit = player.hitFlashMs > 0 && Math.floor(timeMs / 45) % 2 === 0;
-
-  drawAuthenticPlayerSprite(
-    ctx,
-    cx,
-    feetY,
-    player.dir,
-    player.walkCycle,
-    player.isMoving,
-    1,
-    isHit
-  );
 
   ctx.restore();
 }

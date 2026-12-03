@@ -324,7 +324,11 @@ export class GameSimulation {
       this.player.health = Math.max(1, saved.player.health);
       this.player.maxHealth = saved.player.maxHealth;
       this.player.hasShield = saved.player.hasShield;
-      this.player.mount = saved.player.mount === 'dino' || saved.player.mount === 'louie' ? saved.player.mount : null;
+      const savedMount = saved.player.mount as string | null;
+      this.player.mount =
+        savedMount === 'beast' || savedMount === 'dino' || savedMount === 'louie'
+          ? 'beast'
+          : null;
       this.player.capabilities = Array.isArray(saved.player.capabilities) ? saved.player.capabilities : [];
 
       this.loadLevel(this.level, this.seed);
@@ -1260,14 +1264,14 @@ export class GameSimulation {
     if (this.player.capabilities.includes('GRAB')) {
       capPool.push('THROW');
     }
-    const mountPool: PowerupId[] = ['MOUNT_DINO', 'MOUNT_LOUIE'];
+    const mountPool: PowerupId[] = ['MOUNT_BEAST'];
 
     const roll = Math.random();
     let powerupId: PowerupId;
     if (roll < 0.55) {
       powerupId = commonPool[Math.floor(Math.random() * commonPool.length)];
     } else if (roll < 0.8) {
-      powerupId = mountPool[Math.floor(Math.random() * mountPool.length)];
+      powerupId = mountPool[0];
     } else {
       powerupId = capPool[Math.floor(Math.random() * capPool.length)];
     }

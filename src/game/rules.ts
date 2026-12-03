@@ -333,6 +333,36 @@ export function findMountJumpLandingTile(
   return preferred ?? fallback;
 }
 
+export function findTrampolineLandingTile(
+  tiles: TileType[][],
+  bombs: BombEntity[],
+  startGx: number,
+  startGy: number,
+  dx: number,
+  dy: number,
+  maxDistance = 3
+): GridPoint {
+  const primary = findMountJumpLandingTile(tiles, bombs, startGx, startGy, dx, dy, maxDistance);
+  if (primary.x !== startGx || primary.y !== startGy) {
+    return primary;
+  }
+
+  // If the primary direction is immediately blocked by a wall or edge, check perpendicular then opposite directions
+  const fallbacks: Array<{ dx: number; dy: number }> = [
+    { dx: -dy, dy: dx },
+    { dx: dy, dy: -dx },
+    { dx: -dx, dy: -dy },
+  ];
+  for (const dir of fallbacks) {
+    const candidate = findMountJumpLandingTile(tiles, bombs, startGx, startGy, dir.dx, dir.dy, maxDistance);
+    if (candidate.x !== startGx || candidate.y !== startGy) {
+      return candidate;
+    }
+  }
+
+  return { x: startGx, y: startGy };
+}
+
 export function findThrowLandingTile(
   tiles: TileType[][],
   bombs: BombEntity[],

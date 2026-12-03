@@ -11,6 +11,7 @@ import {
   PowerupId,
   TILE_SIZE,
   TileType,
+  TrampolinePhase,
 } from '../game/types';
 
 const publicAsset = (path: string): string => `${import.meta.env.BASE_URL}${path}`;
@@ -64,6 +65,7 @@ if (USER_ROCK_RAW_IMAGE) {
 
 export const USER_SPIDER_SPRITE_SRC = publicAsset('assets/aistudio/1796299434012_ee8db764.jpg');
 export const USER_BOSS_SPIDER_SPRITE_SRC = publicAsset('assets/aistudio/1796302234855_0233e059.jpg');
+export const USER_TRAMPOLINE_SPRITE_SRC = publicAsset('assets/aistudio/1796307819501_bb44f598.jpg');
 
 function drawTerrainAtlasTile(
   ctx: CanvasRenderingContext2D,
@@ -241,6 +243,18 @@ function createMagentaKeyedCanvas(
   const octx = oc.getContext('2d', { willReadFrequently: true });
   if (!octx) return null;
   octx.drawImage(img, 0, 0);
+  return keyMagentaCanvas(oc, opts);
+}
+
+function keyMagentaCanvas(
+  oc: HTMLCanvasElement,
+  opts: MagentaKeyOptions = {}
+): HTMLCanvasElement | null {
+  const W = oc.width;
+  const H = oc.height;
+  if (!W || !H) return null;
+  const octx = oc.getContext('2d', { willReadFrequently: true });
+  if (!octx) return null;
   const imgData = octx.getImageData(0, 0, W, H);
   const d = imgData.data;
   const total = W * H;
@@ -586,6 +600,369 @@ if (userBossSpiderRawImage) {
   userBossSpiderRawImage.src = USER_BOSS_SPIDER_SPRITE_SRC;
   if (userBossSpiderRawImage.complete && userBossSpiderRawImage.naturalWidth > 0) {
     processBossSpiderSpriteImage();
+  }
+}
+
+// Direct reference to the authored 3-phase stone vent trampoline sprite sheet:
+// [0] Normal (dormant basin), [1] Charging (glowing embers & wisps), [2] Launching (steam column eruption)
+let userTrampolineSpriteCanvas: HTMLCanvasElement | null = null;
+const userTrampolineRawImage: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+
+function processTrampolineSpriteImage(): void {
+  if (!userTrampolineRawImage) return;
+  try {
+    const W = userTrampolineRawImage.naturalWidth;
+    const H = userTrampolineRawImage.naturalHeight;
+    if (!W || !H) return;
+
+    const sxScale = W / 2816;
+    const syScale = H / 1536;
+
+    const cellW = Math.max(1, Math.round(500 * sxScale));
+    const cellH = Math.max(1, Math.round(800 * syScale));
+    const srcY = Math.round(310 * syScale);
+    const basinCenters = [486, 1412.5, 2335];
+
+    const atlas = document.createElement('canvas');
+    atlas.width = cellW * 3;
+    atlas.height = cellH;
+    const actx = atlas.getContext('2d', { willReadFrequently: true });
+    if (!actx) return;
+
+    const cellCanvas = document.createElement('canvas');
+    cellCanvas.width = cellW;
+    cellCanvas.height = cellH;
+    const cctx = cellCanvas.getContext('2d', { willReadFrequently: true });
+    if (!cctx) return;
+
+    const stoneTopLocalY = Math.round(525 * syScale);
+    const total = cellW * cellH;
+    const isBg = new Uint8Array(total);
+    const queue = new Int32Array(total);
+
+    for (let frame = 0; frame < 3; frame++) {
+      const srcX = Math.max(0, Math.round((basinCenters[frame] - 250) * sxScale));
+      cctx.clearRect(0, 0, cellW, cellH);
+      cctx.drawImage(
+        userTrampolineRawImage,
+        srcX,
+        srcY,
+        cellW,
+        cellH,
+        0,
+        0,
+        cellW,
+        cellH
+      );
+
+      const imgData = cctx.getImageData(0, 0, cellW, cellH);
+      const d = imgData.data;
+      const bgR = d[0];
+      const bgG = d[1];
+      const bgB = d[2];
+
+      const isNeutralBg = (pi: number, tol: number, chroma: number): boolean => {
+        const r = d[pi];
+        const g = d[pi + 1];
+        const b = d[pi + 2];
+        const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+        const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+        return (
+          Math.abs(r - bgR) <= tol &&
+          Math.abs(g - bgG) <= tol &&
+          Math.abs(b - bgB) <= tol &&
+          maxC - minC <= chroma
+        );
+      };
+
+      isBg.fill(0);
+      let head = 0;
+      let tail = 0;
+
+      // Seed flood-fill from cell edges
+      for (let x = 0; x < cellW; x++) {
+        const topIdx = x;
+        if (!isBg[topIdx] && isNeutralBg(topIdx << 2, 10, 7)) {
+          isBg[topIdx] = 1;
+          queue[tail++] = topIdx;
+        }
+        const botIdx = (cellH - 1) * cellW + x;
+        if (!isBg[botIdx] && isNeutralBg(botIdx << 2, 10, 7)) {
+          isBg[botIdx] = 1;
+          queue[tail++] = botIdx;
+        }
+      }
+      for (let y = 0; y < cellH; y++) {
+        const leftIdx = y * cellW;
+        if (!isBg[leftIdx] && isNeutralBg(leftIdx << 2, 10, 7)) {
+          isBg[leftIdx] = 1;
+          queue[tail++] = leftIdx;
+        }
+        const rightIdx = y * cellW + (cellW - 1);
+        if (!isBg[rightIdx] && isNeutralBg(rightIdx << 2, 10, 7)) {
+          isBg[rightIdx] = 1;
+          queue[tail++] = rightIdx;
+        }
+      }
+
+      // Also seed enclosed gray gaps inside smoke curls above the stone basin
+      for (let y = 0; y < stoneTopLocalY; y++) {
+        const rowOff = y * cellW;
+        for (let x = 0; x < cellW; x++) {
+          const idx = rowOff + x;
+          if (!isBg[idx] && isNeutralBg(idx << 2, 8, 5)) {
+            isBg[idx] = 1;
+            queue[tail++] = idx;
+          }
+        }
+      }
+
+      while (head < tail) {
+        const idx = queue[head++];
+        const x = idx % cellW;
+        const y = (idx - x) / cellW;
+
+        if (x > 0) {
+          const ni = idx - 1;
+          if (!isBg[ni] && isNeutralBg(ni << 2, 10, 7)) {
+            isBg[ni] = 1;
+            queue[tail++] = ni;
+          }
+        }
+        if (x + 1 < cellW) {
+          const ni = idx + 1;
+          if (!isBg[ni] && isNeutralBg(ni << 2, 10, 7)) {
+            isBg[ni] = 1;
+            queue[tail++] = ni;
+          }
+        }
+        if (y > 0) {
+          const ni = idx - cellW;
+          if (!isBg[ni] && isNeutralBg(ni << 2, 10, 7)) {
+            isBg[ni] = 1;
+            queue[tail++] = ni;
+          }
+        }
+        if (y + 1 < cellH) {
+          const ni = idx + cellW;
+          if (!isBg[ni] && isNeutralBg(ni << 2, 10, 7)) {
+            isBg[ni] = 1;
+            queue[tail++] = ni;
+          }
+        }
+      }
+
+      for (let i = 0; i < total; i++) {
+        if (isBg[i]) {
+          d[(i << 2) + 3] = 0;
+        }
+      }
+
+      // Soften 1px gray fringe touching transparent regions so smoke wisps blend cleanly
+      for (let y = 1; y < cellH - 1; y++) {
+        const rowOff = y * cellW;
+        for (let x = 1; x < cellW - 1; x++) {
+          const idx = rowOff + x;
+          const pi = idx << 2;
+          if (d[pi + 3] === 0) continue;
+          const adjBg =
+            d[((idx - 1) << 2) + 3] === 0 ||
+            d[((idx + 1) << 2) + 3] === 0 ||
+            d[((idx - cellW) << 2) + 3] === 0 ||
+            d[((idx + cellW) << 2) + 3] === 0;
+          if (!adjBg) continue;
+
+          const r = d[pi];
+          const g = d[pi + 1];
+          const b = d[pi + 2];
+          const dist = Math.max(Math.abs(r - bgR), Math.abs(g - bgG), Math.abs(b - bgB));
+          const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+          const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+          const chroma = maxC - minC;
+          if (dist <= 16 && chroma <= 12) {
+            d[pi + 3] = Math.round((dist / 16) * 210);
+          }
+        }
+      }
+
+      cctx.putImageData(imgData, 0, 0);
+      actx.drawImage(cellCanvas, frame * cellW, 0);
+    }
+
+    userTrampolineSpriteCanvas = atlas;
+  } catch {
+    // Ignored if canvas cross-origin or security restriction
+  }
+}
+
+if (userTrampolineRawImage) {
+  userTrampolineRawImage.onload = processTrampolineSpriteImage;
+  userTrampolineRawImage.src = USER_TRAMPOLINE_SPRITE_SRC;
+  if (userTrampolineRawImage.complete && userTrampolineRawImage.naturalWidth > 0) {
+    processTrampolineSpriteImage();
+  }
+}
+
+export const USER_BOMB_SPRITE_SRC = publicAsset('assets/aistudio/1796313637703_f5118bf1.jpg');
+
+interface BombSpriteFrame {
+  canvas: HTMLCanvasElement;
+  anchorX: number;
+  anchorY: number;
+  diam: number;
+  nozzleX?: number;
+  nozzleY?: number;
+}
+
+interface BombSpriteAtlas {
+  bodies: BombSpriteFrame[];
+  fuses: BombSpriteFrame[];
+  thrown: BombSpriteFrame[];
+  sliding: BombSpriteFrame[];
+}
+
+let userBombAtlas: BombSpriteAtlas | null = null;
+const userBombRawImage: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+
+function cropAndKeyBombCell(
+  img: HTMLImageElement,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  sxScale: number,
+  syScale: number
+): HTMLCanvasElement | null {
+  const sx = Math.round(x0 * sxScale);
+  const sy = Math.round(y0 * syScale);
+  const sw = Math.max(1, Math.round((x1 - x0 + 1) * sxScale));
+  const sh = Math.max(1, Math.round((y1 - y0 + 1) * syScale));
+  const cell = document.createElement('canvas');
+  cell.width = sw;
+  cell.height = sh;
+  const cctx = cell.getContext('2d', { willReadFrequently: true });
+  if (!cctx) return null;
+  cctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+  return keyMagentaCanvas(cell, {
+    seedMinR: 205,
+    seedMinB: 205,
+    seedMaxG: 55,
+    expandMinR: 115,
+    expandMinB: 115,
+    expandMaxG: 80,
+    expandMinRG: 60,
+    expandMinBG: 60,
+    expandMaxRB: 75,
+    fringeMaxRB: 75,
+    fringePasses: 2,
+  });
+}
+
+function processBombSpriteImage(): void {
+  if (!userBombRawImage) return;
+  try {
+    const W = userBombRawImage.naturalWidth;
+    const H = userBombRawImage.naturalHeight;
+    if (!W || !H) return;
+    const sxScale = W / 2816;
+    const syScale = H / 1536;
+
+    // Exact interior cell bounds inside the 4x7 purple grid divider lines (2816x1536 reference)
+    const cols: ReadonlyArray<[number, number]> = [
+      [11, 397],
+      [413, 796],
+      [811, 1190],
+      [1205, 1578],
+      [1593, 1990],
+      [2005, 2402],
+      [2418, 2804],
+    ];
+    const rows: ReadonlyArray<[number, number]> = [
+      [6, 376],
+      [391, 760],
+      [775, 1142],
+      [1157, 1528],
+    ];
+
+    const extract = (
+      r: number,
+      c: number,
+      anchorX: number,
+      anchorY: number,
+      diam: number,
+      nozzleX?: number,
+      nozzleY?: number
+    ): BombSpriteFrame | null => {
+      const [x0, x1] = cols[c];
+      const [y0, y1] = rows[r];
+      const canvas = cropAndKeyBombCell(userBombRawImage, x0, y0, x1, y1, sxScale, syScale);
+      if (!canvas) return null;
+      return {
+        canvas,
+        anchorX: anchorX * sxScale,
+        anchorY: anchorY * syScale,
+        diam: diam * sxScale,
+        nozzleX: nozzleX !== undefined ? nozzleX * sxScale : undefined,
+        nozzleY: nozzleY !== undefined ? nozzleY * syScale : undefined,
+      };
+    };
+
+    // Row 0, Cols 0..1: Base bomb bodies (unlit spheres + top nozzle)
+    const bodies = [
+      extract(0, 0, 193.5, 198, 242, 193.5, 61),
+      extract(0, 1, 191.5, 198, 242, 190.5, 61),
+    ].filter((f): f is BombSpriteFrame => f !== null);
+
+    // Row 0 (Cols 2..6) + Row 1 (Cols 1..6): 11 progressive fuse frames anchored at stem base
+    const fuses = [
+      extract(0, 2, 136.5, 297, 242),
+      extract(0, 3, 144.0, 297, 242),
+      extract(0, 4, 162.0, 297, 242),
+      extract(0, 5, 162.5, 297, 242),
+      extract(0, 6, 158.5, 297, 242),
+      extract(1, 1, 158.5, 296, 242),
+      extract(1, 2, 156.0, 294, 242),
+      extract(1, 3, 157.0, 294, 242),
+      extract(1, 4, 173.5, 294, 242),
+      extract(1, 5, 171.5, 294, 242),
+      extract(1, 6, 168.0, 294, 242),
+    ].filter((f): f is BombSpriteFrame => f !== null);
+
+    // Row 2 (Cols 1..6): 6 airborne THROWN frames with sweeping fire trail
+    const thrown = [
+      extract(2, 1, 132.5, 211, 144),
+      extract(2, 2, 130.0, 181, 145),
+      extract(2, 3, 130.5, 131, 144),
+      extract(2, 4, 133.5, 141, 146),
+      extract(2, 5, 255.5, 181, 146),
+      extract(2, 6, 217.5, 181, 144),
+    ].filter((f): f is BombSpriteFrame => f !== null);
+
+    // Row 3 (Cols 1..6): SLIDING / rolling frames with ground dust & sparks
+    const sliding = [
+      extract(3, 1, 179.0, 238, 164),
+      extract(3, 2, 197.0, 208, 175),
+      extract(3, 3, 184.5, 208, 176),
+      extract(3, 4, 221.0, 208, 169),
+      extract(3, 5, 222.5, 208, 172),
+      extract(3, 6, 217.5, 208, 168),
+    ].filter((f): f is BombSpriteFrame => f !== null);
+
+    if (bodies.length > 0 && fuses.length > 0) {
+      userBombAtlas = { bodies, fuses, thrown, sliding };
+    }
+  } catch {
+    // Ignored if canvas cross-origin or security restriction
+  }
+}
+
+if (userBombRawImage) {
+  userBombRawImage.onload = processBombSpriteImage;
+  userBombRawImage.src = USER_BOMB_SPRITE_SRC;
+  if (userBombRawImage.complete && userBombRawImage.naturalWidth > 0) {
+    processBombSpriteImage();
   }
 }
 
@@ -1199,12 +1576,9 @@ export function drawBomb2D(
   }
 
   const fuseRatio = Math.max(0, Math.min(1, bomb.timerMs / Math.max(1, bomb.fuseTotalMs)));
-  const urgencySpeed = fuseRatio < 0.35 ? 0.025 : 0.011;
-  const pulse = 1 + Math.sin(timeMs * urgencySpeed) * (fuseRatio < 0.35 ? 0.11 : 0.05);
-  const redFlash = fuseRatio < 0.25 && Math.floor(timeMs / 70) % 2 === 0;
 
   ctx.save();
-  // Grounded elliptical shadow
+  // Grounded shadow
   if (bomb.state !== 'CARRIED') {
     ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
     const shScale = Math.max(0.45, 1 - liftY / 70);
@@ -1213,62 +1587,155 @@ export function drawBomb2D(
     ctx.fill();
   }
 
-  ctx.translate(drawX, drawY - liftY);
-  ctx.scale(scale * pulse, scale * (2 - pulse * 0.94));
+  let drawn = false;
+  const targetSpherePx = 33 * scale;
+  const centerY = drawY - liftY + 2;
 
-  // Brass fuse collar
-  ctx.fillStyle = OUTLINE;
-  drawRoundedRect(ctx, -6.5, -22, 13, 8, 3);
-  ctx.fill();
-  ctx.fillStyle = '#94a3b8';
-  drawRoundedRect(ctx, -4.5, -20.5, 9, 5, 2);
-  ctx.fill();
+  if (userBombAtlas) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
 
-  // Plump glossy spherical SB4 iron bomb
-  const mainBody = redFlash ? '#dc2626' : '#1e293b';
-  const shadeBody = redFlash ? '#7f1d1d' : '#090d1a';
-  ctx.fillStyle = OUTLINE;
-  ctx.beginPath();
-  ctx.arc(0, 0, 19.5, 0, Math.PI * 2);
-  ctx.fill();
+    if (bomb.state === 'THROWN' && userBombAtlas.thrown.length > 0) {
+      const arc = Math.max(0, Math.min(0.9999, bomb.arcProgress ?? 0));
+      const frameIdx = Math.floor(arc * userBombAtlas.thrown.length);
+      const frame = userBombAtlas.thrown[frameIdx];
+      const s = targetSpherePx / frame.diam;
+      const moveDx = ((bomb.targetGx ?? bomb.gx) + 0.5) * TILE_SIZE - (bomb.startPx ?? bomb.px);
+      const flipX = moveDx > 4 ? -1 : 1;
 
-  const grad = ctx.createRadialGradient(-6, -7, 2, 0, 0, 18.5);
-  grad.addColorStop(0, '#64748b');
-  grad.addColorStop(0.45, mainBody);
-  grad.addColorStop(1, shadeBody);
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.arc(0, 0, 17.5, 0, Math.PI * 2);
-  ctx.fill();
+      ctx.save();
+      ctx.translate(drawX, centerY);
+      ctx.scale(flipX, 1);
+      ctx.drawImage(
+        frame.canvas,
+        -frame.anchorX * s,
+        -frame.anchorY * s,
+        frame.canvas.width * s,
+        frame.canvas.height * s
+      );
+      ctx.restore();
+      drawn = true;
+    } else if (bomb.state === 'SLIDING' && userBombAtlas.sliding.length >= 2) {
+      // Loop the 5 continuous ground-rolling & dust frames (R3C2..R3C6)
+      const rollCount = userBombAtlas.sliding.length - 1;
+      const frameIdx = 1 + (Math.floor(timeMs / 70) % rollCount);
+      const frame = userBombAtlas.sliding[frameIdx];
+      const s = targetSpherePx / frame.diam;
+      const flipX = bomb.vx < -1 ? -1 : 1;
 
-  // Crisp glossy specular shine
-  ctx.fillStyle = '#f8fafc';
-  ctx.beginPath();
-  ctx.ellipse(-6.5, -7, 5, 3, -0.5, 0, Math.PI * 2);
-  ctx.fill();
+      ctx.save();
+      ctx.translate(drawX, centerY);
+      ctx.scale(flipX, 1);
+      ctx.drawImage(
+        frame.canvas,
+        -frame.anchorX * s,
+        -frame.anchorY * s,
+        frame.canvas.width * s,
+        frame.canvas.height * s
+      );
+      ctx.restore();
+      drawn = true;
+    } else {
+      // IDLE, WARNING, or CARRIED: composite animated bomb body + progressive burning fuse
+      const isCritical = fuseRatio < 0.3;
+      const bodyIdx = isCritical
+        ? Math.floor(timeMs / 75) % userBombAtlas.bodies.length
+        : Math.floor(timeMs / 420) % 4 === 0 && userBombAtlas.bodies.length > 1
+          ? 1
+          : 0;
+      const body = userBombAtlas.bodies[bodyIdx];
+      const s = targetSpherePx / body.diam;
 
-  // Braided curved fuse + animated starburst spark
-  ctx.strokeStyle = OUTLINE;
-  ctx.lineWidth = 4.5;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(2, -21);
-  ctx.quadraticCurveTo(8, -28, 13, -24);
-  ctx.stroke();
+      // Subtle squash/stretch pulse as the fuse approaches detonation
+      const pulseSpeed = isCritical ? 0.028 : 0.011;
+      const pulseAmp = isCritical ? 0.065 : 0.022;
+      const pulse = 1 + Math.sin(timeMs * pulseSpeed) * pulseAmp;
+      const scaleX = pulse;
+      const scaleY = 2 - pulse;
 
-  ctx.strokeStyle = '#fde68a';
-  ctx.lineWidth = 2.2;
-  ctx.stroke();
+      // Pick fuse frame from the 11 progressive stages (long coiled spark -> short starburst)
+      let fuseIdx = 0;
+      const fuseMax = userBombAtlas.fuses.length - 1;
+      if (fuseRatio > 0.76) {
+        fuseIdx = Math.floor(timeMs / 95) % 2;
+      } else if (fuseRatio > 0.58) {
+        fuseIdx = 2 + (Math.floor(timeMs / 100) % 2);
+      } else if (fuseRatio > 0.44) {
+        fuseIdx = 3 + (Math.floor(timeMs / 90) % 2);
+      } else if (fuseRatio >= 0.3) {
+        fuseIdx = 5 + (Math.floor(timeMs / 80) % 3);
+      } else {
+        const starBase = Math.max(0, fuseMax - 2);
+        fuseIdx = starBase + (Math.floor(timeMs / 55) % 3);
+      }
+      const fuse = userBombAtlas.fuses[Math.min(fuseMax, fuseIdx)];
 
-  const sparkRadius = Math.floor(timeMs / 80) % 2 === 0 ? 5.5 : 4;
-  ctx.fillStyle = '#ef4444';
-  ctx.beginPath();
-  ctx.arc(13.5, -24, sparkRadius + 1.5, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#fef08a';
-  ctx.beginPath();
-  ctx.arc(13.5, -24, sparkRadius * 0.7, 0, Math.PI * 2);
-  ctx.fill();
+      ctx.save();
+      ctx.translate(drawX, centerY);
+      ctx.scale(scaleX, scaleY);
+
+      if (fuseRatio < 0.16 && Math.floor(timeMs / 70) % 2 === 0) {
+        ctx.filter = 'brightness(1.22) sepia(0.45) saturate(2.4)';
+      }
+
+      // Draw bomb body centered on its sphere
+      ctx.drawImage(
+        body.canvas,
+        -body.anchorX * s,
+        -body.anchorY * s,
+        body.canvas.width * s,
+        body.canvas.height * s
+      );
+      ctx.filter = 'none';
+
+      // Draw progressive fuse anchored into the bomb's top nozzle pit
+      const fuseScale = s * 0.62;
+      const nozzleRelX = ((body.nozzleX ?? body.anchorX) - body.anchorX) * s;
+      const nozzleRelY = ((body.nozzleY ?? 61) - body.anchorY) * s;
+      ctx.drawImage(
+        fuse.canvas,
+        nozzleRelX - fuse.anchorX * fuseScale,
+        nozzleRelY - fuse.anchorY * fuseScale,
+        fuse.canvas.width * fuseScale,
+        fuse.canvas.height * fuseScale
+      );
+
+      ctx.restore();
+      drawn = true;
+    }
+  }
+
+  if (!drawn) {
+    const urgencySpeed = fuseRatio < 0.35 ? 0.025 : 0.011;
+    const pulse = 1 + Math.sin(timeMs * urgencySpeed) * (fuseRatio < 0.35 ? 0.11 : 0.05);
+    const redFlash = fuseRatio < 0.25 && Math.floor(timeMs / 70) % 2 === 0;
+
+    ctx.translate(drawX, drawY - liftY);
+    ctx.scale(scale * pulse, scale * (2 - pulse * 0.94));
+
+    ctx.fillStyle = OUTLINE;
+    drawRoundedRect(ctx, -6.5, -22, 13, 8, 3);
+    ctx.fill();
+    ctx.fillStyle = '#94a3b8';
+    drawRoundedRect(ctx, -4.5, -20.5, 9, 5, 2);
+    ctx.fill();
+
+    const mainBody = redFlash ? '#dc2626' : '#1e293b';
+    const shadeBody = redFlash ? '#7f1d1d' : '#090d1a';
+    ctx.fillStyle = OUTLINE;
+    ctx.beginPath();
+    ctx.arc(0, 0, 19.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    const grad = ctx.createRadialGradient(-6, -7, 2, 0, 0, 18.5);
+    grad.addColorStop(0, '#64748b');
+    grad.addColorStop(0.45, mainBody);
+    grad.addColorStop(1, shadeBody);
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, 17.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   ctx.restore();
 }
@@ -1856,20 +2323,26 @@ export function drawEnemy2D(
     ctx.translate(-cx, -cy);
   }
 
+  const jumpLiftPx =
+    enemy.isJumping && enemy.jumpProgress !== undefined
+      ? Math.sin(enemy.jumpProgress * Math.PI) * 34
+      : 0;
+  const shadowScale = Math.max(0.45, 1 - jumpLiftPx / 62);
+
   // Ground shadow is retained, and the enemy itself is always the authored mutant spider sprite.
   ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
   ctx.beginPath();
-  ctx.ellipse(cx, enemy.y + enemy.height + 5, 19, 6, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx, enemy.y + enemy.height + 5, 19 * shadowScale, 6 * shadowScale, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  const isWalking = !enemy.dying && enemy.stunTimerMs <= 0;
+  const isWalking = !enemy.dying && enemy.stunTimerMs <= 0 && !enemy.isJumping;
   const frameOffset = enemy.id.charCodeAt(enemy.id.length - 1) || 0;
   const frame = isWalking ? (Math.floor(timeMs / 135) + frameOffset) % 4 : 0;
   const isHit = enemy.hitFlashMs > 0 && Math.floor(timeMs / 45) % 2 === 0;
   drawAuthenticSpiderSprite(
     ctx,
     cx,
-    enemy.y + enemy.height + 6,
+    enemy.y + enemy.height + 6 - jumpLiftPx,
     enemy.dir,
     frame,
     1,
@@ -2087,4 +2560,40 @@ export function drawTileAt(
   } else if (tile === TileType.BLOCK) {
     drawBlockTile2D(ctx, px, py, pal, gx, gy, mapSalt);
   }
+}
+
+export function drawTrampoline2D(
+  ctx: CanvasRenderingContext2D,
+  px: number,
+  py: number,
+  phase: TrampolinePhase,
+  _animTimeMs: number
+): void {
+  if (!userTrampolineSpriteCanvas) return;
+
+  const frameIdx = phase === 'normal' ? 0 : phase === 'charging' ? 1 : 2;
+  const cellW = userTrampolineSpriteCanvas.width / 3;
+  const cellH = userTrampolineSpriteCanvas.height;
+
+  // All 3 cells align on the exact same stone basin center & baseline (500x800 aspect)
+  const destW = 54;
+  const destH = Math.round(destW * (cellH / cellW));
+  const destX = Math.round(px + TILE_SIZE / 2 - destW / 2);
+  const destY = Math.round(py + 41 - destH * 0.975);
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(
+    userTrampolineSpriteCanvas,
+    frameIdx * cellW,
+    0,
+    cellW,
+    cellH,
+    destX,
+    destY,
+    destW,
+    destH
+  );
+  ctx.restore();
 }

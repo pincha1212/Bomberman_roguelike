@@ -135,7 +135,7 @@ export function getEffectivePlayerStats(player: {
     maxBombs: player.maxBombs * multiplier,
     bombRange: player.bombRange * multiplier,
     speed: +(player.speed * multiplier).toFixed(2),
-    canKick: Boolean(mountDef?.grantsKick) || player.capabilities.includes('KICK'),
+    canKick: true,
     multiplier,
   };
 }

@@ -141,6 +141,13 @@ export interface EnemyEntity {
   koTimerMs: number;
   dying: boolean;
   recentTiles: string[];
+  isJumping?: boolean;
+  jumpProgress?: number;
+  jumpDurationMs?: number;
+  jumpStartPx?: number;
+  jumpStartPy?: number;
+  jumpTargetPx?: number;
+  jumpTargetPy?: number;
 }
 
 export type BossAiState = 'stalk' | 'windup' | 'chase' | 'lunge' | 'recover';
@@ -205,6 +212,17 @@ export interface FloatingText {
   maxLifeMs: number;
 }
 
+export type TrampolinePhase = 'normal' | 'charging' | 'launching';
+
+export interface TrampolineEntity {
+  id: string;
+  gx: number;
+  gy: number;
+  phase: TrampolinePhase;
+  phaseTimerMs: number;
+  sparkCooldownMs?: number;
+}
+
 export interface GeneratedMapData {
   width: number;
   height: number;
@@ -213,6 +231,7 @@ export interface GeneratedMapData {
   playerSpawn: GridPoint;
   enemySpawns: Array<{ gx: number; gy: number; type: EnemyTypeId }>;
   itemSpawns: Array<{ gx: number; gy: number; powerupId: PowerupId }>;
+  trampolines: Array<{ gx: number; gy: number }>;
 }
 
 export interface HudSnapshot {

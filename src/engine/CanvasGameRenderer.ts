@@ -13,6 +13,7 @@ import {
   QualityLevel,
   TILE_SIZE,
   TileType,
+  TrampolineEntity,
 } from '../game/types';
 import {
   drawBomb2D,
@@ -24,6 +25,7 @@ import {
   drawPlayer2D,
   drawRoundedRect,
   drawTileAt,
+  drawTrampoline2D,
   drawWallTile2D,
   getTerrainSpriteVersion,
 } from './sprites2d';
@@ -42,6 +44,7 @@ export interface RenderFrameInput {
   player: PlayerState;
   fallingBlocks: CollapseBlock[];
   floaters: FloatingText[];
+  trampolines: TrampolineEntity[];
   shakeTrauma: number;
   animTimeMs: number;
   dtSec: number;
@@ -56,6 +59,7 @@ interface Particle2D {
   y: number;
   vx: number;
   vy: number;
+  ay?: number;
   size: number;
   color: string;
   life: number;
@@ -183,6 +187,33 @@ export class CanvasGameRenderer {
     this.cachedTerrainRevision = -1;
   }
 
+  public updateTerrainTile(gx: number, gy: number, tiles: TileType[][], mapSalt = 0): void {
+    const tCtx = this.terrainCtx;
+    const gridH = tiles.length;
+    const gridW = tiles[0]?.length ?? 0;
+
+    const coordsToUpdate: Array<{ x: number; y: number }> = [
+      { x: gx, y: gy },
+      { x: gx - 1, y: gy },
+      { x: gx + 1, y: gy },
+      { x: gx, y: gy - 1 },
+      { x: gx, y: gy + 1 },
+    ];
+
+    for (const pt of coordsToUpdate) {
+      if (pt.x >= 0 && pt.x < gridW && pt.y >= 0 && pt.y < gridH) {
+        tCtx.save();
+        tCtx.translate(TERRAIN_PADDING_PX, TERRAIN_PADDING_PX);
+        const px = pt.x * TILE_SIZE;
+        const py = pt.y * TILE_SIZE;
+        tCtx.clearRect(px, py, TILE_SIZE, TILE_SIZE);
+        const tileType = tiles[pt.y][pt.x];
+        drawTileAt(tCtx, tileType, pt.x, pt.y, CLASSIC_ARENA_PALETTE, tiles, mapSalt);
+        tCtx.restore();
+      }
+    }
+  }
+
   public clearParticles(): void {
     this.particles = [];
   }
@@ -199,6 +230,30 @@ export class CanvasGameRenderer {
         vy: Math.sin(angle) * speed,
         size: 2.5 + Math.random() * 3.5,
         color: colorHex,
+        life: maxLife,
+        maxLife,
+      });
+    }
+    if (this.particles.length > 260) {
+      this.particles.splice(0, this.particles.length - 260);
+    }
+  }
+
+  public spawnVentEmbersPx(px: number, py: number, count: number, intense = false): void {
+    const palette = ['#fb923c', '#facc15', '#f97316', '#ffedd5'];
+    for (let i = 0; i < count; i++) {
+      const spreadX = (Math.random() - 0.5) * (intense ? 26 : 18);
+      const speedX = (Math.random() - 0.5) * (intense ? 46 : 24);
+      const speedY = -(intense ? 75 + Math.random() * 95 : 28 + Math.random() * 44);
+      const maxLife = intense ? 0.34 + Math.random() * 0.28 : 0.28 + Math.random() * 0.24;
+      this.particles.push({
+        x: px + spreadX,
+        y: py - Math.random() * 6,
+        vx: speedX,
+        vy: speedY,
+        ay: intense ? -65 : -35,
+        size: intense ? 2 + Math.random() * 2 : 1.6 + Math.random() * 1.4,
+        color: palette[Math.floor(Math.random() * palette.length)],
         life: maxLife,
         maxLife,
       });
@@ -270,6 +325,9 @@ export class CanvasGameRenderer {
       }
       p.x += p.vx * dtSec;
       p.y += p.vy * dtSec;
+      if (p.ay) {
+        p.vy += p.ay * dtSec;
+      }
       p.vx *= Math.max(0, 1 - 4.5 * dtSec);
       p.vy *= Math.max(0, 1 - 4.5 * dtSec);
     }
@@ -340,6 +398,7 @@ export class CanvasGameRenderer {
       player,
       fallingBlocks,
       floaters,
+      trampolines,
       shakeTrauma,
       animTimeMs,
       dtSec,
@@ -413,6 +472,11 @@ export class CanvasGameRenderer {
 
     // 3. Cached static tiles plus the surrounding grass field.
     ctx.drawImage(this.terrainCanvas, -TERRAIN_PADDING_PX, -TERRAIN_PADDING_PX);
+
+    // 3b. Trampolines (Trampolines / Vents / Springs)
+    for (const t of trampolines) {
+      drawTrampoline2D(ctx, t.gx * TILE_SIZE, t.gy * TILE_SIZE, t.phase, animTimeMs);
+    }
 
     // 4. Revealed Powerups & Spotted Beast Eggs
     for (const item of items) {

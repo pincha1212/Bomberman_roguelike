@@ -203,6 +203,30 @@ export function generateArcadeStage(params: {
     }
   }
 
+  const enemyKeySet = new Set(enemySpawns.map((e) => key(e.gx, e.gy)));
+  const bossCenterX = Math.floor(width / 2);
+  const bossCenterY = Math.floor(height / 2);
+
+  const trampolineSpawns: Array<{ gx: number; gy: number }> = [];
+  const trampolineCandidates = openCandidates.filter((pt) => {
+    if (tiles[pt.y][pt.x] !== TileType.EMPTY) return false;
+    if (safeKeys.has(key(pt.x, pt.y))) return false;
+    if (enemyKeySet.has(key(pt.x, pt.y))) return false;
+    if (isBoss && Math.abs(pt.x - bossCenterX) <= 1 && Math.abs(pt.y - bossCenterY) <= 1) {
+      return false;
+    }
+    const dist = Math.abs(pt.x - playerSpawn.x) + Math.abs(pt.y - playerSpawn.y);
+    return dist >= 3;
+  });
+
+  const trampolineCount = isBoss ? 2 : Math.min(4, Math.max(2, 2 + Math.floor(level * 0.3)));
+  const tPool = [...trampolineCandidates];
+  for (let i = 0; i < trampolineCount && tPool.length > 0; i++) {
+    const idx = rng.int(0, tPool.length - 1);
+    const cell = tPool.splice(idx, 1)[0];
+    trampolineSpawns.push({ gx: cell.x, gy: cell.y });
+  }
+
   return {
     width,
     height,
@@ -211,5 +235,6 @@ export function generateArcadeStage(params: {
     playerSpawn,
     enemySpawns,
     itemSpawns,
+    trampolines: trampolineSpawns,
   };
 }

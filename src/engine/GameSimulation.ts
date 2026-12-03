@@ -19,6 +19,7 @@ import {
   findMountJumpLandingTile,
   findSafeCenterTile,
   findThrowLandingTile,
+  findTrampolineLandingTile,
   formatRunDuration,
   getBossPhase,
   initMapCollapse,
@@ -47,6 +48,7 @@ import {
   QualityLevel,
   TILE_SIZE,
   TileType,
+  TrampolineEntity,
 } from '../game/types';
 import { audioController } from './audioController';
 import { CanvasGameRenderer } from './CanvasGameRenderer';
@@ -140,6 +142,7 @@ export class GameSimulation {
   private enemies: EnemyEntity[] = [];
   private boss: BossEntity | null = null;
   private floaters: FloatingText[] = [];
+  private trampolines: TrampolineEntity[] = [];
   private nextIdCounter = 1;
 
   private hitstopMs = 0;
@@ -596,6 +599,14 @@ export class GameSimulation {
       bobPhase: Math.random() * Math.PI * 2,
     }));
 
+    this.trampolines = (generated.trampolines || []).map((t, idx) => ({
+      id: `trampoline_${level}_${idx}_${this.nextIdCounter++}`,
+      gx: t.gx,
+      gy: t.gy,
+      phase: 'normal',
+      phaseTimerMs: 0,
+    }));
+
     // Spawn the single authored spider enemy with independent AI behavior variants.
     const enemySpeedScale = 1 + (level - 1) * 0.032;
     this.enemies = generated.enemySpawns.map((sp, idx) => {
@@ -852,6 +863,7 @@ export class GameSimulation {
     }
 
     this.updatePlayer(dtMs, dtSec);
+    this.updateTrampolines(dtMs);
     this.updateBombs(dtMs, dtSec);
     this.updateExplosions(dtMs);
     this.updateEnemies(dtMs, dtSec);
@@ -1095,7 +1107,7 @@ export class GameSimulation {
       if (occupied) return null;
     }
 
-    const baseFuse = 2400;
+    const baseFuse = 3000;
     const fuseTotalMs = fuseOverrideMs ?? baseFuse;
 
     const bomb: BombEntity = {
@@ -1169,11 +1181,15 @@ export class GameSimulation {
       if (b.state === 'SLIDING') {
         const nextPx = b.px + b.vx * dtSec;
         const nextPy = b.py + b.vy * dtSec;
-        const leadGx = Math.floor((nextPx + Math.sign(b.vx) * 20) / TILE_SIZE);
-        const leadGy = Math.floor((nextPy + Math.sign(b.vy) * 20) / TILE_SIZE);
+        const radius = 14;
+        const leadX = nextPx + Math.sign(b.vx || 0.01) * radius;
+        const leadY = nextPy + Math.sign(b.vy || 0.01) * radius;
+        const leadGx = Math.floor(leadX / TILE_SIZE);
+        const leadGy = Math.floor(leadY / TILE_SIZE);
 
+        const blockedByTile = this.tiles[leadGy]?.[leadGx] !== TileType.EMPTY;
         const blockedByBomb = this.bombs.some(
-          (other) => other.id !== b.id && other.state === 'IDLE' && other.gx === leadGx && other.gy === leadGy
+          (other) => other.id !== b.id && other.gx === leadGx && other.gy === leadGy
         );
         const blockedByEnemy = this.enemies.some(
           (e) =>
@@ -1186,10 +1202,12 @@ export class GameSimulation {
           !this.boss.defeated &&
           this.rectsOverlap(nextPx - 14, nextPy - 14, 28, 28, this.boss.x, this.boss.y, this.boss.width, this.boss.height);
 
-        if (blockedByBomb || blockedByEnemy || blockedByBoss || !canOccupyTile(this.tiles, leadGx, leadGy)) {
+        if (blockedByTile || blockedByBomb || blockedByEnemy || blockedByBoss) {
           b.state = 'IDLE';
           b.vx = 0;
           b.vy = 0;
+          b.gx = Math.floor(b.px / TILE_SIZE);
+          b.gy = Math.floor(b.py / TILE_SIZE);
           b.px = (b.gx + 0.5) * TILE_SIZE;
           b.py = (b.gy + 0.5) * TILE_SIZE;
         } else {
@@ -1323,7 +1341,7 @@ export class GameSimulation {
     }
 
     for (const enemy of this.enemies) {
-      if (enemy.dying || hits.has(enemy.id)) continue;
+      if (enemy.dying || enemy.isJumping || hits.has(enemy.id)) continue;
       const egx = Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE);
       const egy = Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE);
       if (cellKeys.has(`${egx},${egy}`)) {
@@ -1366,6 +1384,26 @@ export class GameSimulation {
         e.koTimerMs -= dtMs;
         if (e.koTimerMs <= 0) {
           this.enemies.splice(i, 1);
+        }
+        continue;
+      }
+
+      if (e.isJumping) {
+        const dur = Math.max(1, e.jumpDurationMs ?? 360);
+        const nextProg = Math.min(1, (e.jumpProgress ?? 0) + dtMs / dur);
+        e.jumpProgress = nextProg;
+        const ease = 1 - Math.pow(1 - nextProg, 2);
+        const startX = e.jumpStartPx ?? e.x;
+        const startY = e.jumpStartPy ?? e.y;
+        const targetX = e.jumpTargetPx ?? e.x;
+        const targetY = e.jumpTargetPy ?? e.y;
+        e.x = startX + (targetX - startX) * ease;
+        e.y = startY + (targetY - startY) * ease;
+        if (nextProg >= 1) {
+          e.isJumping = false;
+          e.jumpProgress = 0;
+          e.x = targetX;
+          e.y = targetY;
         }
         continue;
       }
@@ -1808,7 +1846,7 @@ export class GameSimulation {
         if (this.tiles[fb.gy]?.[fb.gx] !== undefined) {
           this.tiles[fb.gy][fb.gx] = TileType.WALL;
           this.gridRevision += 1;
-          this.renderer.invalidateTerrain();
+          this.renderer.updateTerrainTile(fb.gx, fb.gy, this.tiles, this.mapVisualSalt);
 
           const pgx = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
           const pgy = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
@@ -1825,6 +1863,7 @@ export class GameSimulation {
             return !(egx === fb.gx && egy === fb.gy);
           });
           this.bombs = this.bombs.filter((b) => !(b.gx === fb.gx && b.gy === fb.gy));
+          this.trampolines = this.trampolines.filter((t) => !(t.gx === fb.gx && t.gy === fb.gy));
         }
       }
     }
@@ -2022,11 +2061,127 @@ export class GameSimulation {
       player: this.player,
       fallingBlocks: this.collapse.fallingBlocks,
       floaters: this.floaters,
+      trampolines: this.trampolines,
       shakeTrauma: this.shakeTrauma,
       animTimeMs: this.animTimeMs,
       dtSec,
       quality: this.quality,
     });
+  }
+
+  private updateTrampolines(dtMs: number): void {
+    const pGx = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
+    const pGy = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
+
+    for (const t of this.trampolines) {
+      const ventCx = (t.gx + 0.5) * TILE_SIZE;
+      const ventCy = (t.gy + 0.55) * TILE_SIZE;
+      let someoneOnIt = pGx === t.gx && pGy === t.gy && !this.player.isJumping;
+
+      if (!someoneOnIt) {
+        for (const enemy of this.enemies) {
+          if (enemy.hp <= 0 || enemy.dying || enemy.isJumping) continue;
+          const eGx = Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE);
+          const eGy = Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE);
+          if (eGx === t.gx && eGy === t.gy) {
+            someoneOnIt = true;
+            break;
+          }
+        }
+      }
+
+      if (!someoneOnIt && this.boss && !this.boss.defeated) {
+        const bGx = Math.floor((this.boss.x + this.boss.width / 2) / TILE_SIZE);
+        const bGy = Math.floor((this.boss.y + this.boss.height / 2) / TILE_SIZE);
+        if (bGx === t.gx && bGy === t.gy) {
+          someoneOnIt = true;
+        }
+      }
+
+      if (t.phase === 'normal') {
+        if (someoneOnIt) {
+          t.phase = 'charging';
+          t.phaseTimerMs = 620;
+          t.sparkCooldownMs = 80;
+          this.renderer.spawnVentEmbersPx(ventCx, ventCy, 4, false);
+        }
+      } else if (t.phase === 'charging') {
+        t.phaseTimerMs -= dtMs;
+        t.sparkCooldownMs = (t.sparkCooldownMs ?? 0) - dtMs;
+        if (t.sparkCooldownMs <= 0) {
+          t.sparkCooldownMs = 110;
+          this.renderer.spawnVentEmbersPx(ventCx, ventCy, 3, false);
+        }
+
+        if (t.phaseTimerMs <= 0) {
+          t.phase = 'launching';
+          t.phaseTimerMs = 460;
+          t.sparkCooldownMs = 80;
+          this.renderer.spawnVentEmbersPx(ventCx, ventCy, 14, true);
+
+          if (pGx === t.gx && pGy === t.gy && !this.player.isJumping) {
+            const dirVec = DIR_VECTOR[this.player.dir];
+            const dest = findTrampolineLandingTile(
+              this.tiles,
+              this.bombs,
+              t.gx,
+              t.gy,
+              dirVec.dx,
+              dirVec.dy,
+              3
+            );
+            this.player.isJumping = true;
+            this.player.jumpProgress = 0;
+            this.player.jumpDurationMs = 380;
+            this.player.jumpStartPx = this.player.x;
+            this.player.jumpStartPy = this.player.y;
+            this.player.jumpTargetPx = dest.x * TILE_SIZE + (TILE_SIZE - this.player.width) / 2;
+            this.player.jumpTargetPy = dest.y * TILE_SIZE + (TILE_SIZE - this.player.height) / 2;
+            this.player.squashX = 0.82;
+            this.player.squashY = 1.24;
+            audioController.playSfx('reward');
+            this.shakeTrauma = Math.max(this.shakeTrauma, 0.3);
+          }
+
+          for (const enemy of this.enemies) {
+            if (enemy.hp <= 0 || enemy.dying || enemy.isJumping) continue;
+            const eGx = Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE);
+            const eGy = Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE);
+            if (eGx === t.gx && eGy === t.gy) {
+              const pVec = DIR_VECTOR[enemy.dir];
+              const dest = findTrampolineLandingTile(
+                this.tiles,
+                this.bombs,
+                eGx,
+                eGy,
+                pVec.dx,
+                pVec.dy,
+                3
+              );
+              enemy.isJumping = true;
+              enemy.jumpProgress = 0;
+              enemy.jumpDurationMs = 360;
+              enemy.jumpStartPx = enemy.x;
+              enemy.jumpStartPy = enemy.y;
+              enemy.jumpTargetPx = dest.x * TILE_SIZE + (TILE_SIZE - enemy.width) / 2;
+              enemy.jumpTargetPy = dest.y * TILE_SIZE + (TILE_SIZE - enemy.height) / 2;
+              enemy.stunTimerMs = 0;
+            }
+          }
+        }
+      } else if (t.phase === 'launching') {
+        t.phaseTimerMs -= dtMs;
+        t.sparkCooldownMs = (t.sparkCooldownMs ?? 0) - dtMs;
+        if (t.sparkCooldownMs <= 0) {
+          t.sparkCooldownMs = 95;
+          this.renderer.spawnVentEmbersPx(ventCx, ventCy - 8, 3, true);
+        }
+        if (t.phaseTimerMs <= 0) {
+          t.phase = 'normal';
+          t.phaseTimerMs = 0;
+        }
+      }
+    }
   }
 
   public getHudSnapshot(): HudSnapshot {

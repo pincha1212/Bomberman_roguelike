@@ -5,6 +5,7 @@ import {
   chooseEnemyDirection,
   computeExplosionCells,
   findMountJumpLandingTile,
+  findTrampolineLandingTile,
   getBossPhase,
   initMapCollapse,
   isBossStage,
@@ -71,6 +72,11 @@ test('findMountJumpLandingTile leaps over bombs and soft blocks while stopping b
   grid[3][3] = TileType.WALL;
   const wallBlocked = findMountJumpLandingTile(grid, [], 2, 3, 1, 0, 3);
   assert.deepEqual(wallBlocked, { x: 2, y: 3 });
+
+  // Trampoline landing finds perpendicular open tile instead of trapping on wall
+  const trampolineFallback = findTrampolineLandingTile(grid, [], 2, 3, 1, 0, 3);
+  assert.notDeepEqual(trampolineFallback, { x: 2, y: 3 });
+  assert.equal(grid[trampolineFallback.y][trampolineFallback.x], TileType.EMPTY);
 });
 
 test('capability progression requires GRAB before THROW and prevents duplicates', () => {

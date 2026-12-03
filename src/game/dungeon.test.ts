@@ -54,5 +54,19 @@ test('player always spawns at (1,1) with >=2 open escape tiles and pre-seeded Be
     const mountSpawn = map.itemSpawns.find((it) => it.powerupId === 'MOUNT_BEAST');
     assert.ok(mountSpawn, `Level ${level} must pre-seed MOUNT_BEAST`);
     assert.equal(map.tiles[mountSpawn.gy][mountSpawn.gx], TileType.BLOCK);
+
+    // Every trampoline spawns strictly on an open EMPTY floor tile (no blocks or walls)
+    assert.ok(map.trampolines.length >= 2, `Level ${level} should generate trampolines`);
+    const enemyCoords = new Set(map.enemySpawns.map((e) => `${e.gx},${e.gy}`));
+    for (const tr of map.trampolines) {
+      assert.equal(
+        map.tiles[tr.gy][tr.gx],
+        TileType.EMPTY,
+        `Trampoline at (${tr.gx},${tr.gy}) must be on EMPTY floor tile`
+      );
+      assert.equal(enemyCoords.has(`${tr.gx},${tr.gy}`), false);
+      const dist = Math.abs(tr.gx - map.playerSpawn.x) + Math.abs(tr.gy - map.playerSpawn.y);
+      assert.ok(dist >= 3, `Trampoline must respect player spawn safe zone`);
+    }
   }
 });

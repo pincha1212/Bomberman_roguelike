@@ -1645,41 +1645,12 @@ export function drawPickup2D(ctx: CanvasRenderingContext2D, item: ItemPickup, ti
   ctx.restore();
 }
 
-export const USER_POWERUPS_SPRITE_SRC = publicAsset('assets/aistudio/1796327125558_74baf259.jpg');
-
-let userPowerupsAtlasCanvas: HTMLCanvasElement | null = null;
-const userPowerupsRawImage: HTMLImageElement | null =
-  typeof Image !== 'undefined' ? new Image() : null;
-
-function processUserPowerupsSpriteImage(): void {
-  if (!userPowerupsRawImage) return;
-  try {
-    const W = userPowerupsRawImage.naturalWidth;
-    const H = userPowerupsRawImage.naturalHeight;
-    if (W < 64 || H < 64) return;
-    const canvas = document.createElement('canvas');
-    canvas.width = W;
-    canvas.height = H;
-    const cctx = canvas.getContext('2d');
-    if (!cctx) return;
-    cctx.drawImage(userPowerupsRawImage, 0, 0);
-    userPowerupsAtlasCanvas = canvas;
-  } catch {
-    // ignore
-  }
-}
-
-if (userPowerupsRawImage) {
-  userPowerupsRawImage.onload = processUserPowerupsSpriteImage;
-  userPowerupsRawImage.src = USER_POWERUPS_SPRITE_SRC;
-  if (userPowerupsRawImage.complete && userPowerupsRawImage.naturalWidth > 0) {
-    processUserPowerupsSpriteImage();
-  }
-}
-
 export const POWERUP_SPRITE_URLS: Partial<Record<PowerupId, string>> = {
   BOMB_UP: publicAsset('assets/sprites/powerup-bomb-up-96.png'),
   FIRE_UP: publicAsset('assets/sprites/powerup-fire-up-96.png'),
+  SPEED_UP: publicAsset('assets/sprites/powerup-speed-up.svg'),
+  HEALTH_UP: publicAsset('assets/sprites/powerup-health-up.svg'),
+  SHIELD_UP: publicAsset('assets/sprites/powerup-shield-up.svg'),
   GRAB: publicAsset('assets/sprites/powerup-grab-96.png'),
   THROW: publicAsset('assets/sprites/powerup-throw-96.png'),
   KICK: publicAsset('assets/sprites/powerup-kick-96.png'),
@@ -1707,63 +1678,6 @@ function drawPickupGlyph2D(
     ctx.imageSmoothingEnabled = false;
     const size = 30;
     ctx.drawImage(spriteImg, Math.round(cx - size / 2), Math.round(cy - size / 2), size, size);
-    ctx.restore();
-    return;
-  }
-
-  // If user powerups spritesheet is loaded, slice corresponding powerup icon region
-  if (userPowerupsAtlasCanvas) {
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    const AW = userPowerupsAtlasCanvas.width;
-    const AH = userPowerupsAtlasCanvas.height;
-    // Map powerup types to columns/rows or bounding boxes in userPowerupsAtlasCanvas
-    let sourceCol = 0;
-    let sourceRow = 0;
-    let totalCols = 4;
-    let totalRows = 3;
-
-    if (powerupId === 'SPEED_UP') {
-      sourceCol = 0;
-      sourceRow = 0;
-    } else if (powerupId === 'HEALTH_UP') {
-      sourceCol = 1;
-      sourceRow = 0;
-    } else if (powerupId === 'SHIELD_UP') {
-      sourceCol = 2;
-      sourceRow = 0;
-    } else if (powerupId === 'BOMB_UP') {
-      sourceCol = 3;
-      sourceRow = 0;
-    } else if (powerupId === 'FIRE_UP') {
-      sourceCol = 0;
-      sourceRow = 1;
-    } else if (powerupId === 'KICK') {
-      sourceCol = 1;
-      sourceRow = 1;
-    } else if (powerupId === 'GRAB') {
-      sourceCol = 2;
-      sourceRow = 1;
-    } else if (powerupId === 'THROW') {
-      sourceCol = 3;
-      sourceRow = 1;
-    }
-
-    const cellW = AW / totalCols;
-    const cellH = AH / totalRows;
-    const renderSz = 32;
-
-    ctx.drawImage(
-      userPowerupsAtlasCanvas,
-      sourceCol * cellW,
-      sourceRow * cellH,
-      cellW,
-      cellH,
-      Math.round(cx - renderSz / 2),
-      Math.round(cy - renderSz / 2),
-      renderSz,
-      renderSz
-    );
     ctx.restore();
     return;
   }

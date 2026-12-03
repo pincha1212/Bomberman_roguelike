@@ -49,9 +49,6 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               <h1 className="font-display text-sm sm:text-base tracking-wide text-amber-300 leading-snug drop-shadow-[0_2px_0_#15192b]">
                 BOMBERMAN
               </h1>
-              <p className="font-mono-tabular text-[11px] uppercase tracking-[0.2em] text-rose-300 font-bold mt-0.5">
-                ARCADE 2D
-              </p>
             </div>
           </div>
           <button
@@ -129,24 +126,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             <LeaderboardView currentUser={currentUser} />
           </div>
         ) : (
-          <div id="menu-tab-panel" role="tabpanel" aria-labelledby="tab-play" className="flex flex-col gap-3">
-            {/* Concise 3-beat arcade loop */}
-            <div className="grid grid-cols-3 gap-2 text-left">
-              <div className="p-2.5 rounded-xl bg-[#0b101d] border border-[#243150]">
-                <div className="font-mono-tabular text-[10px] font-bold text-amber-400">01 EXPLORÁ</div>
-                <div className="text-[11px] text-slate-300 mt-0.5 leading-snug">Abrí rutas con bombas</div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-[#0b101d] border border-[#243150]">
-                <div className="font-mono-tabular text-[10px] font-bold text-sky-400">02 POTENCIÁ</div>
-                <div className="text-[11px] text-slate-300 mt-0.5 leading-snug">Poderes y bestias x3</div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-[#0b101d] border border-[#243150]">
-                <div className="font-mono-tabular text-[10px] font-bold text-rose-400">03 AVANZÁ</div>
-                <div className="text-[11px] text-slate-300 mt-0.5 leading-snug">Niveles y jefes</div>
-              </div>
-            </div>
-
-            {/* Quality Selector */}
+          <div id="menu-tab-panel" role="tabpanel" aria-labelledby="tab-play" className="flex flex-col gap-3">            {/* Quality Selector */}
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center justify-between text-[11px]">
                 <span className="font-semibold tracking-wider text-slate-400 uppercase">Calidad visual</span>

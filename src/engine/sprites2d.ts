@@ -14,11 +14,13 @@ import {
   TileType,
 } from '../game/types';
 
+const publicAsset = (path: string): string => `${import.meta.env.BASE_URL}${path.replace(/^\\/+/, '')}`;
+
 const OUTLINE = '#0b1020';
 const TERRAIN_ATLAS: HTMLImageElement | null =
   typeof Image !== 'undefined' ? new Image() : null;
 if (TERRAIN_ATLAS) {
-  TERRAIN_ATLAS.src = '/assets/sprites/terrain-atlas-48.svg';
+  TERRAIN_ATLAS.src = publicAsset('assets/sprites/terrain-atlas-48.svg');
 }
 
 function drawTerrainAtlasTile(
@@ -40,9 +42,9 @@ function drawTerrainAtlasTile(
 
 // Direct reference to the authored sprite sheet uploaded by the user:
 // 4x4 grid (UP, DOWN, LEFT, RIGHT x 4 walk cycle animation frames).
-export const USER_PLAYER_SPRITE_SRC = '/assets/aistudio/1796252942026_5d9efaf1.jpg';
-export const USER_PLAYER_TRANSPARENT_SRC = '/assets/sprites/bomberman-user-sprite.png';
-export const USER_PLAYER_ATLAS_48_SRC = '/assets/sprites/bomberman-walk-48.png';
+export const USER_PLAYER_SPRITE_SRC = publicAsset('assets/aistudio/1796252942026_5d9efaf1.jpg');
+export const USER_PLAYER_TRANSPARENT_SRC = publicAsset('assets/sprites/bomberman-user-sprite.png');
+export const USER_PLAYER_ATLAS_48_SRC = publicAsset('assets/sprites/bomberman-walk-48.png');
 
 let userPlayerSpriteCanvas: HTMLCanvasElement | null = null;
 const userPlayerRawImage: HTMLImageElement | null =

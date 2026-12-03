@@ -39,23 +39,21 @@ export const ShieldIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
 );
 
 export const BombIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
-  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-    <circle cx="11" cy="14" r="7" fill="#0f172a" stroke="#fbbf24" strokeWidth={2} />
-    <path d="M14.5 7.5l2.5-2.5M17 3v2M19 5h2" stroke="#fde047" strokeWidth={2} strokeLinecap="round" />
-    <circle cx="9" cy="12" r="1.5" fill="#fef3c7" />
-  </svg>
+  <img
+    src={publicAsset('assets/sprites/powerup-bomb-up-96.png')}
+    alt="Bomba"
+    className={`${className} object-contain inline-block`}
+    style={{ imageRendering: 'pixelated' }}
+  />
 );
 
 export const FlameIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
-  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-    <path
-      d="M12.5 2.5c1.5 3.2 4.5 5 4.5 9.2A5.5 5.5 0 116 11.7c0-2.5 1.3-4.6 2.8-6 .2 1.8 1.2 2.7 2.2 2.7-.2-2 .5-4.3 1.5-5.9z"
-      fill="#fb923c"
-      stroke="#fed7aa"
-      strokeWidth={1.3}
-      strokeLinejoin="round"
-    />
-  </svg>
+  <img
+    src={publicAsset('assets/sprites/powerup-fire-up-96.png')}
+    alt="Alcance"
+    className={`${className} object-contain inline-block`}
+    style={{ imageRendering: 'pixelated' }}
+  />
 );
 
 export const BoltIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
@@ -65,16 +63,56 @@ export const BoltIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
 );
 
 export const BootIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
-  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-    <path
-      d="M7 4h6v7l5 2.5V19H5v-3l2-1V4z"
-      fill="rgba(52, 211, 153, 0.25)"
-      stroke="#34d399"
-      strokeWidth={2}
-      strokeLinejoin="round"
-    />
-  </svg>
+  <img
+    src={publicAsset('assets/sprites/powerup-kick-96.png')}
+    alt="Patada / Velocidad"
+    className={`${className} object-contain inline-block`}
+    style={{ imageRendering: 'pixelated' }}
+  />
 );
+
+export const GrabIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <img
+    src={publicAsset('assets/sprites/powerup-grab-96.png')}
+    alt="Agarre"
+    className={`${className} object-contain inline-block`}
+    style={{ imageRendering: 'pixelated' }}
+  />
+);
+
+export const ThrowIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <img
+    src={publicAsset('assets/sprites/powerup-throw-96.png')}
+    alt="Lanzamiento"
+    className={`${className} object-contain inline-block`}
+    style={{ imageRendering: 'pixelated' }}
+  />
+);
+
+export const POWERUP_SPRITE_PATHS: Record<string, string> = {
+  BOMB_UP: 'assets/sprites/powerup-bomb-up-96.png',
+  FIRE_UP: 'assets/sprites/powerup-fire-up-96.png',
+  GRAB: 'assets/sprites/powerup-grab-96.png',
+  THROW: 'assets/sprites/powerup-throw-96.png',
+  KICK: 'assets/sprites/powerup-kick-96.png',
+};
+
+export const PowerupSpriteIcon: React.FC<{
+  powerupId?: string;
+  className?: string;
+  fallback?: React.ReactNode;
+}> = ({ powerupId, className = 'w-5 h-5', fallback }) => {
+  const rel = powerupId ? POWERUP_SPRITE_PATHS[powerupId] : undefined;
+  if (!rel) return <>{fallback ?? null}</>;
+  return (
+    <img
+      src={publicAsset(rel)}
+      alt={powerupId}
+      className={`${className} object-contain inline-block shrink-0`}
+      style={{ imageRendering: 'pixelated' }}
+    />
+  );
+};
 
 export const MountIcon: React.FC<IconProps & { color?: string }> = ({
   className = 'w-4 h-4',

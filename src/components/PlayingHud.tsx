@@ -9,12 +9,15 @@ import {
   BootIcon,
   FlameIcon,
   FullscreenIcon,
+  GrabIcon,
   HeartIcon,
   InfoIcon,
   MountIcon,
   PauseIcon,
+  PowerupSpriteIcon,
   ShieldIcon,
   SoundIcon,
+  ThrowIcon,
 } from './GameIcons';
 
 interface ArcadeScoreboardBarProps {
@@ -324,9 +327,10 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
 
       {/* Compact Active Capabilities & Mount Action Strip */}
       {(activeSkills.length > 0 || hud.carryingBomb || mountDef) && (
-        <div className="fixed bottom-3 left-3 z-20 pointer-events-none flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#11182c]/90 border border-[#2b3b64] font-mono-tabular text-[10px] font-bold text-sky-300">
+        <div className="fixed bottom-3 left-3 z-20 pointer-events-none flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#11182c]/92 border border-[#2b3b64] font-mono-tabular text-[10px] font-bold text-sky-300 shadow-lg">
           {hud.carryingBomb && (
-            <span className="text-amber-300">
+            <span className="text-amber-300 inline-flex items-center gap-1">
+              <ThrowIcon className="w-4 h-4 shrink-0" />
               {hud.capabilities.includes('THROW') ? 'LANZAR [ESPACIO]' : 'SOLTAR [ESPACIO]'}
             </span>
           )}
@@ -335,7 +339,18 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
               SALTO [SHIFT]
             </span>
           )}
-          {activeSkills.length > 0 && <span>{activeSkills.join(' · ')}</span>}
+          {activeSkills.map((skill) => (
+            <span key={skill} className="inline-flex items-center gap-1">
+              {skill === 'KICK' || skill === 'PATADA' ? (
+                <BootIcon className="w-4 h-4 shrink-0" />
+              ) : skill === 'GRAB' || skill === 'AGARRE' ? (
+                <GrabIcon className="w-4 h-4 shrink-0" />
+              ) : skill === 'THROW' || skill === 'LANZAMIENTO' ? (
+                <ThrowIcon className="w-4 h-4 shrink-0" />
+              ) : null}
+              {skill}
+            </span>
+          ))}
         </div>
       )}
 
@@ -343,13 +358,25 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
       {toast && (
         <div className="fixed inset-x-0 bottom-12 z-20 pointer-events-none flex justify-center px-3">
           <div
-            className="px-3.5 py-1.5 rounded-xl bg-[#11182c]/95 border-2 border-amber-400/55 shadow-lg flex items-center gap-2 max-w-[380px]"
+            className="px-3.5 py-2 rounded-xl bg-[#11182c]/95 border-2 border-amber-400/55 shadow-xl flex items-center gap-2.5 max-w-[390px]"
             role="status"
             aria-live="polite"
           >
-            <span className="font-mono-tabular text-xs font-bold" style={{ color: toast.color }}>
-              {toast.icon}
-            </span>
+            {toast.powerupId ? (
+              <PowerupSpriteIcon
+                powerupId={toast.powerupId}
+                className="w-7 h-7 shrink-0"
+                fallback={
+                  <span className="font-mono-tabular text-sm font-bold" style={{ color: toast.color }}>
+                    {toast.icon}
+                  </span>
+                }
+              />
+            ) : (
+              <span className="font-mono-tabular text-sm font-bold" style={{ color: toast.color }}>
+                {toast.icon}
+              </span>
+            )}
             <div className="min-w-0">
               <div className="text-[11px] font-bold tracking-wide text-slate-100 truncate">{toast.name}</div>
               <div className="text-[10px] text-slate-300 truncate">{toast.desc}</div>
@@ -372,6 +399,9 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
             </div>
             <p className="text-[11px] text-slate-300 mt-1 leading-snug">
               Eliminá a todos los enemigos para pasar al siguiente nivel. Rompé bloques para descubrir mejoras y huevos de bestias.
+            </p>
+            <p className="text-[10.5px] text-sky-300/90 mt-1 leading-snug">
+              🌋 <strong className="text-sky-200">Géiseres:</strong> Al colocar o patear una bomba sobre un géiser, este se activa y la dispara por los aires a un suelo de pasto/tierra libre.
             </p>
           </div>
 
@@ -399,10 +429,24 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
           </div>
 
           {activeSkills.length > 0 && (
-            <div className="flex flex-col gap-1">
+            <div className="flex flex-col gap-1.5">
               <div className="text-[10px] font-bold tracking-wider uppercase text-slate-400">Capacidades activas</div>
               <div className="flex flex-wrap gap-1.5 text-[11px] font-mono-tabular text-sky-300">
-                {activeSkills.join(' · ')}
+                {activeSkills.map((skill) => (
+                  <span
+                    key={skill}
+                    className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#0b101d] border border-slate-700"
+                  >
+                    {skill === 'KICK' || skill === 'PATADA' ? (
+                      <BootIcon className="w-4 h-4 shrink-0" />
+                    ) : skill === 'GRAB' || skill === 'AGARRE' ? (
+                      <GrabIcon className="w-4 h-4 shrink-0" />
+                    ) : skill === 'THROW' || skill === 'LANZAMIENTO' ? (
+                      <ThrowIcon className="w-4 h-4 shrink-0" />
+                    ) : null}
+                    <span>{skill}</span>
+                  </span>
+                ))}
               </div>
             </div>
           )}

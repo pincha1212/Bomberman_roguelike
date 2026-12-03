@@ -6,6 +6,7 @@ import {
   computeExplosionCells,
   findMountJumpLandingTile,
   findTrampolineLandingTile,
+  findGeyserBombRandomLandingTile,
   getBossPhase,
   initMapCollapse,
   isBossStage,
@@ -153,3 +154,103 @@ test('stages guarantee BOSS every 4th level and distinct enemy AI behaviors', ()
   const dir = chooseEnemyDirection(evasive, grid, [], { x: 6, y: 4 }, () => 0);
   assert.notEqual(dir, 'right');
 });
+
+test('findGeyserBombRandomLandingTile launches bomb strictly onto open grass/dirt floor free of obstacles', () => {
+  const grid = makeOpenGrid(9);
+  // Fill some tiles with destructible blocks and solid walls
+  grid[2][2] = TileType.BLOCK;
+  grid[2][3] = TileType.BLOCK;
+  grid[3][2] = TileType.WALL;
+  grid[4][4] = TileType.BLOCK;
+  grid[5][5] = TileType.WALL;
+
+  const geyserOrigin = { gx: 1, gy: 1 };
+  const otherGeyser = { gx: 3, gy: 3 };
+  const existingBomb: BombEntity = {
+    id: 'b_existing',
+    owner: 'player',
+    gx: 4,
+    gy: 1,
+    px: 4 * 48 + 24,
+    py: 1 * 48 + 24,
+    range: 2,
+    timerMs: 2000,
+    fuseTotalMs: 2400,
+    state: 'IDLE',
+    vx: 0,
+    vy: 0,
+    passThroughOwners: [],
+  };
+
+  for (let seed = 0; seed < 60; seed++) {
+    const pseudoRng = () => ((seed * 9301 + 49297) % 233280) / 233280;
+    const landing = findGeyserBombRandomLandingTile(
+      grid,
+      [existingBomb],
+      [geyserOrigin, otherGeyser],
+      [],
+      geyserOrigin.gx,
+      geyserOrigin.gy,
+      pseudoRng
+    );
+
+    assert.ok(landing !== null, 'Landing tile must be found in open arena');
+    assert.equal(grid[landing.y][landing.x], TileType.EMPTY, 'Landing tile must be empty grass/dirt floor');
+    assert.notEqual(grid[landing.y][landing.x], TileType.BLOCK, 'Landing tile must NOT be a destructible block');
+    assert.notEqual(grid[landing.y][landing.x], TileType.WALL, 'Landing tile must NOT be a wall');
+    assert.ok(landing.x !== otherGeyser.gx || landing.y !== otherGeyser.gy, 'Must not land on another geyser');
+    assert.ok(landing.x !== geyserOrigin.gx || landing.y !== geyserOrigin.gy, 'Must not land on origin geyser');
+    assert.ok(landing.x !== existingBomb.gx || landing.y !== existingBomb.gy, 'Must not land on existing bomb');
+  }
+});
+
+
+test('findGeyserBombRandomLandingTile launches bomb strictly onto open grass/dirt floor free of obstacles', () => {
+  const grid = makeOpenGrid(9);
+  // Fill some tiles with destructible blocks and solid walls
+  grid[2][2] = TileType.BLOCK;
+  grid[2][3] = TileType.BLOCK;
+  grid[3][2] = TileType.WALL;
+  grid[4][4] = TileType.BLOCK;
+  grid[5][5] = TileType.WALL;
+
+  const geyserOrigin = { gx: 1, gy: 1 };
+  const otherGeyser = { gx: 3, gy: 3 };
+  const existingBomb: BombEntity = {
+    id: 'b_existing',
+    owner: 'player',
+    gx: 4,
+    gy: 1,
+    px: 4 * 48 + 24,
+    py: 1 * 48 + 24,
+    range: 2,
+    timerMs: 2000,
+    fuseTotalMs: 2400,
+    state: 'IDLE',
+    vx: 0,
+    vy: 0,
+    passThroughOwners: [],
+  };
+
+  for (let seed = 0; seed < 60; seed++) {
+    const pseudoRng = () => ((seed * 9301 + 49297) % 233280) / 233280;
+    const landing = findGeyserBombRandomLandingTile(
+      grid,
+      [existingBomb],
+      [geyserOrigin, otherGeyser],
+      [],
+      geyserOrigin.gx,
+      geyserOrigin.gy,
+      pseudoRng
+    );
+
+    assert.ok(landing !== null, 'Landing tile must be found in open arena');
+    assert.equal(grid[landing.y][landing.x], TileType.EMPTY, 'Landing tile must be empty grass/dirt floor');
+    assert.notEqual(grid[landing.y][landing.x], TileType.BLOCK, 'Landing tile must NOT be a destructible block');
+    assert.notEqual(grid[landing.y][landing.x], TileType.WALL, 'Landing tile must NOT be a wall');
+    assert.ok(landing.x !== otherGeyser.gx || landing.y !== otherGeyser.gy, 'Must not land on another geyser');
+    assert.ok(landing.x !== geyserOrigin.gx || landing.y !== geyserOrigin.gy, 'Must not land on origin geyser');
+    assert.ok(landing.x !== existingBomb.gx || landing.y !== existingBomb.gy, 'Must not land on existing bomb');
+  }
+});
+

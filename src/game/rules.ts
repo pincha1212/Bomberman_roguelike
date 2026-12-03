@@ -391,6 +391,92 @@ export function findThrowLandingTile(
   return { x: tx, y: ty };
 }
 
+/**
+ * Finds a random valid landing tile across the map for a bomb launched by a geyser.
+ * - Must be an empty grass/dirt floor tile (TileType.EMPTY).
+ * - Must NOT be a destructible block (TileType.BLOCK) or wall (TileType.WALL).
+ * - Must NOT be occupied by another bomb or another geyser/trampoline.
+ * - Must NOT be a collapsing block.
+ * - Randomly chooses among available valid floor tiles, preferring distance >= 2 from geyser.
+ */
+export function findGeyserBombRandomLandingTile(
+  tiles: TileType[][],
+  bombs: BombEntity[],
+  trampolines: Array<{ gx: number; gy: number }> = [],
+  fallingBlocks: Array<{ gx: number; gy: number }> = [],
+  excludeGx?: number,
+  excludeGy?: number,
+  rng: () => number = Math.random
+): GridPoint | null {
+  const height = tiles.length;
+  const width = tiles[0]?.length ?? 0;
+  if (width === 0 || height === 0) return null;
+
+  const trampSet = new Set(trampolines.map((t) => `${t.gx},${t.gy}`));
+  const fallingSet = new Set(fallingBlocks.map((f) => `${f.gx},${f.gy}`));
+  const bombSet = new Set<string>();
+  for (const b of bombs) {
+    if (b.state !== 'CARRIED') {
+      bombSet.add(`${b.gx},${b.gy}`);
+      if (b.targetGx !== undefined && b.targetGy !== undefined) {
+        bombSet.add(`${b.targetGx},${b.targetGy}`);
+      }
+    }
+  }
+
+  const primaryCandidates: GridPoint[] = [];
+  const secondaryCandidates: GridPoint[] = [];
+
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      // Must be empty floor (grass/dirt ground, never block or wall)
+      if (tiles[y][x] !== TileType.EMPTY) continue;
+      // Do not land on the origin geyser itself
+      if (excludeGx !== undefined && excludeGy !== undefined && x === excludeGx && y === excludeGy) continue;
+      // Do not land on other geysers / vents
+      if (trampSet.has(`${x},${y}`)) continue;
+      // Do not land on existing or incoming bombs
+      if (bombSet.has(`${x},${y}`)) continue;
+      // Do not land on currently collapsing blocks
+      if (fallingSet.has(`${x},${y}`)) continue;
+
+      const dist =
+        excludeGx !== undefined && excludeGy !== undefined
+          ? Math.abs(x - excludeGx) + Math.abs(y - excludeGy)
+          : 99;
+
+      if (dist <= 5 && dist >= 1) {
+        primaryCandidates.push({ x, y });
+      } else if (dist <= 7) {
+        secondaryCandidates.push({ x, y });
+      }
+    }
+  }
+
+  const pool = primaryCandidates.length > 0 ? primaryCandidates : secondaryCandidates;
+  if (pool.length > 0) {
+    const idx = Math.floor(rng() * pool.length);
+    return pool[idx];
+  }
+
+  // Graceful fallback: any empty floor tile within map boundaries
+  const fallbackCandidates: GridPoint[] = [];
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      if (tiles[y][x] === TileType.EMPTY && !(x === excludeGx && y === excludeGy)) {
+        fallbackCandidates.push({ x, y });
+      }
+    }
+  }
+
+  if (fallbackCandidates.length > 0) {
+    const idx = Math.floor(rng() * fallbackCandidates.length);
+    return fallbackCandidates[idx];
+  }
+
+  return null;
+}
+
 export function chooseEnemyDirection(
   enemy: EnemyEntity,
   tiles: TileType[][],

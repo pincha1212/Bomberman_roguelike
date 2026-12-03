@@ -95,6 +95,7 @@ export interface BombEntity {
   startPx?: number;
   startPy?: number;
   passThroughOwners: string[];
+  maxArcHeight?: number;
 }
 
 export interface ExplosionCell {
@@ -221,6 +222,8 @@ export interface TrampolineEntity {
   phase: TrampolinePhase;
   phaseTimerMs: number;
   sparkCooldownMs?: number;
+  activeBombId?: string | null;
+  chargeTimerMs?: number;
 }
 
 export interface GeneratedMapData {

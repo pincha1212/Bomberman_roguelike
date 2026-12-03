@@ -20,6 +20,7 @@ import {
   findSafeCenterTile,
   findThrowLandingTile,
   findTrampolineLandingTile,
+  findGeyserBombRandomLandingTile,
   formatRunDuration,
   getBossPhase,
   initMapCollapse,
@@ -83,6 +84,7 @@ export interface ToastNotice {
   name: string;
   desc: string;
   color: string;
+  powerupId?: PowerupId;
 }
 
 export interface SimulationCallbacks {
@@ -443,6 +445,10 @@ export class GameSimulation {
           carried.state = 'IDLE';
           carried.passThroughOwners = ['player'];
           audioController.playSfx('bomb');
+          const geyser = this.trampolines.find((t) => t.gx === pgx && t.gy === pgy);
+          if (geyser) {
+            this.launchBombFromGeyser(carried, geyser);
+          }
         }
         this.emitHud(true);
         return;
@@ -1086,6 +1092,7 @@ export class GameSimulation {
       name: meta.label,
       desc: appliedDesc,
       color: meta.color,
+      powerupId: item.powerupId,
     });
     this.emitHud(true);
   }
@@ -1134,6 +1141,18 @@ export class GameSimulation {
       this.player.squashX = 0.86;
       this.player.squashY = 1.15;
     }
+
+    // Geyser mechanic: If placed on top of a geyser, initiate geyser charging delay before launch
+    const geyserOnTile = this.trampolines.find((t) => t.gx === gx && t.gy === gy);
+    if (geyserOnTile) {
+      geyserOnTile.phase = 'charging';
+      geyserOnTile.phaseTimerMs = 450;
+      geyserOnTile.sparkCooldownMs = 80;
+      geyserOnTile.activeBombId = bomb.id;
+      geyserOnTile.chargeTimerMs = 450;
+      this.renderer.spawnVentEmbersPx((geyserOnTile.gx + 0.5) * TILE_SIZE, (geyserOnTile.gy + 0.55) * TILE_SIZE, 6, false);
+    }
+
     this.emitHud(true);
     return bomb;
   }
@@ -1176,6 +1195,11 @@ export class GameSimulation {
           const pgxNow = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
           const pgyNow = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
           b.passThroughOwners = b.gx === pgxNow && b.gy === pgyNow ? ['player'] : [];
+
+          const landingGeyser = this.trampolines.find((t) => t.gx === b.gx && t.gy === b.gy);
+          if (landingGeyser) {
+            this.launchBombFromGeyser(b, landingGeyser);
+          }
         }
         continue;
       }
@@ -1188,6 +1212,24 @@ export class GameSimulation {
         const leadY = nextPy + Math.sign(b.vy || 0.01) * radius;
         const leadGx = Math.floor(leadX / TILE_SIZE);
         const leadGy = Math.floor(leadY / TILE_SIZE);
+        const curGx = Math.floor(b.px / TILE_SIZE);
+        const curGy = Math.floor(b.py / TILE_SIZE);
+        const nextTileGx = Math.floor(nextPx / TILE_SIZE);
+        const nextTileGy = Math.floor(nextPy / TILE_SIZE);
+
+        // Geyser mechanic: If sliding bomb passes over or enters a geyser, activate and launch it!
+        const geyser = this.trampolines.find(
+          (t) =>
+            (t.gx === curGx && t.gy === curGy) ||
+            (t.gx === nextTileGx && t.gy === nextTileGy) ||
+            (t.gx === leadGx && t.gy === leadGy)
+        );
+
+        if (geyser) {
+          if (this.launchBombFromGeyser(b, geyser)) {
+            continue;
+          }
+        }
 
         const blockedByTile = this.tiles[leadGy]?.[leadGx] !== TileType.EMPTY;
         const blockedByBomb = this.bombs.some(
@@ -2077,6 +2119,63 @@ export class GameSimulation {
     });
   }
 
+  private launchBombFromGeyser(bomb: BombEntity, geyser: TrampolineEntity): boolean {
+    if (bomb.state === 'CARRIED' || bomb.state === 'THROWN') {
+      return false;
+    }
+
+    const dest = findGeyserBombRandomLandingTile(
+      this.tiles,
+      this.bombs,
+      this.trampolines,
+      this.collapse.fallingBlocks,
+      geyser.gx,
+      geyser.gy
+    );
+
+    if (!dest) {
+      return false;
+    }
+
+    // Activate the geyser immediately into launching eruption
+    geyser.phase = 'launching';
+    geyser.phaseTimerMs = 460;
+    geyser.sparkCooldownMs = 80;
+
+    const ventCx = (geyser.gx + 0.5) * TILE_SIZE;
+    const ventCy = (geyser.gy + 0.55) * TILE_SIZE;
+
+    // Visual embers and camera trauma
+    this.renderer.spawnVentEmbersPx(ventCx, ventCy, 16, true);
+    this.shakeTrauma = Math.max(this.shakeTrauma, 0.38);
+
+    // Audio & Floater feedback
+    audioController.playSfx('reward');
+    audioController.playSfx('dash');
+    this.spawnFloater('¡GÉISER!', ventCx, ventCy - 18, '#38bdf8');
+
+    // Launch the bomb high into the air towards random empty grass/dirt floor
+    const dist = Math.hypot(dest.x - geyser.gx, dest.y - geyser.gy);
+    bomb.state = 'THROWN';
+    bomb.startPx = ventCx;
+    bomb.startPy = ventCy - 6;
+    bomb.px = bomb.startPx;
+    bomb.py = bomb.startPy;
+    bomb.gx = geyser.gx;
+    bomb.gy = geyser.gy;
+    bomb.targetGx = dest.x;
+    bomb.targetGy = dest.y;
+    bomb.arcProgress = 0;
+    bomb.arcDurationMs = Math.max(420, Math.min(850, 320 + dist * 32));
+    bomb.maxArcHeight = Math.max(50, Math.min(95, 40 + dist * 3.8));
+    bomb.vx = 0;
+    bomb.vy = 0;
+    bomb.passThroughOwners = [];
+    bomb.timerMs = Math.max(bomb.timerMs, 1400);
+
+    return true;
+  }
+
   private updateTrampolines(dtMs: number): void {
     const pGx = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
     const pGy = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
@@ -2084,6 +2183,12 @@ export class GameSimulation {
     for (const t of this.trampolines) {
       const ventCx = (t.gx + 0.5) * TILE_SIZE;
       const ventCy = (t.gy + 0.55) * TILE_SIZE;
+
+      // Geyser bomb check: if a bomb is on this geyser, check if it's already charging or needs to start charging
+      const bombOnGeyser = this.bombs.find(
+        (b) => b.state !== 'CARRIED' && b.state !== 'THROWN' && b.gx === t.gx && b.gy === t.gy
+      );
+
       let someoneOnIt = pGx === t.gx && pGy === t.gy && !this.player.isJumping;
 
       if (!someoneOnIt) {
@@ -2107,10 +2212,18 @@ export class GameSimulation {
       }
 
       if (t.phase === 'normal') {
-        if (someoneOnIt) {
+        if (bombOnGeyser) {
+          t.phase = 'charging';
+          t.phaseTimerMs = 500;
+          t.sparkCooldownMs = 80;
+          t.activeBombId = bombOnGeyser.id;
+          t.chargeTimerMs = 500;
+          this.renderer.spawnVentEmbersPx(ventCx, ventCy, 5, false);
+        } else if (someoneOnIt) {
           t.phase = 'charging';
           t.phaseTimerMs = 620;
           t.sparkCooldownMs = 80;
+          t.activeBombId = null;
           this.renderer.spawnVentEmbersPx(ventCx, ventCy, 4, false);
         }
       } else if (t.phase === 'charging') {
@@ -2121,7 +2234,26 @@ export class GameSimulation {
           this.renderer.spawnVentEmbersPx(ventCx, ventCy, 3, false);
         }
 
+        // If charging a bomb, verify the bomb is still there
+        if (t.activeBombId) {
+          const currentBomb = this.bombs.find((b) => b.id === t.activeBombId && b.gx === t.gx && b.gy === t.gy && b.state !== 'CARRIED' && b.state !== 'THROWN');
+          if (!currentBomb) {
+            t.phase = 'normal';
+            t.activeBombId = null;
+            t.phaseTimerMs = 0;
+            continue;
+          }
+        }
+
         if (t.phaseTimerMs <= 0) {
+          if (t.activeBombId) {
+            const launchBomb = this.bombs.find((b) => b.id === t.activeBombId);
+            t.activeBombId = null;
+            if (launchBomb) {
+              this.launchBombFromGeyser(launchBomb, t);
+              continue;
+            }
+          }
           t.phase = 'launching';
           t.phaseTimerMs = 460;
           t.sparkCooldownMs = 80;

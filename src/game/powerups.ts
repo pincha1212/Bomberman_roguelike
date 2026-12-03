@@ -62,7 +62,7 @@ export const CLASSIC_ARENA_PALETTE: BaseArenaPalette = {
   particleFire: '#fb923c',
 };
 
-export const SPIDER_ENEMY_PROFILE = { name: 'Araña' } as const;
+export const SPIDER_ENEMY_PROFILE = { name: 'Araña', burstColor: '#91a38a' } as const;
 
 export interface MountDef {
   id: MountId;

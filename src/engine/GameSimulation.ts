@@ -1433,7 +1433,7 @@ export class GameSimulation {
       const pts = 50;
       this.addScore(pts);
       audioController.playSfx('enemyKill');
-      this.renderer.spawnBurstPx(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2, enemy.bodyColor, 16, 1.05);
+      this.renderer.spawnBurstPx(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2, SPIDER_ENEMY_PROFILE.burstColor, 16, 1.05);
       this.spawnFloater(`+${pts}`, enemy.x + enemy.width / 2, enemy.y, '#fde047');
     } else {
       audioController.playSfx('bossHit');

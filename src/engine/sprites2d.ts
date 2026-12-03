@@ -17,8 +17,7 @@ import {
 const publicAsset = (path: string): string => `${import.meta.env.BASE_URL}${path}`;
 
 const OUTLINE = '#0b1020';
-const TERRAIN_ATLAS: HTMLImageElement | null =
-  typeof Image !== 'undefined' ? new Image() : null;
+export const USER_GROUND_SPRITE_SRC = publicAsset('assets/aistudio/1796315751552_debb142e.jpg');
 export const USER_ROCK_SPRITE_SRC = publicAsset('assets/aistudio/1796300412643_d2657ecf.jpg');
 export const ROCK_WALL_ATLAS_SRC = publicAsset('assets/sprites/rock-walls-96.png');
 export const DESTRUCTIBLES_ATLAS_SRC = publicAsset('assets/sprites/destructibles-96.png');
@@ -29,11 +28,244 @@ export function getTerrainSpriteVersion(): number {
   return terrainSpriteVersion;
 }
 
-if (TERRAIN_ATLAS) {
-  TERRAIN_ATLAS.onload = () => {
+let userGrassAtlasCanvas: HTMLCanvasElement | null = null;
+let userDirtTileCanvas: HTMLCanvasElement | null = null;
+
+const userGroundRawImage: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+
+function processGroundSpriteImage(): void {
+  if (!userGroundRawImage) return;
+  try {
+    const W = userGroundRawImage.naturalWidth;
+    const H = userGroundRawImage.naturalHeight;
+    if (!W || !H) return;
+    const sxScale = W / 2816;
+    const syScale = H / 1536;
+
+    // 1. Extract the solid interior of the Grass sprite (left half) into a seamless 2x2 atlas (192x192 -> 96x96 per tile)
+    const grassSrcX = Math.round(248 * sxScale);
+    const grassSrcY = Math.round(262 * syScale);
+    const grassSrcW = Math.max(1, Math.round(912 * sxScale));
+    const grassSrcH = Math.max(1, Math.round(912 * syScale));
+
+    const grassAtlasSize = 192;
+    const grassCanvas = document.createElement('canvas');
+    grassCanvas.width = grassAtlasSize;
+    grassCanvas.height = grassAtlasSize;
+    const gctx = grassCanvas.getContext('2d', { willReadFrequently: true });
+    if (gctx) {
+      gctx.imageSmoothingEnabled = true;
+      gctx.imageSmoothingQuality = 'high';
+      gctx.drawImage(
+        userGroundRawImage,
+        grassSrcX,
+        grassSrcY,
+        grassSrcW,
+        grassSrcH,
+        0,
+        0,
+        grassAtlasSize,
+        grassAtlasSize
+      );
+
+      // Blend a subtle vertical wrap margin so row 0 and row 1 tile seamlessly without horizontal seams
+      const gImg = gctx.getImageData(0, 0, grassAtlasSize, grassAtlasSize);
+      const gd = gImg.data;
+      const orig = new Uint8ClampedArray(gd);
+      const blendBand = 10;
+      for (let y = 0; y < blendBand; y++) {
+        const wBottom = 0.5 * (1 - y / blendBand);
+        const topRow = y;
+        const botRow = grassAtlasSize - 1 - y;
+        for (let x = 0; x < grassAtlasSize; x++) {
+          const topIdx = (topRow * grassAtlasSize + x) * 4;
+          const botIdx = (botRow * grassAtlasSize + x) * 4;
+          for (let c = 0; c < 3; c++) {
+            const tv = orig[topIdx + c];
+            const bv = orig[botIdx + c];
+            gd[topIdx + c] = Math.round(tv * (1 - wBottom) + bv * wBottom);
+            gd[botIdx + c] = Math.round(bv * (1 - wBottom) + tv * wBottom);
+          }
+        }
+      }
+      gctx.putImageData(gImg, 0, 0);
+      userGrassAtlasCanvas = grassCanvas;
+    }
+
+    // 2. Extract the Dirt sprite (right half) and flood-fill remove its dark-slate checkerboard background
+    const dirtCropX = Math.round(1460 * sxScale);
+    const dirtCropY = Math.round(150 * syScale);
+    const dirtCropW = Math.max(1, Math.round(1240 * sxScale));
+    const dirtCropH = Math.max(1, Math.round(1090 * syScale));
+
+    const work = document.createElement('canvas');
+    work.width = dirtCropW;
+    work.height = dirtCropH;
+    const wctx = work.getContext('2d', { willReadFrequently: true });
+    if (wctx) {
+      wctx.drawImage(
+        userGroundRawImage,
+        dirtCropX,
+        dirtCropY,
+        dirtCropW,
+        dirtCropH,
+        0,
+        0,
+        dirtCropW,
+        dirtCropH
+      );
+      const imgData = wctx.getImageData(0, 0, dirtCropW, dirtCropH);
+      const d = imgData.data;
+      const total = dirtCropW * dirtCropH;
+      const isBg = new Uint8Array(total);
+      const queue = new Int32Array(total);
+      let head = 0;
+      let tail = 0;
+
+      const isCheckerPixel = (pi: number): boolean => {
+        const r = d[pi];
+        const g = d[pi + 1];
+        const b = d[pi + 2];
+        return b - r >= 4 && b - g >= 3 && g >= r - 2 && r <= 72 && g <= 74 && b <= 90;
+      };
+
+      for (let x = 0; x < dirtCropW; x++) {
+        const topIdx = x;
+        if (!isBg[topIdx] && isCheckerPixel(topIdx << 2)) {
+          isBg[topIdx] = 1;
+          queue[tail++] = topIdx;
+        }
+        const botIdx = (dirtCropH - 1) * dirtCropW + x;
+        if (!isBg[botIdx] && isCheckerPixel(botIdx << 2)) {
+          isBg[botIdx] = 1;
+          queue[tail++] = botIdx;
+        }
+      }
+      for (let y = 0; y < dirtCropH; y++) {
+        const leftIdx = y * dirtCropW;
+        if (!isBg[leftIdx] && isCheckerPixel(leftIdx << 2)) {
+          isBg[leftIdx] = 1;
+          queue[tail++] = leftIdx;
+        }
+        const rightIdx = y * dirtCropW + (dirtCropW - 1);
+        if (!isBg[rightIdx] && isCheckerPixel(rightIdx << 2)) {
+          isBg[rightIdx] = 1;
+          queue[tail++] = rightIdx;
+        }
+      }
+
+      while (head < tail) {
+        const idx = queue[head++];
+        const x = idx % dirtCropW;
+        const y = (idx - x) / dirtCropW;
+
+        if (x > 0) {
+          const ni = idx - 1;
+          if (!isBg[ni] && isCheckerPixel(ni << 2)) {
+            isBg[ni] = 1;
+            queue[tail++] = ni;
+          }
+        }
+        if (x + 1 < dirtCropW) {
+          const ni = idx + 1;
+          if (!isBg[ni] && isCheckerPixel(ni << 2)) {
+            isBg[ni] = 1;
+            queue[tail++] = ni;
+          }
+        }
+        if (y > 0) {
+          const ni = idx - dirtCropW;
+          if (!isBg[ni] && isCheckerPixel(ni << 2)) {
+            isBg[ni] = 1;
+            queue[tail++] = ni;
+          }
+        }
+        if (y + 1 < dirtCropH) {
+          const ni = idx + dirtCropW;
+          if (!isBg[ni] && isCheckerPixel(ni << 2)) {
+            isBg[ni] = 1;
+            queue[tail++] = ni;
+          }
+        }
+      }
+
+      let minX = dirtCropW;
+      let minY = dirtCropH;
+      let maxX = -1;
+      let maxY = -1;
+      for (let i = 0; i < total; i++) {
+        if (isBg[i]) {
+          d[(i << 2) + 3] = 0;
+        }
+      }
+
+      // Soften 1px cool-slate checkerboard fringe on opaque edge pixels
+      for (let y = 1; y < dirtCropH - 1; y++) {
+        const rowOff = y * dirtCropW;
+        for (let x = 1; x < dirtCropW - 1; x++) {
+          const idx = rowOff + x;
+          const pi = idx << 2;
+          if (d[pi + 3] === 0) continue;
+          const adjBg =
+            d[((idx - 1) << 2) + 3] === 0 ||
+            d[((idx + 1) << 2) + 3] === 0 ||
+            d[((idx - dirtCropW) << 2) + 3] === 0 ||
+            d[((idx + dirtCropW) << 2) + 3] === 0;
+          if (adjBg) {
+            const r = d[pi];
+            const g = d[pi + 1];
+            const b = d[pi + 2];
+            if (b > r + 1 && r < 48 && g < 48 && b < 68) {
+              d[pi + 3] = 0;
+              continue;
+            }
+          }
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+
+      wctx.putImageData(imgData, 0, 0);
+
+      if (maxX > minX && maxY > minY) {
+        const dirtOut = document.createElement('canvas');
+        dirtOut.width = 104;
+        dirtOut.height = 96;
+        const dctx = dirtOut.getContext('2d');
+        if (dctx) {
+          dctx.imageSmoothingEnabled = true;
+          dctx.imageSmoothingQuality = 'high';
+          dctx.drawImage(
+            work,
+            minX,
+            minY,
+            maxX - minX + 1,
+            maxY - minY + 1,
+            0,
+            0,
+            dirtOut.width,
+            dirtOut.height
+          );
+          userDirtTileCanvas = dirtOut;
+        }
+      }
+    }
+
     terrainSpriteVersion += 1;
-  };
-  TERRAIN_ATLAS.src = publicAsset('assets/sprites/terrain-atlas-48.svg');
+  } catch {
+    // Ignored if canvas cross-origin or security restriction
+  }
+}
+
+if (userGroundRawImage) {
+  userGroundRawImage.onload = processGroundSpriteImage;
+  userGroundRawImage.src = USER_GROUND_SPRITE_SRC;
+  if (userGroundRawImage.complete && userGroundRawImage.naturalWidth > 0) {
+    processGroundSpriteImage();
+  }
 }
 
 const ROCK_WALL_ATLAS: HTMLImageElement | null =
@@ -66,22 +298,6 @@ if (USER_ROCK_RAW_IMAGE) {
 export const USER_SPIDER_SPRITE_SRC = publicAsset('assets/aistudio/1796299434012_ee8db764.jpg');
 export const USER_BOSS_SPIDER_SPRITE_SRC = publicAsset('assets/aistudio/1796302234855_0233e059.jpg');
 export const USER_TRAMPOLINE_SPRITE_SRC = publicAsset('assets/aistudio/1796307819501_bb44f598.jpg');
-
-function drawTerrainAtlasTile(
-  ctx: CanvasRenderingContext2D,
-  index: number,
-  px: number,
-  py: number
-): boolean {
-  if (!TERRAIN_ATLAS || !TERRAIN_ATLAS.complete || TERRAIN_ATLAS.naturalWidth < 192) {
-    return false;
-  }
-  ctx.save();
-  ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(TERRAIN_ATLAS, index * 48, 0, 48, 48, Math.round(px), Math.round(py), 48, 48);
-  ctx.restore();
-  return true;
-}
 
 function drawRockAtlasCell(
   ctx: CanvasRenderingContext2D,
@@ -1124,60 +1340,83 @@ export function drawFloorTile2D(
   py: number,
   pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE
 ): void {
+  if (userGrassAtlasCanvas) {
+    const modX = ((gx % 4) + 4) % 4;
+    const col = modX < 2 ? modX : 3 - modX;
+    const flipX = modX >= 2;
+    const row = ((gy % 2) + 2) % 2;
 
-  if (drawTerrainAtlasTile(ctx, 0, px, py)) return;
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    if (flipX) {
+      ctx.translate(Math.round(px) + TILE_SIZE, Math.round(py));
+      ctx.scale(-1, 1);
+      ctx.drawImage(userGrassAtlasCanvas, col * 96, row * 96, 96, 96, 0, 0, TILE_SIZE, TILE_SIZE);
+    } else {
+      ctx.drawImage(
+        userGrassAtlasCanvas,
+        col * 96,
+        row * 96,
+        96,
+        96,
+        Math.round(px),
+        Math.round(py),
+        TILE_SIZE,
+        TILE_SIZE
+      );
+    }
+    ctx.restore();
+    return;
+  }
 
-  const seed = tileHash(gx, gy, 1);
-
-  // Natural meadow base: no more strong checkerboard seams.
-  ctx.fillStyle = (seed & 1) === 0 ? pal.floorA : pal.floorB;
+  // Minimal solid base while the grass sprite decodes on the first frame
+  ctx.fillStyle = pal.floorA;
   ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+}
 
-  // Deterministic grass and soil variation; generated once in the terrain cache.
-  for (let i = 0; i < 3; i++) {
-    const h = tileHash(gx, gy, i + 11);
-    const patchX = px + 4 + (h % 39);
-    const patchY = py + 4 + ((h >>> 8) % 39);
-    ctx.fillStyle = (h & 1) === 0
-      ? 'rgba(10, 48, 22, 0.16)'
-      : 'rgba(177, 218, 123, 0.13)';
-    ctx.fillRect(patchX, patchY, 2 + (h % 3), 1 + ((h >>> 5) % 3));
+export function drawDirtTile2D(
+  ctx: CanvasRenderingContext2D,
+  gx: number,
+  gy: number,
+  px: number,
+  py: number
+): void {
+  const destW = 58;
+  const destH = 54;
+  const cx = Math.round(px + TILE_SIZE / 2);
+  const cy = Math.round(py + TILE_SIZE / 2);
+  const flipX = (tileHash(gx, gy, 91) & 1) === 1;
+
+  if (userDirtTileCanvas) {
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.translate(cx, cy);
+    if (flipX) {
+      ctx.scale(-1, 1);
+    }
+    ctx.drawImage(
+      userDirtTileCanvas,
+      0,
+      0,
+      userDirtTileCanvas.width,
+      userDirtTileCanvas.height,
+      -Math.round(destW / 2),
+      -Math.round(destH / 2),
+      destW,
+      destH
+    );
+    ctx.restore();
+    return;
   }
 
-  // Small, pixel-like grass tufts.
-  if (seed % 3 !== 0) {
-    const tx = px + 7 + ((seed >>> 4) % 30);
-    const ty = py + 7 + ((seed >>> 10) % 30);
-    ctx.fillStyle = 'rgba(17, 67, 31, 0.72)';
-    ctx.fillRect(tx, ty + 3, 7, 2);
-    ctx.fillRect(tx + 2, ty, 2, 5);
-    ctx.fillRect(tx + 5, ty + 1, 2, 4);
-    ctx.fillStyle = 'rgba(138, 190, 86, 0.72)';
-    ctx.fillRect(tx + 2, ty + 1, 1, 3);
-    ctx.fillRect(tx + 5, ty + 2, 1, 2);
-  }
-
-  // Rare pebble or flower details keep the ground from looking tiled.
-  if (seed % 13 === 0) {
-    const sx = px + 9 + ((seed >>> 6) % 24);
-    const sy = py + 10 + ((seed >>> 12) % 23);
-    ctx.fillStyle = 'rgba(18, 54, 29, 0.55)';
-    ctx.fillRect(sx, sy, 4, 2);
-    ctx.fillStyle = 'rgba(183, 190, 139, 0.7)';
-    ctx.fillRect(sx + 1, sy - 1, 2, 2);
-  } else if (seed % 31 === 0) {
-    const fx = px + 12 + ((seed >>> 7) % 20);
-    const fy = py + 12 + ((seed >>> 13) % 20);
-    ctx.fillStyle = '#f4df9b';
-    ctx.fillRect(fx, fy, 2, 2);
-    ctx.fillStyle = '#f6f0ce';
-    ctx.fillRect(fx - 1, fy + 1, 1, 1);
-    ctx.fillRect(fx + 2, fy + 1, 1, 1);
-  }
-
-  ctx.fillStyle = 'rgba(7, 35, 16, 0.08)';
-  ctx.fillRect(px, py + TILE_SIZE - 1, TILE_SIZE, 1);
-  ctx.fillRect(px + TILE_SIZE - 1, py, 1, TILE_SIZE);
+  // Minimal fallback while the dirt sprite decodes on the first frame
+  ctx.save();
+  ctx.fillStyle = '#5c4028';
+  drawRoundedRect(ctx, px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+  ctx.fill();
+  ctx.restore();
 }
 
 export function drawWallTile2D(
@@ -2550,11 +2789,15 @@ export function drawTileAt(
   gy: number,
   pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE,
   tiles?: TileType[][],
-  mapSalt = 0
+  mapSalt = 0,
+  isDirt = false
 ): void {
   const px = gx * TILE_SIZE;
   const py = gy * TILE_SIZE;
   drawFloorTile2D(ctx, gx, gy, px, py, pal);
+  if (isDirt && tile !== TileType.WALL) {
+    drawDirtTile2D(ctx, gx, gy, px, py);
+  }
   if (tile === TileType.WALL) {
     drawWallTile2D(ctx, gx, gy, px, py, pal, tiles);
   } else if (tile === TileType.BLOCK) {

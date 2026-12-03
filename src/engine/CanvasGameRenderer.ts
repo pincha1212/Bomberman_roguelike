@@ -16,15 +16,17 @@ import {
   TrampolineEntity,
 } from '../game/types';
 import {
+  drawBlockTile2D,
   drawBomb2D,
   drawBoss2D,
+  drawDirtTile2D,
   drawEnemy2D,
   drawExplosion2D,
   drawFloaters2D,
+  drawFloorTile2D,
   drawPickup2D,
   drawPlayer2D,
   drawRoundedRect,
-  drawTileAt,
   drawTrampoline2D,
   drawWallTile2D,
   getTerrainSpriteVersion,
@@ -34,6 +36,7 @@ export interface RenderFrameInput {
   phase: GamePhase;
   cameraMode: CameraMode;
   tiles: TileType[][];
+  dirtTiles?: boolean[][];
   gridRevision: number;
   mapSalt?: number;
   bombs: BombEntity[];
@@ -187,31 +190,76 @@ export class CanvasGameRenderer {
     this.cachedTerrainRevision = -1;
   }
 
-  public updateTerrainTile(gx: number, gy: number, tiles: TileType[][], mapSalt = 0): void {
+  public updateTerrainTile(
+    gx: number,
+    gy: number,
+    tiles: TileType[][],
+    mapSalt = 0,
+    dirtTiles?: boolean[][]
+  ): void {
     const tCtx = this.terrainCtx;
     const gridH = tiles.length;
     const gridW = tiles[0]?.length ?? 0;
+    if (gridW === 0 || gridH === 0) return;
 
-    const coordsToUpdate: Array<{ x: number; y: number }> = [
-      { x: gx, y: gy },
-      { x: gx - 1, y: gy },
-      { x: gx + 1, y: gy },
-      { x: gx, y: gy - 1 },
-      { x: gx, y: gy + 1 },
-    ];
+    const minX = Math.max(0, gx - 1);
+    const maxX = Math.min(gridW - 1, gx + 1);
+    const minY = Math.max(0, gy - 1);
+    const maxY = Math.min(gridH - 1, gy + 1);
 
-    for (const pt of coordsToUpdate) {
-      if (pt.x >= 0 && pt.x < gridW && pt.y >= 0 && pt.y < gridH) {
-        tCtx.save();
-        tCtx.translate(TERRAIN_PADDING_PX, TERRAIN_PADDING_PX);
-        const px = pt.x * TILE_SIZE;
-        const py = pt.y * TILE_SIZE;
-        tCtx.clearRect(px, py, TILE_SIZE, TILE_SIZE);
-        const tileType = tiles[pt.y][pt.x];
-        drawTileAt(tCtx, tileType, pt.x, pt.y, CLASSIC_ARENA_PALETTE, tiles, mapSalt);
-        tCtx.restore();
+    tCtx.save();
+    tCtx.translate(TERRAIN_PADDING_PX, TERRAIN_PADDING_PX);
+    tCtx.beginPath();
+    tCtx.rect(
+      minX * TILE_SIZE,
+      minY * TILE_SIZE,
+      (maxX - minX + 1) * TILE_SIZE,
+      (maxY - minY + 1) * TILE_SIZE
+    );
+    tCtx.clip();
+
+    tCtx.clearRect(
+      minX * TILE_SIZE,
+      minY * TILE_SIZE,
+      (maxX - minX + 1) * TILE_SIZE,
+      (maxY - minY + 1) * TILE_SIZE
+    );
+
+    // Pass 1: Grass base
+    for (let ty = minY; ty <= maxY; ty++) {
+      for (let tx = minX; tx <= maxX; tx++) {
+        drawFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE);
       }
     }
+
+    // Pass 2: Dirt remains (include 1 extra ring so overlapping dirt edges stay continuous)
+    if (dirtTiles) {
+      const dMinX = Math.max(0, minX - 1);
+      const dMaxX = Math.min(gridW - 1, maxX + 1);
+      const dMinY = Math.max(0, minY - 1);
+      const dMaxY = Math.min(gridH - 1, maxY + 1);
+      for (let ty = dMinY; ty <= dMaxY; ty++) {
+        for (let tx = dMinX; tx <= dMaxX; tx++) {
+          if (dirtTiles[ty]?.[tx] && tiles[ty][tx] !== TileType.WALL) {
+            drawDirtTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE);
+          }
+        }
+      }
+    }
+
+    // Pass 3: Walls and destructible blocks
+    for (let ty = minY; ty <= maxY; ty++) {
+      for (let tx = minX; tx <= maxX; tx++) {
+        const tileType = tiles[ty][tx];
+        if (tileType === TileType.WALL) {
+          drawWallTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, tiles);
+        } else if (tileType === TileType.BLOCK) {
+          drawBlockTile2D(tCtx, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, tx, ty, mapSalt);
+        }
+      }
+    }
+
+    tCtx.restore();
   }
 
   public clearParticles(): void {
@@ -263,7 +311,12 @@ export class CanvasGameRenderer {
     }
   }
 
-  private ensureTerrainCache(tiles: TileType[][], gridRevision: number, mapSalt = 0): void {
+  private ensureTerrainCache(
+    tiles: TileType[][],
+    gridRevision: number,
+    mapSalt = 0,
+    dirtTiles?: boolean[][]
+  ): void {
     const gridH = tiles.length;
     const gridW = tiles[0]?.length ?? 0;
     if (gridW === 0 || gridH === 0) return;
@@ -299,17 +352,33 @@ export class CanvasGameRenderer {
     tCtx.save();
     tCtx.translate(TERRAIN_PADDING_PX, TERRAIN_PADDING_PX);
 
-    // A grass field extends outside the arena to connect the play area to its world.
+    // Pass 1: Grass sprite field covers the entire arena and outer meadow border seamlessly.
     for (let gy = -TERRAIN_PADDING_TILES; gy < gridH + TERRAIN_PADDING_TILES; gy++) {
       for (let gx = -TERRAIN_PADDING_TILES; gx < gridW + TERRAIN_PADDING_TILES; gx++) {
-        drawTileAt(tCtx, TileType.EMPTY, gx, gy, CLASSIC_ARENA_PALETTE);
+        drawFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE);
       }
     }
 
-    // Existing collision tiles are painted over the scenery without changing gameplay data.
+    // Pass 2: Explosion-scorched dirt remains sit over grass and merge organically across blasted tiles.
+    if (dirtTiles) {
+      for (let gy = 0; gy < gridH; gy++) {
+        for (let gx = 0; gx < gridW; gx++) {
+          if (dirtTiles[gy]?.[gx] && tiles[gy][gx] !== TileType.WALL) {
+            drawDirtTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE);
+          }
+        }
+      }
+    }
+
+    // Pass 3: Walls and destructible blocks sit cleanly on top of grass/dirt.
     for (let gy = 0; gy < gridH; gy++) {
       for (let gx = 0; gx < gridW; gx++) {
-        drawTileAt(tCtx, tiles[gy][gx], gx, gy, CLASSIC_ARENA_PALETTE, tiles, mapSalt);
+        const tile = tiles[gy][gx];
+        if (tile === TileType.WALL) {
+          drawWallTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, tiles);
+        } else if (tile === TileType.BLOCK) {
+          drawBlockTile2D(tCtx, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, gx, gy, mapSalt);
+        }
       }
     }
     tCtx.restore();
@@ -388,6 +457,7 @@ export class CanvasGameRenderer {
       phase,
       cameraMode,
       tiles,
+      dirtTiles,
       gridRevision,
       mapSalt = 0,
       bombs,
@@ -411,7 +481,7 @@ export class CanvasGameRenderer {
     const worldW = gridW * TILE_SIZE;
     const worldH = gridH * TILE_SIZE;
 
-    this.ensureTerrainCache(tiles, gridRevision, mapSalt);
+    this.ensureTerrainCache(tiles, gridRevision, mapSalt, dirtTiles);
     this.updateParticles(dtSec);
     const { topInset } = this.updateCamera2D(
       phase,

@@ -130,6 +130,7 @@ export class GameSimulation {
   private currentIsBoss = false;
 
   private tiles: TileType[][] = [];
+  private dirtTiles: boolean[][] = [];
   private gridRevision = 0;
   private mapVisualSalt = 0;
   private collapse: MapCollapseState = initMapCollapse(false);
@@ -570,6 +571,7 @@ export class GameSimulation {
     });
 
     this.tiles = generated.tiles;
+    this.dirtTiles = generated.tiles.map((row) => row.map(() => false));
     this.gridRevision += 1;
     this.mapVisualSalt = hashSeed(`${seed}|level:${level}|destructibles`) & 0x7fffffff;
     this.renderer.invalidateTerrain();
@@ -1247,11 +1249,11 @@ export class GameSimulation {
     this.renderer.spawnBurstPx(bomb.px, bomb.py, CLASSIC_ARENA_PALETTE.particleFire, 18, 1.2);
 
     let blocksDestroyedThisBlast = 0;
+    let dirtChangedThisBlast = false;
     for (const cell of cells) {
       const tile = this.tiles[cell.gy]?.[cell.gx];
       if (tile === TileType.BLOCK) {
         this.tiles[cell.gy][cell.gx] = TileType.EMPTY;
-        this.gridRevision += 1;
         this.blocksBroken += 1;
         blocksDestroyedThisBlast += 1;
         this.addScore(20);
@@ -1264,9 +1266,14 @@ export class GameSimulation {
         );
         this.maybeSpawnDropFromBlock(cell.gx, cell.gy);
       }
+      if (tile !== undefined && tile !== TileType.WALL && this.dirtTiles[cell.gy] && !this.dirtTiles[cell.gy][cell.gx]) {
+        this.dirtTiles[cell.gy][cell.gx] = true;
+        dirtChangedThisBlast = true;
+      }
     }
 
-    if (blocksDestroyedThisBlast > 0) {
+    if (blocksDestroyedThisBlast > 0 || dirtChangedThisBlast) {
+      this.gridRevision += 1;
       this.renderer.invalidateTerrain();
     }
 
@@ -1846,7 +1853,7 @@ export class GameSimulation {
         if (this.tiles[fb.gy]?.[fb.gx] !== undefined) {
           this.tiles[fb.gy][fb.gx] = TileType.WALL;
           this.gridRevision += 1;
-          this.renderer.updateTerrainTile(fb.gx, fb.gy, this.tiles, this.mapVisualSalt);
+          this.renderer.updateTerrainTile(fb.gx, fb.gy, this.tiles, this.mapVisualSalt, this.dirtTiles);
 
           const pgx = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
           const pgy = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
@@ -2051,6 +2058,7 @@ export class GameSimulation {
       phase: this.phase,
       cameraMode: this.cameraMode,
       tiles: this.tiles,
+      dirtTiles: this.dirtTiles,
       gridRevision: this.gridRevision,
       mapSalt: this.mapVisualSalt,
       bombs: this.bombs,

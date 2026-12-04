@@ -230,6 +230,7 @@ export interface GeneratedMapData {
   width: number;
   height: number;
   seed: string;
+  destructibleVariant: number;
   tiles: TileType[][];
   playerSpawn: GridPoint;
   enemySpawns: Array<{ gx: number; gy: number; type: EnemyTypeId }>;

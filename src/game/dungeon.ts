@@ -8,6 +8,7 @@ import {
 } from './types';
 
 const UINT32_MAX_PLUS_ONE = 4294967296;
+export const DESTRUCTIBLE_VARIANT_COUNT = 57;
 
 export interface SeededRng {
   next(): number;
@@ -84,6 +85,29 @@ export function getReachableNonWallTiles(tiles: TileType[][], start: GridPoint):
   return visited;
 }
 
+export function selectLevelDestructibleVariant(
+  seed: string,
+  level: number,
+  variantCount = DESTRUCTIBLE_VARIANT_COUNT
+): number {
+  const safeCount = Math.max(1, Math.floor(variantCount));
+  const safeLevel = Math.max(1, Math.floor(level));
+  let prevVariant = -1;
+  let chosen = 0;
+
+  for (let lv = 1; lv <= safeLevel; lv++) {
+    const h = hashSeed(`${seed}|level:${lv}|destructibles`);
+    let candidate = h % safeCount;
+    if (safeCount > 1 && candidate === prevVariant) {
+      candidate = (candidate + 1 + ((h >>> 8) % (safeCount - 1))) % safeCount;
+    }
+    prevVariant = candidate;
+    chosen = candidate;
+  }
+
+  return chosen;
+}
+
 export function generateArcadeStage(params: {
   seed: string;
   level: number;
@@ -92,6 +116,7 @@ export function generateArcadeStage(params: {
   const { seed, level } = params;
   const isBoss = params.isBoss ?? isBossStage(level);
   const rng = createRng(`${seed}|level:${level}|${isBoss ? 'boss' : 'stage'}`);
+  const destructibleVariant = selectLevelDestructibleVariant(seed, level);
 
   const width = 15;
   const height = 15;
@@ -231,6 +256,7 @@ export function generateArcadeStage(params: {
     width,
     height,
     seed,
+    destructibleVariant,
     tiles,
     playerSpawn,
     enemySpawns,

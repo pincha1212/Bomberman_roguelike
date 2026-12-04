@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateArcadeStage, getReachableNonWallTiles } from './dungeon';
+import {
+  DESTRUCTIBLE_VARIANT_COUNT,
+  generateArcadeStage,
+  getReachableNonWallTiles,
+  selectLevelDestructibleVariant,
+} from './dungeon';
 import { TileType } from './types';
 
 test('deterministic stage generation produces identical layouts for same seed', () => {
@@ -18,6 +23,7 @@ test('deterministic stage generation produces identical layouts for same seed', 
   assert.deepEqual(a.tiles, b.tiles);
   assert.deepEqual(a.enemySpawns, b.enemySpawns);
   assert.deepEqual(a.itemSpawns, b.itemSpawns);
+  assert.equal(a.destructibleVariant, b.destructibleVariant);
 });
 
 test('player always spawns at (1,1) with >=2 open escape tiles and pre-seeded Beast Mount eggs', () => {
@@ -69,4 +75,46 @@ test('player always spawns at (1,1) with >=2 open escape tiles and pre-seeded Be
       assert.ok(dist >= 3, `Trampoline must respect player spawn safe zone`);
     }
   }
+});
+
+test('each level selects a single valid destructible sprite variant while preserving random block placement', () => {
+  const chosenAcrossLevels = new Set<number>();
+  let prevVariant = -1;
+
+  for (let level = 1; level <= 15; level++) {
+    const map = generateArcadeStage({
+      seed: 'single-destructible-run',
+      level,
+    });
+
+    assert.equal(Number.isInteger(map.destructibleVariant), true);
+    assert.ok(
+      map.destructibleVariant >= 0 && map.destructibleVariant < DESTRUCTIBLE_VARIANT_COUNT,
+      `destructibleVariant ${map.destructibleVariant} out of range`
+    );
+    assert.notEqual(
+      map.destructibleVariant,
+      prevVariant,
+      `Level ${level} should not repeat level ${level - 1} destructible sprite`
+    );
+    assert.equal(
+      map.destructibleVariant,
+      selectLevelDestructibleVariant('single-destructible-run', level)
+    );
+
+    prevVariant = map.destructibleVariant;
+    chosenAcrossLevels.add(map.destructibleVariant);
+
+    let blockCount = 0;
+    for (let y = 0; y < map.height; y++) {
+      for (let x = 0; x < map.width; x++) {
+        if (map.tiles[y][x] === TileType.BLOCK) {
+          blockCount += 1;
+        }
+      }
+    }
+    assert.ok(blockCount > 0, `Level ${level} should distribute destructible blocks across the arena`);
+  }
+
+  assert.ok(chosenAcrossLevels.size > 1, 'Different levels should use different single destructible sprites');
 });

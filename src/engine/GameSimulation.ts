@@ -1,4 +1,4 @@
-import { createRng, generateArcadeStage, hashSeed } from '../game/dungeon';
+import { createRng, generateArcadeStage } from '../game/dungeon';
 import {
   CLASSIC_ARENA_PALETTE,
   SPIDER_ENEMY_PROFILE,
@@ -579,7 +579,7 @@ export class GameSimulation {
     this.tiles = generated.tiles;
     this.dirtTiles = generated.tiles.map((row) => row.map(() => false));
     this.gridRevision += 1;
-    this.mapVisualSalt = hashSeed(`${seed}|level:${level}|destructibles`) & 0x7fffffff;
+    this.mapVisualSalt = generated.destructibleVariant;
     this.renderer.invalidateTerrain();
 
     // Place player cleanly at spawn (preserve equipped mount across stages!)

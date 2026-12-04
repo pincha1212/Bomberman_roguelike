@@ -1,3 +1,4 @@
+import { DESTRUCTIBLE_VARIANT_COUNT } from '../game/dungeon';
 import { CLASSIC_ARENA_PALETTE, POWERUP_META, BaseArenaPalette } from '../game/powerups';
 import {
   BombEntity,
@@ -21,7 +22,7 @@ export const USER_GROUND_SPRITE_SRC = publicAsset('assets/aistudio/1796315751552
 export const USER_ROCK_SPRITE_SRC = publicAsset('assets/aistudio/1796300412643_d2657ecf.jpg');
 export const ROCK_WALL_ATLAS_SRC = publicAsset('assets/sprites/rock-walls-96.png');
 export const DESTRUCTIBLES_ATLAS_SRC = publicAsset('assets/sprites/destructibles-96.png');
-export const DESTRUCTIBLE_VARIANT_COUNT = 57;
+export { DESTRUCTIBLE_VARIANT_COUNT };
 
 let terrainSpriteVersion = 0;
 export function getTerrainSpriteVersion(): number {
@@ -331,8 +332,9 @@ function drawRockAtlasCell(
   return false;
 }
 
-export function getDestructibleVariantIndex(gx: number, gy: number, mapSalt = 0): number {
-  return tileHash(gx, gy, 307 + (mapSalt | 0)) % DESTRUCTIBLE_VARIANT_COUNT;
+export function getDestructibleVariantIndex(_gx: number, _gy: number, mapSalt = 0): number {
+  const normalized = Math.trunc(mapSalt) % DESTRUCTIBLE_VARIANT_COUNT;
+  return normalized < 0 ? normalized + DESTRUCTIBLE_VARIANT_COUNT : normalized;
 }
 
 export function getDestructibleParticleColor(gx: number, gy: number, mapSalt = 0): string {

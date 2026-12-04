@@ -1,4 +1,4 @@
-# Bomberman Roguelike — v7.2.1 (React + TypeScript + Vite)
+# Bomberman Roguelike — v10.2.0 (React + TypeScript + Vite)
 
 Un roguelike de acción con laberintos procedurales, reliquias, bombas elementales y jefes. Esta edición remasterizada renueva la interfaz, mejora la lectura en pantallas pequeñas y separa las herramientas de desarrollo de la versión pública.
 
@@ -12,6 +12,13 @@ npm run dev
 Controles: movete con WASD o las flechas, colocá bombas con Espacio y usá Dash con Shift o X. En pantallas táctiles, deslizá para moverte, tocá para colocar bombas y hacé doble toque para el Dash.
 
 ---
+
+## Versión 10.2.0
+
+- **Un único tipo de objeto destruible por nivel** (`src/game/dungeon.ts`, `src/game/types.ts`, `src/engine/sprites2d.ts`, `src/engine/GameSimulation.ts`):
+  - `selectLevelDestructibleVariant` elige determinísticamente un solo sprite de los 57 disponibles en `destructibles-96.png` para todo el nivel (evitando repetir el del nivel inmediatamente anterior).
+  - La distribución espacial de bloques destruibles (`TileType.BLOCK`) sobre el mapa sigue siendo aleatoria por nivel en `generateArcadeStage`.
+  - `getDestructibleVariantIndex` y `getDestructibleParticleColor` aplican esa única variante a todos los bloques y partículas de escombros del nivel.
 
 ## Remaster v7.0.0
 

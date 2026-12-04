@@ -1648,9 +1648,9 @@ export function drawPickup2D(ctx: CanvasRenderingContext2D, item: ItemPickup, ti
 export const POWERUP_SPRITE_URLS: Partial<Record<PowerupId, string>> = {
   BOMB_UP: publicAsset('assets/sprites/powerup-bomb-up-96.png'),
   FIRE_UP: publicAsset('assets/sprites/powerup-fire-up-96.png'),
-  SPEED_UP: publicAsset('assets/sprites/powerup-speed-up.svg'),
-  HEALTH_UP: publicAsset('assets/sprites/powerup-health-up.svg'),
-  SHIELD_UP: publicAsset('assets/sprites/powerup-shield-up.svg'),
+  SPEED_UP: publicAsset('assets/sprites/powerup-speed-up-96.png'),
+  HEALTH_UP: publicAsset('assets/sprites/powerup-health-up-96.png'),
+  SHIELD_UP: publicAsset('assets/sprites/powerup-shield-up-96.png'),
   GRAB: publicAsset('assets/sprites/powerup-grab-96.png'),
   THROW: publicAsset('assets/sprites/powerup-throw-96.png'),
   KICK: publicAsset('assets/sprites/powerup-kick-96.png'),

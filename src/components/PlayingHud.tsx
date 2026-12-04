@@ -17,6 +17,7 @@ import {
   PowerupSpriteIcon,
   ShieldIcon,
   SoundIcon,
+  SpeedIcon,
   ThrowIcon,
 } from './GameIcons';
 
@@ -127,7 +128,7 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
               {hud.bombRange}
             </span>
             <span className="inline-flex items-center gap-0.5 text-emerald-300" title="Velocidad">
-              <BootIcon className="w-3.5 h-3.5" />
+              <SpeedIcon className="w-3.5 h-3.5" />
               {hud.speed.toFixed(1)}
             </span>
           </div>

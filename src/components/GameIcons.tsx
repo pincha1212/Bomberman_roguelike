@@ -16,26 +16,21 @@ export const BomberFaceIcon: React.FC<IconProps> = ({ className = 'w-5 h-5' }) =
 );
 
 export const HeartIcon: React.FC<IconProps & { filled?: boolean }> = ({ className = 'w-4 h-4', filled = true }) => (
-  <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
-    <path
-      d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.94 0 3.74.99 4.5 2.48C12.76 3.99 14.56 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"
-      fill={filled ? '#ef4444' : '#1e293b'}
-      stroke={filled ? '#fecdd3' : '#475569'}
-      strokeWidth={filled ? 1.3 : 1.8}
-    />
-  </svg>
+  <img
+    src={publicAsset('assets/sprites/powerup-health-up-96.png')}
+    alt={filled ? 'Vida' : 'Vida vacía'}
+    className={`${className} object-contain inline-block ${filled ? '' : 'opacity-25 grayscale brightness-75'}`}
+    style={{ imageRendering: 'pixelated' }}
+  />
 );
 
 export const ShieldIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
-  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-    <path
-      d="M12 3l7 3v5c0 4.8-3 8.9-7 10-4-1.1-7-5.2-7-10V6l7-3z"
-      fill="rgba(56, 189, 248, 0.25)"
-      stroke="#38bdf8"
-      strokeWidth={2}
-      strokeLinejoin="round"
-    />
-  </svg>
+  <img
+    src={publicAsset('assets/sprites/powerup-shield-up-96.png')}
+    alt="Escudo"
+    className={`${className} object-contain inline-block`}
+    style={{ imageRendering: 'pixelated' }}
+  />
 );
 
 export const BombIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
@@ -57,15 +52,27 @@ export const FlameIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
 );
 
 export const BoltIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
-  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-    <path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" fill="#38bdf8" stroke="#bae6fd" strokeWidth={1.3} strokeLinejoin="round" />
-  </svg>
+  <img
+    src={publicAsset('assets/sprites/powerup-bolt-96.png')}
+    alt="Energía"
+    className={`${className} object-contain inline-block`}
+    style={{ imageRendering: 'pixelated' }}
+  />
+);
+
+export const SpeedIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <img
+    src={publicAsset('assets/sprites/powerup-speed-up-96.png')}
+    alt="Velocidad"
+    className={`${className} object-contain inline-block`}
+    style={{ imageRendering: 'pixelated' }}
+  />
 );
 
 export const BootIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <img
     src={publicAsset('assets/sprites/powerup-kick-96.png')}
-    alt="Patada / Velocidad"
+    alt="Patada"
     className={`${className} object-contain inline-block`}
     style={{ imageRendering: 'pixelated' }}
   />
@@ -92,9 +99,9 @@ export const ThrowIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
 export const POWERUP_SPRITE_PATHS: Record<string, string> = {
   BOMB_UP: 'assets/sprites/powerup-bomb-up-96.png',
   FIRE_UP: 'assets/sprites/powerup-fire-up-96.png',
-  SPEED_UP: 'assets/sprites/powerup-speed-up.svg',
-  HEALTH_UP: 'assets/sprites/powerup-health-up.svg',
-  SHIELD_UP: 'assets/sprites/powerup-shield-up.svg',
+  SPEED_UP: 'assets/sprites/powerup-speed-up-96.png',
+  HEALTH_UP: 'assets/sprites/powerup-health-up-96.png',
+  SHIELD_UP: 'assets/sprites/powerup-shield-up-96.png',
   GRAB: 'assets/sprites/powerup-grab-96.png',
   THROW: 'assets/sprites/powerup-throw-96.png',
   KICK: 'assets/sprites/powerup-kick-96.png',

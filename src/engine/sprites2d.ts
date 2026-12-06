@@ -13,14 +13,18 @@ import {
   TILE_SIZE,
   TileType,
   TrampolinePhase,
+  WallThemeId,
 } from '../game/types';
 
 const publicAsset = (path: string): string => `${import.meta.env.BASE_URL}${path}`;
 
 const OUTLINE = '#0b1020';
 export const USER_GROUND_SPRITE_SRC = publicAsset('assets/aistudio/1796315751552_debb142e.jpg');
-export const USER_ROCK_SPRITE_SRC = publicAsset('assets/aistudio/1796300412643_d2657ecf.jpg');
-export const ROCK_WALL_ATLAS_SRC = publicAsset('assets/sprites/rock-walls-96.png');
+export const USER_WALL_SPRITE_SRC = publicAsset('assets/aistudio/1796405304578_eda2063d.jpg');
+export const USER_ICE_WALL_SPRITE_SRC = publicAsset('assets/aistudio/1796495151862_83560901.jpg');
+export const USER_VOLCANIC_WALL_SPRITE_SRC = publicAsset('assets/aistudio/1796496037907_8bdd9300.jpg');
+export const USER_MOSS_WALL_SPRITE_SRC = publicAsset('assets/aistudio/1796496355720_705c3806.jpg');
+export const USER_CORAL_WALL_SPRITE_SRC = publicAsset('assets/aistudio/1796496478761_78a2fe34.jpg');
 export const DESTRUCTIBLES_ATLAS_SRC = publicAsset('assets/sprites/destructibles-96.png');
 export { DESTRUCTIBLE_VARIANT_COUNT };
 
@@ -269,15 +273,6 @@ if (userGroundRawImage) {
   }
 }
 
-const ROCK_WALL_ATLAS: HTMLImageElement | null =
-  typeof Image !== 'undefined' ? new Image() : null;
-if (ROCK_WALL_ATLAS) {
-  ROCK_WALL_ATLAS.onload = () => {
-    terrainSpriteVersion += 1;
-  };
-  ROCK_WALL_ATLAS.src = ROCK_WALL_ATLAS_SRC;
-}
-
 const DESTRUCTIBLES_ATLAS: HTMLImageElement | null =
   typeof Image !== 'undefined' ? new Image() : null;
 if (DESTRUCTIBLES_ATLAS) {
@@ -287,49 +282,534 @@ if (DESTRUCTIBLES_ATLAS) {
   DESTRUCTIBLES_ATLAS.src = DESTRUCTIBLES_ATLAS_SRC;
 }
 
-const USER_ROCK_RAW_IMAGE: HTMLImageElement | null =
-  typeof Image !== 'undefined' ? new Image() : null;
-if (USER_ROCK_RAW_IMAGE) {
-  USER_ROCK_RAW_IMAGE.onload = () => {
-    terrainSpriteVersion += 1;
-  };
-  USER_ROCK_RAW_IMAGE.src = USER_ROCK_SPRITE_SRC;
-}
-
 export const USER_SPIDER_SPRITE_SRC = publicAsset('assets/aistudio/1796299434012_ee8db764.jpg');
 export const USER_BOSS_SPIDER_SPRITE_SRC = publicAsset('assets/aistudio/1796302234855_0233e059.jpg');
 export const USER_TRAMPOLINE_SPRITE_SRC = publicAsset('assets/aistudio/1796307819501_bb44f598.jpg');
 
-function drawRockAtlasCell(
-  ctx: CanvasRenderingContext2D,
-  col: number,
-  row: number,
-  px: number,
-  py: number,
-  destW = TILE_SIZE,
-  destH = TILE_SIZE,
-  offsetX = 0,
-  offsetY = 0
-): boolean {
-  if (ROCK_WALL_ATLAS && ROCK_WALL_ATLAS.complete && ROCK_WALL_ATLAS.naturalWidth >= 480) {
-    ctx.save();
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(
-      ROCK_WALL_ATLAS,
-      col * 96,
-      row * 96,
-      96,
-      96,
-      Math.round(px + offsetX),
-      Math.round(py + offsetY),
-      destW,
-      destH
-    );
-    ctx.restore();
-    return true;
+interface WallThemeStyle {
+  outline: string;
+  northHighlightA: string;
+  northHighlightB: string;
+  southShadow: string;
+  westHighlight: string;
+  eastShadow: string;
+  cornerHighlight: string;
+  cornerHighlightSoft: string;
+  cornerShadow: string;
+  cornerShadowDeep: string;
+  fallbackFill: string;
+}
+
+const WALL_THEME_STYLES: Record<WallThemeId, WallThemeStyle> = {
+  stone: {
+    outline: '#141011',
+    northHighlightA: 'rgba(130, 114, 102, 0.48)',
+    northHighlightB: 'rgba(178, 160, 144, 0.32)',
+    southShadow: 'rgba(16, 12, 13, 0.50)',
+    westHighlight: 'rgba(114, 100, 90, 0.32)',
+    eastShadow: 'rgba(16, 12, 13, 0.36)',
+    cornerHighlight: 'rgba(128, 112, 100, 0.42)',
+    cornerHighlightSoft: 'rgba(128, 112, 100, 0.35)',
+    cornerShadow: 'rgba(16, 12, 13, 0.42)',
+    cornerShadowDeep: 'rgba(16, 12, 13, 0.48)',
+    fallbackFill: '#3c3430',
+  },
+  ice: {
+    outline: '#0c2034',
+    northHighlightA: 'rgba(176, 218, 238, 0.56)',
+    northHighlightB: 'rgba(218, 242, 255, 0.44)',
+    southShadow: 'rgba(10, 24, 42, 0.52)',
+    westHighlight: 'rgba(140, 182, 208, 0.36)',
+    eastShadow: 'rgba(10, 24, 42, 0.38)',
+    cornerHighlight: 'rgba(176, 218, 238, 0.44)',
+    cornerHighlightSoft: 'rgba(140, 182, 208, 0.34)',
+    cornerShadow: 'rgba(10, 24, 42, 0.44)',
+    cornerShadowDeep: 'rgba(10, 24, 42, 0.50)',
+    fallbackFill: '#2f4f6b',
+  },
+  volcanic: {
+    outline: '#191220',
+    northHighlightA: 'rgba(128, 74, 68, 0.50)',
+    northHighlightB: 'rgba(176, 108, 92, 0.34)',
+    southShadow: 'rgba(18, 10, 22, 0.54)',
+    westHighlight: 'rgba(110, 68, 66, 0.34)',
+    eastShadow: 'rgba(18, 10, 22, 0.40)',
+    cornerHighlight: 'rgba(128, 74, 68, 0.44)',
+    cornerHighlightSoft: 'rgba(110, 68, 66, 0.34)',
+    cornerShadow: 'rgba(18, 10, 22, 0.44)',
+    cornerShadowDeep: 'rgba(18, 10, 22, 0.52)',
+    fallbackFill: '#3a262c',
+  },
+  moss: {
+    outline: '#191622',
+    northHighlightA: 'rgba(92, 134, 62, 0.52)',
+    northHighlightB: 'rgba(148, 184, 96, 0.36)',
+    southShadow: 'rgba(18, 16, 28, 0.52)',
+    westHighlight: 'rgba(116, 128, 92, 0.34)',
+    eastShadow: 'rgba(18, 16, 28, 0.38)',
+    cornerHighlight: 'rgba(92, 134, 62, 0.44)',
+    cornerHighlightSoft: 'rgba(116, 128, 92, 0.34)',
+    cornerShadow: 'rgba(18, 16, 28, 0.44)',
+    cornerShadowDeep: 'rgba(18, 16, 28, 0.50)',
+    fallbackFill: '#3b4534',
+  },
+  coral: {
+    outline: '#1d243f',
+    northHighlightA: 'rgba(218, 198, 122, 0.52)',
+    northHighlightB: 'rgba(242, 232, 168, 0.38)',
+    southShadow: 'rgba(22, 26, 48, 0.52)',
+    westHighlight: 'rgba(176, 168, 112, 0.34)',
+    eastShadow: 'rgba(22, 26, 48, 0.38)',
+    cornerHighlight: 'rgba(218, 198, 122, 0.44)',
+    cornerHighlightSoft: 'rgba(176, 168, 112, 0.34)',
+    cornerShadow: 'rgba(22, 26, 48, 0.44)',
+    cornerShadowDeep: 'rgba(22, 26, 48, 0.50)',
+    fallbackFill: '#5c6852',
+  },
+};
+
+interface WallSpriteAtlas {
+  connectedVariants: HTMLCanvasElement[]; // Unified seamless brick base textures + crack/rock texturizer variants
+  soloVariants: HTMLCanvasElement[];      // Full 1x1 stone/ice/volcanic/moss/coral brick pillar variants
+}
+
+const wallAtlases: Partial<Record<WallThemeId, WallSpriteAtlas>> = {};
+const userWallRawImage: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+const userIceWallRawImage: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+const userVolcanicWallRawImage: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+const userMossWallRawImage: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+const userCoralWallRawImage: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+
+function extractWallPieceCanvas(
+  img: HTMLImageElement,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  sxScale: number,
+  syScale: number,
+  trimTransparent = true
+): HTMLCanvasElement | null {
+  const sx = Math.max(0, Math.round(x0 * sxScale));
+  const sy = Math.max(0, Math.round(y0 * syScale));
+  const sw = Math.max(1, Math.min(img.naturalWidth - sx, Math.round((x1 - x0 + 1) * sxScale)));
+  const sh = Math.max(1, Math.min(img.naturalHeight - sy, Math.round((y1 - y0 + 1) * syScale)));
+
+  const work = document.createElement('canvas');
+  work.width = sw;
+  work.height = sh;
+  const wctx = work.getContext('2d', { willReadFrequently: true });
+  if (!wctx) return null;
+  wctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+
+  const imgData = wctx.getImageData(0, 0, sw, sh);
+  const d = imgData.data;
+  const total = sw * sh;
+  const isBg = new Uint8Array(total);
+  const queue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
+
+  const isCheckerBg = (pi: number): boolean => {
+    const r = d[pi];
+    const g = d[pi + 1];
+    const b = d[pi + 2];
+    const maxDiff = Math.max(Math.abs(r - g), Math.abs(g - b), Math.abs(r - b));
+    const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    return maxDiff <= 14 && minC >= 115;
+  };
+
+  for (let x = 0; x < sw; x++) {
+    const topIdx = x;
+    if (!isBg[topIdx] && isCheckerBg(topIdx << 2)) {
+      isBg[topIdx] = 1;
+      queue[tail++] = topIdx;
+    }
+    const botIdx = (sh - 1) * sw + x;
+    if (!isBg[botIdx] && isCheckerBg(botIdx << 2)) {
+      isBg[botIdx] = 1;
+      queue[tail++] = botIdx;
+    }
   }
-  return false;
+  for (let y = 0; y < sh; y++) {
+    const leftIdx = y * sw;
+    if (!isBg[leftIdx] && isCheckerBg(leftIdx << 2)) {
+      isBg[leftIdx] = 1;
+      queue[tail++] = leftIdx;
+    }
+    const rightIdx = y * sw + (sw - 1);
+    if (!isBg[rightIdx] && isCheckerBg(rightIdx << 2)) {
+      isBg[rightIdx] = 1;
+      queue[tail++] = rightIdx;
+    }
+  }
+
+  while (head < tail) {
+    const idx = queue[head++];
+    const x = idx % sw;
+    const y = (idx - x) / sw;
+
+    if (x > 0) {
+      const ni = idx - 1;
+      if (!isBg[ni] && isCheckerBg(ni << 2)) {
+        isBg[ni] = 1;
+        queue[tail++] = ni;
+      }
+    }
+    if (x + 1 < sw) {
+      const ni = idx + 1;
+      if (!isBg[ni] && isCheckerBg(ni << 2)) {
+        isBg[ni] = 1;
+        queue[tail++] = ni;
+      }
+    }
+    if (y > 0) {
+      const ni = idx - sw;
+      if (!isBg[ni] && isCheckerBg(ni << 2)) {
+        isBg[ni] = 1;
+        queue[tail++] = ni;
+      }
+    }
+    if (y + 1 < sh) {
+      const ni = idx + sw;
+      if (!isBg[ni] && isCheckerBg(ni << 2)) {
+        isBg[ni] = 1;
+        queue[tail++] = ni;
+      }
+    }
+  }
+
+  for (let i = 0; i < total; i++) {
+    if (isBg[i]) {
+      d[(i << 2) + 3] = 0;
+    }
+  }
+
+  // Two-pass neutral-bright checkerboard fringe cleanup along outer stone outlines
+  const toClear: number[] = [];
+  for (let pass = 0; pass < 2; pass++) {
+    toClear.length = 0;
+    for (let y = 1; y < sh - 1; y++) {
+      const rowOff = y * sw;
+      for (let x = 1; x < sw - 1; x++) {
+        const idx = rowOff + x;
+        const pi = idx << 2;
+        if (d[pi + 3] === 0) continue;
+        const adjBg =
+          d[((idx - 1) << 2) + 3] === 0 ||
+          d[((idx + 1) << 2) + 3] === 0 ||
+          d[((idx - sw) << 2) + 3] === 0 ||
+          d[((idx + sw) << 2) + 3] === 0;
+        if (!adjBg) continue;
+        const r = d[pi];
+        const g = d[pi + 1];
+        const b = d[pi + 2];
+        const maxDiff = Math.max(Math.abs(r - g), Math.abs(g - b), Math.abs(r - b));
+        const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+        if (maxDiff <= 14 && minC >= 115) {
+          toClear.push(idx);
+        }
+      }
+    }
+    for (let k = 0; k < toClear.length; k++) {
+      d[(toClear[k] << 2) + 3] = 0;
+    }
+  }
+
+  wctx.putImageData(imgData, 0, 0);
+
+  if (!trimTransparent) {
+    return work;
+  }
+
+  let minX = sw;
+  let minY = sh;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < sh; y++) {
+    const rowOff = y * sw;
+    for (let x = 0; x < sw; x++) {
+      if (d[((rowOff + x) << 2) + 3] > 0) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) return work;
+
+  const tw = maxX - minX + 1;
+  const th = maxY - minY + 1;
+  const trimmed = document.createElement('canvas');
+  trimmed.width = tw;
+  trimmed.height = th;
+  const tctx = trimmed.getContext('2d');
+  if (!tctx) return work;
+  tctx.drawImage(work, minX, minY, tw, th, 0, 0, tw, th);
+  return trimmed;
+}
+
+function sliceCanvasRegion(
+  src: HTMLCanvasElement,
+  sx: number,
+  sy: number,
+  sw: number,
+  sh: number
+): HTMLCanvasElement {
+  const cx = Math.max(0, Math.round(sx));
+  const cy = Math.max(0, Math.round(sy));
+  const cw = Math.max(1, Math.min(src.width - cx, Math.round(sw)));
+  const ch = Math.max(1, Math.min(src.height - cy, Math.round(sh)));
+  const out = document.createElement('canvas');
+  out.width = cw;
+  out.height = ch;
+  const octx = out.getContext('2d');
+  if (octx) {
+    octx.drawImage(src, cx, cy, cw, ch, 0, 0, cw, ch);
+  }
+  return out;
+}
+
+function resizeCanvasUniform(
+  src: HTMLCanvasElement,
+  targetW: number,
+  targetH: number
+): HTMLCanvasElement {
+  const out = document.createElement('canvas');
+  out.width = targetW;
+  out.height = targetH;
+  const octx = out.getContext('2d');
+  if (octx) {
+    octx.imageSmoothingEnabled = true;
+    octx.imageSmoothingQuality = 'high';
+    octx.drawImage(src, 0, 0, src.width, src.height, 0, 0, targetW, targetH);
+  }
+  return out;
+}
+
+/**
+ * Extracts the borderless stone surface from a tile (stripping outer outlines/bevels),
+ * optionally blends a secondary stone/crack texturizer over it, and softens wrap margins
+ * so adjacent connected wall tiles flow seamlessly without internal seams.
+ */
+function buildSeamlessWallTextureVariant(
+  primary: HTMLCanvasElement,
+  texturizer: HTMLCanvasElement | null,
+  size: number,
+  cropFrac: { left: number; top: number; right: number; bottom: number },
+  texturizerAlpha = 0.24
+): HTMLCanvasElement {
+  const sx = Math.round(primary.width * cropFrac.left);
+  const sy = Math.round(primary.height * cropFrac.top);
+  const sw = Math.max(1, Math.round(primary.width * (1 - cropFrac.left - cropFrac.right)));
+  const sh = Math.max(1, Math.round(primary.height * (1 - cropFrac.top - cropFrac.bottom)));
+
+  const out = document.createElement('canvas');
+  out.width = size;
+  out.height = size;
+  const ctx = out.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return primary;
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(primary, sx, sy, sw, sh, 0, 0, size, size);
+
+  if (texturizer) {
+    const tx = Math.round(texturizer.width * 0.14);
+    const ty = Math.round(texturizer.height * 0.14);
+    const tw = Math.max(1, Math.round(texturizer.width * 0.72));
+    const th = Math.max(1, Math.round(texturizer.height * 0.72));
+    ctx.save();
+    ctx.globalAlpha = texturizerAlpha;
+    ctx.drawImage(texturizer, tx, ty, tw, th, 0, 0, size, size);
+    ctx.restore();
+  }
+
+  // Subtle 6px edge wrap blend so adjacent connected tiles match without visible seams
+  const imgData = ctx.getImageData(0, 0, size, size);
+  const d = imgData.data;
+  const orig = new Uint8ClampedArray(d);
+  const band = Math.min(8, Math.floor(size / 8));
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < band; x++) {
+      const w = 0.42 * (1 - x / band);
+      const lIdx = (y * size + x) * 4;
+      const rIdx = (y * size + (size - 1 - x)) * 4;
+      for (let c = 0; c < 3; c++) {
+        d[lIdx + c] = Math.round(orig[lIdx + c] * (1 - w) + orig[rIdx + c] * w);
+        d[rIdx + c] = Math.round(orig[rIdx + c] * (1 - w) + orig[lIdx + c] * w);
+      }
+    }
+  }
+  const mid = new Uint8ClampedArray(d);
+  for (let y = 0; y < band; y++) {
+    const w = 0.42 * (1 - y / band);
+    const tRow = y * size;
+    const bRow = (size - 1 - y) * size;
+    for (let x = 0; x < size; x++) {
+      const tIdx = (tRow + x) * 4;
+      const bIdx = (bRow + x) * 4;
+      for (let c = 0; c < 3; c++) {
+        d[tIdx + c] = Math.round(mid[tIdx + c] * (1 - w) + mid[bIdx + c] * w);
+        d[bIdx + c] = Math.round(mid[bIdx + c] * (1 - w) + mid[tIdx + c] * w);
+      }
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+  return out;
+}
+
+function buildWallAtlasFromImage(rawImage: HTMLImageElement): WallSpriteAtlas | null {
+  const W = rawImage.naturalWidth;
+  const H = rawImage.naturalHeight;
+  if (!W || !H) return null;
+  const sxScale = W / 2612;
+  const syScale = H / 1632;
+
+  const topLeftSq = extractWallPieceCanvas(rawImage, 75, 104, 374, 414, sxScale, syScale);
+  const topRightSq = extractWallPieceCanvas(rawImage, 2249, 104, 2548, 414, sxScale, syScale);
+  const horizStrip = extractWallPieceCanvas(rawImage, 457, 104, 1579, 414, sxScale, syScale, false);
+  const vertStrip = extractWallPieceCanvas(rawImage, 1634, 104, 1853, 1145, sxScale, syScale, false);
+
+  const stones = [
+    extractWallPieceCanvas(rawImage, 75, 1254, 374, 1552, sxScale, syScale),
+    extractWallPieceCanvas(rawImage, 479, 1240, 777, 1552, sxScale, syScale),
+    extractWallPieceCanvas(rawImage, 948, 1240, 1236, 1552, sxScale, syScale),
+    extractWallPieceCanvas(rawImage, 1380, 1240, 1673, 1552, sxScale, syScale),
+    extractWallPieceCanvas(rawImage, 1847, 1240, 2143, 1552, sxScale, syScale),
+    extractWallPieceCanvas(rawImage, 2250, 1254, 2548, 1552, sxScale, syScale),
+  ].filter((c): c is HTMLCanvasElement => c !== null);
+
+  if (!topLeftSq || !topRightSq || !horizStrip || !vertStrip || stones.length === 0) {
+    return null;
+  }
+
+  const tileRes = 96;
+
+  const horizSlices = [
+    sliceCanvasRegion(horizStrip, 6 * sxScale, 6 * syScale, 282 * sxScale, 299 * syScale),
+    sliceCanvasRegion(horizStrip, 280 * sxScale, 6 * syScale, 288 * sxScale, 299 * syScale),
+    sliceCanvasRegion(horizStrip, 559 * sxScale, 6 * syScale, 288 * sxScale, 299 * syScale),
+    sliceCanvasRegion(horizStrip, 836 * sxScale, 6 * syScale, 281 * sxScale, 299 * syScale),
+  ];
+
+  const vertMidSlice = sliceCanvasRegion(vertStrip, 6 * sxScale, 254 * syScale, 208 * sxScale, 288 * syScale);
+
+  // Choose ONE consistent brick wall texture family for all connected walls
+  // and use the remaining textures (stones[0..5], vertStrip, topSquares) as surface variants & texturizers
+  const connectedVariants: HTMLCanvasElement[] = [
+    buildSeamlessWallTextureVariant(
+      horizSlices[1],
+      stones[0],
+      tileRes,
+      { left: 0.04, top: 0.11, right: 0.04, bottom: 0.12 },
+      0.24
+    ),
+    buildSeamlessWallTextureVariant(
+      horizSlices[2],
+      stones[1 % stones.length],
+      tileRes,
+      { left: 0.04, top: 0.11, right: 0.04, bottom: 0.12 },
+      0.24
+    ),
+    buildSeamlessWallTextureVariant(
+      horizSlices[0],
+      stones[2 % stones.length],
+      tileRes,
+      { left: 0.11, top: 0.11, right: 0.04, bottom: 0.12 },
+      0.26
+    ),
+    buildSeamlessWallTextureVariant(
+      horizSlices[3],
+      stones[3 % stones.length],
+      tileRes,
+      { left: 0.04, top: 0.11, right: 0.11, bottom: 0.12 },
+      0.26
+    ),
+    buildSeamlessWallTextureVariant(
+      topLeftSq,
+      vertMidSlice,
+      tileRes,
+      { left: 0.10, top: 0.11, right: 0.10, bottom: 0.12 },
+      0.28
+    ),
+    buildSeamlessWallTextureVariant(
+      topRightSq,
+      stones[4 % stones.length],
+      tileRes,
+      { left: 0.10, top: 0.11, right: 0.10, bottom: 0.12 },
+      0.25
+    ),
+  ];
+
+  const soloVariants: HTMLCanvasElement[] = [
+    ...stones.map((s) => resizeCanvasUniform(s, tileRes, tileRes)),
+    resizeCanvasUniform(topLeftSq, tileRes, tileRes),
+    resizeCanvasUniform(topRightSq, tileRes, tileRes),
+  ];
+
+  return {
+    connectedVariants,
+    soloVariants,
+  };
+}
+
+function processWallSpriteImage(theme: WallThemeId, rawImage: HTMLImageElement | null): void {
+  if (!rawImage) return;
+  try {
+    const atlas = buildWallAtlasFromImage(rawImage);
+    if (!atlas) return;
+    wallAtlases[theme] = atlas;
+    terrainSpriteVersion += 1;
+  } catch {
+    // Ignored if canvas cross-origin or security restriction
+  }
+}
+
+if (userWallRawImage) {
+  userWallRawImage.onload = () => processWallSpriteImage('stone', userWallRawImage);
+  userWallRawImage.src = USER_WALL_SPRITE_SRC;
+  if (userWallRawImage.complete && userWallRawImage.naturalWidth > 0) {
+    processWallSpriteImage('stone', userWallRawImage);
+  }
+}
+
+if (userIceWallRawImage) {
+  userIceWallRawImage.onload = () => processWallSpriteImage('ice', userIceWallRawImage);
+  userIceWallRawImage.src = USER_ICE_WALL_SPRITE_SRC;
+  if (userIceWallRawImage.complete && userIceWallRawImage.naturalWidth > 0) {
+    processWallSpriteImage('ice', userIceWallRawImage);
+  }
+}
+
+if (userVolcanicWallRawImage) {
+  userVolcanicWallRawImage.onload = () => processWallSpriteImage('volcanic', userVolcanicWallRawImage);
+  userVolcanicWallRawImage.src = USER_VOLCANIC_WALL_SPRITE_SRC;
+  if (userVolcanicWallRawImage.complete && userVolcanicWallRawImage.naturalWidth > 0) {
+    processWallSpriteImage('volcanic', userVolcanicWallRawImage);
+  }
+}
+
+if (userMossWallRawImage) {
+  userMossWallRawImage.onload = () => processWallSpriteImage('moss', userMossWallRawImage);
+  userMossWallRawImage.src = USER_MOSS_WALL_SPRITE_SRC;
+  if (userMossWallRawImage.complete && userMossWallRawImage.naturalWidth > 0) {
+    processWallSpriteImage('moss', userMossWallRawImage);
+  }
+}
+
+if (userCoralWallRawImage) {
+  userCoralWallRawImage.onload = () => processWallSpriteImage('coral', userCoralWallRawImage);
+  userCoralWallRawImage.src = USER_CORAL_WALL_SPRITE_SRC;
+  if (userCoralWallRawImage.complete && userCoralWallRawImage.naturalWidth > 0) {
+    processWallSpriteImage('coral', userCoralWallRawImage);
+  }
 }
 
 export function getDestructibleVariantIndex(_gx: number, _gy: number, mapSalt = 0): number {
@@ -1421,6 +1901,33 @@ export function drawDirtTile2D(
   ctx.restore();
 }
 
+function drawWallPieceCentered(
+  ctx: CanvasRenderingContext2D,
+  piece: HTMLCanvasElement,
+  px: number,
+  py: number,
+  destW = TILE_SIZE,
+  destH = TILE_SIZE,
+  offsetX = 0,
+  offsetY = 0
+): void {
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(
+    piece,
+    0,
+    0,
+    piece.width,
+    piece.height,
+    Math.round(px + (TILE_SIZE - destW) / 2 + offsetX),
+    Math.round(py + (TILE_SIZE - destH) / 2 + offsetY),
+    Math.round(destW),
+    Math.round(destH)
+  );
+  ctx.restore();
+}
+
 export function drawWallTile2D(
   ctx: CanvasRenderingContext2D,
   gx: number,
@@ -1428,82 +1935,122 @@ export function drawWallTile2D(
   px: number,
   py: number,
   _pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE,
-  tiles?: TileType[][]
+  tiles?: TileType[][],
+  wallTheme: WallThemeId = 'stone'
 ): void {
   const seed = tileHash(gx, gy, 71);
-  const gridH = tiles?.length ?? 0;
-  const gridW = tiles?.[0]?.length ?? 0;
-  const isTopEdge = gy === 0;
-  const isBottomEdge = gridH > 0 && gy === gridH - 1;
-  const isLeftEdge = gx === 0;
-  const isRightEdge = gridW > 0 && gx === gridW - 1;
-  const isBorder = isTopEdge || isBottomEdge || isLeftEdge || isRightEdge;
-
-  const hasLeftWall = tiles ? tiles[gy]?.[gx - 1] === TileType.WALL : false;
-  const hasRightWall = tiles ? tiles[gy]?.[gx + 1] === TileType.WALL : false;
-  const hasUpWall = tiles ? tiles[gy - 1]?.[gx] === TileType.WALL : false;
-  const hasDownWall = tiles ? tiles[gy + 1]?.[gx] === TileType.WALL : false;
-  const isConnected = isBorder || hasLeftWall || hasRightWall || hasUpWall || hasDownWall;
+  const hasN = tiles ? tiles[gy - 1]?.[gx] === TileType.WALL : false;
+  const hasE = tiles ? tiles[gy]?.[gx + 1] === TileType.WALL : false;
+  const hasS = tiles ? tiles[gy + 1]?.[gx] === TileType.WALL : false;
+  const hasW = tiles ? tiles[gy]?.[gx - 1] === TileType.WALL : false;
+  const hasNE = tiles ? tiles[gy - 1]?.[gx + 1] === TileType.WALL : false;
+  const hasSE = tiles ? tiles[gy + 1]?.[gx + 1] === TileType.WALL : false;
+  const hasSW = tiles ? tiles[gy + 1]?.[gx - 1] === TileType.WALL : false;
+  const hasNW = tiles ? tiles[gy - 1]?.[gx - 1] === TileType.WALL : false;
+  const mask = (hasN ? 1 : 0) | (hasE ? 2 : 0) | (hasS ? 4 : 0) | (hasW ? 8 : 0);
 
   const cx = px + TILE_SIZE / 2;
+  const atlas = wallAtlases[wallTheme];
+  const style = WALL_THEME_STYLES[wallTheme];
 
-  if (isConnected) {
-    // Connected stone wall blocks for perimeter sides ("en conjunto, para los costados")
-    let col = seed % 4;
-    let row = 1;
-
-    if (isLeftEdge && !isTopEdge && !isBottomEdge) {
-      const leftCols = [0, 1, 0, 1] as const;
-      col = leftCols[seed % leftCols.length];
-      row = 2;
-    } else if (isRightEdge && !isTopEdge && !isBottomEdge) {
-      if (seed % 3 === 0) {
-        col = 2;
-        row = 2;
-      } else {
-        col = seed % 2 === 0 ? 3 : 1;
-        row = 1;
-      }
-    } else if (isBottomEdge) {
-      col = seed % 5;
-      row = 3;
-    } else {
-      col = seed % 4;
-      row = 1;
+  if (atlas) {
+    // Ground contact shadow only beneath walls whose bottom edge borders open ground
+    if (!hasS) {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+      ctx.beginPath();
+      ctx.ellipse(cx, py + TILE_SIZE - 2.5, 21, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
     }
 
-    if (drawRockAtlasCell(ctx, col, row, px, py, TILE_SIZE, TILE_SIZE)) {
-      ctx.fillStyle = 'rgba(7, 12, 8, 0.24)';
-      ctx.fillRect(px, py + TILE_SIZE - 3, TILE_SIZE, 3);
+    if (mask === 0) {
+      // Isolated 1x1 pillar — clean standalone stone/ice brick variants
+      const piece = atlas.soloVariants[seed % atlas.soloVariants.length];
+      drawWallPieceCentered(ctx, piece, px, py, TILE_SIZE, TILE_SIZE);
       return;
     }
-  } else {
-    // Individual rock boulders & rock piles for isolated interior pillars ("rocas individuales")
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
-    ctx.beginPath();
-    ctx.ellipse(cx, py + TILE_SIZE - 5, 19, 6, 0, 0, Math.PI * 2);
-    ctx.fill();
 
-    const variant = seed % 9;
-    let col = 0; // Medium Boulder (primary)
-    let destW = TILE_SIZE;
-    let destH = TILE_SIZE;
-    let offsetX = 0;
-    let offsetY = 0;
+    // Connected wall (straight runs, end-caps, L-corners, T-junctions, crosses, borders):
+    // Draw ONE unified brick surface variant (no second wall underneath)
+    const basePiece = atlas.connectedVariants[(seed + gx * 3 + gy * 5) % atlas.connectedVariants.length];
+    drawWallPieceCentered(ctx, basePiece, px, py, TILE_SIZE, TILE_SIZE);
 
-    if (variant === 0) {
-      col = 1; // Irregular Rock Pile
-      destW = TILE_SIZE + 2;
-      destH = TILE_SIZE;
-      offsetX = -1;
-      offsetY = -2;
-    } else if (variant === 4) {
-      col = 2; // Rubble Mound
+    // Draw outer pixel-art outline & directional 2.5D bevels strictly on exposed sides
+    const x0 = Math.round(px);
+    const y0 = Math.round(py);
+    const s = TILE_SIZE;
+    const b = 2;
+    const outline = style.outline;
+
+    if (!hasN) {
+      const lx = hasW ? 0 : b;
+      const rx = hasE ? 0 : b;
+      ctx.fillStyle = style.northHighlightA;
+      ctx.fillRect(x0 + lx, y0 + b, s - lx - rx, 3);
+      ctx.fillStyle = style.northHighlightB;
+      ctx.fillRect(x0 + lx, y0 + b, s - lx - rx, 1);
+      ctx.fillStyle = outline;
+      ctx.fillRect(x0, y0, s, b);
     }
 
-    if (drawRockAtlasCell(ctx, col, 0, px, py, destW, destH, offsetX, offsetY)) {
-      return;
+    if (!hasS) {
+      const lx = hasW ? 0 : b;
+      const rx = hasE ? 0 : b;
+      ctx.fillStyle = style.southShadow;
+      ctx.fillRect(x0 + lx, y0 + s - b - 3, s - lx - rx, 3);
+      ctx.fillStyle = outline;
+      ctx.fillRect(x0, y0 + s - b, s, b);
     }
+
+    if (!hasW) {
+      const ty = hasN ? 0 : b;
+      const by = hasS ? 0 : b;
+      ctx.fillStyle = style.westHighlight;
+      ctx.fillRect(x0 + b, y0 + ty, 2, s - ty - by);
+      ctx.fillStyle = outline;
+      ctx.fillRect(x0, y0, b, s);
+    }
+
+    if (!hasE) {
+      const ty = hasN ? 0 : b;
+      const by = hasS ? 0 : b;
+      ctx.fillStyle = style.eastShadow;
+      ctx.fillRect(x0 + s - b - 2, y0 + ty, 2, s - ty - by);
+      ctx.fillStyle = outline;
+      ctx.fillRect(x0 + s - b, y0, b, s);
+    }
+
+    // Mitered inner-corner bevels where two connected arms meet open diagonal floor
+    if (hasN && hasW && !hasNW) {
+      ctx.fillStyle = outline;
+      ctx.fillRect(x0, y0, 3, 3);
+      ctx.fillStyle = style.cornerHighlight;
+      ctx.fillRect(x0 + 3, y0, 1, 3);
+      ctx.fillRect(x0, y0 + 3, 4, 1);
+    }
+    if (hasN && hasE && !hasNE) {
+      ctx.fillStyle = outline;
+      ctx.fillRect(x0 + s - 3, y0, 3, 3);
+      ctx.fillStyle = style.cornerShadow;
+      ctx.fillRect(x0 + s - 4, y0, 1, 4);
+      ctx.fillStyle = style.cornerHighlightSoft;
+      ctx.fillRect(x0 + s - 3, y0 + 3, 3, 1);
+    }
+    if (hasS && hasW && !hasSW) {
+      ctx.fillStyle = outline;
+      ctx.fillRect(x0, y0 + s - 3, 3, 3);
+      ctx.fillStyle = style.cornerShadow;
+      ctx.fillRect(x0, y0 + s - 4, 4, 1);
+      ctx.fillStyle = style.westHighlight;
+      ctx.fillRect(x0 + 3, y0 + s - 3, 1, 3);
+    }
+    if (hasS && hasE && !hasSE) {
+      ctx.fillStyle = outline;
+      ctx.fillRect(x0 + s - 3, y0 + s - 3, 3, 3);
+      ctx.fillStyle = style.cornerShadowDeep;
+      ctx.fillRect(x0 + s - 4, y0 + s - 4, 4, 1);
+      ctx.fillRect(x0 + s - 4, y0 + s - 3, 1, 3);
+    }
+    return;
   }
 
   // Minimal fallback while the sprite sheet decodes on the first frame
@@ -1511,8 +2058,8 @@ export function drawWallTile2D(
   ctx.beginPath();
   ctx.ellipse(cx, py + TILE_SIZE - 5, 18, 5, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = '#3b4238';
-  drawRoundedRect(ctx, px + 5, py + 6, TILE_SIZE - 10, TILE_SIZE - 11, 7);
+  ctx.fillStyle = style.fallbackFill;
+  drawRoundedRect(ctx, px + 4, py + 4, TILE_SIZE - 8, TILE_SIZE - 8, 6);
   ctx.fill();
 }
 
@@ -2823,7 +3370,8 @@ export function drawTileAt(
   pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE,
   tiles?: TileType[][],
   mapSalt = 0,
-  isDirt = false
+  isDirt = false,
+  wallTheme: WallThemeId = 'stone'
 ): void {
   const px = gx * TILE_SIZE;
   const py = gy * TILE_SIZE;
@@ -2832,7 +3380,7 @@ export function drawTileAt(
     drawDirtTile2D(ctx, gx, gy, px, py);
   }
   if (tile === TileType.WALL) {
-    drawWallTile2D(ctx, gx, gy, px, py, pal, tiles);
+    drawWallTile2D(ctx, gx, gy, px, py, pal, tiles, wallTheme);
   } else if (tile === TileType.BLOCK) {
     drawBlockTile2D(ctx, px, py, pal, gx, gy, mapSalt);
   }

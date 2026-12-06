@@ -2,9 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DESTRUCTIBLE_VARIANT_COUNT,
+  WALL_THEMES,
   generateArcadeStage,
+  getEmptyConnectedComponents,
   getReachableNonWallTiles,
+  hasWalkableArticulationPoint,
   selectLevelDestructibleVariant,
+  selectLevelWallTheme,
 } from './dungeon';
 import { TileType } from './types';
 
@@ -117,4 +121,152 @@ test('each level selects a single valid destructible sprite variant while preser
   }
 
   assert.ok(chosenAcrossLevels.size > 1, 'Different levels should use different single destructible sprites');
+});
+
+test('random mazes vary wall layouts, stay 100% connected, and never enclose enemies', () => {
+  const wallSignatures = new Set<string>();
+  const wallMasksSeen = new Set<number>();
+
+  for (let i = 0; i < 40; i++) {
+    const level = (i % 12) + 1;
+    const isBoss = level % 4 === 0;
+    const map = generateArcadeStage({
+      seed: `maze-audit-${i}`,
+      level,
+      isBoss,
+    });
+
+    // 1. All non-wall tiles form a single connected component (no sealed rooms)
+    const reachable = getReachableNonWallTiles(map.tiles, map.playerSpawn);
+    let nonWallCount = 0;
+    let wallSig = '';
+
+    for (let y = 0; y < map.height; y++) {
+      for (let x = 0; x < map.width; x++) {
+        if (map.tiles[y][x] !== TileType.WALL) {
+          nonWallCount += 1;
+        } else {
+          wallSig += `${x},${y};`;
+          const mask =
+            (map.tiles[y - 1]?.[x] === TileType.WALL ? 1 : 0) |
+            (map.tiles[y]?.[x + 1] === TileType.WALL ? 2 : 0) |
+            (map.tiles[y + 1]?.[x] === TileType.WALL ? 4 : 0) |
+            (map.tiles[y]?.[x - 1] === TileType.WALL ? 8 : 0);
+          wallMasksSeen.add(mask);
+        }
+      }
+    }
+
+    assert.equal(
+      reachable.size,
+      nonWallCount,
+      `Stage ${i} (level ${level}) has enclosed non-wall pocket (${reachable.size} vs ${nonWallCount})`
+    );
+    if (!isBoss) {
+      wallSignatures.add(wallSig);
+    }
+
+    // 2. Every enemy spawns in an open EMPTY connected component of >= 8 tiles (never boxed in)
+    const { componentId, sizes } = getEmptyConnectedComponents(map.tiles);
+    assert.ok(map.enemySpawns.length >= (isBoss ? 1 : 3), `Stage ${i} must spawn enemies`);
+    for (const enemy of map.enemySpawns) {
+      assert.equal(map.tiles[enemy.gy][enemy.gx], TileType.EMPTY);
+      const cid = componentId[enemy.gy][enemy.gx];
+      assert.ok(cid >= 0, 'Enemy must belong to a valid EMPTY component');
+      assert.ok(
+        sizes[cid] >= 8,
+        `Enemy at (${enemy.gx},${enemy.gy}) on stage ${i} enclosed in small pocket of size ${sizes[cid]}`
+      );
+    }
+  }
+
+  assert.ok(wallSignatures.size >= 20, 'Random mazes should generate distinct wall topologies across seeds');
+  assert.ok(wallMasksSeen.size >= 10, 'Random mazes should exercise varied wall neighbor shapes (corners, runs, junctions, pillars)');
+});
+
+test('classic Bomberman pillar lattice includes sensible random wall unions with zero dead-ends or 2x2 wall blobs', () => {
+  for (let i = 0; i < 30; i++) {
+    const level = (i % 8) + 1;
+    const isBoss = level % 4 === 0;
+    const map = generateArcadeStage({
+      seed: `pillar-unions-${i}`,
+      level,
+      isBoss,
+    });
+
+    const cx = Math.floor(map.width / 2);
+    const cy = Math.floor(map.height / 2);
+
+    // 1. Walkable graph is 100% biconnected (zero dead-ends, zero chokepoint traps)
+    assert.equal(
+      hasWalkableArticulationPoint(map.tiles, map.playerSpawn),
+      false,
+      `Stage ${i} (level ${level}) must be biconnected with zero dead-end pockets`
+    );
+
+    let unionCount = 0;
+    for (let y = 1; y < map.height - 1; y++) {
+      for (let x = 1; x < map.width - 1; x++) {
+        const tile = map.tiles[y][x];
+        const evenX = x % 2 === 0;
+        const evenY = y % 2 === 0;
+
+        // Perimeter ring (x=1, x=13, y=1, y=13) and (odd, odd) tiles must never be WALL
+        if (x === 1 || y === 1 || x === map.width - 2 || y === map.height - 2 || (!evenX && !evenY)) {
+          assert.notEqual(tile, TileType.WALL, `Corridor tile (${x},${y}) on stage ${i} must not be WALL`);
+        }
+
+        // Classic (even, even) pillar lattice (outside central 7x7 boss arena on boss stages)
+        if (evenX && evenY) {
+          const inBossCenter = isBoss && Math.abs(x - cx) <= 3 && Math.abs(y - cy) <= 3;
+          if (inBossCenter) {
+            assert.notEqual(tile, TileType.WALL, `Boss arena center (${x},${y}) must remain open`);
+          } else {
+            assert.equal(tile, TileType.WALL, `Classic pillar (${x},${y}) on stage ${i} must be WALL`);
+          }
+        }
+
+        // Count wall union bridges placed between adjacent pillars
+        if (evenX !== evenY && tile === TileType.WALL) {
+          unionCount += 1;
+        }
+
+        // No 2x2 interior wall blobs
+        if (x < map.width - 2 && y < map.height - 2) {
+          const is2x2 =
+            map.tiles[y][x] === TileType.WALL &&
+            map.tiles[y][x + 1] === TileType.WALL &&
+            map.tiles[y + 1][x] === TileType.WALL &&
+            map.tiles[y + 1][x + 1] === TileType.WALL;
+          assert.equal(is2x2, false, `Unexpected 2x2 interior wall at (${x},${y})`);
+        }
+      }
+    }
+
+    if (isBoss) {
+      assert.ok(unionCount >= 1 && unionCount <= 4, `Boss stage ${i} should have 1-4 outer-ring wall unions (got ${unionCount})`);
+    } else {
+      assert.ok(unionCount >= 4 && unionCount <= 12, `Normal stage ${i} should have 4-12 pillar unions (got ${unionCount})`);
+    }
+  }
+});
+
+test('each level selects exactly one wall texture theme (stone, ice, volcanic, moss, or coral) and uses all across maps', () => {
+  const seenThemes = new Set<string>();
+
+  for (let i = 0; i < 60; i++) {
+    const seed = `wall-theme-run-${i}`;
+    const level = (i % 6) + 1;
+    const mapA = generateArcadeStage({ seed, level });
+    const mapB = generateArcadeStage({ seed, level });
+
+    assert.equal(WALL_THEMES.includes(mapA.wallTheme), true);
+    assert.equal(mapA.wallTheme, mapB.wallTheme);
+    assert.equal(mapA.wallTheme, selectLevelWallTheme(seed, level));
+    seenThemes.add(mapA.wallTheme);
+  }
+
+  for (const theme of WALL_THEMES) {
+    assert.equal(seenThemes.has(theme), true, `Expected ${theme} wall theme to be selected on some levels`);
+  }
 });

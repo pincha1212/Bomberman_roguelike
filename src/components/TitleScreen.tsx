@@ -49,6 +49,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               <h1 className="font-display text-sm sm:text-base tracking-wide text-amber-300 leading-snug drop-shadow-[0_2px_0_#15192b]">
                 BOMBERMAN
               </h1>
+              <div className="font-mono-tabular text-[10px] tracking-widest text-slate-400">
+                v10.8.0
+              </div>
             </div>
           </div>
           <button

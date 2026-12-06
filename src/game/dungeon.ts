@@ -5,10 +5,12 @@ import {
   GridPoint,
   PowerupId,
   TileType,
+  WallThemeId,
 } from './types';
 
 const UINT32_MAX_PLUS_ONE = 4294967296;
 export const DESTRUCTIBLE_VARIANT_COUNT = 57;
+export const WALL_THEMES: readonly WallThemeId[] = ['stone', 'ice', 'volcanic', 'moss', 'coral'] as const;
 
 export interface SeededRng {
   next(): number;
@@ -85,6 +87,381 @@ export function getReachableNonWallTiles(tiles: TileType[][], start: GridPoint):
   return visited;
 }
 
+export function getEmptyConnectedComponents(tiles: TileType[][]): {
+  componentId: number[][];
+  sizes: number[];
+} {
+  const height = tiles.length;
+  const width = tiles[0]?.length ?? 0;
+  const componentId = Array.from({ length: height }, () => Array(width).fill(-1));
+  const sizes: number[] = [];
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (tiles[y][x] !== TileType.EMPTY || componentId[y][x] !== -1) continue;
+      const cid = sizes.length;
+      const queue: GridPoint[] = [{ x, y }];
+      componentId[y][x] = cid;
+      let size = 0;
+
+      while (queue.length > 0) {
+        const curr = queue.shift()!;
+        size += 1;
+        for (const [dx, dy] of dirs) {
+          const nx = curr.x + dx;
+          const ny = curr.y + dy;
+          if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+          if (tiles[ny][nx] !== TileType.EMPTY || componentId[ny][nx] !== -1) continue;
+          componentId[ny][nx] = cid;
+          queue.push({ x: nx, y: ny });
+        }
+      }
+      sizes.push(size);
+    }
+  }
+
+  return { componentId, sizes };
+}
+
+function countNonWallNeighbors(tiles: TileType[][], x: number, y: number): number {
+  const height = tiles.length;
+  const width = tiles[0]?.length ?? 0;
+  let count = 0;
+  if (x + 1 < width && tiles[y][x + 1] !== TileType.WALL) count += 1;
+  if (x - 1 >= 0 && tiles[y][x - 1] !== TileType.WALL) count += 1;
+  if (y + 1 < height && tiles[y + 1][x] !== TileType.WALL) count += 1;
+  if (y - 1 >= 0 && tiles[y - 1][x] !== TileType.WALL) count += 1;
+  return count;
+}
+
+function countEmptyNeighbors(tiles: TileType[][], x: number, y: number): number {
+  const height = tiles.length;
+  const width = tiles[0]?.length ?? 0;
+  let count = 0;
+  if (x + 1 < width && tiles[y][x + 1] === TileType.EMPTY) count += 1;
+  if (x - 1 >= 0 && tiles[y][x - 1] === TileType.EMPTY) count += 1;
+  if (y + 1 < height && tiles[y + 1][x] === TileType.EMPTY) count += 1;
+  if (y - 1 >= 0 && tiles[y - 1][x] === TileType.EMPTY) count += 1;
+  return count;
+}
+
+function has2x2InteriorWall(tiles: TileType[][]): boolean {
+  const height = tiles.length;
+  const width = tiles[0]?.length ?? 0;
+  for (let y = 1; y < height - 2; y++) {
+    for (let x = 1; x < width - 2; x++) {
+      if (
+        tiles[y][x] === TileType.WALL &&
+        tiles[y][x + 1] === TileType.WALL &&
+        tiles[y + 1][x] === TileType.WALL &&
+        tiles[y + 1][x + 1] === TileType.WALL
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks using Tarjan's algorithm whether the walkable (non-WALL) graph of the arena
+ * is 100% connected AND biconnected (zero articulation points / cut-vertices).
+ * Because a biconnected grid has no cut-vertices or bridge edges, it guarantees:
+ *  - Zero unreachable pockets
+ *  - Zero dead-ends of any length
+ *  - Zero single-tile chokepoints that could trap a player behind one bomb
+ */
+export function hasWalkableArticulationPoint(tiles: TileType[][], start: GridPoint): boolean {
+  const height = tiles.length;
+  const width = tiles[0]?.length ?? 0;
+  if (height === 0 || width === 0 || tiles[start.y]?.[start.x] === TileType.WALL) {
+    return true;
+  }
+
+  let totalWalkable = 0;
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      if (tiles[y][x] !== TileType.WALL) totalWalkable += 1;
+    }
+  }
+
+  const totalCells = width * height;
+  const disc = new Int32Array(totalCells);
+  const low = new Int32Array(totalCells);
+  const parent = new Int32Array(totalCells).fill(-1);
+  let timer = 0;
+  let visitedCount = 0;
+  let foundArticulation = false;
+
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+
+  const dfs = (ux: number, uy: number): void => {
+    if (foundArticulation) return;
+    const u = uy * width + ux;
+    timer += 1;
+    disc[u] = timer;
+    low[u] = timer;
+    visitedCount += 1;
+    let children = 0;
+
+    for (const [dx, dy] of dirs) {
+      const vx = ux + dx;
+      const vy = uy + dy;
+      if (vx <= 0 || vy <= 0 || vx >= width - 1 || vy >= height - 1) continue;
+      if (tiles[vy][vx] === TileType.WALL) continue;
+
+      const v = vy * width + vx;
+      if (disc[v] === 0) {
+        children += 1;
+        parent[v] = u;
+        dfs(vx, vy);
+        if (foundArticulation) return;
+        low[u] = Math.min(low[u], low[v]);
+
+        if (parent[u] === -1 && children > 1) {
+          foundArticulation = true;
+          return;
+        }
+        if (parent[u] !== -1 && low[v] >= disc[u]) {
+          foundArticulation = true;
+          return;
+        }
+      } else if (v !== parent[u]) {
+        low[u] = Math.min(low[u], disc[v]);
+      }
+    }
+  };
+
+  dfs(start.x, start.y);
+  return foundArticulation || visitedCount !== totalWalkable;
+}
+
+function getWallAxisSpan(tiles: TileType[][], x: number, y: number, dx: number, dy: number): number {
+  const height = tiles.length;
+  const width = tiles[0]?.length ?? 0;
+  let span = 1;
+  for (let sign = -1; sign <= 1; sign += 2) {
+    let cx = x + dx * sign;
+    let cy = y + dy * sign;
+    while (cx > 0 && cy > 0 && cx < width - 1 && cy < height - 1 && tiles[cy][cx] === TileType.WALL) {
+      span += 1;
+      cx += dx * sign;
+      cy += dy * sign;
+    }
+  }
+  return span;
+}
+
+interface PillarBridgeCandidate {
+  bx: number;
+  by: number;
+  ax: number;
+  ay: number;
+  cx: number;
+  cy: number;
+  horiz: boolean;
+}
+
+function shuffleInPlace<T>(items: T[], rng: SeededRng): void {
+  for (let i = items.length - 1; i > 0; i--) {
+    const j = rng.int(0, i);
+    const tmp = items[i];
+    items[i] = items[j];
+    items[j] = tmp;
+  }
+}
+
+/**
+ * Generates a classic Bomberman (even, even) pillar lattice and joins a curated random
+ * subset of adjacent pillars into wall segments, L-corners, T-junctions, and occasional crosses.
+ * Enforces acyclic wall clusters, span <= 5 tiles, >= 2 exits per walkable tile,
+ * and full biconnectivity (zero dead-ends, zero sealed pockets, zero choke traps).
+ */
+export function buildBombermanPillarUnions(params: {
+  tiles: TileType[][];
+  playerSpawn: GridPoint;
+  rng: SeededRng;
+  isBoss: boolean;
+}): void {
+  const { tiles, playerSpawn, rng, isBoss } = params;
+  const height = tiles.length;
+  const width = tiles[0]?.length ?? 0;
+  const cx = Math.floor(width / 2);
+  const cy = Math.floor(height / 2);
+
+  const isBossArenaCell = (x: number, y: number): boolean =>
+    isBoss && Math.abs(x - cx) <= 3 && Math.abs(y - cy) <= 3;
+
+  // 1. Place the classic Bomberman (even, even) stone pillar lattice
+  for (let y = 2; y < height - 1; y += 2) {
+    for (let x = 2; x < width - 1; x += 2) {
+      if (isBossArenaCell(x, y)) continue;
+      tiles[y][x] = TileType.WALL;
+    }
+  }
+
+  // Disjoint Set over pillar grid coordinates so wall components stay an acyclic forest
+  const parent = new Map<string, string>();
+  const compSize = new Map<string, number>();
+  for (let y = 2; y < height - 1; y += 2) {
+    for (let x = 2; x < width - 1; x += 2) {
+      if (tiles[y][x] !== TileType.WALL) continue;
+      const k = key(x, y);
+      parent.set(k, k);
+      compSize.set(k, 1);
+    }
+  }
+
+  const findRoot = (k: string): string => {
+    let curr = k;
+    while (parent.get(curr) !== curr) {
+      curr = parent.get(curr)!;
+    }
+    let walk = k;
+    while (walk !== curr) {
+      const next = parent.get(walk)!;
+      parent.set(walk, curr);
+      walk = next;
+    }
+    return curr;
+  };
+
+  const maxClusterPillars = isBoss ? 3 : 5;
+  const maxStraightSpan = 5; // At most 3 pillars + 2 bridges in a straight line
+
+  const tryPlaceBridge = (bridge: PillarBridgeCandidate): boolean => {
+    const { bx, by, ax, ay, cx: px2, cy: py2, horiz } = bridge;
+    if (bx <= 1 || by <= 1 || bx >= width - 2 || by >= height - 2) return false;
+    if (tiles[by][bx] !== TileType.EMPTY) return false;
+    if (tiles[ay][ax] !== TileType.WALL || tiles[py2][px2] !== TileType.WALL) return false;
+
+    const rootA = findRoot(key(ax, ay));
+    const rootB = findRoot(key(px2, py2));
+    if (rootA === rootB) return false; // Would close a wall cycle and enclose a pocket
+
+    const sizeA = compSize.get(rootA) ?? 1;
+    const sizeB = compSize.get(rootB) ?? 1;
+    if (sizeA + sizeB > maxClusterPillars) return false;
+
+    // Tentatively place bridge and validate straight span, >=2 neighbors, and biconnectivity
+    tiles[by][bx] = TileType.WALL;
+
+    const span = getWallAxisSpan(tiles, bx, by, horiz ? 1 : 0, horiz ? 0 : 1);
+    if (span > maxStraightSpan) {
+      tiles[by][bx] = TileType.EMPTY;
+      return false;
+    }
+
+    // Fast check on the two adjacent walkable (odd, odd) tiles
+    const adjOffsets = horiz ? [[0, -1], [0, 1]] : [[-1, 0], [1, 0]];
+    for (const [ox, oy] of adjOffsets) {
+      const nx = bx + ox;
+      const ny = by + oy;
+      if (nx > 0 && ny > 0 && nx < width - 1 && ny < height - 1 && tiles[ny][nx] !== TileType.WALL) {
+        if (countNonWallNeighbors(tiles, nx, ny) < 2) {
+          tiles[by][bx] = TileType.EMPTY;
+          return false;
+        }
+      }
+    }
+
+    if (has2x2InteriorWall(tiles) || hasWalkableArticulationPoint(tiles, playerSpawn)) {
+      tiles[by][bx] = TileType.EMPTY;
+      return false;
+    }
+
+    // Commit union
+    parent.set(rootB, rootA);
+    compSize.set(rootA, sizeA + sizeB);
+    return true;
+  };
+
+  let unionsPlaced = 0;
+
+  // 2. On normal stages, often seed 1 compact T or Cross hub so multi-way junctions appear naturally
+  if (!isBoss && rng.next() < 0.72) {
+    const hubCenters: GridPoint[] = [];
+    for (let y = 4; y <= height - 5; y += 2) {
+      for (let x = 4; x <= width - 5; x += 2) {
+        hubCenters.push({ x, y });
+      }
+    }
+    shuffleInPlace(hubCenters, rng);
+    const hub = hubCenters[0];
+    if (hub) {
+      const armBridges: PillarBridgeCandidate[] = [
+        { bx: hub.x + 1, by: hub.y, ax: hub.x, ay: hub.y, cx: hub.x + 2, cy: hub.y, horiz: true },
+        { bx: hub.x - 1, by: hub.y, ax: hub.x - 2, ay: hub.y, cx: hub.x, cy: hub.y, horiz: true },
+        { bx: hub.x, by: hub.y + 1, ax: hub.x, ay: hub.y, cx: hub.x, cy: hub.y + 2, horiz: false },
+        { bx: hub.x, by: hub.y - 1, ax: hub.x, ay: hub.y - 2, cx: hub.x, cy: hub.y, horiz: false },
+      ];
+      shuffleInPlace(armBridges, rng);
+      const wantArms = rng.next() < 0.45 ? 4 : 3; // 4 arms = Cross (+), 3 arms = T-junction
+      for (let a = 0; a < wantArms; a++) {
+        if (tryPlaceBridge(armBridges[a])) {
+          unionsPlaced += 1;
+        }
+      }
+    }
+  }
+
+  // 3. Collect all candidate horizontal & vertical bridges between adjacent pillars
+  const candidates: PillarBridgeCandidate[] = [];
+  for (let y = 2; y < height - 1; y += 2) {
+    for (let x = 2; x < width - 3; x += 2) {
+      if (tiles[y][x] === TileType.WALL && tiles[y][x + 2] === TileType.WALL) {
+        candidates.push({ bx: x + 1, by: y, ax: x, ay: y, cx: x + 2, cy: y, horiz: true });
+      }
+    }
+  }
+  for (let y = 2; y < height - 3; y += 2) {
+    for (let x = 2; x < width - 1; x += 2) {
+      if (tiles[y][x] === TileType.WALL && tiles[y + 2][x] === TileType.WALL) {
+        candidates.push({ bx: x, by: y + 1, ax: x, ay: y, cx: x, cy: y + 2, horiz: false });
+      }
+    }
+  }
+
+  shuffleInPlace(candidates, rng);
+
+  // Target a tasteful number of unions ("en unos casos las paredes") so classic pillars still dominate
+  const targetUnions = isBoss ? rng.int(2, 4) : rng.int(6, 11);
+
+  // Pass A: Prefer spreading unions across distinct quadrants before clustering more
+  const quadrantCounts = [0, 0, 0, 0];
+  const getQuadrant = (x: number, y: number): number =>
+    (x >= cx ? 1 : 0) + (y >= cy ? 2 : 0);
+
+  for (const cand of candidates) {
+    if (unionsPlaced >= targetUnions) break;
+    const q = getQuadrant(cand.bx, cand.by);
+    if (!isBoss && quadrantCounts[q] >= 3 && rng.next() < 0.65) continue;
+    if (tryPlaceBridge(cand)) {
+      unionsPlaced += 1;
+      quadrantCounts[q] += 1;
+    }
+  }
+
+  // Pass B: Top up if quadrant throttling left room below target
+  for (const cand of candidates) {
+    if (unionsPlaced >= targetUnions) break;
+    if (tryPlaceBridge(cand)) {
+      unionsPlaced += 1;
+    }
+  }
+}
+
 export function selectLevelDestructibleVariant(
   seed: string,
   level: number,
@@ -108,6 +485,12 @@ export function selectLevelDestructibleVariant(
   return chosen;
 }
 
+export function selectLevelWallTheme(seed: string, level: number): WallThemeId {
+  const safeLevel = Math.max(1, Math.floor(level));
+  const h = hashSeed(`${seed}|level:${safeLevel}|wallTheme`);
+  return WALL_THEMES[h % WALL_THEMES.length];
+}
+
 export function generateArcadeStage(params: {
   seed: string;
   level: number;
@@ -117,33 +500,10 @@ export function generateArcadeStage(params: {
   const isBoss = params.isBoss ?? isBossStage(level);
   const rng = createRng(`${seed}|level:${level}|${isBoss ? 'boss' : 'stage'}`);
   const destructibleVariant = selectLevelDestructibleVariant(seed, level);
+  const wallTheme = selectLevelWallTheme(seed, level);
 
   const width = 15;
   const height = 15;
-
-  const tiles: TileType[][] = Array.from({ length: height }, (_, y) =>
-    Array.from({ length: width }, (__, x) => {
-      if (x === 0 || y === 0 || x === width - 1 || y === height - 1) {
-        return TileType.WALL;
-      }
-      if (isBoss) {
-        const cx = Math.floor(width / 2);
-        const cy = Math.floor(height / 2);
-        if (Math.abs(x - cx) <= 3 && Math.abs(y - cy) <= 3) {
-          return TileType.EMPTY;
-        }
-        if (x % 2 === 0 && y % 2 === 0 && rng.next() < 0.72) {
-          return TileType.WALL;
-        }
-        return TileType.EMPTY;
-      }
-      if (x % 2 === 0 && y % 2 === 0) {
-        return TileType.WALL;
-      }
-      return TileType.EMPTY;
-    })
-  );
-
   const playerSpawn: GridPoint = { x: 1, y: 1 };
 
   const safeKeys = new Set<string>([
@@ -154,6 +514,20 @@ export function generateArcadeStage(params: {
     key(1, 3),
     key(2, 2),
   ]);
+
+  const tiles: TileType[][] = Array.from({ length: height }, (_, y) =>
+    Array.from({ length: width }, (__, x) =>
+      x === 0 || y === 0 || x === width - 1 || y === height - 1 ? TileType.WALL : TileType.EMPTY
+    )
+  );
+
+  // Classic Bomberman pillar lattice + smart random wall unions (biconnected, zero dead-ends)
+  buildBombermanPillarUnions({
+    tiles,
+    playerSpawn,
+    rng,
+    isBoss,
+  });
 
   const reachable = getReachableNonWallTiles(tiles, playerSpawn);
   const openCandidates: GridPoint[] = [];
@@ -166,7 +540,7 @@ export function generateArcadeStage(params: {
     }
   }
 
-  const baseDensity = isBoss ? 0.18 : Math.min(0.54, 0.36 + ((level - 1) % 4) * 0.03);
+  const baseDensity = isBoss ? 0.18 : Math.min(0.48, 0.34 + ((level - 1) % 4) * 0.03);
 
   for (const pt of openCandidates) {
     if (isBoss && Math.abs(pt.x - Math.floor(width / 2)) <= 2 && Math.abs(pt.y - Math.floor(height / 2)) <= 2) {
@@ -177,15 +551,66 @@ export function generateArcadeStage(params: {
     }
   }
 
-  const enemyCandidates = openCandidates.filter((pt) => {
-    if (tiles[pt.y][pt.x] !== TileType.EMPTY) return false;
-    const dist = Math.abs(pt.x - playerSpawn.x) + Math.abs(pt.y - playerSpawn.y);
-    return dist >= 5;
-  });
-
   const baseCount = isBoss ? 1 : Math.min(8, Math.max(3, 3 + Math.floor(level * 0.45)));
-  const enemySpawns: Array<{ gx: number; gy: number; type: EnemyTypeId }> = [];
+  const minEmptyComponentSize = 8;
 
+  const findQualifiedEnemySpawns = (): GridPoint[] => {
+    const { componentId, sizes } = getEmptyConnectedComponents(tiles);
+    return openCandidates.filter((pt) => {
+      if (tiles[pt.y][pt.x] !== TileType.EMPTY) return false;
+      const dist = Math.abs(pt.x - playerSpawn.x) + Math.abs(pt.y - playerSpawn.y);
+      if (dist < 5) return false;
+      const cid = componentId[pt.y][pt.x];
+      if (cid < 0 || sizes[cid] < minEmptyComponentSize) return false;
+      return countEmptyNeighbors(tiles, pt.x, pt.y) >= 2;
+    });
+  };
+
+  // Ensure enemies NEVER spawn boxed-in or isolated in small pockets by opening blocks if needed
+  let enemyCandidates = findQualifiedEnemySpawns();
+  let safetyUnblock = 0;
+  while (enemyCandidates.length < baseCount + 4 && safetyUnblock < 40) {
+    safetyUnblock += 1;
+    const { componentId, sizes } = getEmptyConnectedComponents(tiles);
+    let bestCid = 0;
+    let bestSize = -1;
+    for (let c = 0; c < sizes.length; c++) {
+      if (sizes[c] > bestSize) {
+        bestSize = sizes[c];
+        bestCid = c;
+      }
+    }
+
+    const expandBlocks = openCandidates.filter((pt) => {
+      if (tiles[pt.y][pt.x] !== TileType.BLOCK) return false;
+      const adjMain =
+        (pt.x + 1 < width && componentId[pt.y][pt.x + 1] === bestCid) ||
+        (pt.x - 1 >= 0 && componentId[pt.y][pt.x - 1] === bestCid) ||
+        (pt.y + 1 < height && componentId[pt.y + 1][pt.x] === bestCid) ||
+        (pt.y - 1 >= 0 && componentId[pt.y - 1][pt.x] === bestCid);
+      return adjMain;
+    });
+
+    const fallbackBlocks = openCandidates.filter((pt) => tiles[pt.y][pt.x] === TileType.BLOCK);
+    const chosenBlock = rng.pick(expandBlocks.length > 0 ? expandBlocks : fallbackBlocks);
+    if (!chosenBlock) break;
+    tiles[chosenBlock.y][chosenBlock.x] = TileType.EMPTY;
+    enemyCandidates = findQualifiedEnemySpawns();
+  }
+
+  // Final fallback relaxing >=2 neighbor requirement only if map is extraordinarily tight, while still enforcing component >= 8
+  if (enemyCandidates.length < baseCount) {
+    const { componentId, sizes } = getEmptyConnectedComponents(tiles);
+    enemyCandidates = openCandidates.filter((pt) => {
+      if (tiles[pt.y][pt.x] !== TileType.EMPTY) return false;
+      const dist = Math.abs(pt.x - playerSpawn.x) + Math.abs(pt.y - playerSpawn.y);
+      if (dist < 5) return false;
+      const cid = componentId[pt.y][pt.x];
+      return cid >= 0 && sizes[cid] >= minEmptyComponentSize;
+    });
+  }
+
+  const enemySpawns: Array<{ gx: number; gy: number; type: EnemyTypeId }> = [];
   const pool = [...enemyCandidates];
   for (let i = 0; i < baseCount && pool.length > 0; i++) {
     const idx = rng.int(0, pool.length - 1);
@@ -257,6 +682,7 @@ export function generateArcadeStage(params: {
     height,
     seed,
     destructibleVariant,
+    wallTheme,
     tiles,
     playerSpawn,
     enemySpawns,

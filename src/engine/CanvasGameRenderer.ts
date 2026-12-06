@@ -14,6 +14,7 @@ import {
   TILE_SIZE,
   TileType,
   TrampolineEntity,
+  WallThemeId,
 } from '../game/types';
 import {
   drawBlockTile2D,
@@ -39,6 +40,7 @@ export interface RenderFrameInput {
   dirtTiles?: boolean[][];
   gridRevision: number;
   mapSalt?: number;
+  wallTheme?: WallThemeId;
   bombs: BombEntity[];
   explosions: ExplosionEntity[];
   items: ItemPickup[];
@@ -86,6 +88,7 @@ export class CanvasGameRenderer {
   private cachedTerrainRevision = -1;
   private cachedTerrainSpriteVersion = -1;
   private cachedMapSalt = 0;
+  private cachedWallTheme: WallThemeId = 'stone';
   private cachedGridW = 0;
   private cachedGridH = 0;
   private cachedBgGrad: CanvasGradient | null = null;
@@ -195,7 +198,8 @@ export class CanvasGameRenderer {
     gy: number,
     tiles: TileType[][],
     mapSalt = 0,
-    dirtTiles?: boolean[][]
+    dirtTiles?: boolean[][],
+    wallTheme: WallThemeId = 'stone'
   ): void {
     const tCtx = this.terrainCtx;
     const gridH = tiles.length;
@@ -252,7 +256,7 @@ export class CanvasGameRenderer {
       for (let tx = minX; tx <= maxX; tx++) {
         const tileType = tiles[ty][tx];
         if (tileType === TileType.WALL) {
-          drawWallTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, tiles);
+          drawWallTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
         } else if (tileType === TileType.BLOCK) {
           drawBlockTile2D(tCtx, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, tx, ty, mapSalt);
         }
@@ -315,7 +319,8 @@ export class CanvasGameRenderer {
     tiles: TileType[][],
     gridRevision: number,
     mapSalt = 0,
-    dirtTiles?: boolean[][]
+    dirtTiles?: boolean[][],
+    wallTheme: WallThemeId = 'stone'
   ): void {
     const gridH = tiles.length;
     const gridW = tiles[0]?.length ?? 0;
@@ -326,6 +331,7 @@ export class CanvasGameRenderer {
       this.cachedTerrainRevision === gridRevision &&
       this.cachedTerrainSpriteVersion === spriteVersion &&
       this.cachedMapSalt === mapSalt &&
+      this.cachedWallTheme === wallTheme &&
       this.cachedGridW === gridW &&
       this.cachedGridH === gridH
     ) {
@@ -335,6 +341,7 @@ export class CanvasGameRenderer {
     this.cachedTerrainRevision = gridRevision;
     this.cachedTerrainSpriteVersion = spriteVersion;
     this.cachedMapSalt = mapSalt;
+    this.cachedWallTheme = wallTheme;
     this.cachedGridW = gridW;
     this.cachedGridH = gridH;
 
@@ -375,7 +382,7 @@ export class CanvasGameRenderer {
       for (let gx = 0; gx < gridW; gx++) {
         const tile = tiles[gy][gx];
         if (tile === TileType.WALL) {
-          drawWallTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, tiles);
+          drawWallTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
         } else if (tile === TileType.BLOCK) {
           drawBlockTile2D(tCtx, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, gx, gy, mapSalt);
         }
@@ -460,6 +467,7 @@ export class CanvasGameRenderer {
       dirtTiles,
       gridRevision,
       mapSalt = 0,
+      wallTheme = 'stone',
       bombs,
       explosions,
       items,
@@ -481,7 +489,7 @@ export class CanvasGameRenderer {
     const worldW = gridW * TILE_SIZE;
     const worldH = gridH * TILE_SIZE;
 
-    this.ensureTerrainCache(tiles, gridRevision, mapSalt, dirtTiles);
+    this.ensureTerrainCache(tiles, gridRevision, mapSalt, dirtTiles, wallTheme);
     this.updateParticles(dtSec);
     const { topInset } = this.updateCamera2D(
       phase,
@@ -594,7 +602,7 @@ export class CanvasGameRenderer {
       ctx.fillRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4);
       ctx.save();
       ctx.globalAlpha = Math.min(1, 0.35 + fb.progress * 0.65);
-      drawWallTile2D(ctx, fb.gx, fb.gy, px, py - dropOffset, CLASSIC_ARENA_PALETTE, tiles);
+      drawWallTile2D(ctx, fb.gx, fb.gy, px, py - dropOffset, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
       ctx.restore();
     }
 

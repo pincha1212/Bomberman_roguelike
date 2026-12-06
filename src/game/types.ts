@@ -12,6 +12,8 @@ export type Direction = 'up' | 'down' | 'left' | 'right';
 
 export type QualityLevel = 'low' | 'medium' | 'high';
 
+export type WallThemeId = 'stone' | 'ice' | 'volcanic' | 'moss' | 'coral';
+
 export type MountId = 'beast';
 
 export type CapabilityId = 'KICK' | 'GRAB' | 'THROW';
@@ -231,6 +233,7 @@ export interface GeneratedMapData {
   height: number;
   seed: string;
   destructibleVariant: number;
+  wallTheme: WallThemeId;
   tiles: TileType[][];
   playerSpawn: GridPoint;
   enemySpawns: Array<{ gx: number; gy: number; type: EnemyTypeId }>;

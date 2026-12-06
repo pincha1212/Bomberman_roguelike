@@ -50,6 +50,7 @@ import {
   TILE_SIZE,
   TileType,
   TrampolineEntity,
+  WallThemeId,
 } from '../game/types';
 import { audioController } from './audioController';
 import { CanvasGameRenderer } from './CanvasGameRenderer';
@@ -135,6 +136,7 @@ export class GameSimulation {
   private dirtTiles: boolean[][] = [];
   private gridRevision = 0;
   private mapVisualSalt = 0;
+  private wallTheme: WallThemeId = 'stone';
   private collapse: MapCollapseState = initMapCollapse(false);
 
   private player: PlayerState;
@@ -580,6 +582,7 @@ export class GameSimulation {
     this.dirtTiles = generated.tiles.map((row) => row.map(() => false));
     this.gridRevision += 1;
     this.mapVisualSalt = generated.destructibleVariant;
+    this.wallTheme = generated.wallTheme;
     this.renderer.invalidateTerrain();
 
     // Place player cleanly at spawn (preserve equipped mount across stages!)
@@ -1895,7 +1898,7 @@ export class GameSimulation {
         if (this.tiles[fb.gy]?.[fb.gx] !== undefined) {
           this.tiles[fb.gy][fb.gx] = TileType.WALL;
           this.gridRevision += 1;
-          this.renderer.updateTerrainTile(fb.gx, fb.gy, this.tiles, this.mapVisualSalt, this.dirtTiles);
+          this.renderer.updateTerrainTile(fb.gx, fb.gy, this.tiles, this.mapVisualSalt, this.dirtTiles, this.wallTheme);
 
           const pgx = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
           const pgy = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
@@ -2103,6 +2106,7 @@ export class GameSimulation {
       dirtTiles: this.dirtTiles,
       gridRevision: this.gridRevision,
       mapSalt: this.mapVisualSalt,
+      wallTheme: this.wallTheme,
       bombs: this.bombs,
       explosions: this.explosions,
       items: this.items,

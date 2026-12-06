@@ -1,4 +1,4 @@
-# Bomberman Roguelike — v10.2.0 (React + TypeScript + Vite)
+# Bomberman Roguelike — v10.8.0 (React + TypeScript + Vite)
 
 Un roguelike de acción con laberintos procedurales, reliquias, bombas elementales y jefes. Esta edición remasterizada renueva la interfaz, mejora la lectura en pantallas pequeñas y separa las herramientas de desarrollo de la versión pública.
 
@@ -12,6 +12,40 @@ npm run dev
 Controles: movete con WASD o las flechas, colocá bombas con Espacio y usá Dash con Shift o X. En pantallas táctiles, deslizá para moverte, tocá para colocar bombas y hacé doble toque para el Dash.
 
 ---
+
+## Versión 10.8.0
+
+- **Nuevos spritesheets de pared de ruina con musgo y arrecife coralino** (`src/engine/sprites2d.ts`, `src/game/dungeon.ts`, `src/game/types.ts`, `src/game/dungeon.test.ts`):
+  - Se agregaron `USER_MOSS_WALL_SPRITE_SRC` y `USER_CORAL_WALL_SPRITE_SRC` procesados con el mismo módulo real `buildWallAtlasFromImage` y sus estilos dedicados (`WALL_THEME_STYLES.moss` y `WALL_THEME_STYLES.coral`) en `drawWallTile2D`.
+  - Se ajustó `isCheckerBg` en `extractWallPieceCanvas` (`maxDiff <= 14 && minC >= 115`) para remover limpiamente también los cuadros grises más oscuros del tablero de fondo en estas nuevas hojas sin afectar el arte de los bloques.
+  - `WALL_THEMES` y `selectLevelWallTheme` eligen exclusivamente una de las cinco texturas (`'stone'`, `'ice'`, `'volcanic'`, `'moss'` o `'coral'`) por nivel.
+
+## Versión 10.7.0
+
+- **Nuevo spritesheet de pared de roca volcánica** (`src/engine/sprites2d.ts`, `src/game/dungeon.ts`, `src/game/types.ts`, `src/game/dungeon.test.ts`):
+  - Se agregó `USER_VOLCANIC_WALL_SPRITE_SRC` procesado con el mismo módulo real `buildWallAtlasFromImage` y su estilo dedicado (`WALL_THEME_STYLES.volcanic`) en `drawWallTile2D`.
+  - `WALL_THEMES` y `selectLevelWallTheme` ahora eligen exclusivamente una de las tres texturas (`'stone'`, `'ice'` o `'volcanic'`) por nivel, sin mezclarlas en el mismo mapa.
+
+## Versión 10.6.0
+
+- **Nuevo spritesheet de pared de hielo y selección exclusiva por nivel** (`src/engine/sprites2d.ts`, `src/game/dungeon.ts`, `src/game/types.ts`, `src/engine/CanvasGameRenderer.ts`, `src/engine/GameSimulation.ts`):
+  - Se incorporó el spritesheet de pared de hielo (`USER_ICE_WALL_SPRITE_SRC`) procesado con el mismo módulo real `buildWallAtlasFromImage` (`extractWallPieceCanvas`, `buildSeamlessWallTextureVariant`, `soloVariants` y `connectedVariants`) que la pared de piedra original, conservando las mismas uniones continuas, biseles e ingletes en `drawWallTile2D`.
+  - `selectLevelWallTheme` y `generateArcadeStage` eligen de forma determinística una sola textura de pared (`'stone'` o `'ice'`) para todo el mapa del nivel, garantizando que nunca se mezclen ambas texturas dentro de un mismo nivel (incluyendo muros de colapso en `CanvasGameRenderer` y `GameSimulation`).
+
+## Versión 10.5.0
+
+- **Textura de pared unificada sin capas superpuestas** (`src/engine/sprites2d.ts`):
+  - Se eliminó `composeOverWallBase` (que colocaba una pared oscurecida debajo de esquinas, L, T y cruces creando un efecto de doble suelo).
+  - `buildSeamlessWallTextureVariant` unifica los muros conectados bajo la textura de ladrillo pétreo y usa las demás texturas de la hoja (`stones[0..5]`, `vertStrip`, `topLeftSq`, `topRightSq`) como texturizador superficial y variantes entre bloques.
+  - `drawWallTile2D` dibuja bordes, biseles 2.5D y esquinas interiores ingletadas únicamente en los lados expuestos al suelo abierto, manteniendo las uniones entre paredes completamente continuas.
+
+## Versión 10.4.0
+
+- **Generador de mapa clásico Bomberman con uniones de paredes aleatorias y con sentido** (`src/game/dungeon.ts`, `src/engine/sprites2d.ts`, `src/game/dungeon.test.ts`):
+  - `buildBombermanPillarUnions` construye la grilla clásica de pilares indestructibles Bomberman en coordenadas pares `(even, even)` manteniendo despejado el corredor perimetral (`x=1`, `x=13`, `y=1`, `y=13`) y la arena central 7×7 en niveles de jefe.
+  - Une aleatoriamente subconjuntos de pilares adyacentes mediante puentes horizontales y verticales, formando barras, esquinas en L, uniones en T y cruces ocasionales mientras la mayoría de pilares permanecen individuales.
+  - `hasWalkableArticulationPoint` (algoritmo de Tarjan) junto con Disjoint-Set acíclico y límite de tramo recto (`<= 5` casillas) garantizan 0 ciclos cerrados, 0 bloques 2×2 interiores, 0 callejones sin salida y doble ruta de escape en cada baldosa caminable.
+  - `drawWallTile2D` en `src/engine/sprites2d.ts` renderiza las uniones horizontales interiores con ladrillos continuos sin costuras cuadradas intermedias.
 
 ## Versión 10.2.0
 

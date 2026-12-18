@@ -1,6 +1,6 @@
 import React, { useRef } from 'react';
 import { ToastNotice } from '../engine/GameSimulation';
-import { MOUNT_DEFS } from '../game/powerups';
+import { MOUNT_DEFS, getWorldBiomeForLevel } from '../game/powerups';
 import { HudSnapshot } from '../game/types';
 import {
   BoltIcon,
@@ -92,7 +92,9 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
               <span className="font-bold text-amber-300" title="Puntaje">
                 {Math.round(hud.score).toLocaleString()}
               </span>
-              <span className="sm:hidden text-sky-300 font-semibold">N{String(hud.level).padStart(2, '0')}</span>
+              <span className="sm:hidden font-semibold" style={{ color: hud.biomeAccent }}>
+                M{hud.worldIndex}·N{String(hud.level).padStart(2, '0')}
+              </span>
               <span className={`sm:hidden font-semibold ${timerUrgent ? 'text-rose-400' : 'text-slate-300'}`}>
                 {hud.collapseActive ? 'COLAPSO' : `${Math.round(hud.collapseSecondsLeft)}s`}
               </span>
@@ -100,11 +102,15 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
           </div>
         </div>
 
-        {/* Center (Desktop): Level & Classic Arcade Clock */}
-        <div className="hidden sm:flex flex-col items-center justify-center px-3 py-1 rounded-lg bg-[#0b101d] border border-[#243150] min-w-[144px]">
+        {/* Center (Desktop): Progressive World, Level & Classic Arcade Clock */}
+        <div className="hidden sm:flex flex-col items-center justify-center px-3 py-1 rounded-lg bg-[#0b101d] border border-[#243150] min-w-[198px]">
           <div className="text-[10px] font-bold tracking-wider uppercase text-slate-300 leading-none">
+            <span style={{ color: hud.biomeAccent }}>
+              MUNDO 0{hud.worldIndex} · {hud.worldShortLabel}
+            </span>
+            {' · '}
             NIVEL {String(hud.level).padStart(2, '0')}
-            {hud.isBossStage ? ' · JEFE' : ''}
+            {hud.isBossStage ? <span className="text-rose-300"> · JEFE</span> : ''}
           </div>
           <div
             className={`font-pixel text-[11px] mt-1 leading-none ${
@@ -265,6 +271,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
   const lastLeftTap = useRef<number>(0);
   const lastRightTap = useRef<number>(0);
   const mountDef = hud.mount ? MOUNT_DEFS[hud.mount] : null;
+  const worldBiome = getWorldBiomeForLevel(hud.level);
   const activeSkills: string[] = [...hud.capabilities];
   if (hud.canKick && !activeSkills.includes('KICK')) {
     activeSkills.unshift('PATADA');
@@ -394,15 +401,22 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
           className="fixed top-20 right-3 z-30 w-[268px] max-h-[calc(100dvh-96px)] overflow-y-auto rounded-xl bg-[#11172a] border-2 border-[#32436e] shadow-2xl p-3 flex flex-col gap-3 text-slate-100 pointer-events-auto"
         >
           <div className="border-b border-slate-800 pb-2">
-            <div className="font-mono-tabular text-[10px] tracking-widest text-amber-400 uppercase">
-              BOMBERMAN CLÁSICO · NIVEL {String(hud.level).padStart(2, '0')}
-              {hud.isBossStage ? ' · JEFE' : ''}
+            <div
+              className="font-mono-tabular text-[10px] tracking-widest uppercase font-bold"
+              style={{ color: hud.biomeAccent }}
+            >
+              MUNDO 0{hud.worldIndex} · {hud.worldName.toUpperCase()}
+            </div>
+            <div className="font-mono-tabular text-[10px] tracking-wider text-slate-300 mt-0.5 uppercase">
+              NIVEL {String(hud.level).padStart(2, '0')}
+              {hud.isBossStage ? ' · JEFE DEL MUNDO' : ''}
             </div>
             <p className="text-[11px] text-slate-300 mt-1 leading-snug">
-              Eliminá a todos los enemigos para pasar al siguiente nivel. Rompé bloques para descubrir mejoras y huevos de bestias.
+              Eliminá a todos los enemigos para avanzar. En el nivel múltiplo de 4 te espera{' '}
+              <strong className="text-rose-300">{worldBiome.bossName}</strong>: {worldBiome.bossDesc}
             </p>
             <p className="text-[10.5px] text-sky-300/90 mt-1 leading-snug">
-              🌋 <strong className="text-sky-200">Géiseres:</strong> Al colocar o patear una bomba sobre un géiser, este se activa y la dispara por los aires a un suelo de pasto/tierra libre.
+              🌋 <strong className="text-sky-200">Géiseres:</strong> Al colocar o patear una bomba sobre un géiser, este se activa y la dispara por los aires a un suelo libre.
             </p>
           </div>
 

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ENEMY_BASE_STATS,
   buildCollapseRingTiles,
   chooseEnemyDirection,
   computeExplosionCells,
@@ -8,11 +9,12 @@ import {
   findTrampolineLandingTile,
   findGeyserBombRandomLandingTile,
   getBossPhase,
+  getEnemyBiomeProfile,
   initMapCollapse,
   isBossStage,
   pickEnemyBehavior,
 } from './rules';
-import { activateCapability } from './powerups';
+import { WORLD_BIOMES, activateCapability, getWorldBiomeForLevel } from './powerups';
 import { BombEntity, EnemyEntity, TileType } from './types';
 
 function makeOpenGrid(size = 9): TileType[][] {
@@ -254,3 +256,23 @@ test('findGeyserBombRandomLandingTile launches bomb strictly onto open grass/dir
   }
 });
 
+test('world biomes cycle in progressive 4-level order with distinct bosses and enemy archetypes', () => {
+  assert.equal(WORLD_BIOMES.length, 5);
+  assert.equal(getWorldBiomeForLevel(1).wallTheme, 'stone');
+  assert.equal(getWorldBiomeForLevel(4).bossType, 'BOSS_ARANA');
+  assert.equal(getWorldBiomeForLevel(5).wallTheme, 'ice');
+  assert.equal(getWorldBiomeForLevel(8).bossType, 'BOSS_HIELO');
+  assert.equal(getWorldBiomeForLevel(9).wallTheme, 'volcanic');
+  assert.equal(getWorldBiomeForLevel(12).bossType, 'BOSS_VOLCAN');
+  assert.equal(getWorldBiomeForLevel(13).wallTheme, 'moss');
+  assert.equal(getWorldBiomeForLevel(16).bossType, 'BOSS_MUSGO');
+  assert.equal(getWorldBiomeForLevel(17).wallTheme, 'coral');
+  assert.equal(getWorldBiomeForLevel(20).bossType, 'BOSS_CORAL');
+  assert.equal(getWorldBiomeForLevel(21).wallTheme, 'stone');
+
+  assert.equal(ENEMY_BASE_STATS.VOLADOR.canFly, true);
+  assert.equal(ENEMY_BASE_STATS.ESCARABAJO.hp, 2);
+  assert.equal(ENEMY_BASE_STATS.DEATH_ECHO.hp, 2);
+  assert.equal(getEnemyBiomeProfile('ESCARABAJO', 'coral').name, 'Cangrejo Coralino');
+  assert.equal(getEnemyBiomeProfile('VOLADOR', 'moss').name, 'Espora Alada');
+});

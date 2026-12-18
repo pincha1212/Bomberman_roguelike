@@ -1,3 +1,4 @@
+import { getWorldBiomeForLevel } from './powerups';
 import { isBossStage } from './rules';
 import {
   EnemyTypeId,
@@ -467,16 +468,34 @@ export function selectLevelDestructibleVariant(
   level: number,
   variantCount = DESTRUCTIBLE_VARIANT_COUNT
 ): number {
-  const safeCount = Math.max(1, Math.floor(variantCount));
   const safeLevel = Math.max(1, Math.floor(level));
+  if (variantCount !== DESTRUCTIBLE_VARIANT_COUNT) {
+    const safeCount = Math.max(1, Math.floor(variantCount));
+    let prevVariant = -1;
+    let chosen = 0;
+    for (let lv = 1; lv <= safeLevel; lv++) {
+      const h = hashSeed(`${seed}|level:${lv}|destructibles`);
+      let candidate = h % safeCount;
+      if (safeCount > 1 && candidate === prevVariant) {
+        candidate = (candidate + 1 + ((h >>> 8) % (safeCount - 1))) % safeCount;
+      }
+      prevVariant = candidate;
+      chosen = candidate;
+    }
+    return chosen;
+  }
+
   let prevVariant = -1;
   let chosen = 0;
 
   for (let lv = 1; lv <= safeLevel; lv++) {
+    const pool = getWorldBiomeForLevel(lv).destructiblePool;
     const h = hashSeed(`${seed}|level:${lv}|destructibles`);
-    let candidate = h % safeCount;
-    if (safeCount > 1 && candidate === prevVariant) {
-      candidate = (candidate + 1 + ((h >>> 8) % (safeCount - 1))) % safeCount;
+    let candidate = pool[h % pool.length];
+    if (pool.length > 1 && candidate === prevVariant) {
+      const idx = pool.indexOf(candidate);
+      const nextIdx = (Math.max(0, idx) + 1 + ((h >>> 8) % (pool.length - 1))) % pool.length;
+      candidate = pool[nextIdx];
     }
     prevVariant = candidate;
     chosen = candidate;
@@ -485,10 +504,8 @@ export function selectLevelDestructibleVariant(
   return chosen;
 }
 
-export function selectLevelWallTheme(seed: string, level: number): WallThemeId {
-  const safeLevel = Math.max(1, Math.floor(level));
-  const h = hashSeed(`${seed}|level:${safeLevel}|wallTheme`);
-  return WALL_THEMES[h % WALL_THEMES.length];
+export function selectLevelWallTheme(_seed: string, level: number): WallThemeId {
+  return getWorldBiomeForLevel(level).wallTheme;
 }
 
 export function generateArcadeStage(params: {
@@ -499,8 +516,9 @@ export function generateArcadeStage(params: {
   const { seed, level } = params;
   const isBoss = params.isBoss ?? isBossStage(level);
   const rng = createRng(`${seed}|level:${level}|${isBoss ? 'boss' : 'stage'}`);
+  const biome = getWorldBiomeForLevel(level);
   const destructibleVariant = selectLevelDestructibleVariant(seed, level);
-  const wallTheme = selectLevelWallTheme(seed, level);
+  const wallTheme = biome.wallTheme;
 
   const width = 15;
   const height = 15;
@@ -612,11 +630,21 @@ export function generateArcadeStage(params: {
 
   const enemySpawns: Array<{ gx: number; gy: number; type: EnemyTypeId }> = [];
   const pool = [...enemyCandidates];
+  const roster = biome.enemyRoster;
   for (let i = 0; i < baseCount && pool.length > 0; i++) {
     const idx = rng.int(0, pool.length - 1);
     const cell = pool.splice(idx, 1)[0];
-    rng.next(); // Preserve the seeded random sequence after removing enemy archetype rolls.
-    enemySpawns.push({ gx: cell.x, gy: cell.y, type: 'ARANA' });
+    const roll = rng.next();
+    let type: EnemyTypeId = roster[0] ?? 'ARANA';
+    if (!isBoss && roster.length > 1) {
+      if (i === 0) {
+        type = roster[Math.min(1, roster.length - 1)];
+      } else {
+        const pickedIdx = Math.min(roster.length - 1, Math.floor(roll * roster.length));
+        type = roster[pickedIdx];
+      }
+    }
+    enemySpawns.push({ gx: cell.x, gy: cell.y, type });
   }
 
   // Pre-seed 1 Beast Mount Egg + 1 classic upgrade hidden in destructible blocks
@@ -681,6 +709,9 @@ export function generateArcadeStage(params: {
     width,
     height,
     seed,
+    worldIndex: biome.worldIndex,
+    worldName: biome.name,
+    bossType: biome.bossType,
     destructibleVariant,
     wallTheme,
     tiles,

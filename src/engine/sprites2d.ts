@@ -1,10 +1,17 @@
 import { DESTRUCTIBLE_VARIANT_COUNT } from '../game/dungeon';
-import { CLASSIC_ARENA_PALETTE, POWERUP_META, BaseArenaPalette } from '../game/powerups';
+import {
+  BaseArenaPalette,
+  CLASSIC_ARENA_PALETTE,
+  POWERUP_META,
+  getWorldBiomeByTheme,
+} from '../game/powerups';
 import {
   BombEntity,
   BossEntity,
+  BossTypeId,
   Direction,
   EnemyEntity,
+  EnemyTypeId,
   ExplosionEntity,
   FloatingText,
   ItemPickup,
@@ -34,7 +41,76 @@ export function getTerrainSpriteVersion(): number {
 }
 
 let userGrassAtlasCanvas: HTMLCanvasElement | null = null;
+const biomeGrassAtlasCache: Partial<Record<WallThemeId, HTMLCanvasElement>> = {};
 let userDirtTileCanvas: HTMLCanvasElement | null = null;
+
+function getBiomeGrassAtlas(wallTheme: WallThemeId = 'stone'): HTMLCanvasElement | null {
+  if (!userGrassAtlasCanvas) return null;
+  if (wallTheme === 'stone') return userGrassAtlasCanvas;
+  const cached = biomeGrassAtlasCache[wallTheme];
+  if (cached) return cached;
+
+  const biome = getWorldBiomeByTheme(wallTheme);
+  const w = userGrassAtlasCanvas.width;
+  const h = userGrassAtlasCanvas.height;
+  const out = document.createElement('canvas');
+  out.width = w;
+  out.height = h;
+  const ctx = out.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return userGrassAtlasCanvas;
+
+  ctx.drawImage(userGrassAtlasCanvas, 0, 0);
+  if (biome.floorTintAlpha > 0) {
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const d = imgData.data;
+
+    // Parse biome tint hex (#rrggbb)
+    const hex = biome.floorTintCss.startsWith('#') ? biome.floorTintCss.slice(1) : '';
+    const tr = hex.length === 6 ? parseInt(hex.slice(0, 2), 16) : 140;
+    const tg = hex.length === 6 ? parseInt(hex.slice(2, 4), 16) : 180;
+    const tb = hex.length === 6 ? parseInt(hex.slice(4, 6), 16) : 200;
+    const mix = biome.floorTintAlpha;
+
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i];
+      const g = d[i + 1];
+      const b = d[i + 2];
+      // Preserve micro-contrast luminance of the grass blades while shifting palette to biome
+      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+      if (wallTheme === 'ice') {
+        const targetR = tr * (0.45 + lum * 0.85);
+        const targetG = tg * (0.52 + lum * 0.82);
+        const targetB = tb * (0.62 + lum * 0.72);
+        d[i] = Math.min(255, Math.round(r * (1 - mix * 1.45) + targetR * mix * 1.45));
+        d[i + 1] = Math.min(255, Math.round(g * (1 - mix * 1.3) + targetG * mix * 1.3));
+        d[i + 2] = Math.min(255, Math.round(b * (1 - mix * 1.65) + targetB * mix * 1.65));
+      } else if (wallTheme === 'volcanic') {
+        const targetR = tr * (0.55 + lum * 0.9);
+        const targetG = tg * (0.4 + lum * 0.68);
+        const targetB = tb * (0.38 + lum * 0.62);
+        d[i] = Math.min(255, Math.round(r * (1 - mix * 1.2) + targetR * mix * 1.2));
+        d[i + 1] = Math.min(255, Math.round(g * (1 - mix * 1.55) + targetG * mix * 1.55));
+        d[i + 2] = Math.min(255, Math.round(b * (1 - mix * 1.35) + targetB * mix * 1.35));
+      } else if (wallTheme === 'moss') {
+        d[i] = Math.max(0, Math.round(r * 0.82 + tr * mix * 0.25));
+        d[i + 1] = Math.min(255, Math.round(g * 0.94 + tg * mix * 0.2));
+        d[i + 2] = Math.max(0, Math.round(b * 0.78 + tb * mix * 0.25));
+      } else if (wallTheme === 'coral') {
+        // Sun-warmed reef sand + sea-moss highlights
+        const targetR = tr * (0.58 + lum * 0.78);
+        const targetG = tg * (0.56 + lum * 0.76);
+        const targetB = tb * (0.5 + lum * 0.7);
+        d[i] = Math.min(255, Math.round(r * (1 - mix * 1.35) + targetR * mix * 1.35));
+        d[i + 1] = Math.min(255, Math.round(g * (1 - mix * 1.15) + targetG * mix * 1.15));
+        d[i + 2] = Math.min(255, Math.round(b * (1 - mix * 1.25) + targetB * mix * 1.25));
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+  }
+
+  biomeGrassAtlasCache[wallTheme] = out;
+  return out;
+}
 
 const userGroundRawImage: HTMLImageElement | null =
   typeof Image !== 'undefined' ? new Image() : null;
@@ -96,6 +172,9 @@ function processGroundSpriteImage(): void {
       }
       gctx.putImageData(gImg, 0, 0);
       userGrassAtlasCanvas = grassCanvas;
+      for (const k of Object.keys(biomeGrassAtlasCache)) {
+        delete biomeGrassAtlasCache[k as WallThemeId];
+      }
     }
 
     // 2. Extract the Dirt sprite (right half) and flood-fill remove its dark-slate checkerboard background
@@ -283,7 +362,16 @@ if (DESTRUCTIBLES_ATLAS) {
 }
 
 export const USER_SPIDER_SPRITE_SRC = publicAsset('assets/aistudio/1796299434012_ee8db764.jpg');
+export const USER_WINGED_ENEMY_SPRITE_SRC = publicAsset('assets/sprites/enemy_winged_wisp_1797548149247.jpg');
+export const USER_BEETLE_SPRITE_SRC = publicAsset('assets/sprites/enemy_armored_beetle_1797548149819.jpg');
+export const USER_DEATH_ECHO_ATLAS_48_SRC = publicAsset('assets/sprites/death-echo-walk-48.png');
+
 export const USER_BOSS_SPIDER_SPRITE_SRC = publicAsset('assets/aistudio/1796302234855_0233e059.jpg');
+export const USER_BOSS_ICE_SPRITE_SRC = publicAsset('assets/sprites/boss_ice_titan_1797548147408.jpg');
+export const USER_BOSS_MAGMA_SPRITE_SRC = publicAsset('assets/sprites/boss_magma_lord_1797548147462.jpg');
+export const USER_BOSS_MOSS_SPRITE_SRC = publicAsset('assets/sprites/boss_moss_guardian_1797548148789.jpg');
+export const USER_BOSS_CORAL_SPRITE_SRC = publicAsset('assets/sprites/boss_coral_leviathan_1797548148985.jpg');
+
 export const USER_TRAMPOLINE_SPRITE_SRC = publicAsset('assets/aistudio/1796307819501_bb44f598.jpg');
 
 interface WallThemeStyle {
@@ -1301,6 +1389,468 @@ if (userBossSpiderRawImage) {
   }
 }
 
+function getOpaqueBounds(
+  canvas: HTMLCanvasElement,
+  sx: number,
+  sy: number,
+  sw: number,
+  sh: number
+): { minX: number; minY: number; maxX: number; maxY: number } | null {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+  const cx = Math.max(0, Math.floor(sx));
+  const cy = Math.max(0, Math.floor(sy));
+  const cw = Math.max(1, Math.min(canvas.width - cx, Math.ceil(sw)));
+  const ch = Math.max(1, Math.min(canvas.height - cy, Math.ceil(sh)));
+  const d = ctx.getImageData(cx, cy, cw, ch).data;
+
+  let minX = cw;
+  let minY = ch;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < ch; y++) {
+    const rowOff = y * cw;
+    for (let x = 0; x < cw; x++) {
+      if (d[((rowOff + x) << 2) + 3] > 24) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) return null;
+  return {
+    minX: cx + minX,
+    minY: cy + minY,
+    maxX: cx + maxX,
+    maxY: cy + maxY,
+  };
+}
+
+function buildNormalized4x4EnemyAtlas(
+  rawImg: HTMLImageElement,
+  verticalAlign: 'bottom' | 'center'
+): HTMLCanvasElement | null {
+  const keyed = createMagentaKeyedCanvas(rawImg, {
+    seedMinR: 185,
+    seedMinB: 150,
+    seedMaxG: 80,
+    expandMinR: 110,
+    expandMinB: 100,
+    expandMaxG: 90,
+    expandMinRG: 55,
+    expandMinBG: 50,
+    expandMaxRB: 85,
+    fringeMaxRB: 85,
+    fringePasses: 2,
+  });
+  if (!keyed) return null;
+
+  const srcCellW = keyed.width / 4;
+  const srcCellH = keyed.height / 4;
+  const dstCell = 160;
+  const pad = 10;
+  const maxDraw = dstCell - pad * 2;
+
+  const atlas = document.createElement('canvas');
+  atlas.width = dstCell * 4;
+  atlas.height = dstCell * 4;
+  const actx = atlas.getContext('2d');
+  if (!actx) return keyed;
+  actx.imageSmoothingEnabled = true;
+  actx.imageSmoothingQuality = 'high';
+
+  for (let r = 0; r < 4; r++) {
+    for (let c = 0; c < 4; c++) {
+      const bounds = getOpaqueBounds(
+        keyed,
+        c * srcCellW,
+        r * srcCellH,
+        srcCellW,
+        srcCellH
+      );
+      if (!bounds) continue;
+      const bw = bounds.maxX - bounds.minX + 1;
+      const bh = bounds.maxY - bounds.minY + 1;
+      const scale = Math.min(maxDraw / bw, maxDraw / bh);
+      const dw = Math.max(1, Math.round(bw * scale));
+      const dh = Math.max(1, Math.round(bh * scale));
+      const dx = Math.round(c * dstCell + (dstCell - dw) / 2);
+      const dy =
+        verticalAlign === 'bottom'
+          ? Math.round(r * dstCell + dstCell - pad - dh)
+          : Math.round(r * dstCell + (dstCell - dh) / 2);
+
+      actx.drawImage(keyed, bounds.minX, bounds.minY, bw, bh, dx, dy, dw, dh);
+    }
+  }
+  return atlas;
+}
+
+let userWingedEnemyCanvas: HTMLCanvasElement | null = null;
+let userBeetleEnemyCanvas: HTMLCanvasElement | null = null;
+let userDeathEchoCanvas: HTMLCanvasElement | null = null;
+const enemyBiomeAtlasCache = new Map<string, HTMLCanvasElement>();
+
+const userWingedEnemyRawImage: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+if (userWingedEnemyRawImage) {
+  const process = () => {
+    try {
+      userWingedEnemyCanvas = buildNormalized4x4EnemyAtlas(userWingedEnemyRawImage, 'center');
+      enemyBiomeAtlasCache.clear();
+    } catch {
+      // Ignore canvas security restrictions
+    }
+  };
+  userWingedEnemyRawImage.onload = process;
+  userWingedEnemyRawImage.src = USER_WINGED_ENEMY_SPRITE_SRC;
+  if (userWingedEnemyRawImage.complete && userWingedEnemyRawImage.naturalWidth > 0) {
+    process();
+  }
+}
+
+const userBeetleEnemyRawImage: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+if (userBeetleEnemyRawImage) {
+  const process = () => {
+    try {
+      userBeetleEnemyCanvas = buildNormalized4x4EnemyAtlas(userBeetleEnemyRawImage, 'bottom');
+      enemyBiomeAtlasCache.clear();
+    } catch {
+      // Ignore canvas security restrictions
+    }
+  };
+  userBeetleEnemyRawImage.onload = process;
+  userBeetleEnemyRawImage.src = USER_BEETLE_SPRITE_SRC;
+  if (userBeetleEnemyRawImage.complete && userBeetleEnemyRawImage.naturalWidth > 0) {
+    process();
+  }
+}
+
+const userDeathEchoRawImage: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+if (userDeathEchoRawImage) {
+  const process = () => {
+    try {
+      const c = document.createElement('canvas');
+      c.width = userDeathEchoRawImage.naturalWidth || 192;
+      c.height = userDeathEchoRawImage.naturalHeight || 192;
+      const ctx = c.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(userDeathEchoRawImage, 0, 0);
+        userDeathEchoCanvas = c;
+        enemyBiomeAtlasCache.clear();
+      }
+    } catch {
+      // Ignore canvas security restrictions
+    }
+  };
+  userDeathEchoRawImage.onload = process;
+  userDeathEchoRawImage.src = USER_DEATH_ECHO_ATLAS_48_SRC;
+  if (userDeathEchoRawImage.complete && userDeathEchoRawImage.naturalWidth > 0) {
+    process();
+  }
+}
+
+function getBiomeTintedEnemyAtlas(
+  type: EnemyTypeId,
+  theme: WallThemeId = 'stone'
+): HTMLCanvasElement | null {
+  const base =
+    type === 'VOLADOR'
+      ? userWingedEnemyCanvas
+      : type === 'ESCARABAJO'
+        ? userBeetleEnemyCanvas
+        : type === 'DEATH_ECHO'
+          ? userDeathEchoCanvas
+          : userSpiderSpriteCanvas;
+  if (!base) return null;
+
+  if (type === 'ARANA') return base;
+  if (type === 'VOLADOR' && theme === 'ice') return base;
+  if (type === 'ESCARABAJO' && theme === 'stone') return base;
+
+  const key = `${type}:${theme}`;
+  const cached = enemyBiomeAtlasCache.get(key);
+  if (cached) return cached;
+
+  const out = document.createElement('canvas');
+  out.width = base.width;
+  out.height = base.height;
+  const ctx = out.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return base;
+  ctx.drawImage(base, 0, 0);
+  const imgData = ctx.getImageData(0, 0, out.width, out.height);
+  const d = imgData.data;
+
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] === 0) continue;
+    const r = d[i];
+    const g = d[i + 1];
+    const b = d[i + 2];
+
+    if (type === 'DEATH_ECHO') {
+      // Dark phantom shadow grading: keep dark outlines black/crimson, tint mid-light shell per biome
+      if (theme === 'ice') {
+        d[i] = Math.round(r * 0.35 + 14);
+        d[i + 1] = Math.round(g * 0.72 + 28);
+        d[i + 2] = Math.min(255, Math.round(b * 0.96 + 44));
+      } else if (theme === 'volcanic') {
+        d[i] = Math.min(255, Math.round(r * 0.88 + 38));
+        d[i + 1] = Math.round(g * 0.28 + 10);
+        d[i + 2] = Math.round(b * 0.32 + 16);
+      } else if (theme === 'moss') {
+        d[i] = Math.round(r * 0.42 + 18);
+        d[i + 1] = Math.min(255, Math.round(g * 0.86 + 26));
+        d[i + 2] = Math.round(b * 0.48 + 20);
+      } else {
+        // Dark obsidian/violet shade
+        d[i] = Math.round(r * 0.56 + 20);
+        d[i + 1] = Math.round(g * 0.34 + 12);
+        d[i + 2] = Math.min(255, Math.round(b * 0.88 + 38));
+      }
+    } else if (type === 'VOLADOR') {
+      if (theme === 'moss') {
+        d[i] = Math.round(r * 0.65);
+        d[i + 1] = Math.min(255, Math.round(b * 0.94 + g * 0.22));
+        d[i + 2] = Math.round(g * 0.55);
+      } else if (theme === 'coral') {
+        d[i] = Math.min(255, Math.round(r * 0.95 + 32));
+        d[i + 1] = Math.min(255, Math.round(g * 0.92 + 12));
+        d[i + 2] = Math.round(b * 0.82);
+      } else if (theme === 'volcanic') {
+        d[i] = Math.min(255, Math.round(b * 0.96 + 28));
+        d[i + 1] = Math.round(g * 0.66);
+        d[i + 2] = Math.round(r * 0.42);
+      } else {
+        d[i] = Math.round(r * 0.85);
+        d[i + 1] = Math.round(g * 0.95);
+        d[i + 2] = Math.min(255, Math.round(b * 1.05));
+      }
+    } else if (type === 'ESCARABAJO') {
+      if (theme === 'volcanic') {
+        d[i] = Math.min(255, Math.round(r * 1.24 + 18));
+        d[i + 1] = Math.round(g * 0.72);
+        d[i + 2] = Math.round(b * 0.55);
+      } else if (theme === 'moss') {
+        d[i] = Math.round(r * 0.82);
+        d[i + 1] = Math.min(255, Math.round(g * 1.12 + 14));
+        d[i + 2] = Math.round(b * 0.65);
+      } else if (theme === 'coral') {
+        d[i] = Math.min(255, Math.round(r * 1.08 + 18));
+        d[i + 1] = Math.min(255, Math.round(g * 0.98 + 10));
+        d[i + 2] = Math.round(b * 0.92);
+      } else if (theme === 'ice') {
+        d[i] = Math.round(r * 0.78);
+        d[i + 1] = Math.min(255, Math.round(g * 1.02 + 10));
+        d[i + 2] = Math.min(255, Math.round(b * 1.2 + 20));
+      }
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+  enemyBiomeAtlasCache.set(key, out);
+  return out;
+}
+
+const biomeBossCanvases: Partial<Record<BossTypeId, HTMLCanvasElement>> = {};
+
+function findVerticalInkSegment(
+  canvas: HTMLCanvasElement,
+  sx0: number,
+  sx1: number,
+  yStart: number,
+  yLimit: number
+): { minX: number; minY: number; maxX: number; maxY: number } | null {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+  const x0 = Math.max(0, Math.floor(sx0));
+  const x1 = Math.min(canvas.width - 1, Math.ceil(sx1));
+  const w = Math.max(1, x1 - x0 + 1);
+  const y0 = Math.max(0, Math.floor(yStart));
+  const y1 = Math.min(canvas.height - 1, Math.floor(yLimit));
+  const h = Math.max(1, y1 - y0 + 1);
+  const d = ctx.getImageData(x0, y0, w, h).data;
+
+  const rowCounts = new Uint16Array(h);
+  for (let y = 0; y < h; y++) {
+    let count = 0;
+    const rowOff = y * w;
+    for (let x = 0; x < w; x++) {
+      if (d[((rowOff + x) << 2) + 3] > 28) count++;
+    }
+    rowCounts[y] = count;
+  }
+
+  let segTop = -1;
+  for (let y = 0; y < h; y++) {
+    if (rowCounts[y] > 4) {
+      segTop = y;
+      break;
+    }
+  }
+  if (segTop < 0) return null;
+
+  const minSpriteH = Math.round(canvas.height * 0.16);
+  const maxSpriteH = Math.round(canvas.height * 0.36);
+  let segBot = Math.min(h - 1, segTop + maxSpriteH);
+
+  // Stop at the clean gap row after the sprite body
+  for (let y = segTop + minSpriteH; y < Math.min(h, segTop + maxSpriteH + 16); y++) {
+    if (rowCounts[y] <= 3) {
+      segBot = y - 1;
+      break;
+    }
+  }
+
+  // If no zero-ink gap was found in an unusually tall slice, split at minimum-ink waist
+  if (segBot - segTop >= maxSpriteH - 2 && segTop + minSpriteH < h - 10) {
+    let bestY = segBot;
+    let bestInk = 0xffff;
+    const searchEnd = Math.min(h - 1, segTop + maxSpriteH);
+    for (let y = segTop + minSpriteH; y <= searchEnd; y++) {
+      if (rowCounts[y] < bestInk) {
+        bestInk = rowCounts[y];
+        bestY = y;
+      }
+    }
+    if (bestInk < w * 0.12) {
+      segBot = bestY;
+    }
+  }
+
+  return getOpaqueBounds(canvas, x0, y0 + segTop, w, Math.max(1, segBot - segTop + 1));
+}
+
+function buildNormalizedBoss4x2Atlas(
+  bossType: Exclude<BossTypeId, 'BOSS_ARANA'>,
+  rawImg: HTMLImageElement
+): HTMLCanvasElement | null {
+  const keyed = createMagentaKeyedCanvas(rawImg, {
+    seedMinR: 185,
+    seedMinB: 145,
+    seedMaxG: 80,
+    seedMinRG: 105,
+    seedMinBG: 70,
+    expandMinR: 110,
+    expandMinB: 95,
+    expandMaxG: 90,
+    expandMinRG: 50,
+    expandMinBG: 45,
+    expandMaxRB: 90,
+    fringeMaxRB: 90,
+    fringePasses: 2,
+  });
+  if (!keyed) return null;
+
+  const W = keyed.width;
+  const H = keyed.height;
+  const dstCell = 280;
+  const pad = 16;
+  const maxDraw = dstCell - pad * 2;
+
+  const atlas = document.createElement('canvas');
+  atlas.width = dstCell * 4;
+  atlas.height = dstCell * 2;
+  const actx = atlas.getContext('2d');
+  if (!actx) return keyed;
+  actx.imageSmoothingEnabled = true;
+  actx.imageSmoothingQuality = 'high';
+
+  const boxes: Array<{ minX: number; minY: number; maxX: number; maxY: number } | null> = [];
+
+  if (bossType === 'BOSS_VOLCAN') {
+    const colW = W / 4;
+    const splitY = Math.round(H * 0.48);
+    for (let c = 0; c < 4; c++) {
+      boxes.push(getOpaqueBounds(keyed, c * colW, 0, colW, splitY));
+    }
+    for (let c = 0; c < 4; c++) {
+      boxes.push(getOpaqueBounds(keyed, c * colW, splitY, colW, H - splitY));
+    }
+  } else if (bossType === 'BOSS_CORAL') {
+    // Source is 4 rows x 2 cols; flatten [r*2 + c] -> 8 canonical frames matching selectBossSpiderFrame
+    const colW = W / 2;
+    const rowH = H / 4;
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 2; c++) {
+        boxes.push(getOpaqueBounds(keyed, c * colW, r * rowH, colW, rowH));
+      }
+    }
+  } else if (bossType === 'BOSS_MUSGO') {
+    // Source is 4 rows x 4 cols; pick 8 canonical combat poses (idle, walk, sweep, stride, guard, roar, lunge, stride)
+    const colW = W / 4;
+    const rowH = H / 4;
+    const picks: ReadonlyArray<[number, number]> = [
+      [0, 0], [0, 1], [0, 2], [0, 3],
+      [1, 0], [1, 1], [1, 2], [1, 3],
+    ];
+    for (const [r, c] of picks) {
+      boxes.push(getOpaqueBounds(keyed, c * colW, r * rowH, colW, rowH));
+    }
+  } else if (bossType === 'BOSS_HIELO') {
+    // Top row [0..3], then upper segment of lower zone [4..7]
+    const colW = W / 4;
+    const topCutoff = Math.round(H * 0.34);
+    for (let c = 0; c < 4; c++) {
+      boxes.push(getOpaqueBounds(keyed, c * colW, 0, colW, topCutoff));
+    }
+    for (let c = 0; c < 4; c++) {
+      boxes.push(findVerticalInkSegment(keyed, c * colW, (c + 1) * colW - 1, topCutoff, H - 1));
+    }
+  }
+
+  for (let i = 0; i < 8; i++) {
+    const b = boxes[i];
+    if (!b) continue;
+    const bw = b.maxX - b.minX + 1;
+    const bh = b.maxY - b.minY + 1;
+    const scale = Math.min(maxDraw / bw, maxDraw / bh);
+    const dw = Math.max(1, Math.round(bw * scale));
+    const dh = Math.max(1, Math.round(bh * scale));
+    const col = i % 4;
+    const row = Math.floor(i / 4);
+    const dx = Math.round(col * dstCell + (dstCell - dw) / 2);
+    const dy = Math.round(row * dstCell + dstCell - pad - dh);
+    actx.drawImage(keyed, b.minX, b.minY, bw, bh, dx, dy, dw, dh);
+  }
+
+  return atlas;
+}
+
+const BOSS_SHEET_SOURCES: ReadonlyArray<{
+  bossType: Exclude<BossTypeId, 'BOSS_ARANA'>;
+  src: string;
+}> = [
+  { bossType: 'BOSS_HIELO', src: USER_BOSS_ICE_SPRITE_SRC },
+  { bossType: 'BOSS_VOLCAN', src: USER_BOSS_MAGMA_SPRITE_SRC },
+  { bossType: 'BOSS_MUSGO', src: USER_BOSS_MOSS_SPRITE_SRC },
+  { bossType: 'BOSS_CORAL', src: USER_BOSS_CORAL_SPRITE_SRC },
+];
+
+if (typeof Image !== 'undefined') {
+  for (const entry of BOSS_SHEET_SOURCES) {
+    const img = new Image();
+    const process = () => {
+      try {
+        const atlas = buildNormalizedBoss4x2Atlas(entry.bossType, img);
+        if (atlas) {
+          biomeBossCanvases[entry.bossType] = atlas;
+        }
+      } catch {
+        // Ignore cross-origin or decode error
+      }
+    };
+    img.onload = process;
+    img.src = entry.src;
+    if (img.complete && img.naturalWidth > 0) {
+      process();
+    }
+  }
+}
+
 // Direct reference to the authored 3-phase stone vent trampoline sprite sheet:
 // [0] Normal (dormant basin), [1] Charging (glowing embers & wisps), [2] Launching (steam column eruption)
 let userTrampolineSpriteCanvas: HTMLCanvasElement | null = null;
@@ -1820,9 +2370,11 @@ export function drawFloorTile2D(
   gy: number,
   px: number,
   py: number,
-  pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE
+  pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE,
+  wallTheme: WallThemeId = 'stone'
 ): void {
-  if (userGrassAtlasCanvas) {
+  const floorAtlas = getBiomeGrassAtlas(wallTheme);
+  if (floorAtlas) {
     const modX = ((gx % 4) + 4) % 4;
     const col = modX < 2 ? modX : 3 - modX;
     const flipX = modX >= 2;
@@ -1834,10 +2386,10 @@ export function drawFloorTile2D(
     if (flipX) {
       ctx.translate(Math.round(px) + TILE_SIZE, Math.round(py));
       ctx.scale(-1, 1);
-      ctx.drawImage(userGrassAtlasCanvas, col * 96, row * 96, 96, 96, 0, 0, TILE_SIZE, TILE_SIZE);
+      ctx.drawImage(floorAtlas, col * 96, row * 96, 96, 96, 0, 0, TILE_SIZE, TILE_SIZE);
     } else {
       ctx.drawImage(
-        userGrassAtlasCanvas,
+        floorAtlas,
         col * 96,
         row * 96,
         96,
@@ -1853,7 +2405,7 @@ export function drawFloorTile2D(
   }
 
   // Minimal solid base while the grass sprite decodes on the first frame
-  ctx.fillStyle = pal.floorA;
+  ctx.fillStyle = getWorldBiomeByTheme(wallTheme).backdropColor || pal.floorA;
   ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
 }
 
@@ -3132,6 +3684,7 @@ export function drawEnemy2D(
 
   const cx = enemy.x + enemy.width / 2;
   const cy = enemy.y + enemy.height / 2;
+  const theme = enemy.variantTheme ?? 'stone';
 
   ctx.save();
   if (enemy.dying) {
@@ -3142,31 +3695,85 @@ export function drawEnemy2D(
     ctx.translate(-cx, -cy);
   }
 
+  const isFlyer = enemy.type === 'VOLADOR';
+  const hoverBob = isFlyer && !enemy.dying ? Math.sin(timeMs * 0.009 + cx * 0.05) * 4.5 : 0;
   const jumpLiftPx =
     enemy.isJumping && enemy.jumpProgress !== undefined
       ? Math.sin(enemy.jumpProgress * Math.PI) * 34
       : 0;
-  const shadowScale = Math.max(0.45, 1 - jumpLiftPx / 62);
+  const totalLift = jumpLiftPx + (isFlyer ? 8 + hoverBob : 0);
+  const shadowScale = Math.max(0.45, 1 - totalLift / 68);
 
-  // Ground shadow is retained, and the enemy itself is always the authored mutant spider sprite.
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+  ctx.fillStyle = isFlyer ? 'rgba(0, 0, 0, 0.30)' : 'rgba(0, 0, 0, 0.42)';
   ctx.beginPath();
-  ctx.ellipse(cx, enemy.y + enemy.height + 5, 19 * shadowScale, 6 * shadowScale, 0, 0, Math.PI * 2);
+  ctx.ellipse(
+    cx,
+    enemy.y + enemy.height + 5,
+    (enemy.type === 'ESCARABAJO' ? 20 : 18) * shadowScale,
+    5.8 * shadowScale,
+    0,
+    0,
+    Math.PI * 2
+  );
   ctx.fill();
 
   const isWalking = !enemy.dying && enemy.stunTimerMs <= 0 && !enemy.isJumping;
   const frameOffset = enemy.id.charCodeAt(enemy.id.length - 1) || 0;
-  const frame = isWalking ? (Math.floor(timeMs / 135) + frameOffset) % 4 : 0;
+  const frameRate = enemy.enraged ? 85 : enemy.type === 'VOLADOR' ? 95 : 135;
+  const frame = isWalking || isFlyer ? (Math.floor(timeMs / frameRate) + frameOffset) % 4 : 0;
   const isHit = enemy.hitFlashMs > 0 && Math.floor(timeMs / 45) % 2 === 0;
-  drawAuthenticSpiderSprite(
-    ctx,
-    cx,
-    enemy.y + enemy.height + 6 - jumpLiftPx,
-    enemy.dir,
-    frame,
-    1,
-    isHit
-  );
+
+  // Enraged aura ring for armored beetles surviving their first hit
+  if (enemy.enraged && !enemy.dying) {
+    const pulse = 0.5 + 0.5 * Math.sin(timeMs * 0.025);
+    ctx.strokeStyle = `rgba(249, 115, 22, ${0.55 + pulse * 0.35})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(cx, enemy.y + enemy.height + 3, 21, 7, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  const feetBaseY = enemy.y + enemy.height + 6 - totalLift;
+  if (enemy.type === 'ARANA') {
+    drawAuthenticSpiderSprite(ctx, cx, feetBaseY, enemy.dir, frame, 1, isHit);
+  } else {
+    const atlas = getBiomeTintedEnemyAtlas(enemy.type, theme);
+    if (atlas) {
+      const row =
+        enemy.type === 'DEATH_ECHO'
+          ? getPlayerSpriteRow(enemy.dir)
+          : getSpiderSpriteRow(enemy.dir);
+      const cellW = atlas.width / 4;
+      const cellH = atlas.height / 4;
+      const destW = enemy.type === 'ESCARABAJO' ? 50 : enemy.type === 'VOLADOR' ? 48 : 44;
+      const destH = enemy.type === 'ESCARABAJO' ? 50 : enemy.type === 'VOLADOR' ? 48 : 46;
+
+      ctx.save();
+      ctx.imageSmoothingEnabled = enemy.type !== 'DEATH_ECHO';
+      if (enemy.type !== 'DEATH_ECHO') {
+        ctx.imageSmoothingQuality = 'high';
+      }
+      if (isHit) {
+        ctx.filter = 'brightness(2.2) contrast(1.1)';
+      } else if (enemy.enraged) {
+        ctx.filter = 'saturate(1.45) contrast(1.1)';
+      }
+      ctx.drawImage(
+        atlas,
+        frame * cellW,
+        row * cellH,
+        cellW,
+        cellH,
+        Math.round(cx - destW / 2),
+        Math.round(feetBaseY - destH),
+        destW,
+        destH
+      );
+      ctx.restore();
+    } else {
+      drawAuthenticSpiderSprite(ctx, cx, feetBaseY, enemy.dir, frame, 1, isHit);
+    }
+  }
 
   if (enemy.stunTimerMs > 0) {
     ctx.fillStyle = '#facc15';
@@ -3228,6 +3835,14 @@ function selectBossSpiderFrame(boss: BossEntity, timeMs: number): number {
   return Math.floor(timeMs / 320) % 2 === 0 ? 4 : 7;
 }
 
+const BOSS_AURA_COLORS: Record<BossTypeId, [number, number, number]> = {
+  BOSS_ARANA: [244, 63, 94],
+  BOSS_HIELO: [56, 189, 248],
+  BOSS_VOLCAN: [249, 115, 22],
+  BOSS_MUSGO: [74, 222, 128],
+  BOSS_CORAL: [45, 212, 191],
+};
+
 export function drawBoss2D(ctx: CanvasRenderingContext2D, boss: BossEntity, timeMs: number): void {
   if (boss.defeated && boss.koTimerMs <= 0) return;
 
@@ -3238,27 +3853,39 @@ export function drawBoss2D(ctx: CanvasRenderingContext2D, boss: BossEntity, time
     ctx.globalAlpha = Math.max(0, boss.koTimerMs / 600);
   }
 
+  const [ar, ag, ab] = BOSS_AURA_COLORS[boss.bossType] ?? BOSS_AURA_COLORS.BOSS_ARANA;
   const isHunting = boss.aiState === 'chase' || boss.aiState === 'lunge' || boss.aiState === 'windup';
   const stepLift = boss.isMoving
     ? Math.abs(Math.sin(boss.stridePhase * Math.PI * 2)) * (boss.aiState === 'chase' ? 6.5 : 4.0)
     : 0;
   const idleBreath = !boss.isMoving && !boss.defeated ? Math.sin(timeMs * 0.009) * 0.035 : 0;
 
-  // Menacing crimson shadow ring during windup / chase / lunge
+  // Frost pulse telegraph ring for Titán de Escarcha
+  if (!boss.defeated && (boss.pendingFrostMs ?? 0) > 0) {
+    const prog = 1 - Math.max(0, (boss.pendingFrostMs ?? 0) / 640);
+    const radius = 36 + prog * 170;
+    ctx.strokeStyle = `rgba(125, 211, 252, ${Math.max(0.15, 1 - prog)})`;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(cx, feetBaseY - 20, radius, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Menacing biome aura shadow ring during windup / chase / lunge
   if (!boss.defeated && isHunting) {
     const pulse = 0.5 + 0.5 * Math.sin(timeMs * 0.025);
     ctx.fillStyle =
       boss.aiState === 'lunge'
-        ? `rgba(244, 63, 94, ${0.28 + pulse * 0.16})`
+        ? `rgba(${ar}, ${ag}, ${ab}, ${0.28 + pulse * 0.16})`
         : boss.aiState === 'windup'
-          ? `rgba(225, 29, 72, ${0.24 + pulse * 0.2})`
-          : `rgba(190, 18, 60, ${0.18 + pulse * 0.12})`;
+          ? `rgba(${ar}, ${ag}, ${ab}, ${0.24 + pulse * 0.2})`
+          : `rgba(${ar}, ${ag}, ${ab}, ${0.16 + pulse * 0.12})`;
     ctx.beginPath();
     ctx.ellipse(cx, feetBaseY - 4, 46 + pulse * 5, 16 + pulse * 2.5, 0, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Heavy arachnid ground shadow
+  // Heavy ground shadow
   ctx.fillStyle = 'rgba(0, 0, 0, 0.54)';
   ctx.beginPath();
   ctx.ellipse(
@@ -3289,17 +3916,22 @@ export function drawBoss2D(ctx: CanvasRenderingContext2D, boss: BossEntity, time
       : 0;
   const totalAngle = moveTilt + boss.twitchAngle + (boss.defeated ? Math.sin(timeMs * 0.06) * 0.14 : 0);
 
-  const destW = 104;
-  const destH = 104;
+  const bossAtlas =
+    boss.bossType === 'BOSS_ARANA'
+      ? userBossSpiderSpriteCanvas
+      : biomeBossCanvases[boss.bossType] ?? userBossSpiderSpriteCanvas;
+
+  const destW = boss.bossType === 'BOSS_ARANA' ? 104 : 108;
+  const destH = boss.bossType === 'BOSS_ARANA' ? 104 : 108;
 
   ctx.save();
   ctx.translate(cx + hitJitterX + windupTremorX, feetBaseY - stepLift);
   ctx.rotate(totalAngle);
   ctx.scale(boss.squashX * (1 + idleBreath), boss.squashY * (1 - idleBreath));
 
-  if (userBossSpiderSpriteCanvas) {
-    const cellW = userBossSpiderSpriteCanvas.width / 4;
-    const cellH = userBossSpiderSpriteCanvas.height / 2;
+  if (bossAtlas) {
+    const cellW = bossAtlas.width / 4;
+    const cellH = bossAtlas.height / 2;
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     if (isHit) {
@@ -3309,7 +3941,7 @@ export function drawBoss2D(ctx: CanvasRenderingContext2D, boss: BossEntity, time
     }
 
     ctx.drawImage(
-      userBossSpiderSpriteCanvas,
+      bossAtlas,
       col * cellW,
       row * cellH,
       cellW,
@@ -3321,20 +3953,19 @@ export function drawBoss2D(ctx: CanvasRenderingContext2D, boss: BossEntity, time
     );
     ctx.filter = 'none';
   } else {
-    // Fallback while image finishes loading
     ctx.fillStyle = isHit ? '#ffffff' : '#1e293b';
     ctx.beginPath();
     ctx.ellipse(0, -34, 30, 26, 0, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Eerie red eye glow when hunting, winding up, or enraged
+  // Biome energy glow when hunting, winding up, or enraged
   if (!boss.defeated && (isHunting || boss.phase >= 2) && !isHit) {
-    const eyeGlowAlpha = isHunting ? 0.36 + 0.2 * Math.sin(timeMs * 0.025) : 0.18;
+    const eyeGlowAlpha = isHunting ? 0.34 + 0.2 * Math.sin(timeMs * 0.025) : 0.16;
     const eyeY = frameIdx === 5 ? -56 : -50;
     const eyeGrad = ctx.createRadialGradient(0, eyeY, 2, 0, eyeY, 20);
-    eyeGrad.addColorStop(0, `rgba(244, 63, 94, ${eyeGlowAlpha})`);
-    eyeGrad.addColorStop(1, 'rgba(244, 63, 94, 0)');
+    eyeGrad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, ${eyeGlowAlpha})`);
+    eyeGrad.addColorStop(1, `rgba(${ar}, ${ag}, ${ab}, 0)`);
     ctx.fillStyle = eyeGrad;
     ctx.beginPath();
     ctx.arc(0, eyeY, 20, 0, Math.PI * 2);
@@ -3375,7 +4006,7 @@ export function drawTileAt(
 ): void {
   const px = gx * TILE_SIZE;
   const py = gy * TILE_SIZE;
-  drawFloorTile2D(ctx, gx, gy, px, py, pal);
+  drawFloorTile2D(ctx, gx, gy, px, py, pal, wallTheme);
   if (isDirt && tile !== TileType.WALL) {
     drawDirtTile2D(ctx, gx, gy, px, py);
   }

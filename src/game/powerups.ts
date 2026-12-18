@@ -2,6 +2,8 @@ import {
   CapabilityId,
   MountId,
   PowerupId,
+  WallThemeId,
+  WorldBiomeConfig,
 } from './types';
 
 export const PLAYER_CAPS = {
@@ -13,6 +15,109 @@ export const PLAYER_CAPS = {
 };
 
 export const BOSS_STAGE_INTERVAL = 4;
+
+export const WORLD_BIOMES: readonly WorldBiomeConfig[] = [
+  {
+    worldIndex: 1,
+    wallTheme: 'stone',
+    name: 'Fortaleza de Piedra',
+    shortLabel: 'PIEDRA',
+    accentColor: '#fbbf24',
+    backdropColor: '#17301e',
+    backdropGlow: 'rgba(34, 197, 94, 0.11)',
+    floorTintCss: 'rgba(0, 0, 0, 0)',
+    floorTintAlpha: 0,
+    destructiblePool: [0, 4, 6, 11, 14, 19, 38, 39, 40, 41, 42, 43],
+    enemyRoster: ['ARANA', 'ESCARABAJO'],
+    bossType: 'BOSS_ARANA',
+    bossName: 'Araña Madre',
+    bossTitle: 'ARAÑA MADRE MUTANTE',
+    bossDesc: 'Acecha entre pilares y descarga embestidas repentinas.',
+    bossHpBase: 6,
+  },
+  {
+    worldIndex: 2,
+    wallTheme: 'ice',
+    name: 'Bastión Glacial',
+    shortLabel: 'HIELO',
+    accentColor: '#38bdf8',
+    backdropColor: '#0e2238',
+    backdropGlow: 'rgba(56, 189, 248, 0.14)',
+    floorTintCss: '#93c5fd',
+    floorTintAlpha: 0.36,
+    destructiblePool: [2, 3, 13, 15, 20, 24, 30],
+    enemyRoster: ['VOLADOR', 'DEATH_ECHO'],
+    bossType: 'BOSS_HIELO',
+    bossName: 'Titán de Escarcha',
+    bossTitle: 'TITÁN DE ESCARCHA',
+    bossDesc: 'Emite pulsos gélidos que frenan mechas cercanas antes de embestir.',
+    bossHpBase: 8,
+  },
+  {
+    worldIndex: 3,
+    wallTheme: 'volcanic',
+    name: 'Cráter Volcánico',
+    shortLabel: 'VOLCÁN',
+    accentColor: '#fb923c',
+    backdropColor: '#261314',
+    backdropGlow: 'rgba(249, 115, 22, 0.14)',
+    floorTintCss: '#57281a',
+    floorTintAlpha: 0.44,
+    destructiblePool: [17, 18, 19, 21, 22, 27, 29, 50],
+    enemyRoster: ['ESCARABAJO', 'DEATH_ECHO'],
+    bossType: 'BOSS_VOLCAN',
+    bossName: 'Señor del Magma',
+    bossTitle: 'SEÑOR DEL MAGMA',
+    bossDesc: 'Arroja bombas de magma en arco entre cargas volcánicas.',
+    bossHpBase: 10,
+  },
+  {
+    worldIndex: 4,
+    wallTheme: 'moss',
+    name: 'Ruinas de Musgo',
+    shortLabel: 'MUSGO',
+    accentColor: '#4ade80',
+    backdropColor: '#10261b',
+    backdropGlow: 'rgba(74, 222, 128, 0.12)',
+    floorTintCss: '#166534',
+    floorTintAlpha: 0.24,
+    destructiblePool: [1, 5, 7, 8, 9, 10, 12, 16, 44, 45, 46, 47, 48, 49, 51, 52, 53, 54, 55, 56],
+    enemyRoster: ['VOLADOR', 'ESCARABAJO', 'DEATH_ECHO'],
+    bossType: 'BOSS_MUSGO',
+    bossName: 'Guardián de Raíz',
+    bossTitle: 'GUARDIÁN DE RAÍZ',
+    bossDesc: 'Invoca esporas aladas al cambiar de fase de vida.',
+    bossHpBase: 12,
+  },
+  {
+    worldIndex: 5,
+    wallTheme: 'coral',
+    name: 'Arrecife Coralino',
+    shortLabel: 'CORAL',
+    accentColor: '#2dd4bf',
+    backdropColor: '#0e2833',
+    backdropGlow: 'rgba(45, 212, 191, 0.14)',
+    floorTintCss: '#d9b978',
+    floorTintAlpha: 0.34,
+    destructiblePool: [23, 24, 25, 26, 27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 50],
+    enemyRoster: ['VOLADOR', 'ESCARABAJO'],
+    bossType: 'BOSS_CORAL',
+    bossName: 'Leviatán del Arrecife',
+    bossTitle: 'LEVIATÁN DEL ARRECIFE',
+    bossDesc: 'Desata cargas abisales y ráfagas dobles en la arena central.',
+    bossHpBase: 14,
+  },
+] as const;
+
+export function getWorldBiomeForLevel(level: number): WorldBiomeConfig {
+  const safeLevel = Math.max(1, Math.floor(level));
+  const worldIdx = Math.floor((safeLevel - 1) / BOSS_STAGE_INTERVAL) % WORLD_BIOMES.length;
+  return WORLD_BIOMES[worldIdx];
+}
+
+export function getWorldBiomeByTheme(theme: WallThemeId): WorldBiomeConfig {
+  return WORLD_BIOMES.find((w) => w.wallTheme === theme) ?? WORLD_BIOMES[0];
+}
 
 export interface BaseArenaPalette {
   background: string;

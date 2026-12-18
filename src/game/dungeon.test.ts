@@ -10,6 +10,7 @@ import {
   selectLevelDestructibleVariant,
   selectLevelWallTheme,
 } from './dungeon';
+import { getWorldBiomeForLevel } from './powerups';
 import { TileType } from './types';
 
 test('deterministic stage generation produces identical layouts for same seed', () => {
@@ -48,9 +49,14 @@ test('player always spawns at (1,1) with >=2 open escape tiles and pre-seeded Be
     const reachable = getReachableNonWallTiles(map.tiles, map.playerSpawn);
     assert.ok(reachable.size >= 15, `Stage ${level} should have walkable tiles`);
 
-    // Every enemy spawns at Manhattan distance >= 5 from playerSpawn and is reachable
+    // Every enemy spawns at Manhattan distance >= 5 from playerSpawn, belongs to the world roster, and is reachable
+    const levelBiome = getWorldBiomeForLevel(level);
     for (const enemy of map.enemySpawns) {
-      assert.equal(enemy.type, 'ARANA', 'All spawned enemies must use the single spider model');
+      assert.equal(
+        levelBiome.enemyRoster.includes(enemy.type),
+        true,
+        `Enemy ${enemy.type} at level ${level} must belong to biome roster (${levelBiome.wallTheme})`
+      );
       const dist = Math.abs(enemy.gx - 1) + Math.abs(enemy.gy - 1);
       assert.ok(dist >= 5, `Enemy at (${enemy.gx},${enemy.gy}) too close to spawn (${dist})`);
       assert.equal(
@@ -251,22 +257,34 @@ test('classic Bomberman pillar lattice includes sensible random wall unions with
   }
 });
 
-test('each level selects exactly one wall texture theme (stone, ice, volcanic, moss, or coral) and uses all across maps', () => {
+test('each level selects its progressive world biome theme in fixed 4-stage order across levels 1-24', () => {
   const seenThemes = new Set<string>();
+  const expectedByLevelRange = (level: number) => {
+    const idx = Math.floor((level - 1) / 4) % 5;
+    return WALL_THEMES[idx];
+  };
 
-  for (let i = 0; i < 60; i++) {
-    const seed = `wall-theme-run-${i}`;
-    const level = (i % 6) + 1;
+  for (let level = 1; level <= 24; level++) {
+    const seed = `world-progression-${level}`;
     const mapA = generateArcadeStage({ seed, level });
     const mapB = generateArcadeStage({ seed, level });
+    const biome = getWorldBiomeForLevel(level);
 
     assert.equal(WALL_THEMES.includes(mapA.wallTheme), true);
     assert.equal(mapA.wallTheme, mapB.wallTheme);
     assert.equal(mapA.wallTheme, selectLevelWallTheme(seed, level));
+    assert.equal(mapA.wallTheme, expectedByLevelRange(level));
+    assert.equal(mapA.worldIndex, biome.worldIndex);
+    assert.equal(mapA.bossType, biome.bossType);
+    assert.equal(
+      biome.destructiblePool.includes(mapA.destructibleVariant),
+      true,
+      `Level ${level} destructibleVariant ${mapA.destructibleVariant} must come from ${biome.wallTheme} pool`
+    );
     seenThemes.add(mapA.wallTheme);
   }
 
   for (const theme of WALL_THEMES) {
-    assert.equal(seenThemes.has(theme), true, `Expected ${theme} wall theme to be selected on some levels`);
+    assert.equal(seenThemes.has(theme), true, `Expected ${theme} wall theme across progressive worlds`);
   }
 });

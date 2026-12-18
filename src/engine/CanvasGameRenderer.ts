@@ -1,4 +1,4 @@
-import { CLASSIC_ARENA_PALETTE } from '../game/powerups';
+import { CLASSIC_ARENA_PALETTE, getWorldBiomeByTheme } from '../game/powerups';
 import {
   BombEntity,
   BossEntity,
@@ -92,6 +92,7 @@ export class CanvasGameRenderer {
   private cachedGridW = 0;
   private cachedGridH = 0;
   private cachedBgGrad: CanvasGradient | null = null;
+  private cachedBgTheme: WallThemeId = 'stone';
   private cachedBgW = 0;
   private cachedBgH = 0;
 
@@ -229,10 +230,10 @@ export class CanvasGameRenderer {
       (maxY - minY + 1) * TILE_SIZE
     );
 
-    // Pass 1: Grass base
+    // Pass 1: Biome-tinted grass base
     for (let ty = minY; ty <= maxY; ty++) {
       for (let tx = minX; tx <= maxX; tx++) {
-        drawFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE);
+        drawFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, wallTheme);
       }
     }
 
@@ -359,10 +360,10 @@ export class CanvasGameRenderer {
     tCtx.save();
     tCtx.translate(TERRAIN_PADDING_PX, TERRAIN_PADDING_PX);
 
-    // Pass 1: Grass sprite field covers the entire arena and outer meadow border seamlessly.
+    // Pass 1: Biome-tinted grass sprite field covers the entire arena and outer meadow border seamlessly.
     for (let gy = -TERRAIN_PADDING_TILES; gy < gridH + TERRAIN_PADDING_TILES; gy++) {
       for (let gx = -TERRAIN_PADDING_TILES; gx < gridW + TERRAIN_PADDING_TILES; gx++) {
-        drawFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE);
+        drawFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, wallTheme);
       }
     }
 
@@ -505,12 +506,14 @@ export class CanvasGameRenderer {
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
 
-    // 1. Classic deep arena backdrop
-    ctx.fillStyle = CLASSIC_ARENA_PALETTE.background;
+    // 1. World biome deep arena backdrop
+    const biome = getWorldBiomeByTheme(wallTheme);
+    ctx.fillStyle = biome.backdropColor || CLASSIC_ARENA_PALETTE.background;
     ctx.fillRect(0, 0, this.viewportW, this.viewportH);
 
     if (
       !this.cachedBgGrad ||
+      this.cachedBgTheme !== wallTheme ||
       this.cachedBgW !== this.viewportW ||
       this.cachedBgH !== this.viewportH
     ) {
@@ -522,9 +525,10 @@ export class CanvasGameRenderer {
         this.viewportH / 2,
         Math.max(this.viewportW, this.viewportH) * 0.7
       );
-      bgGrad.addColorStop(0, 'rgba(34, 197, 94, 0.10)');
+      bgGrad.addColorStop(0, biome.backdropGlow || 'rgba(34, 197, 94, 0.10)');
       bgGrad.addColorStop(1, 'rgba(0,0,0,0)');
       this.cachedBgGrad = bgGrad;
+      this.cachedBgTheme = wallTheme;
       this.cachedBgW = this.viewportW;
       this.cachedBgH = this.viewportH;
     }

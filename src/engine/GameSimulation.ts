@@ -1,11 +1,11 @@
 import { createRng, generateArcadeStage } from '../game/dungeon';
 import {
   CLASSIC_ARENA_PALETTE,
-  SPIDER_ENEMY_PROFILE,
   MOUNT_DEFS,
   POWERUP_META,
   applyPowerupToPlayer,
   getEffectivePlayerStats,
+  getWorldBiomeForLevel,
 } from '../game/powerups';
 import {
   BOSS_CONFIG,
@@ -16,13 +16,14 @@ import {
   canOccupyTile,
   chooseEnemyDirection,
   computeExplosionCells,
+  findGeyserBombRandomLandingTile,
   findMountJumpLandingTile,
   findSafeCenterTile,
   findThrowLandingTile,
   findTrampolineLandingTile,
-  findGeyserBombRandomLandingTile,
   formatRunDuration,
   getBossPhase,
+  getEnemyBiomeProfile,
   initMapCollapse,
   isBossStage,
   movePlayerWithCornerAssist,
@@ -137,6 +138,7 @@ export class GameSimulation {
   private gridRevision = 0;
   private mapVisualSalt = 0;
   private wallTheme: WallThemeId = 'stone';
+  private lastAnnouncedWorldIndex = 0;
   private collapse: MapCollapseState = initMapCollapse(false);
 
   private player: PlayerState;
@@ -299,12 +301,13 @@ export class GameSimulation {
     this.kills = 0;
     this.blocksBroken = 0;
     this.elapsedMs = 0;
+    this.lastAnnouncedWorldIndex = 0;
     this.player = this.createInitialPlayer();
     this.deathCooldownMs = 0;
     this.pendingDeathCause = '';
 
-    this.loadLevel(1, this.seed);
     this.phase = 'playing';
+    this.loadLevel(1, this.seed);
     audioController.onGameStart();
     audioController.playSfx('click');
     this.saveGame();
@@ -571,6 +574,7 @@ export class GameSimulation {
   private loadLevel(level: number, seed: string): void {
     this.currentIsBoss = isBossStage(level);
     const stageRng = createRng(`${seed}|level:${level}`);
+    const biome = getWorldBiomeForLevel(level);
 
     const generated = generateArcadeStage({
       seed,
@@ -618,19 +622,24 @@ export class GameSimulation {
       phaseTimerMs: 0,
     }));
 
-    // Spawn the single authored spider enemy with independent AI behavior variants.
-    const enemySpeedScale = 1 + (level - 1) * 0.032;
+    // Spawn biome enemies with authentic spritesheets and distinct mechanics.
+    const enemySpeedScale = 1 + (level - 1) * 0.028;
     this.enemies = generated.enemySpawns.map((sp, idx) => {
       const base = ENEMY_BASE_STATS[sp.type];
-      const behavior = pickEnemyBehavior(level, stageRng.next());
+      const profile = getEnemyBiomeProfile(sp.type, generated.wallTheme);
+      const behavior =
+        sp.type === 'DEATH_ECHO'
+          ? 'evasive'
+          : pickEnemyBehavior(level, stageRng.next());
       const behaviorParams = ENEMY_BEHAVIOR_PARAMS[behavior];
       const size = 30;
 
       return {
         id: `enemy_${level}_${idx}_${this.nextIdCounter++}`,
-        type: 'ARANA',
+        type: sp.type,
+        variantTheme: generated.wallTheme,
         behavior,
-        name: SPIDER_ENEMY_PROFILE.name,
+        name: profile.name,
         x: sp.gx * TILE_SIZE + (TILE_SIZE - size) / 2,
         y: sp.gy * TILE_SIZE + (TILE_SIZE - size) / 2,
         width: size,
@@ -639,25 +648,28 @@ export class GameSimulation {
         speed: base.speed * behaviorParams.speedMult * enemySpeedScale,
         hp: base.hp,
         maxHp: base.hp,
-        canFly: false,
+        canFly: base.canFly,
         turnCommitMs: 0,
         hitFlashMs: 0,
         stunTimerMs: 0,
         koTimerMs: 0,
         dying: false,
         recentTiles: [],
+        actionCooldownMs: 1400 + idx * 550,
+        enraged: false,
       };
     });
 
-    // Spawn Arena Boss every 4th level
+    // Spawn Biome Boss every 4th level
     if (this.currentIsBoss) {
-      const tier = Math.max(1, Math.floor(level / 4));
-      const hp = 6 + (tier - 1) * 2;
+      const cycleBonus = Math.max(0, Math.floor((level - 1) / 20)) * 4;
+      const hp = biome.bossHpBase + cycleBonus;
       const centerPx = Math.floor(generated.width / 2) * TILE_SIZE;
       const centerPy = Math.floor(generated.height / 2) * TILE_SIZE;
-      const bossName = `Araña Madre · Nv.${level}`;
+      const bossName = `${biome.bossName} · Nv.${level}`;
       this.boss = {
         id: `boss_${level}`,
+        bossType: biome.bossType,
         name: bossName,
         x: centerPx - 4,
         y: centerPy - 4,
@@ -668,12 +680,15 @@ export class GameSimulation {
         trailingHp: hp,
         phase: 1,
         dir: 'down',
-        speed: 1.48 + Math.min(0.6, tier * 0.08),
+        speed: 1.45 + Math.min(0.65, biome.worldIndex * 0.08 + cycleBonus * 0.03),
         hitFlashMs: 0,
         defeated: false,
         koTimerMs: 0,
         aiState: 'stalk',
         aiStateTimerMs: 1850,
+        abilityCooldownMs: 3600,
+        summonCount: 0,
+        pendingFrostMs: 0,
         walkCycle: 0,
         stridePhase: 0,
         isMoving: false,
@@ -689,14 +704,24 @@ export class GameSimulation {
       if (this.phase !== 'title') {
         audioController.playSfx('bossRoar');
         this.callbacks.onToast({
-          icon: '🕷',
-          name: 'ARAÑA MADRE MUTANTE',
-          desc: 'Bestia arácnida · acecha en la arena y embiste con estampidas repentinas.',
-          color: '#fb7185',
+          icon: '♛',
+          name: biome.bossTitle,
+          desc: biome.bossDesc,
+          color: biome.accentColor,
         });
       }
+      this.lastAnnouncedWorldIndex = biome.worldIndex;
     } else {
       this.boss = null;
+      if (this.phase === 'playing' && biome.worldIndex !== this.lastAnnouncedWorldIndex) {
+        this.lastAnnouncedWorldIndex = biome.worldIndex;
+        this.callbacks.onToast({
+          icon: `M${biome.worldIndex}`,
+          name: `MUNDO 0${biome.worldIndex} · ${biome.name.toUpperCase()}`,
+          desc: `Niveles ${String((biome.worldIndex - 1) * 4 + 1).padStart(2, '0')}–${String(biome.worldIndex * 4).padStart(2, '0')} · Jefe: ${biome.bossName}`,
+          color: biome.accentColor,
+        });
+      }
     }
 
     this.stageClearTimerMs = 0;
@@ -1103,9 +1128,10 @@ export class GameSimulation {
   private placeBomb(
     gx: number,
     gy: number,
-    owner: 'player' | 'boss',
+    owner: 'player' | 'boss' | 'enemy',
     range: number,
-    fuseOverrideMs?: number
+    fuseOverrideMs?: number,
+    passThroughOwnerId?: string
   ): BombEntity | null {
     if (this.tiles[gy]?.[gx] === TileType.WALL || this.tiles[gy]?.[gx] === TileType.BLOCK) {
       return null;
@@ -1115,6 +1141,9 @@ export class GameSimulation {
       const effective = getEffectivePlayerStats(this.player);
       const activePlayerBombs = this.bombs.filter((b) => b.owner === 'player').length;
       if (activePlayerBombs >= effective.maxBombs) return null;
+      const occupied = this.bombs.some((b) => b.state !== 'CARRIED' && b.state !== 'THROWN' && b.gx === gx && b.gy === gy);
+      if (occupied) return null;
+    } else if (owner === 'enemy') {
       const occupied = this.bombs.some((b) => b.state !== 'CARRIED' && b.state !== 'THROWN' && b.gx === gx && b.gy === gy);
       if (occupied) return null;
     }
@@ -1135,7 +1164,12 @@ export class GameSimulation {
       state: 'IDLE',
       vx: 0,
       vy: 0,
-      passThroughOwners: owner === 'player' ? ['player'] : [],
+      passThroughOwners:
+        owner === 'player'
+          ? ['player']
+          : passThroughOwnerId
+            ? [passThroughOwnerId]
+            : [],
     };
 
     this.bombs.push(bomb);
@@ -1387,7 +1421,12 @@ export class GameSimulation {
       const pgx = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
       const pgy = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
       if (cellKeys.has(`${pgx},${pgy}`)) {
-        const reason = exp.owner === 'boss' ? 'Ataque de jefe' : 'Propia explosión';
+        const reason =
+          exp.owner === 'boss'
+            ? 'Ataque de jefe'
+            : exp.owner === 'enemy'
+              ? 'Bomba de Death Echo'
+              : 'Propia explosión';
         this.damagePlayer(reason);
       }
     }
@@ -1431,6 +1470,7 @@ export class GameSimulation {
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
       e.hitFlashMs = Math.max(0, e.hitFlashMs - dtMs);
+      e.actionCooldownMs = Math.max(0, (e.actionCooldownMs ?? 0) - dtMs);
 
       if (e.dying) {
         e.koTimerMs -= dtMs;
@@ -1469,6 +1509,73 @@ export class GameSimulation {
       const egy = Math.floor((e.y + e.height / 2) / TILE_SIZE);
       const stepPx = e.speed * TILE_SIZE * 1.15 * dtSec;
 
+      const ignoreBombIds = new Set<string>();
+      for (const b of this.bombs) {
+        if (b.passThroughOwners.includes(e.id)) {
+          if (b.gx === egx && b.gy === egy) {
+            ignoreBombIds.add(b.id);
+          } else {
+            b.passThroughOwners = b.passThroughOwners.filter((o) => o !== e.id);
+          }
+        }
+      }
+
+      // Moss Biome Specialist: Espora Alada leaps in an arc over bombs or blocks when pressured
+      if (
+        this.phase === 'playing' &&
+        e.type === 'VOLADOR' &&
+        e.variantTheme === 'moss' &&
+        (e.actionCooldownMs ?? 0) <= 0
+      ) {
+        const distPlayer = Math.abs(egx - pgx) + Math.abs(egy - pgy);
+        const nearHotBomb = this.bombs.some(
+          (b) => b.state !== 'CARRIED' && Math.abs(b.gx - egx) + Math.abs(b.gy - egy) <= 1 && b.timerMs < 1400
+        );
+        if (distPlayer <= 4 || nearHotBomb) {
+          const vec = DIR_VECTOR[e.dir];
+          const dest = findMountJumpLandingTile(this.tiles, this.bombs, egx, egy, vec.dx, vec.dy, 2);
+          if (dest.x !== egx || dest.y !== egy) {
+            e.isJumping = true;
+            e.jumpProgress = 0;
+            e.jumpDurationMs = 340;
+            e.jumpStartPx = e.x;
+            e.jumpStartPy = e.y;
+            e.jumpTargetPx = dest.x * TILE_SIZE + (TILE_SIZE - e.width) / 2;
+            e.jumpTargetPy = dest.y * TILE_SIZE + (TILE_SIZE - e.height) / 2;
+            e.actionCooldownMs = 4200;
+            this.renderer.spawnBurstPx(e.x + e.width / 2, e.y + e.height / 2, '#86efac', 6, 0.7);
+            continue;
+          }
+        }
+      }
+
+      // Death Echo AI: Rival Bomberman plants timed bombs when a clean escape path exists
+      if (
+        this.phase === 'playing' &&
+        e.type === 'DEATH_ECHO' &&
+        (e.actionCooldownMs ?? 0) <= 0 &&
+        this.tiles[egy]?.[egx] === TileType.EMPTY
+      ) {
+        const activeEnemyBombs = this.bombs.filter((b) => b.owner === 'enemy').length;
+        const distPlayer = Math.abs(egx - pgx) + Math.abs(egy - pgy);
+        const tileFree = !this.bombs.some((b) => b.state !== 'CARRIED' && b.state !== 'THROWN' && b.gx === egx && b.gy === egy);
+        const escapeDirs = (['up', 'down', 'left', 'right'] as Direction[]).filter((d) => {
+          const v = DIR_VECTOR[d];
+          return canOccupyTile(this.tiles, egx + v.dx, egy + v.dy, { bombs: this.bombs });
+        });
+        if (activeEnemyBombs < 2 && distPlayer <= 5 && distPlayer >= 1 && tileFree && escapeDirs.length >= 2) {
+          const planted = this.placeBomb(egx, egy, 'enemy', 2, 2600, e.id);
+          if (planted) {
+            ignoreBombIds.add(planted.id);
+            e.actionCooldownMs = 4800;
+            e.behavior = 'evasive';
+            e.dir = escapeDirs[0];
+            e.turnCommitMs = 340;
+            this.renderer.spawnBurstPx(e.x + e.width / 2, e.y + e.height / 2, '#94a3b8', 6, 0.6);
+          }
+        }
+      }
+
       e.turnCommitMs = Math.max(0, e.turnCommitMs - dtMs);
       const centerPx = (egx + 0.5) * TILE_SIZE;
       const centerPy = (egy + 0.5) * TILE_SIZE;
@@ -1479,9 +1586,34 @@ export class GameSimulation {
       const vec = DIR_VECTOR[e.dir];
       const nextX = e.x + vec.dx * stepPx;
       const nextY = e.y + vec.dy * stepPx;
+
+      // Volcanic Beetle kicks adjacent IDLE bombs along its direction!
+      if (
+        this.phase === 'playing' &&
+        e.type === 'ESCARABAJO' &&
+        e.variantTheme === 'volcanic' &&
+        (e.actionCooldownMs ?? 0) <= 0
+      ) {
+        const frontGx = egx + vec.dx;
+        const frontGy = egy + vec.dy;
+        const frontBomb = this.bombs.find(
+          (b) => b.state === 'IDLE' && !ignoreBombIds.has(b.id) && b.gx === frontGx && b.gy === frontGy
+        );
+        if (frontBomb && canOccupyTile(this.tiles, frontGx + vec.dx, frontGy + vec.dy, { bombs: this.bombs })) {
+          frontBomb.state = 'SLIDING';
+          frontBomb.vx = vec.dx * 280;
+          frontBomb.vy = vec.dy * 280;
+          frontBomb.passThroughOwners = [];
+          e.actionCooldownMs = 1500;
+          audioController.playSfx('click');
+          this.renderer.spawnBurstPx(frontBomb.px, frontBomb.py, '#fb923c', 6, 0.7);
+        }
+      }
+
       const canContinue = canOccupyRect(this.tiles, nextX, nextY, e.width, e.height, {
         canFly: e.canFly,
         bombs: this.bombs,
+        ignoreBombIds,
       });
 
       if (!canContinue || (nearTileCenter && e.turnCommitMs <= 0)) {
@@ -1502,7 +1634,7 @@ export class GameSimulation {
       const moveVec = DIR_VECTOR[e.dir];
       const mx = e.x + moveVec.dx * stepPx;
       const my = e.y + moveVec.dy * stepPx;
-      if (canOccupyRect(this.tiles, mx, my, e.width, e.height, { canFly: e.canFly, bombs: this.bombs })) {
+      if (canOccupyRect(this.tiles, mx, my, e.width, e.height, { canFly: e.canFly, bombs: this.bombs, ignoreBombIds })) {
         e.x = mx;
         e.y = my;
       } else {
@@ -1531,17 +1663,24 @@ export class GameSimulation {
   private damageEnemy(enemy: EnemyEntity, dmg: number): void {
     enemy.hp -= dmg;
     enemy.hitFlashMs = 150;
+    const profile = getEnemyBiomeProfile(enemy.type, enemy.variantTheme ?? this.wallTheme);
     if (enemy.hp <= 0) {
       enemy.dying = true;
       enemy.koTimerMs = 320;
       this.kills += 1;
-      const pts = 50;
+      const pts = enemy.maxHp > 1 ? 80 : 50;
       this.addScore(pts);
       audioController.playSfx('enemyKill');
-      this.renderer.spawnBurstPx(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2, SPIDER_ENEMY_PROFILE.burstColor, 16, 1.05);
+      this.renderer.spawnBurstPx(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2, profile.burstColor, 16, 1.05);
       this.spawnFloater(`+${pts}`, enemy.x + enemy.width / 2, enemy.y, '#fde047');
     } else {
       audioController.playSfx('bossHit');
+      if (!enemy.enraged && enemy.type === 'ESCARABAJO') {
+        enemy.enraged = true;
+        enemy.speed = +(enemy.speed * 1.32).toFixed(2);
+        this.renderer.spawnBurstPx(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2, '#f97316', 10, 0.9);
+        this.spawnFloater('¡ENFURECIDO!', enemy.x + enemy.width / 2, enemy.y - 6, '#fb923c');
+      }
     }
   }
 
@@ -1570,11 +1709,154 @@ export class GameSimulation {
     };
   }
 
+  private triggerBossBiomeAbility(boss: BossEntity, bcx: number, bcy: number): void {
+    const gridH = this.tiles.length;
+    const gridW = this.tiles[0]?.length ?? 15;
+    const pgx = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
+    const pgy = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
+
+    if (boss.bossType === 'BOSS_HIELO') {
+      boss.pendingFrostMs = 640;
+      boss.abilityCooldownMs = boss.phase === 3 ? 3800 : 5200;
+      boss.squashX = 1.24;
+      boss.squashY = 0.78;
+      const bossGx = Math.floor(bcx / TILE_SIZE);
+      const bossGy = Math.floor(bcy / TILE_SIZE);
+      for (const b of this.bombs) {
+        if (b.owner === 'player' && b.state !== 'CARRIED' && Math.hypot(b.gx - bossGx, b.gy - bossGy) <= 4.5) {
+          b.timerMs += 1100;
+          b.fuseTotalMs += 1100;
+        }
+      }
+      audioController.playSfx('dash');
+      this.renderer.spawnBurstPx(bcx, bcy, '#7dd3fc', 18, 1.15);
+      this.spawnFloater('¡PULSO GLACIAL!', bcx, boss.y - 10, '#38bdf8');
+      return;
+    }
+
+    if (boss.bossType === 'BOSS_VOLCAN' || boss.bossType === 'BOSS_CORAL') {
+      const count = boss.phase === 3 ? 2 : 1;
+      const range = boss.bossType === 'BOSS_CORAL' ? 3 : 2;
+      boss.abilityCooldownMs = boss.phase === 3 ? 3400 : 4600;
+      boss.squashX = 1.18;
+      boss.squashY = 0.84;
+
+      let launched = 0;
+      for (let attempt = 0; attempt < 24 && launched < count; attempt++) {
+        const ox = Math.floor(Math.random() * 5) - 2;
+        const oy = Math.floor(Math.random() * 5) - 2;
+        if (ox === 0 && oy === 0) continue;
+        const gx = pgx + ox;
+        const gy = pgy + oy;
+        if (gx <= 0 || gy <= 0 || gx >= gridW - 1 || gy >= gridH - 1) continue;
+        if (this.tiles[gy]?.[gx] !== TileType.EMPTY) continue;
+        if (this.bombs.some((b) => b.state !== 'CARRIED' && b.gx === gx && b.gy === gy)) continue;
+
+        const bomb: BombEntity = {
+          id: `bomb_boss_${this.nextIdCounter++}`,
+          owner: 'boss',
+          gx,
+          gy,
+          px: bcx,
+          py: bcy,
+          range,
+          timerMs: 2250,
+          fuseTotalMs: 2250,
+          state: 'THROWN',
+          vx: 0,
+          vy: 0,
+          startPx: bcx,
+          startPy: bcy,
+          targetGx: gx,
+          targetGy: gy,
+          arcProgress: 0,
+          arcDurationMs: 560,
+          maxArcHeight: 68,
+          passThroughOwners: [],
+        };
+        this.bombs.push(bomb);
+        launched += 1;
+      }
+
+      if (launched > 0) {
+        audioController.playSfx('bossLunge');
+        const fxColor = boss.bossType === 'BOSS_CORAL' ? '#2dd4bf' : '#fb923c';
+        this.renderer.spawnBurstPx(bcx, bcy, fxColor, 14, 1.0);
+        this.spawnFloater(
+          boss.bossType === 'BOSS_CORAL' ? '¡CARGA ABISAL!' : '¡LLUVIA DE MAGMA!',
+          bcx,
+          boss.y - 10,
+          fxColor
+        );
+      }
+      return;
+    }
+
+    if (boss.bossType === 'BOSS_MUSGO') {
+      const aliveMinions = this.enemies.filter((e) => !e.dying).length;
+      if (aliveMinions >= 3) {
+        boss.abilityCooldownMs = 2600;
+        return;
+      }
+      const wanted = boss.phase === 3 ? 2 : 1;
+      boss.abilityCooldownMs = 6400;
+      const spawned = this.summonBossMinions(wanted, pgx, pgy);
+      if (spawned > 0) {
+        audioController.playSfx('reward');
+        this.renderer.spawnBurstPx(bcx, bcy, '#4ade80', 16, 1.05);
+        this.spawnFloater('¡ESPORAS!', bcx, boss.y - 10, '#4ade80');
+      }
+    }
+  }
+
+  private summonBossMinions(count: number, pgx: number, pgy: number): number {
+    const gridH = this.tiles.length;
+    const gridW = this.tiles[0]?.length ?? 15;
+    let spawned = 0;
+    for (let attempt = 0; attempt < 30 && spawned < count; attempt++) {
+      const gx = 1 + Math.floor(Math.random() * Math.max(1, gridW - 2));
+      const gy = 1 + Math.floor(Math.random() * Math.max(1, gridH - 2));
+      if (this.tiles[gy]?.[gx] !== TileType.EMPTY) continue;
+      if (Math.abs(gx - pgx) + Math.abs(gy - pgy) < 3) continue;
+      const base = ENEMY_BASE_STATS.VOLADOR;
+      const profile = getEnemyBiomeProfile('VOLADOR', 'moss');
+      const size = 30;
+      this.enemies.push({
+        id: `minion_${this.level}_${this.nextIdCounter++}`,
+        type: 'VOLADOR',
+        variantTheme: 'moss',
+        behavior: 'chaser',
+        name: profile.name,
+        x: gx * TILE_SIZE + (TILE_SIZE - size) / 2,
+        y: gy * TILE_SIZE + (TILE_SIZE - size) / 2,
+        width: size,
+        height: size,
+        dir: (['up', 'down', 'left', 'right'] as Direction[])[spawned % 4],
+        speed: base.speed * (1 + (this.level - 1) * 0.02),
+        hp: 1,
+        maxHp: 1,
+        canFly: true,
+        turnCommitMs: 0,
+        hitFlashMs: 0,
+        stunTimerMs: 0,
+        koTimerMs: 0,
+        dying: false,
+        recentTiles: [],
+        actionCooldownMs: 1800,
+      });
+      this.renderer.spawnBurstPx((gx + 0.5) * TILE_SIZE, (gy + 0.5) * TILE_SIZE, '#4ade80', 10, 0.9);
+      spawned += 1;
+    }
+    return spawned;
+  }
+
   private updateBoss(dtMs: number, dtSec: number): void {
     const boss = this.boss;
     if (!boss) return;
 
     boss.hitFlashMs = Math.max(0, boss.hitFlashMs - dtMs);
+    boss.abilityCooldownMs = Math.max(0, boss.abilityCooldownMs - dtMs);
+    boss.pendingFrostMs = Math.max(0, (boss.pendingFrostMs ?? 0) - dtMs);
     boss.trailingHp += (boss.hp - boss.trailingHp) * Math.min(1, dtSec * 4.5);
     boss.squashX += (1 - boss.squashX) * Math.min(1, dtSec * 12);
     boss.squashY += (1 - boss.squashY) * Math.min(1, dtSec * 12);
@@ -1599,6 +1881,11 @@ export class GameSimulation {
       // Enraged phase shift triggers a sharp windup into an immediate hunt!
       boss.aiState = 'windup';
       boss.aiStateTimerMs = BOSS_CONFIG.windupDurationMs[boss.phase];
+      if (boss.bossType === 'BOSS_MUSGO') {
+        const pgx = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
+        const pgy = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
+        this.summonBossMinions(boss.phase === 3 ? 2 : 1, pgx, pgy);
+      }
     }
 
     // Sudden arachnid micro-twitches for unsettling organic feel
@@ -1658,7 +1945,10 @@ export class GameSimulation {
         this.renderer.spawnBurstPx(bcx, bcy + boss.height * 0.35, '#9f1239', 10, 0.75);
       }
     } else if (boss.aiState === 'windup') {
-      // Freezes and rears up menacingly with horned head raised before surging
+      // Freezes and rears up menacingly before surging — triggers biome boss ability on windup
+      if (this.phase === 'playing' && boss.abilityCooldownMs <= 0 && boss.bossType !== 'BOSS_ARANA') {
+        this.triggerBossBiomeAbility(boss, bcx, bcy);
+      }
       targetSpeedMult = 0;
       if (boss.aiStateTimerMs <= 0) {
         boss.aiState = 'chase';
@@ -2332,10 +2622,16 @@ export class GameSimulation {
     const activePlayerBombs = this.bombs.filter((b) => b.owner === 'player').length;
     const remainingCollapseSec = Math.max(0, Math.ceil((this.collapse.timeToCollapseMs - this.collapse.elapsedMs) / 1000));
     const effective = getEffectivePlayerStats(this.player);
+    const biome = getWorldBiomeForLevel(this.level);
 
     return {
       phase: this.phase,
       level: this.level,
+      worldIndex: biome.worldIndex,
+      worldName: biome.name,
+      worldShortLabel: biome.shortLabel,
+      wallTheme: this.wallTheme,
+      biomeAccent: biome.accentColor,
       score: Math.round(this.score),
       bestScore: Math.round(Math.max(this.bestScore, this.score)),
       bestLevel: Math.max(this.bestLevel, this.level),
@@ -2362,6 +2658,7 @@ export class GameSimulation {
       boss:
         this.boss && !this.boss.defeated
           ? {
+              bossType: this.boss.bossType,
               name: this.boss.name,
               hp: this.boss.hp,
               maxHp: this.boss.maxHp,
@@ -2378,7 +2675,7 @@ export class GameSimulation {
 
   private emitHud(force: boolean): void {
     const snap = this.getHudSnapshot();
-    const hash = `${snap.phase}|${snap.level}|${snap.score}|${snap.health}|${snap.hasShield}|${Math.floor(snap.dashEnergy / 10)}|${snap.bombsAvailable}/${snap.maxBombs}|${snap.bombRange}|${snap.speed}|${snap.mount ?? 'none'}|${snap.capabilities.join(',')}|${snap.collapseSecondsLeft}|${snap.boss?.hp ?? -1}|${snap.godMode}|${snap.carryingBomb}|${snap.cameraMode}`;
+    const hash = `${snap.phase}|${snap.level}|${snap.worldIndex}|${snap.score}|${snap.health}|${snap.hasShield}|${Math.floor(snap.dashEnergy / 10)}|${snap.bombsAvailable}/${snap.maxBombs}|${snap.bombRange}|${snap.speed}|${snap.mount ?? 'none'}|${snap.capabilities.join(',')}|${snap.collapseSecondsLeft}|${snap.boss?.hp ?? -1}|${snap.godMode}|${snap.carryingBomb}|${snap.cameraMode}`;
     if (!force && hash === this.lastHudHash) return;
     this.lastHudHash = hash;
     this.callbacks.onHudChange(snap);

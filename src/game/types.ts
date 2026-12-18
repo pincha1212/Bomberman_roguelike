@@ -18,7 +18,33 @@ export type MountId = 'beast';
 
 export type CapabilityId = 'KICK' | 'GRAB' | 'THROW';
 
-export type EnemyTypeId = 'ARANA';
+export type EnemyTypeId = 'ARANA' | 'ESCARABAJO' | 'VOLADOR' | 'DEATH_ECHO';
+
+export type BossTypeId =
+  | 'BOSS_ARANA'
+  | 'BOSS_HIELO'
+  | 'BOSS_VOLCAN'
+  | 'BOSS_MUSGO'
+  | 'BOSS_CORAL';
+
+export interface WorldBiomeConfig {
+  worldIndex: 1 | 2 | 3 | 4 | 5;
+  wallTheme: WallThemeId;
+  name: string;
+  shortLabel: string;
+  accentColor: string;
+  backdropColor: string;
+  backdropGlow: string;
+  floorTintCss: string;
+  floorTintAlpha: number;
+  destructiblePool: readonly number[];
+  enemyRoster: readonly EnemyTypeId[];
+  bossType: BossTypeId;
+  bossName: string;
+  bossTitle: string;
+  bossDesc: string;
+  bossHpBase: number;
+}
 
 export type EnemyBehaviorId = 'chaser' | 'patroller' | 'evasive' | 'aggressive';
 
@@ -79,7 +105,7 @@ export interface PlayerState {
 
 export interface BombEntity {
   id: string;
-  owner: 'player' | 'boss';
+  owner: 'player' | 'boss' | 'enemy';
   gx: number;
   gy: number;
   px: number;
@@ -109,7 +135,7 @@ export interface ExplosionCell {
 
 export interface ExplosionEntity {
   id: string;
-  owner: 'player' | 'boss';
+  owner: 'player' | 'boss' | 'enemy';
   cells: ExplosionCell[];
   timerMs: number;
   durationMs: number;
@@ -127,6 +153,7 @@ export interface ItemPickup {
 export interface EnemyEntity {
   id: string;
   type: EnemyTypeId;
+  variantTheme?: WallThemeId;
   behavior: EnemyBehaviorId;
   name: string;
   x: number;
@@ -144,6 +171,8 @@ export interface EnemyEntity {
   koTimerMs: number;
   dying: boolean;
   recentTiles: string[];
+  actionCooldownMs?: number;
+  enraged?: boolean;
   isJumping?: boolean;
   jumpProgress?: number;
   jumpDurationMs?: number;
@@ -157,6 +186,7 @@ export type BossAiState = 'stalk' | 'windup' | 'chase' | 'lunge' | 'recover';
 
 export interface BossEntity {
   id: string;
+  bossType: BossTypeId;
   name: string;
   x: number;
   y: number;
@@ -173,6 +203,9 @@ export interface BossEntity {
   koTimerMs: number;
   aiState: BossAiState;
   aiStateTimerMs: number;
+  abilityCooldownMs: number;
+  summonCount?: number;
+  pendingFrostMs?: number;
   walkCycle: number;
   stridePhase: number;
   isMoving: boolean;
@@ -232,6 +265,9 @@ export interface GeneratedMapData {
   width: number;
   height: number;
   seed: string;
+  worldIndex: number;
+  worldName: string;
+  bossType: BossTypeId;
   destructibleVariant: number;
   wallTheme: WallThemeId;
   tiles: TileType[][];
@@ -244,6 +280,11 @@ export interface GeneratedMapData {
 export interface HudSnapshot {
   phase: GamePhase;
   level: number;
+  worldIndex: number;
+  worldName: string;
+  worldShortLabel: string;
+  wallTheme: WallThemeId;
+  biomeAccent: string;
   score: number;
   bestScore: number;
   bestLevel: number;
@@ -268,6 +309,7 @@ export interface HudSnapshot {
   collapseSecondsLeft: number;
   collapseActive: boolean;
   boss: {
+    bossType: BossTypeId;
     name: string;
     hp: number;
     maxHp: number;

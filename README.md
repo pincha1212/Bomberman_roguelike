@@ -1,4 +1,4 @@
-# Bomberman Roguelike — v10.8.0 (React + TypeScript + Vite)
+# Bomberman Roguelike — v10.9.0 (React + TypeScript + Vite)
 
 Un roguelike de acción con laberintos procedurales, reliquias, bombas elementales y jefes. Esta edición remasterizada renueva la interfaz, mejora la lectura en pantallas pequeñas y separa las herramientas de desarrollo de la versión pública.
 
@@ -12,6 +12,17 @@ npm run dev
 Controles: movete con WASD o las flechas, colocá bombas con Espacio y usá Dash con Shift o X. En pantallas táctiles, deslizá para moverte, tocá para colocar bombas y hacé doble toque para el Dash.
 
 ---
+
+## Versión 10.9.0
+
+- **5 Mundos Progresivos por Bioma (`WORLD_BIOMES` en `src/game/powerups.ts`, `src/game/dungeon.ts`)**:
+  - Los 5 biomas pasan a ordenarse en campañas fijas de 4 niveles cada una (niveles 1–4 Fortaleza de Piedra, 5–8 Bastión Glacial, 9–12 Cráter Volcánico, 13–16 Ruinas de Musgo, 17–20 Arrecife Coralino y ciclo continuo a partir del 21).
+  - Cada mundo filtra su propio subconjunto temático de destruibles de `destructibles-96.png`, su paleta de fondo y atmósfera en `CanvasGameRenderer` y una variante cromática en caché del suelo en `sprites2d.ts`.
+- **Enemigos y 5 Jefes Exclusivos con Spritesheets Pixel-Art (`src/engine/sprites2d.ts`, `src/engine/GameSimulation.ts`, `src/game/rules.ts`)**:
+  - Nuevos arquetipos con mecánicas propias sobre spritesheets procesados por chroma-key real: `ESCARABAJO` blindado de 2 HP (se enfurece al perder armadura y patea bombas en el Cráter Volcánico), `VOLADOR` aéreo sobre bloques (salta obstáculos en Ruinas de Musgo) y `DEATH_ECHO` con bombas tácticas de enemigo sobre `death-echo-walk-48.png`.
+  - Cada mundo culmina en su propio jefe exclusivo procesado en atlas 4×2 (`BOSS_ARANA`, `BOSS_HIELO` con pulsos gélidos ralentizadores, `BOSS_VOLCAN` lanzador de bombas ígneas, `BOSS_MUSGO` invocador de esporas y `BOSS_CORAL` con ráfagas dobles abisales).
+- **HUD de Mundo y Bioma (`src/components/PlayingHud.tsx`)**:
+  - El marcador y el panel de nivel muestran el mundo activo, su etiqueta de bioma y el resumen del jefe correspondiente.
 
 ## Versión 10.8.0
 

@@ -50,7 +50,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 BOMBERMAN
               </h1>
               <div className="font-mono-tabular text-[10px] tracking-widest text-slate-400">
-                v10.8.0
+                v10.9.0
               </div>
             </div>
           </div>

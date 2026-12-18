@@ -11,11 +11,49 @@ import {
   MapCollapseState,
   TILE_SIZE,
   TileType,
+  WallThemeId,
 } from './types';
 
-export const ENEMY_BASE_STATS: Record<EnemyTypeId, { speed: number; canFly: boolean; hp: number }> = {
-  ARANA: { speed: 0.8, canFly: false, hp: 1 },
+export const ENEMY_BASE_STATS: Record<
+  EnemyTypeId,
+  { speed: number; canFly: boolean; hp: number; name: string; burstColor: string }
+> = {
+  ARANA: { speed: 0.8, canFly: false, hp: 1, name: 'Araña', burstColor: '#91a38a' },
+  ESCARABAJO: { speed: 0.72, canFly: false, hp: 2, name: 'Escarabajo Blindado', burstColor: '#94a3b8' },
+  VOLADOR: { speed: 0.88, canFly: true, hp: 1, name: 'Espectro Alado', burstColor: '#67e8f9' },
+  DEATH_ECHO: { speed: 0.84, canFly: false, hp: 2, name: 'Death Echo', burstColor: '#cbd5e1' },
 };
+
+const BIOME_ENEMY_META: Partial<Record<WallThemeId, Partial<Record<EnemyTypeId, { name: string; burstColor: string }>>>> = {
+  stone: {
+    ARANA: { name: 'Araña de Túnel', burstColor: '#91a38a' },
+    ESCARABAJO: { name: 'Escarabajo Pétreo', burstColor: '#94a3b8' },
+  },
+  ice: {
+    VOLADOR: { name: 'Polilla Glacial', burstColor: '#7dd3fc' },
+    DEATH_ECHO: { name: 'Death Echo Glacial', burstColor: '#bae6fd' },
+  },
+  volcanic: {
+    ESCARABAJO: { name: 'Escarabajo Ígneo', burstColor: '#fb923c' },
+    DEATH_ECHO: { name: 'Death Echo Ígneo', burstColor: '#fdba74' },
+  },
+  moss: {
+    VOLADOR: { name: 'Espora Alada', burstColor: '#86efac' },
+    ESCARABAJO: { name: 'Escarabajo Musgoso', burstColor: '#4ade80' },
+    DEATH_ECHO: { name: 'Death Echo Silvestre', burstColor: '#a7f3d0' },
+  },
+  coral: {
+    VOLADOR: { name: 'Manta Abisal', burstColor: '#5eead4' },
+    ESCARABAJO: { name: 'Cangrejo Coralino', burstColor: '#fb7185' },
+  },
+};
+
+export function getEnemyBiomeProfile(type: EnemyTypeId, theme: WallThemeId): { name: string; burstColor: string } {
+  const override = BIOME_ENEMY_META[theme]?.[type];
+  if (override) return override;
+  const base = ENEMY_BASE_STATS[type];
+  return { name: base.name, burstColor: base.burstColor };
+}
 
 export const ENEMY_BEHAVIOR_PARAMS: Record<
   EnemyBehaviorId,

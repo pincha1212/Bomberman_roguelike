@@ -4223,6 +4223,7 @@ export class GameSimulation {
   private renderFrame(dtSec: number): void {
     this.renderer.render({
       phase: this.phase,
+      gameMode: this.gameMode,
       cameraMode: this.cameraMode,
       tiles: this.tiles,
       dirtTiles: this.dirtTiles,
@@ -4235,6 +4236,7 @@ export class GameSimulation {
       enemies: this.enemies,
       boss: this.boss,
       player: this.player,
+      players: this.players,
       fallingBlocks: this.collapse.fallingBlocks,
       floaters: this.floaters,
       trampolines: this.trampolines,

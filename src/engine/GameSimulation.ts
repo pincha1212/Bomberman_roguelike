@@ -1760,8 +1760,12 @@ export class GameSimulation {
     const roster = biome.enemyRoster;
     const count = Math.min(cfg.enemyCount, candidates.length);
     for (let idx = 0; idx < count; idx++) {
-      const pickIdx = Math.floor(Math.random() * candidates.length);
-      const sp = candidates.splice(pickIdx, 1)[0];
+      let sp: GridPoint | undefined;
+      while (candidates.length > 0 && !sp) {
+        const pickIdx = Math.floor(Math.random() * candidates.length);
+        const candidate = candidates.splice(pickIdx, 1)[0];
+        if (candidate && isValidWaveSpawn(candidate.x, candidate.y)) sp = candidate;
+      }
       if (!sp) break;
       blockedSpawnTiles.add(sp.x + ',' + sp.y);
       const isMiniBoss = cfg.hasMiniBoss && idx === 0;
@@ -1988,6 +1992,11 @@ export class GameSimulation {
     }
     for (const block of this.collapse.fallingBlocks) {
       blocked.add(`${block.gx},${block.gy}`);
+    }
+    if (this.boss && !this.boss.defeated) {
+      const gx = Math.floor((this.boss.x + this.boss.width / 2) / TILE_SIZE);
+      const gy = Math.floor((this.boss.y + this.boss.height / 2) / TILE_SIZE);
+      blocked.add(`${gx},${gy}`);
     }
     return blocked;
   }
@@ -3561,8 +3570,24 @@ export class GameSimulation {
 
     let spawned = 0;
     while (spawned < count && candidates.length > 0) {
-      const pickIdx = Math.floor(Math.random() * candidates.length);
-      const { x: gx, y: gy } = candidates.splice(pickIdx, 1)[0];
+      let spawn: GridPoint | undefined;
+      while (candidates.length > 0 && !spawn) {
+        const pickIdx = Math.floor(Math.random() * candidates.length);
+        const candidate = candidates.splice(pickIdx, 1)[0];
+        if (
+          candidate &&
+          isSafeEntitySpawnTile(this.tiles, candidate.x, candidate.y, 30, 30, {
+            canFly: true,
+            bombs: this.bombs,
+            blockedTiles: blockedSpawnTiles,
+          })
+        ) {
+          spawn = candidate;
+        }
+      }
+      if (!spawn) break;
+      const gx = spawn.x;
+      const gy = spawn.y;
       blockedSpawnTiles.add(gx + ',' + gy);
       const base = ENEMY_BASE_STATS.VOLADOR;
       const profile = getEnemyBiomeProfile('VOLADOR', 'moss');

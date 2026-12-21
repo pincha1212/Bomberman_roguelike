@@ -36,6 +36,7 @@ import {
   findMountJumpLandingTile,
   findSafeCenterTile,
   findSafeEntitySpawnTile,
+  isSafeEntitySpawnTile,
   findThrowLandingTile,
   findTrampolineLandingTile,
   formatRunDuration,
@@ -1720,25 +1721,36 @@ export class GameSimulation {
     const gridH = this.tiles.length;
     const gridW = this.tiles[0]?.length ?? 15;
     const biome = getWorldBiomeForLevel(wave);
-    const pgx = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
-    const pgy = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
+    const livingPlayers = this.players.filter((candidate) => !candidate.isDead && !candidate.isDowned);
+    const blockedSpawnTiles = this.getOccupiedEntitySpawnTiles();
+    for (const key of this.getDangerousTileSet()) blockedSpawnTiles.add(key);
+
+    const farEnoughFromSquad = (gx: number, gy: number, minDistance: number): boolean =>
+      livingPlayers.every((candidate) => {
+        const px = Math.floor((candidate.x + candidate.width / 2) / TILE_SIZE);
+        const py = Math.floor((candidate.y + candidate.height / 2) / TILE_SIZE);
+        return Math.abs(gx - px) + Math.abs(gy - py) >= minDistance;
+      });
+    const isValidWaveSpawn = (gx: number, gy: number): boolean =>
+      isSafeEntitySpawnTile(this.tiles, gx, gy, 32, 32, {
+        bombs: this.bombs,
+        blockedTiles: blockedSpawnTiles,
+      });
 
     const candidates: GridPoint[] = [];
     for (let gy = 1; gy < gridH - 1; gy++) {
       for (let gx = 1; gx < gridW - 1; gx++) {
-        if (this.tiles[gy]?.[gx] !== TileType.EMPTY) continue;
-        if (Math.abs(gx - pgx) + Math.abs(gy - pgy) < 4) continue;
+        if (!farEnoughFromSquad(gx, gy, 4) || !isValidWaveSpawn(gx, gy)) continue;
         candidates.push({ x: gx, y: gy });
       }
     }
 
-    // Fallback to open tiles further than 2 tiles if arena still has many blocks
+    // Fallback keeps a smaller buffer, but still rejects bombs, occupied cells and sealed tiles.
     if (candidates.length < cfg.enemyCount) {
       for (let gy = 1; gy < gridH - 1; gy++) {
         for (let gx = 1; gx < gridW - 1; gx++) {
-          if (this.tiles[gy]?.[gx] !== TileType.EMPTY) continue;
-          if (Math.abs(gx - pgx) + Math.abs(gy - pgy) < 2) continue;
-          if (!candidates.some((c) => c.x === gx && c.y === gy)) {
+          if (!farEnoughFromSquad(gx, gy, 2) || !isValidWaveSpawn(gx, gy)) continue;
+          if (!candidates.some((candidate) => candidate.x === gx && candidate.y === gy)) {
             candidates.push({ x: gx, y: gy });
           }
         }
@@ -1746,11 +1758,12 @@ export class GameSimulation {
     }
 
     const roster = biome.enemyRoster;
-    const count = Math.min(cfg.enemyCount, Math.max(1, candidates.length));
+    const count = Math.min(cfg.enemyCount, candidates.length);
     for (let idx = 0; idx < count; idx++) {
       const pickIdx = Math.floor(Math.random() * candidates.length);
       const sp = candidates.splice(pickIdx, 1)[0];
       if (!sp) break;
+      blockedSpawnTiles.add(sp.x + ',' + sp.y);
       const isMiniBoss = cfg.hasMiniBoss && idx === 0;
       const enemyType = isMiniBoss ? 'DEATH_ECHO' : roster[idx % roster.length];
       const base = ENEMY_BASE_STATS[enemyType];
@@ -1779,7 +1792,7 @@ export class GameSimulation {
         canFly: base.canFly,
         turnCommitMs: 0,
         hitFlashMs: 0,
-        stunTimerMs: isInitial ? 0 : 450,
+        stunTimerMs: 0,
         koTimerMs: 0,
         dying: false,
         recentTiles: [],
@@ -3530,12 +3543,27 @@ export class GameSimulation {
   private summonBossMinions(count: number, pgx: number, pgy: number): number {
     const gridH = this.tiles.length;
     const gridW = this.tiles[0]?.length ?? 15;
+    const blockedSpawnTiles = this.getOccupiedEntitySpawnTiles();
+    for (const key of this.getDangerousTileSet()) blockedSpawnTiles.add(key);
+    const candidates: GridPoint[] = [];
+    for (let gy = 1; gy < gridH - 1; gy++) {
+      for (let gx = 1; gx < gridW - 1; gx++) {
+        if (Math.abs(gx - pgx) + Math.abs(gy - pgy) < 3) continue;
+        if (isSafeEntitySpawnTile(this.tiles, gx, gy, 30, 30, {
+          canFly: true,
+          bombs: this.bombs,
+          blockedTiles: blockedSpawnTiles,
+        })) {
+          candidates.push({ x: gx, y: gy });
+        }
+      }
+    }
+
     let spawned = 0;
-    for (let attempt = 0; attempt < 30 && spawned < count; attempt++) {
-      const gx = 1 + Math.floor(Math.random() * Math.max(1, gridW - 2));
-      const gy = 1 + Math.floor(Math.random() * Math.max(1, gridH - 2));
-      if (this.tiles[gy]?.[gx] !== TileType.EMPTY) continue;
-      if (Math.abs(gx - pgx) + Math.abs(gy - pgy) < 3) continue;
+    while (spawned < count && candidates.length > 0) {
+      const pickIdx = Math.floor(Math.random() * candidates.length);
+      const { x: gx, y: gy } = candidates.splice(pickIdx, 1)[0];
+      blockedSpawnTiles.add(gx + ',' + gy);
       const base = ENEMY_BASE_STATS.VOLADOR;
       const profile = getEnemyBiomeProfile('VOLADOR', 'moss');
       const size = 30;

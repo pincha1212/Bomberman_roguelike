@@ -137,6 +137,25 @@ export function getGameModeDef(mode?: GameModeId | null): GameModeDef {
   return GAME_MODE_DEFS.roguelike;
 }
 
+/** A player remains eligible while alive or waiting to respawn with lives left. */
+export function isPlayerStillInMatch(player: Pick<PlayerState, 'isDead' | 'livesLeft'>): boolean {
+  return !player.isDead || (player.livesLeft ?? 0) > 0;
+}
+
+/** A squad is definitively defeated only after every member has no remaining life. */
+export function isSquadDefeated(
+  players: ReadonlyArray<Pick<PlayerState, 'isDead' | 'livesLeft'>>
+): boolean {
+  return !players.some(isPlayerStillInMatch);
+}
+
+/** Co-op uses a downed/revive state instead of consuming individual lives. */
+export function isCoopSquadDefeated(
+  players: ReadonlyArray<Pick<PlayerState, 'isDead' | 'isDowned'>>
+): boolean {
+  return !players.some((player) => !player.isDead && !player.isDowned);
+}
+
 export function getCornerSpawnPoints(width: number, height: number): GridPoint[] {
   return [
     { x: 1, y: 1 },

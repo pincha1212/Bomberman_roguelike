@@ -6,6 +6,9 @@ import {
   getCornerSpawnPoints,
   getGameModeDef,
   getSharedTeamPowerupBonus,
+  isCoopSquadDefeated,
+  isPlayerStillInMatch,
+  isSquadDefeated,
   getSquadSpawnPoints,
   getSurvivalWaveConfig,
   pickSurvivalWaveBuff,
@@ -1636,7 +1639,7 @@ export class GameSimulation {
       const alphaPts = this.teamScores.alpha;
       const betaPts = this.teamScores.beta;
       if (alphaPts === betaPts) {
-        this.pendingVictory = true;
+        this.pendingVictory = false;
         this.pendingDeathCause = 'Empate técnico por tiempo';
       } else {
         this.pendingVictory = alphaPts > betaPts;
@@ -3336,11 +3339,17 @@ export class GameSimulation {
     };
   }
 
-  private triggerBossBiomeAbility(boss: BossEntity, bcx: number, bcy: number): void {
+  private triggerBossBiomeAbility(
+    boss: BossEntity,
+    bcx: number,
+    bcy: number,
+    targetGx: number,
+    targetGy: number
+  ): void {
     const gridH = this.tiles.length;
     const gridW = this.tiles[0]?.length ?? 15;
-    const pgx = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
-    const pgy = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
+    const pgx = targetGx;
+    const pgy = targetGy;
 
     if (boss.bossType === 'BOSS_HIELO') {
       boss.pendingFrostMs = 640;
@@ -3502,6 +3511,7 @@ export class GameSimulation {
       return;
     }
 
+    const activePlayers = this.players.filter((candidate) => !candidate.isDead && !candidate.isDowned);
     const nextPhase = getBossPhase(boss.hp, boss.maxHp);
     if (nextPhase !== boss.phase) {
       boss.phase = nextPhase;
@@ -3515,8 +3525,19 @@ export class GameSimulation {
       boss.aiState = 'windup';
       boss.aiStateTimerMs = BOSS_CONFIG.windupDurationMs[boss.phase];
       if (boss.bossType === 'BOSS_MUSGO') {
-        const pgx = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
-        const pgy = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
+        const bossCx = boss.x + boss.width / 2;
+        const bossCy = boss.y + boss.height / 2;
+        const minionTarget = [...activePlayers].sort(
+          (a, b) =>
+            Math.hypot(a.x + a.width / 2 - bossCx, a.y + a.height / 2 - bossCy) -
+            Math.hypot(b.x + b.width / 2 - bossCx, b.y + b.height / 2 - bossCy)
+        )[0];
+        const pgx = minionTarget
+          ? Math.floor((minionTarget.x + minionTarget.width / 2) / TILE_SIZE)
+          : Math.floor(bossCx / TILE_SIZE);
+        const pgy = minionTarget
+          ? Math.floor((minionTarget.y + minionTarget.height / 2) / TILE_SIZE)
+          : Math.floor(bossCy / TILE_SIZE);
         this.summonBossMinions(boss.phase === 3 ? 2 : 1, pgx, pgy);
       }
     }
@@ -3529,33 +3550,42 @@ export class GameSimulation {
       boss.twitchAngle = (Math.random() < 0.5 ? -1 : 1) * (fastTwitch ? 0.12 : 0.065);
     }
 
-    const pgx = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
-    const pgy = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
-    const pcx = this.player.x + this.player.width / 2;
-    const pcy = this.player.y + this.player.height / 2;
     const bcx = boss.x + boss.width / 2;
     const bcy = boss.y + boss.height / 2;
-
     const bVis = getBossVisionProfile(boss);
     const curBossAngle = boss.visionAngle ?? directionToAngle(boss.dir);
-    const seesPlayer =
-      this.phase === 'playing' &&
-      !this.player.isJumping &&
-      isRectVisibleInCone(
-        this.tiles,
-        bcx,
-        bcy,
-        curBossAngle,
-        bVis.halfAngleRad,
-        bVis.rangePx,
-        bVis.ambientRadiusPx,
-        this.player.x,
-        this.player.y,
-        this.player.width,
-        this.player.height
-      );
+    const visibleTarget = this.phase === 'playing'
+      ? activePlayers
+          .filter((candidate) => !candidate.isJumping)
+          .filter((candidate) =>
+            isRectVisibleInCone(
+              this.tiles,
+              bcx,
+              bcy,
+              curBossAngle,
+              bVis.halfAngleRad,
+              bVis.rangePx,
+              bVis.ambientRadiusPx,
+              candidate.x,
+              candidate.y,
+              candidate.width,
+              candidate.height
+            )
+          )
+          .sort(
+            (a, b) =>
+              Math.hypot(a.x + a.width / 2 - bcx, a.y + a.height / 2 - bcy) -
+              Math.hypot(b.x + b.width / 2 - bcx, b.y + b.height / 2 - bcy)
+          )[0]
+      : undefined;
+    const pgx = visibleTarget
+      ? Math.floor((visibleTarget.x + visibleTarget.width / 2) / TILE_SIZE)
+      : boss.lastKnownPlayerTile?.x ?? Math.floor(bcx / TILE_SIZE);
+    const pgy = visibleTarget
+      ? Math.floor((visibleTarget.y + visibleTarget.height / 2) / TILE_SIZE)
+      : boss.lastKnownPlayerTile?.y ?? Math.floor(bcy / TILE_SIZE);
 
-    if (seesPlayer) {
+    if (visibleTarget) {
       boss.canSeePlayer = true;
       boss.lastKnownPlayerTile = { x: pgx, y: pgy };
       boss.alertTimerMs = 3400;
@@ -3568,13 +3598,13 @@ export class GameSimulation {
     }
 
     const hasBossVisualLead = Boolean(boss.canSeePlayer || (boss.alertTimerMs ?? 0) > 0);
-    const targetX = boss.canSeePlayer
-      ? pcx
+    const targetX = visibleTarget
+      ? visibleTarget.x + visibleTarget.width / 2
       : boss.lastKnownPlayerTile
         ? (boss.lastKnownPlayerTile.x + 0.5) * TILE_SIZE
         : bcx;
-    const targetY = boss.canSeePlayer
-      ? pcy
+    const targetY = visibleTarget
+      ? visibleTarget.y + visibleTarget.height / 2
       : boss.lastKnownPlayerTile
         ? (boss.lastKnownPlayerTile.y + 0.5) * TILE_SIZE
         : bcy;
@@ -3627,7 +3657,7 @@ export class GameSimulation {
     } else if (boss.aiState === 'windup') {
       // Freezes and rears up menacingly — triggers biome boss ability only if alerted to player
       if (this.phase === 'playing' && hasBossVisualLead && boss.abilityCooldownMs <= 0 && boss.bossType !== 'BOSS_ARANA') {
-        this.triggerBossBiomeAbility(boss, bcx, bcy);
+        this.triggerBossBiomeAbility(boss, bcx, bcy, pgx, pgy);
       }
       targetSpeedMult = 0;
       if (boss.aiStateTimerMs <= 0) {
@@ -3795,20 +3825,22 @@ export class GameSimulation {
       boss.isMoving = false;
     }
 
-    if (
-      !this.player.isJumping &&
-      this.rectsOverlap(
-        this.player.x + 3,
-        this.player.y + 3,
-        this.player.width - 6,
-        this.player.height - 6,
-        boss.x + 4,
-        boss.y + 4,
-        boss.width - 8,
-        boss.height - 8
-      )
-    ) {
-      this.damagePlayer(`Embestida de ${boss.name}`);
+    for (const bp of this.players) {
+      if (bp.isDead || bp.isDowned || bp.isJumping) continue;
+      if (
+        this.rectsOverlap(
+          bp.x + 3,
+          bp.y + 3,
+          bp.width - 6,
+          bp.height - 6,
+          boss.x + 4,
+          boss.y + 4,
+          boss.width - 8,
+          boss.height - 8
+        )
+      ) {
+        this.damageBomber(bp, `Embestida de ${boss.name}`);
+      }
     }
   }
 
@@ -3904,13 +3936,16 @@ export class GameSimulation {
           this.gridRevision += 1;
           this.renderer.updateTerrainTile(fb.gx, fb.gy, this.tiles, this.mapVisualSalt, this.dirtTiles, this.wallTheme);
 
-          const pgx = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
-          const pgy = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
-          if (pgx === fb.gx && pgy === fb.gy) {
+          for (const bp of this.players) {
+            if (bp.isDead || bp.isDowned || bp.isJumping) continue;
+            const pgx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
+            const pgy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
+            if (pgx !== fb.gx || pgy !== fb.gy) continue;
+
             const safe = findSafeCenterTile(this.tiles, this.collapse.fallingBlocks);
-            this.player.x = safe.x * TILE_SIZE + (TILE_SIZE - this.player.width) / 2;
-            this.player.y = safe.y * TILE_SIZE + (TILE_SIZE - this.player.height) / 2;
-            this.damagePlayer('Aplastado por el colapso');
+            bp.x = safe.x * TILE_SIZE + (TILE_SIZE - bp.width) / 2;
+            bp.y = safe.y * TILE_SIZE + (TILE_SIZE - bp.height) / 2;
+            this.damageBomber(bp, 'Aplastado por el colapso');
           }
 
           this.enemies = this.enemies.filter((e) => {
@@ -4020,50 +4055,73 @@ export class GameSimulation {
       this.pendingDeathCause = cause;
       const attacker = attackerPlayerId ? this.players.find((x) => x.id === attackerPlayerId) : undefined;
 
-      if (this.gameMode === 'ffa' || this.gameMode === 'teams2v2') {
+      if (
+        this.gameMode === 'ffa' ||
+        this.gameMode === 'teams2v2' ||
+        this.gameMode === 'roguelike' ||
+        this.gameMode === 'survival'
+      ) {
         p.deaths = (p.deaths ?? 0) + 1;
-        p.livesLeft = Math.max(0, (p.livesLeft ?? 3) - 1);
-        if (attacker && attacker !== p) {
+        p.livesLeft = Math.max(0, (p.livesLeft ?? getGameModeDef(this.gameMode).startingLives) - 1);
+        const isCompetitiveMode = this.gameMode === 'ffa' || this.gameMode === 'teams2v2';
+        if (isCompetitiveMode && attacker && attacker !== p) {
           attacker.kills = (attacker.kills ?? 0) + 1;
           this.addScoreForPlayer(attacker, 100);
-        } else if (attacker && attacker === p) {
+        } else if (isCompetitiveMode && attacker && attacker === p) {
           this.addScoreForPlayer(p, -25);
         }
 
         p.isDead = true;
-        p.respawnTimerMs = (p.livesLeft ?? 0) > 0 ? getGameModeDef(this.gameMode).respawnDelayMs : 0;
-        this.spawnFloater(p.livesLeft && p.livesLeft > 0 ? '¡ELIMINADO!' : '¡FUERA!', p.x + p.width / 2, p.y, '#f87171');
+        p.respawnTimerMs =
+          (p.livesLeft ?? 0) > 0 ? getGameModeDef(this.gameMode).respawnDelayMs : 0;
+        this.spawnFloater(
+          p.livesLeft && p.livesLeft > 0 ? '¡ELIMINADO!' : '¡FUERA!',
+          p.x + p.width / 2,
+          p.y,
+          '#f87171'
+        );
 
         if (this.gameMode === 'teams2v2') {
-          const alphaAlive = this.players.filter((x) => x.team === 'alpha' && ((x.livesLeft ?? 0) > 0 || !x.isDead)).length;
-          const betaAlive = this.players.filter((x) => x.team === 'beta' && ((x.livesLeft ?? 0) > 0 || !x.isDead)).length;
+          const alphaAlive = this.players.filter(
+            (candidate) => candidate.team === 'alpha' && isPlayerStillInMatch(candidate)
+          ).length;
+          const betaAlive = this.players.filter(
+            (candidate) => candidate.team === 'beta' && isPlayerStillInMatch(candidate)
+          ).length;
+
           if (alphaAlive === 0 || betaAlive === 0) {
-            this.pendingVictory = alphaAlive > 0;
-            this.pendingDeathCause = alphaAlive > 0 ? 'Victoria del Equipo Azul' : 'Victoria del Equipo Rojo';
+            this.pendingVictory = alphaAlive > 0 && betaAlive === 0;
+            this.pendingDeathCause =
+              alphaAlive > 0 && betaAlive === 0
+                ? 'Victoria del Equipo Azul'
+                : betaAlive > 0 && alphaAlive === 0
+                  ? 'Victoria del Equipo Rojo'
+                  : 'Empate · Ambos equipos eliminados';
             this.deathCooldownMs = 450;
           }
         } else if (this.gameMode === 'ffa') {
-          const activeAlive = this.players.filter((x) => (x.livesLeft ?? 0) > 0 || !x.isDead);
+          const activeAlive = this.players.filter(isPlayerStillInMatch);
           if (activeAlive.length <= 1) {
-            const winner = activeAlive[0] ?? p;
-            this.pendingVictory = winner === this.player;
-            this.pendingDeathCause = `Ganador: ${winner.name}`;
+            const winner = activeAlive[0];
+            this.pendingVictory = Boolean(winner && winner === this.player);
+            this.pendingDeathCause = winner ? `Ganador: ${winner.name}` : 'Todos eliminados · Sin ganador';
             this.deathCooldownMs = 450;
           }
+        } else if (isSquadDefeated(this.players)) {
+          this.pendingVictory = false;
+          this.pendingDeathCause = `Escuadrón eliminado · ${cause}`;
+          this.deathCooldownMs = 450;
         }
       } else if (this.gameMode === 'coop') {
         p.isDowned = true;
         p.reviveProgressMs = 0;
         p.deaths = (p.deaths ?? 0) + 1;
         this.spawnFloater('¡CAÍDO!', p.x + p.width / 2, p.y, '#34d399');
-        const squadAlive = this.players.some((x) => !x.isDead && !x.isDowned);
-        if (!squadAlive) {
+        if (isCoopSquadDefeated(this.players)) {
           this.pendingVictory = false;
-          this.pendingDeathCause = cause;
+          this.pendingDeathCause = `Escuadrón sin aliados activos · ${cause}`;
           this.deathCooldownMs = 450;
         }
-      } else {
-        this.deathCooldownMs = 450;
       }
       this.emitHud(true);
     } else {
@@ -4071,10 +4129,6 @@ export class GameSimulation {
       this.spawnFloater('-1 ♥', p.x + p.width / 2, p.y, '#f87171');
       this.emitHud(true);
     }
-  }
-
-  private damagePlayer(cause: string): void {
-    this.damageBomber(this.player, cause);
   }
 
   private finalizeGameOver(victory = false): void {
@@ -4111,7 +4165,7 @@ export class GameSimulation {
           : this.teamScores.beta > this.teamScores.alpha
             ? '¡VICTORIA DEL EQUIPO ROJO!'
             : '¡EMPATE TÉCNICO!'
-        : this.gameMode === 'ffa' && top
+        : this.gameMode === 'ffa' && top && !this.pendingDeathCause.startsWith('Todos eliminados')
           ? `¡GANADOR: ${top.name.toUpperCase()} (${top.score} PTS)!`
           : undefined;
 
@@ -4307,9 +4361,6 @@ export class GameSimulation {
   }
 
   private updateTrampolines(dtMs: number): void {
-    const pGx = Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE);
-    const pGy = Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE);
-
     for (const t of this.trampolines) {
       const ventCx = (t.gx + 0.5) * TILE_SIZE;
       const ventCy = (t.gy + 0.55) * TILE_SIZE;
@@ -4319,7 +4370,13 @@ export class GameSimulation {
         (b) => b.state !== 'CARRIED' && b.state !== 'THROWN' && b.gx === t.gx && b.gy === t.gy
       );
 
-      let someoneOnIt = pGx === t.gx && pGy === t.gy && !this.player.isJumping;
+      const playersOnVent = this.players.filter((bp) => {
+        if (bp.isDead || bp.isDowned || bp.isJumping) return false;
+        const gx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
+        const gy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
+        return gx === t.gx && gy === t.gy;
+      });
+      let someoneOnIt = playersOnVent.length > 0;
 
       if (!someoneOnIt) {
         for (const enemy of this.enemies) {
@@ -4389,8 +4446,13 @@ export class GameSimulation {
           t.sparkCooldownMs = 80;
           this.renderer.spawnVentEmbersPx(ventCx, ventCy, 14, true);
 
-          if (pGx === t.gx && pGy === t.gy && !this.player.isJumping) {
-            const dirVec = DIR_VECTOR[this.player.dir];
+          for (const bp of this.players) {
+            if (bp.isDead || bp.isDowned || bp.isJumping) continue;
+            const playerGx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
+            const playerGy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
+            if (playerGx !== t.gx || playerGy !== t.gy) continue;
+
+            const dirVec = DIR_VECTOR[bp.dir];
             const dest = findTrampolineLandingTile(
               this.tiles,
               this.bombs,
@@ -4400,15 +4462,15 @@ export class GameSimulation {
               dirVec.dy,
               3
             );
-            this.player.isJumping = true;
-            this.player.jumpProgress = 0;
-            this.player.jumpDurationMs = 380;
-            this.player.jumpStartPx = this.player.x;
-            this.player.jumpStartPy = this.player.y;
-            this.player.jumpTargetPx = dest.x * TILE_SIZE + (TILE_SIZE - this.player.width) / 2;
-            this.player.jumpTargetPy = dest.y * TILE_SIZE + (TILE_SIZE - this.player.height) / 2;
-            this.player.squashX = 0.82;
-            this.player.squashY = 1.24;
+            bp.isJumping = true;
+            bp.jumpProgress = 0;
+            bp.jumpDurationMs = 380;
+            bp.jumpStartPx = bp.x;
+            bp.jumpStartPy = bp.y;
+            bp.jumpTargetPx = dest.x * TILE_SIZE + (TILE_SIZE - bp.width) / 2;
+            bp.jumpTargetPy = dest.y * TILE_SIZE + (TILE_SIZE - bp.height) / 2;
+            bp.squashX = 0.82;
+            bp.squashY = 1.24;
             audioController.playSfx('reward');
             this.shakeTrauma = Math.max(this.shakeTrauma, 0.3);
           }

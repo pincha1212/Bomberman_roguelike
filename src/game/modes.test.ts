@@ -1,0 +1,49 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { isCoopSquadDefeated, isPlayerStillInMatch, isSquadDefeated } from './modes';
+
+test('a dead player with lives remaining is still in the match while waiting to respawn', () => {
+  assert.equal(isPlayerStillInMatch({ isDead: true, livesLeft: 2 }), true);
+  assert.equal(isPlayerStillInMatch({ isDead: false, livesLeft: 0 }), true);
+});
+
+test('one permanently eliminated squad member does not defeat the surviving allies', () => {
+  assert.equal(
+    isSquadDefeated([
+      { isDead: true, livesLeft: 0 },
+      { isDead: false, livesLeft: 2 },
+      { isDead: true, livesLeft: 1 },
+    ]),
+    false
+  );
+});
+
+test('a squad is defeated only when every member is permanently eliminated', () => {
+  assert.equal(
+    isSquadDefeated([
+      { isDead: true, livesLeft: 0 },
+      { isDead: true, livesLeft: 0 },
+      { isDead: true, livesLeft: 0 },
+    ]),
+    true
+  );
+  assert.equal(isSquadDefeated([]), true);
+});
+
+test('co-op only ends when every member is downed or dead', () => {
+  assert.equal(
+    isCoopSquadDefeated([
+      { isDead: false, isDowned: true },
+      { isDead: false, isDowned: false },
+    ]),
+    false
+  );
+  assert.equal(
+    isCoopSquadDefeated([
+      { isDead: false, isDowned: true },
+      { isDead: false, isDowned: true },
+      { isDead: true, isDowned: false },
+    ]),
+    true
+  );
+});

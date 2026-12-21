@@ -627,8 +627,10 @@ export class CanvasGameRenderer {
     }
 
     if (cameraMode === 'action') {
+      const availablePlayers = (players ?? [player]).filter((p) => !p.isDead && !p.isDowned);
       const localHumans = (players ?? [player]).filter((p) => !p.isDead && p.controlSlot !== 'ai');
-      const focusPlayers = localHumans.length > 0 ? localHumans : [player];
+      const focusPlayers =
+        localHumans.length > 0 ? localHumans : availablePlayers.length > 0 ? availablePlayers : [player];
       let sumX = 0;
       let sumY = 0;
       let minX = Infinity;

@@ -189,6 +189,81 @@ export function canOccupyRect(
   return corners.every((c) => canOccupyTile(tiles, c.gx, c.gy, options));
 }
 
+export interface EntitySpawnOptions {
+  canFly?: boolean;
+  bombs?: BombEntity[];
+  blockedTiles?: ReadonlySet<string>;
+  requireEscapeRoute?: boolean;
+}
+
+/** True only when an entity can spawn on the tile and has a usable exit. */
+export function isSafeEntitySpawnTile(
+  tiles: TileType[][],
+  gx: number,
+  gy: number,
+  width: number,
+  height: number,
+  options: EntitySpawnOptions = {}
+): boolean {
+  const gridHeight = tiles.length;
+  const gridWidth = tiles[0]?.length ?? 0;
+  if (gx <= 0 || gy <= 0 || gx >= gridWidth - 1 || gy >= gridHeight - 1) return false;
+  if (tiles[gy]?.[gx] !== TileType.EMPTY) return false;
+
+  const blockedTiles = options.blockedTiles;
+  const tileKey = (x: number, y: number): string => `${x},${y}`;
+  if (blockedTiles?.has(tileKey(gx, gy))) return false;
+
+  const spawnX = gx * TILE_SIZE + (TILE_SIZE - width) / 2;
+  const spawnY = gy * TILE_SIZE + (TILE_SIZE - height) / 2;
+  const movementOptions = { canFly: options.canFly ?? false, bombs: options.bombs ?? [] };
+  if (!canOccupyRect(tiles, spawnX, spawnY, width, height, movementOptions)) return false;
+  if (options.requireEscapeRoute === false) return true;
+
+  const exits = [
+    { x: gx, y: gy - 1 },
+    { x: gx, y: gy + 1 },
+    { x: gx - 1, y: gy },
+    { x: gx + 1, y: gy },
+  ];
+  return exits.some((exit) => {
+    if (blockedTiles?.has(tileKey(exit.x, exit.y))) return false;
+    return canOccupyRect(
+      tiles,
+      exit.x * TILE_SIZE + (TILE_SIZE - width) / 2,
+      exit.y * TILE_SIZE + (TILE_SIZE - height) / 2,
+      width,
+      height,
+      movementOptions
+    );
+  });
+}
+
+/** Finds the nearest valid spawn location, preferring the requested tile. */
+export function findSafeEntitySpawnTile(
+  tiles: TileType[][],
+  preferred: GridPoint,
+  width: number,
+  height: number,
+  options: EntitySpawnOptions = {}
+): GridPoint | null {
+  const candidates: GridPoint[] = [];
+  for (let gy = 1; gy < tiles.length - 1; gy++) {
+    for (let gx = 1; gx < (tiles[0]?.length ?? 0) - 1; gx++) {
+      if (isSafeEntitySpawnTile(tiles, gx, gy, width, height, options)) {
+        candidates.push({ x: gx, y: gy });
+      }
+    }
+  }
+
+  candidates.sort((a, b) => {
+    const distA = Math.abs(a.x - preferred.x) + Math.abs(a.y - preferred.y);
+    const distB = Math.abs(b.x - preferred.x) + Math.abs(b.y - preferred.y);
+    return distA - distB || a.y - b.y || a.x - b.x;
+  });
+  return candidates[0] ?? null;
+}
+
 function moveSingleSubStep(params: {
   tiles: TileType[][];
   x: number;

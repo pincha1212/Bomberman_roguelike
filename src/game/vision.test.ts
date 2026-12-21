@@ -5,6 +5,7 @@ import {
   computeAmbientHaloPolygon,
   computeCircularSightAlpha,
   computeEntityPriorityAlpha,
+  computePlayerVisibilityAlpha,
   computeVisionConePolygon,
   directionToAngle,
   getEnemyVisionProfile,
@@ -390,6 +391,44 @@ test('circular sight alpha and temporal fade ease entities out over extra steps'
   assert.ok(afterShortStep > 0.3 && afterShortStep < 1, 'Entity should linger softly before reaching floor');
   const afterLongStep = stepVisibilityAlpha(afterShortStep, 0, 0.6);
   assert.equal(afterLongStep, 0, 'Entity should finish fading out after ~0.8s out of sight');
+});
+
+test('Bomberman sprites are visible only inside observer sight and never through walls', () => {
+  const grid = makeOpenGrid(15);
+  grid[7][5] = TileType.WALL;
+  const observers = [
+    { x: 2.5 * TILE_SIZE, y: 7.5 * TILE_SIZE, fullRadiusPx: 212, fadeRadiusPx: 332 },
+  ];
+
+  const visibleBomberAlpha = computePlayerVisibilityAlpha({
+    tiles: grid,
+    observers,
+    rx: 4 * TILE_SIZE + 8,
+    ry: 7 * TILE_SIZE + 8,
+    rw: 32,
+    rh: 32,
+  });
+  assert.equal(visibleBomberAlpha, 1, 'Bomberman directly inside the visor must be fully visible');
+
+  const hiddenBehindWallAlpha = computePlayerVisibilityAlpha({
+    tiles: grid,
+    observers,
+    rx: 6 * TILE_SIZE + 8,
+    ry: 7 * TILE_SIZE + 8,
+    rw: 32,
+    rh: 32,
+  });
+  assert.equal(hiddenBehindWallAlpha, 0, 'A wall must block Bomberman visibility');
+
+  const outsideVisionAlpha = computePlayerVisibilityAlpha({
+    tiles: grid,
+    observers,
+    rx: 11 * TILE_SIZE + 8,
+    ry: 7 * TILE_SIZE + 8,
+    rw: 32,
+    rh: 32,
+  });
+  assert.equal(outsideVisionAlpha, 0, 'A Bomberman outside the visor radius must remain hidden');
 });
 
 test('priority visibility keeps bombs, enemies, and revealed items visible behind pillars or at long distance', () => {

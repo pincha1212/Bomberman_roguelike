@@ -2442,10 +2442,26 @@ export function drawAuthenticPlayerSprite(
     drawn = true;
   }
 
-  // The authored sprite sheet is the only player appearance.
-  // Do not silently replace it with the old geometric/vector rig while assets load
-  // or when a path is broken: that made the game show a different character.
-  // If the image is not ready yet, skip this frame and draw it on the next render.
+  // Resilient fallback: if sprite sheet assets are still loading or unavailable,
+  // immediately render the Bomberman rig with the character's unique palette so no entity is ever invisible.
+  if (!drawn) {
+    const charDef = getCharacterDef(characterId);
+    drawBombermanRig2D(
+      ctx,
+      cx,
+      feetBaseY - 24,
+      dir,
+      walkCycle,
+      isMoving,
+      false,
+      false,
+      charDef.palette.helmet,
+      charDef.palette.suit,
+      charDef.palette.helmetShade,
+      charDef.palette.accent
+    );
+    drawn = true;
+  }
 
   ctx.restore();
 }
@@ -4372,8 +4388,9 @@ export function drawBoss2D(ctx: CanvasRenderingContext2D, boss: BossEntity, time
 
   // Frost pulse telegraph ring for Titán de Escarcha
   if (!boss.defeated && (boss.pendingFrostMs ?? 0) > 0) {
-    const prog = 1 - Math.max(0, (boss.pendingFrostMs ?? 0) / 640);
-    const radius = 36 + prog * 170;
+    const maxFrost = (boss.pendingFrostMs ?? 0) > 640 ? 2200 : 640;
+    const prog = 1 - Math.max(0, Math.min(1, (boss.pendingFrostMs ?? 0) / maxFrost));
+    const radius = Math.max(4, 36 + prog * 170);
     ctx.strokeStyle = `rgba(125, 211, 252, ${Math.max(0.15, 1 - prog)})`;
     ctx.lineWidth = 4;
     ctx.beginPath();

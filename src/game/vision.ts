@@ -439,12 +439,14 @@ export function computeEntityPriorityAlpha(params: {
     }
   }
 
-  // Tactical priority visibility floors (never pop out to 0 for critical/high/revealed items)
+  // Tactical priority visibility floors
   let minFloor = 0;
   if (priority === 'critical') {
     minFloor = 0.76;
+  } else if (priority === 'player') {
+    minFloor = 1.0; // Players and bots are fully visible
   } else if (priority === 'high') {
-    minFloor = nearestDist <= TILE_SIZE * 7.5 ? 0.38 : 0.28;
+    minFloor = 0; // Enemies are hidden outside vision (0) and visible inside vision (>0)
   } else if (priority === 'normal') {
     minFloor = 0.5;
   }

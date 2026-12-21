@@ -170,10 +170,10 @@ export const BOMB_VARIANTS: Record<BombVariantId, BombVariantSpec> = {
 export function createInitialBombStock(): BombStockMap {
   return {
     classic: Number.POSITIVE_INFINITY,
-    pierce: 2,
-    cryo: 2,
-    cluster: 1,
-    remote: 2,
+    pierce: 0,
+    cryo: 0,
+    cluster: 0,
+    remote: 0,
   };
 }
 

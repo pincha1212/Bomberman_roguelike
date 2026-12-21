@@ -42,19 +42,19 @@ export const GAME_MODE_DEFS: Record<GameModeId, GameModeDef> = {
     id: 'roguelike',
     name: 'Aventura Roguelike',
     shortLabel: 'AVENTURA',
-    tagline: 'Campaña 5 Biomas + Jefes',
-    description: 'Explorá niveles procedurales, rescatá mascotas y derrotá a los 5 jefes de bioma.',
+    tagline: 'Escuadrón 4P · 5 Biomas + Jefes',
+    description: 'Explorá niveles con tu escuadrón de 4 Bombers, rescaten mascotas y derroten a los 5 jefes.',
     accentColor: '#fbbf24',
-    maxPlayers: 1,
-    hasTeams: false,
-    friendlyFire: true,
-    sharedVision: false,
-    sharedPowerups: false,
+    maxPlayers: 4,
+    hasTeams: true,
+    friendlyFire: false,
+    sharedVision: true,
+    sharedPowerups: true,
     hasEnemies: true,
     hasWaves: false,
     matchDurationMs: 0,
-    startingLives: 1,
-    respawnDelayMs: 0,
+    startingLives: 3,
+    respawnDelayMs: 2000,
   },
   ffa: {
     id: 'ffa',
@@ -66,7 +66,7 @@ export const GAME_MODE_DEFS: Record<GameModeId, GameModeDef> = {
     maxPlayers: 4,
     hasTeams: false,
     friendlyFire: true,
-    sharedVision: false,
+    sharedVision: true,
     sharedPowerups: false,
     hasEnemies: false,
     hasWaves: false,
@@ -114,19 +114,19 @@ export const GAME_MODE_DEFS: Record<GameModeId, GameModeDef> = {
     id: 'survival',
     name: 'Supervivencia',
     shortLabel: 'OLEADAS',
-    tagline: 'Oleadas infinitas + Buffs',
-    description: 'Resistí oleadas crecientes desde portales con mejoras temporales de poder y multiplicador.',
+    tagline: 'Escuadrón 4P · Oleadas + Buffs',
+    description: 'Resistan en escuadrón contra oleadas crecientes desde portales con mejoras temporales.',
     accentColor: '#c084fc',
-    maxPlayers: 1,
-    hasTeams: false,
-    friendlyFire: true,
-    sharedVision: false,
-    sharedPowerups: false,
+    maxPlayers: 4,
+    hasTeams: true,
+    friendlyFire: false,
+    sharedVision: true,
+    sharedPowerups: true,
     hasEnemies: true,
     hasWaves: true,
     matchDurationMs: 0,
-    startingLives: 1,
-    respawnDelayMs: 0,
+    startingLives: 3,
+    respawnDelayMs: 2200,
   },
 };
 
@@ -143,6 +143,17 @@ export function getCornerSpawnPoints(width: number, height: number): GridPoint[]
     { x: width - 2, y: height - 2 },
     { x: width - 2, y: 1 },
     { x: 1, y: height - 2 },
+  ];
+}
+
+export function getSquadSpawnPoints(playerSpawn: GridPoint, width: number, height: number): GridPoint[] {
+  const sx = playerSpawn.x;
+  const sy = playerSpawn.y;
+  return [
+    { x: sx, y: sy },
+    { x: Math.min(width - 2, sx + 1), y: sy },
+    { x: sx, y: Math.min(height - 2, sy + 1) },
+    { x: Math.min(width - 2, sx + 1), y: Math.min(height - 2, sy + 1) },
   ];
 }
 

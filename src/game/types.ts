@@ -122,7 +122,7 @@ export type TeamId = 'alpha' | 'beta' | 'none';
 
 export type PlayerControlSlot = 'local1' | 'local2' | 'ai';
 
-export type VisibilityPriority = 'critical' | 'high' | 'normal';
+export type VisibilityPriority = 'critical' | 'high' | 'normal' | 'player';
 
 export type TempBuffId = 'overdrive' | 'mega_fire' | 'full_visor' | 'temp_shield';
 

@@ -6,6 +6,7 @@ import {
   getCornerSpawnPoints,
   getGameModeDef,
   getSharedTeamPowerupBonus,
+  getSquadSpawnPoints,
   getSurvivalWaveConfig,
   pickSurvivalWaveBuff,
   shouldHarmTargetInMode,
@@ -492,13 +493,11 @@ export class GameSimulation {
     this.afterglows = [];
 
     const otherChars = getBotRosterExcluding(this.selectedCharacterId);
-    if (this.gameMode === 'roguelike' || this.gameMode === 'survival') {
-      this.player = this.createInitialPlayer(this.selectedCharacterId, 'p1', 'local1', 'none', undefined, 1);
-      this.players = [this.player];
-    } else if (this.gameMode === 'teams2v2') {
-      const p2Char = this.localP2Enabled ? this.localP2CharacterId : otherChars[0];
-      const p3Char = otherChars[1] ?? 'volt';
-      const p4Char = otherChars[2] ?? 'titan';
+    const p2Char = this.localP2Enabled ? this.localP2CharacterId : otherChars[0];
+    const p3Char = otherChars[1] ?? 'volt';
+    const p4Char = otherChars[2] ?? 'titan';
+
+    if (this.gameMode === 'teams2v2') {
       this.player = this.createInitialPlayer(this.selectedCharacterId, 'p1', 'local1', 'alpha', 'J1 (Tú)', modeDef.startingLives);
       const p2 = this.createInitialPlayer(
         p2Char,
@@ -511,23 +510,32 @@ export class GameSimulation {
       const p3 = this.createInitialPlayer(p3Char, 'p3', 'ai', 'alpha', `${getCharacterDef(p3Char).name} (BOT)`, modeDef.startingLives);
       const p4 = this.createInitialPlayer(p4Char, 'p4', 'ai', 'beta', `${getCharacterDef(p4Char).name} (BOT)`, modeDef.startingLives);
       this.players = [this.player, p2, p3, p4];
-    } else {
-      // 'ffa' or 'coop'
-      const team: TeamId = this.gameMode === 'coop' ? 'alpha' : 'none';
-      const p2Char = this.localP2Enabled ? this.localP2CharacterId : otherChars[0];
-      const p3Char = otherChars[1] ?? 'volt';
-      const p4Char = otherChars[2] ?? 'titan';
-      this.player = this.createInitialPlayer(this.selectedCharacterId, 'p1', 'local1', team, 'J1 (Tú)', modeDef.startingLives);
+    } else if (this.gameMode === 'ffa') {
+      this.player = this.createInitialPlayer(this.selectedCharacterId, 'p1', 'local1', 'none', 'J1 (Tú)', modeDef.startingLives);
       const p2 = this.createInitialPlayer(
         p2Char,
         'p2',
         this.localP2Enabled ? 'local2' : 'ai',
-        team,
+        'none',
         this.localP2Enabled ? 'J2' : `${getCharacterDef(p2Char).name} (BOT)`,
         modeDef.startingLives
       );
-      const p3 = this.createInitialPlayer(p3Char, 'p3', 'ai', team, `${getCharacterDef(p3Char).name} (BOT)`, modeDef.startingLives);
-      const p4 = this.createInitialPlayer(p4Char, 'p4', 'ai', team, `${getCharacterDef(p4Char).name} (BOT)`, modeDef.startingLives);
+      const p3 = this.createInitialPlayer(p3Char, 'p3', 'ai', 'none', `${getCharacterDef(p3Char).name} (BOT)`, modeDef.startingLives);
+      const p4 = this.createInitialPlayer(p4Char, 'p4', 'ai', 'none', `${getCharacterDef(p4Char).name} (BOT)`, modeDef.startingLives);
+      this.players = [this.player, p2, p3, p4];
+    } else {
+      // 'coop', 'roguelike', or 'survival' (4-Bomber cooperative squad)
+      this.player = this.createInitialPlayer(this.selectedCharacterId, 'p1', 'local1', 'alpha', 'J1 (Tú)', modeDef.startingLives);
+      const p2 = this.createInitialPlayer(
+        p2Char,
+        'p2',
+        this.localP2Enabled ? 'local2' : 'ai',
+        'alpha',
+        this.localP2Enabled ? 'J2' : `${getCharacterDef(p2Char).name} (BOT)`,
+        modeDef.startingLives
+      );
+      const p3 = this.createInitialPlayer(p3Char, 'p3', 'ai', 'alpha', `${getCharacterDef(p3Char).name} (BOT)`, modeDef.startingLives);
+      const p4 = this.createInitialPlayer(p4Char, 'p4', 'ai', 'alpha', `${getCharacterDef(p4Char).name} (BOT)`, modeDef.startingLives);
       this.players = [this.player, p2, p3, p4];
     }
 
@@ -565,8 +573,11 @@ export class GameSimulation {
       this.elapsedMs = Math.max(0, saved.elapsedMs || 0);
 
       this.gameMode = 'roguelike';
-      this.player = this.createInitialPlayer('classic', 'p1', 'local1', 'none');
-      this.players = [this.player];
+      this.player = this.createInitialPlayer('classic', 'p1', 'local1', 'alpha', 'J1 (Tú)', 3);
+      const b2 = this.createInitialPlayer('ignis', 'p2', 'ai', 'alpha', 'Ignis (BOT)', 3);
+      const b3 = this.createInitialPlayer('volt', 'p3', 'ai', 'alpha', 'Volt (BOT)', 3);
+      const b4 = this.createInitialPlayer('titan', 'p4', 'ai', 'alpha', 'Titán (BOT)', 3);
+      this.players = [this.player, b2, b3, b4];
       this.player.maxBombs = saved.player.maxBombs;
       this.player.bombRange = saved.player.bombRange;
       this.player.speed = saved.player.speed;
@@ -1117,14 +1128,20 @@ export class GameSimulation {
     this.wallTheme = generated.wallTheme;
     this.renderer.invalidateTerrain();
 
-    // Place all active players at their corner spawns
+    // Place all active players at their spawns:
+    // For squad modes (coop, roguelike, survival), spawn together in the starting zone inside the initial visor.
+    // For competitive modes (ffa, teams2v2), spawn at designated arena corners.
+    const isSquadMode = this.gameMode === 'coop' || this.gameMode === 'roguelike' || this.gameMode === 'survival';
     const corners = getCornerSpawnPoints(generated.width, generated.height);
+    const squadSpawns = getSquadSpawnPoints(generated.playerSpawn, generated.width, generated.height);
+    const spawns = isSquadMode ? squadSpawns : corners;
+
     if (this.players.length === 0) {
       this.players = [this.player];
     }
     for (let idx = 0; idx < this.players.length; idx++) {
       const bp = this.players[idx];
-      const sp = corners[idx] ?? generated.playerSpawn;
+      const sp = spawns[idx] ?? generated.playerSpawn;
       bp.spawnCornerIndex = idx;
       bp.x = sp.x * TILE_SIZE + (TILE_SIZE - bp.width) / 2;
       bp.y = sp.y * TILE_SIZE + (TILE_SIZE - bp.height) / 2;
@@ -1923,8 +1940,11 @@ export class GameSimulation {
   private respawnBomberAtCorner(bp: PlayerState): void {
     const gridH = this.tiles.length;
     const gridW = this.tiles[0]?.length ?? 15;
+    const isSquadMode = this.gameMode === 'coop' || this.gameMode === 'roguelike' || this.gameMode === 'survival';
     const corners = getCornerSpawnPoints(gridW, gridH);
-    const sp = corners[(bp.spawnCornerIndex ?? 0) % corners.length] ?? { x: 1, y: 1 };
+    const squadSpawns = getSquadSpawnPoints({ x: 1, y: 1 }, gridW, gridH);
+    const spawns = isSquadMode ? squadSpawns : corners;
+    const sp = spawns[(bp.spawnCornerIndex ?? 0) % spawns.length] ?? { x: 1, y: 1 };
     bp.isDead = false;
     bp.isDowned = false;
     bp.respawnTimerMs = 0;

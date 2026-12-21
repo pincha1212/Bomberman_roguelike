@@ -121,15 +121,17 @@ test('chain reaction rules: cryo delays nearby fuses while explosive blasts trig
 test('bomb stock management, cycling, and BOMB_PACK powerup application', () => {
   const stock = createInitialBombStock();
   assert.equal(stock.classic, Number.POSITIVE_INFINITY);
-  assert.equal(stock.pierce, 2);
+  assert.equal(stock.pierce, 0, 'Matches user requirement: start with only classic bomb');
+  assert.equal(stock.cryo, 0);
+  assert.equal(stock.cluster, 0);
+  assert.equal(stock.remote, 0);
 
-  assert.equal(consumeBombAmmo(stock, 'pierce'), true);
-  assert.equal(consumeBombAmmo(stock, 'pierce'), true);
-  assert.equal(consumeBombAmmo(stock, 'pierce'), false);
+  // Classic can be used infinitely, special variant cannot be consumed when 0
   assert.equal(consumeBombAmmo(stock, 'classic'), true);
+  assert.equal(consumeBombAmmo(stock, 'pierce'), false);
 
-  // Cycling skips empty variants (pierce is 0, so classic -> cryo)
-  assert.equal(cycleActiveBombVariant(stock, 'classic', 1), 'cryo');
+  // Cycling with only classic stays on classic
+  assert.equal(cycleActiveBombVariant(stock, 'classic', 1), 'classic');
 
   // Adding ammo via pickup selects and refills
   const player = {

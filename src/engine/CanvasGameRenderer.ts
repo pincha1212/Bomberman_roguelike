@@ -803,13 +803,6 @@ export class CanvasGameRenderer {
     for (const p of allPlayers) {
       if (p.isDead && !p.isDowned) continue;
       const isPrimary = p === player || p.id === player.id;
-      const sharesVision =
-        isPrimary ||
-        (gameMode === 'coop') ||
-        (gameMode === 'teams2v2' && player.team && p.team === player.team) ||
-        p.controlSlot === 'local2';
-      if (!sharesVision) continue;
-
       const pPet = getPetEffectiveBonuses(p.pet);
       const pBuffBonus = (p.tempBuffs ?? []).some((b) => b.id === 'full_visor' && b.remainingMs > 0) ? 2.6 : 0;
       const pVis = getPlayerVisionProfile(p.visionLevel ?? 0, pPet.visionTilesBonus + pBuffBonus);
@@ -898,8 +891,16 @@ export class CanvasGameRenderer {
       }
     }
 
-    // 5a. Floor danger telegraphs sit beneath bombs and entities
+    // 5a. Floor danger telegraphs sit beneath bombs and entities (only shown for ally bombs, not enemy bombs)
     for (const entry of visibleBombsForDraw) {
+      const isAllyBomb =
+        (entry.bomb.owner === 'player' || !entry.bomb.owner) &&
+        (gameMode === 'coop' ||
+          (gameMode === 'teams2v2' && player.team && entry.bomb.ownerTeam === player.team) ||
+          (gameMode !== 'teams2v2' && (entry.bomb.ownerPlayerId ? entry.bomb.ownerPlayerId === player.id : true)));
+
+      if (!isAllyBomb) continue; // Do not show danger telegraphs for enemy or opposing bombs
+
       if (entry.alpha < 0.995) {
         ctx.save();
         ctx.globalAlpha = entry.alpha;
@@ -1163,41 +1164,12 @@ export class CanvasGameRenderer {
 
       for (const bp of sortedPlayers) {
         if (bp.isDead && !bp.isDowned) continue;
-        const isPrimaryOrAlly =
-          bp === player ||
-          bp.id === player.id ||
-          gameMode === 'coop' ||
-          (gameMode === 'teams2v2' && player.team && bp.team === player.team);
-
-        let pAlpha = 1;
-        if (isPlayingVision && !isPrimaryOrAlly) {
-          const targetAlpha = computeEntityPriorityAlpha({
-            tiles,
-            observers,
-            lights: dynamicLights,
-            priority: 'high',
-            rx: bp.x,
-            ry: bp.y,
-            rw: bp.width,
-            rh: bp.height,
-          });
-          pAlpha = this.resolveSmoothedAlpha(`player:${bp.id ?? bp.name ?? 'ally'}`, targetAlpha, dtSec, seenVisKeys);
-        }
-
-        if (pAlpha <= 0.02) continue;
 
         if (bp.pet && (!bp.pet.mounted || bp.pet.status === 'injured')) {
           drawCompanionPet2D(ctx, bp.pet, animTimeMs);
         }
 
-        if (pAlpha < 0.995) {
-          ctx.save();
-          ctx.globalAlpha = pAlpha;
-          drawPlayer2D(ctx, bp, animTimeMs, isMultiMode);
-          ctx.restore();
-        } else {
-          drawPlayer2D(ctx, bp, animTimeMs, isMultiMode);
-        }
+        drawPlayer2D(ctx, bp, animTimeMs, isMultiMode);
 
         if (lightBudget.enableRimTint && dynamicLights.length > 0) {
           const bcx = bp.x + bp.width * 0.5;

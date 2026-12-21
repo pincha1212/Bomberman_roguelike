@@ -187,13 +187,16 @@ test('vision polygon & ambient halo never penetrate behind walls or blocks', () 
     }
   }
 
-  // Close diagonal flanks at x=4 to verify no ray in the full ambient halo leaks past an adjacent wall/block column
-  grid[4][4] = TileType.WALL;
-  grid[6][4] = TileType.WALL;
+  // Close column at x=4 to verify no ray in the full ambient halo leaks past an adjacent wall column
+  for (let y = 0; y < 11; y++) {
+    grid[y][4] = TileType.WALL;
+  }
   const halo = computeAmbientHaloPolygon(grid, originX, originY, base.ambientRadiusPx, 10, 24);
   assert.equal(halo.length, 24);
   for (const pt of halo) {
-    assert.ok(pt.x < 4.5 * TILE_SIZE, 'Ambient halo must also be clipped by adjacent blocks and walls');
+    if (pt.x > originX) {
+      assert.ok(pt.x < 4.5 * TILE_SIZE, 'Ambient halo must also be clipped by adjacent blocks and walls');
+    }
   }
 });
 

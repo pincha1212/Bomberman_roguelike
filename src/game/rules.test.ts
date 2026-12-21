@@ -12,6 +12,7 @@ import {
   getEnemyBiomeProfile,
   initMapCollapse,
   isBossStage,
+  isMiniBossStage,
   pickEnemyBehavior,
 } from './rules';
 import { WORLD_BIOMES, activateCapability, getWorldBiomeForLevel } from './powerups';
@@ -122,6 +123,11 @@ test('stages guarantee BOSS every 4th level and distinct enemy AI behaviors', ()
   assert.equal(isBossStage(4), true);
   assert.equal(isBossStage(8), true);
 
+  assert.equal(isMiniBossStage(1), false);
+  assert.equal(isMiniBossStage(3), true);
+  assert.equal(isMiniBossStage(4), false);
+  assert.equal(isMiniBossStage(7), true);
+
   assert.equal(getBossPhase(100, 100), 1);
   assert.equal(getBossPhase(60, 100), 2);
   assert.equal(getBossPhase(30, 100), 3);
@@ -152,9 +158,20 @@ test('stages guarantee BOSS every 4th level and distinct enemy AI behaviors', ()
     koTimerMs: 0,
     dying: false,
     recentTiles: [],
+    walkCycle: 0,
   };
   const dir = chooseEnemyDirection(evasive, grid, [], { x: 6, y: 4 }, () => 0);
   assert.notEqual(dir, 'right');
+
+  // Unseen player (targetTile = null): blind patrol still selects a valid non-wall corridor direction
+  const blindDir = chooseEnemyDirection(
+    { ...evasive, behavior: 'chaser', dir: 'up' },
+    grid,
+    [],
+    null,
+    () => 0.25
+  );
+  assert.ok(['up', 'down', 'left', 'right'].includes(blindDir));
 });
 
 test('findGeyserBombRandomLandingTile launches bomb strictly onto open grass/dirt floor free of obstacles', () => {
@@ -272,7 +289,7 @@ test('world biomes cycle in progressive 4-level order with distinct bosses and e
 
   assert.equal(ENEMY_BASE_STATS.VOLADOR.canFly, true);
   assert.equal(ENEMY_BASE_STATS.ESCARABAJO.hp, 2);
-  assert.equal(ENEMY_BASE_STATS.DEATH_ECHO.hp, 2);
+  assert.equal(ENEMY_BASE_STATS.DEATH_ECHO.hp, 4);
   assert.equal(getEnemyBiomeProfile('ESCARABAJO', 'coral').name, 'Cangrejo Coralino');
   assert.equal(getEnemyBiomeProfile('VOLADOR', 'moss').name, 'Espora Alada');
 });

@@ -1,4 +1,4 @@
-# Bomberman Roguelike — v10.9.0 (React + TypeScript + Vite)
+# Bomberman Roguelike — v10.15.0 (React + TypeScript + Vite)
 
 Un roguelike de acción con laberintos procedurales, reliquias, bombas elementales y jefes. Esta edición remasterizada renueva la interfaz, mejora la lectura en pantallas pequeñas y separa las herramientas de desarrollo de la versión pública.
 
@@ -12,6 +12,53 @@ npm run dev
 Controles: movete con WASD o las flechas, colocá bombas con Espacio y usá Dash con Shift o X. En pantallas táctiles, deslizá para moverte, tocá para colocar bombas y hacé doble toque para el Dash.
 
 ---
+
+## Versión 10.15.0
+
+- **Desaparición gradual por pasos ("fade-out") en el visor circular (`src/game/vision.ts`, `src/engine/CanvasGameRenderer.ts`)**:
+  - Se incorporaron `computeCircularSightAlpha` y `stepVisibilityAlpha` para evitar cortes bruscos de un solo cuadro al alejarse o doblar esquinas: los enemigos, jefes, bombas y power-ups mantienen opacidad completa dentro del núcleo visible y se desvanecen suavemente durante ~1.5 casillas extra (`softCircleRadiusPx + 64 px`) o ~0.66 s al salir de la línea directa detrás de un muro.
+  - Los elementos nunca vistos que permanecen detrás de paredes o fuera del radio siguen arrancando completamente ocultos (`alpha = 0`).
+
+## Versión 10.14.0
+
+- **Ocultamiento completo de power-ups y bombas fuera del visor (`src/engine/CanvasGameRenderer.ts`, `src/components/PlayingHud.tsx`)**:
+  - Los power-ups revelados, huevos de bestia y bombas (en el suelo, deslizando o lanzadas) fuera del radio del visor circular o detrás de paredes sólidas/bloques destruibles dejan de dibujarse bajo la niebla para evitar siluetas visibles en la oscuridad.
+  - Se conservan visibles únicamente los objetos y bombas dentro de la línea de visión directa del visor circular del jugador (o la bomba cargada por el propio jugador).
+
+## Versión 10.13.0
+
+- **Visor circular único sin conos dobles (`src/game/vision.ts`, `src/engine/CanvasGameRenderer.ts`, `src/components/PlayingHud.tsx`, `src/game/powerups.ts`)**:
+  - Se eliminaron el cono triangular direccional del jugador (`drawPlayerConeTint` / `conePoly`) y los conos visibles sobre enemigos y jefes (`drawEntityVisionCone`), dejando únicamente un **visor circular difuminado** limpio centrado en el personaje (`3.8` casillas en Nv.0 hasta `7.4` casillas en Nv.4).
+  - Se mantiene el recorte real de línea de visión por paredes sólidas (`TileType.WALL`) y bloques destruibles (`TileType.BLOCK`) para mantener ocultos a los enemigos y jefes detrás de muros o fuera del círculo.
+  - El marcador y el panel de información pasan a mostrar el radio del visor circular en casillas (`3.8c` → `7.4c`) acorde al nivel de `VISOR +1`.
+
+## Versión 10.12.0
+
+- **Círculo de visión difuminado y balance táctico (`src/game/vision.ts`, `src/engine/CanvasGameRenderer.ts`, `src/components/PlayingHud.tsx`)**:
+  - Se añadió `softCircleRadiusPx` progresivo por nivel de `VISOR +1` (`168 px` en Nv.0 → `340 px` en Nv.4) para dibujar un **círculo difuminado radial** suave alrededor del jugador que revela paredes, bloques, bombas y salidas cercanas para planificar escapatorias sin perder el suspenso del tablero oscuro.
+  - Se ajustó la niebla base del mapa a `rgba(4, 7, 15, 0.86)` sobre una máscara expandida con el margen del terreno (`TERRAIN_PADDING_PX`), evitando bordes duros en el perímetro y mejorando la lectura del laberinto.
+  - Se reequilibró el perfil base de visión (`68°` totales de cono frontal, `4.8` casillas de alcance y `68 px` de halo cercano recortado por muros), manteniendo invisibles a los enemigos y jefes fuera de la línea de visión real sin paredes de por medio.
+
+## Versión 10.11.0
+
+- **Sistema de visión táctica estilo Bullet Echo (`src/game/vision.ts`, `src/engine/CanvasGameRenderer.ts`)**:
+  - Nuevo motor de raycasting DDA sobre grilla (`castVisionRay`, `computeVisionConePolygon`, `computeAmbientHaloPolygon`, `isRectVisibleInCone`) donde tanto las paredes sólidas (`TileType.WALL`) como los bloques destruibles (`TileType.BLOCK`) cortan de forma estricta las líneas de visión y sombras del pasillo.
+  - El tablero en partida queda sumido en oscuridad (`rgba(3, 5, 12, 0.96)`) fuera del cono frontal y halo cercano del jugador; los enemigos, mini-jefes, jefes y textos flotantes fuera de la línea de visión directa permanecen completamente invisibles para generar encuentros sorpresa reales.
+- **Nuevo Power-Up `VISOR +1` (`VISION_UP`) y sprites pixel-art (`public/assets/sprites/powerup-vision-up-96.png`, `powerup-vision-up-48.png`, `src/game/powerups.ts`, `src/game/dungeon.ts`, `src/components/GameIcons.tsx`, `src/components/PlayingHud.tsx`)**:
+  - Aumenta progresivamente hasta nivel 4 (`PLAYER_VISION_TABLE`) la apertura lateral del cono (`56°` → `216°`) y el alcance en pasillos (`4.3` → `9.5` casillas), con indicador de ángulo/alcance integrado en el marcador y persistencia en partida guardada.
+- **Campo de visión e IA realista para enemigos y jefes (`src/engine/GameSimulation.ts`, `src/game/rules.ts`)**:
+  - Cada enemigo y jefe posee su propio cono de visión frontal recortado por muros (`getEnemyVisionProfile`, `getBossVisionProfile`) que solo se revela cuando entra en la visión del jugador; patrullan el mapa a ciegas (`chooseEnemyDirection(..., null)`) y solo persiguen, saltan o atacan al avistar al jugador o investigar brevemente su última posición conocida.
+
+## Versión 10.10.0
+
+- **Giro suave en esquinas y enganche a pasillos (`src/game/rules.ts`, `src/engine/GameSimulation.ts`)**:
+  - `moveSingleSubStep` amplía el deslizamiento arcade en bordes de pilar (`assistMarginPx = 20`, holgura efectiva de `28 px`) para rodear esquinas a velocidad completa y entrar en pasillos perpendiculares sin trabarse al escapar o maniobrar, manteniendo el pataleo directo de bombas cuando el jugador está alineado con el carril.
+- **Nuevas hojas de sprites y ciclo de caminata real (`src/engine/sprites2d.ts`, `src/engine/GameSimulation.ts`)**:
+  - Nuevas hojas pixel-art 16-bit para `ARANA`, `BOSS_ARANA`, `ESCARABAJO` y `VOLADOR` procesadas con atlas normalizados y espejado direccional (`DOWN / UP / LEFT / RIGHT`).
+  - Los cuadros de animación (`walkCycle`) ahora avanzan sincronizados con el desplazamiento real en píxeles de cada enemigo, acompañados de un leve vaivén e inclinación de pisada.
+- **Death Echo Mini-Jefe Fantasmal (`src/engine/sprites2d.ts`, `src/game/dungeon.ts`, `src/engine/GameSimulation.ts`, `src/components/PlayingHud.tsx`)**:
+  - En niveles clave (`level % 4 === 3`), `DEATH_ECHO` aparece como Mini-Jefe cazador con barra de vida espectral cian en el HUD (`hud.miniBoss`), IA agresiva de persecución/evasión y escudo fantasmal.
+  - Su sprite se genera directamente desde el atlas real del jugador (`bomberman-walk-48.png`) teñido en cian translúcido con estelas fantasmales y ojos brillantes.
 
 ## Versión 10.9.0
 

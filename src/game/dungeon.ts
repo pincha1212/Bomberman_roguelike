@@ -1,5 +1,7 @@
+import { carveSafeSpawnCorners, getCornerSpawnPoints } from './modes';
+import { petVariantToPowerupId, pickPetEggVariantForLevel } from './pets';
 import { getWorldBiomeForLevel } from './powerups';
-import { isBossStage } from './rules';
+import { isBossStage, isMiniBossStage } from './rules';
 import {
   EnemyTypeId,
   GeneratedMapData,
@@ -512,9 +514,11 @@ export function generateArcadeStage(params: {
   seed: string;
   level: number;
   isBoss?: boolean;
+  playerCount?: number;
 }): GeneratedMapData {
   const { seed, level } = params;
   const isBoss = params.isBoss ?? isBossStage(level);
+  const playerCount = Math.max(1, Math.min(4, Math.floor(params.playerCount ?? 1)));
   const rng = createRng(`${seed}|level:${level}|${isBoss ? 'boss' : 'stage'}`);
   const biome = getWorldBiomeForLevel(level);
   const destructibleVariant = selectLevelDestructibleVariant(seed, level);
@@ -522,16 +526,20 @@ export function generateArcadeStage(params: {
 
   const width = 15;
   const height = 15;
-  const playerSpawn: GridPoint = { x: 1, y: 1 };
+  const cornerSpawns = getCornerSpawnPoints(width, height).slice(0, playerCount);
+  const playerSpawn: GridPoint = cornerSpawns[0] ?? { x: 1, y: 1 };
 
-  const safeKeys = new Set<string>([
-    key(1, 1),
-    key(2, 1),
-    key(1, 2),
-    key(3, 1),
-    key(1, 3),
-    key(2, 2),
-  ]);
+  const safeKeys = new Set<string>();
+  for (const sp of cornerSpawns) {
+    const dx = sp.x <= 2 ? 1 : -1;
+    const dy = sp.y <= 2 ? 1 : -1;
+    safeKeys.add(key(sp.x, sp.y));
+    safeKeys.add(key(sp.x + dx, sp.y));
+    safeKeys.add(key(sp.x, sp.y + dy));
+    safeKeys.add(key(sp.x + dx * 2, sp.y));
+    safeKeys.add(key(sp.x, sp.y + dy * 2));
+    safeKeys.add(key(sp.x + dx, sp.y + dy));
+  }
 
   const tiles: TileType[][] = Array.from({ length: height }, (_, y) =>
     Array.from({ length: width }, (__, x) =>
@@ -546,6 +554,10 @@ export function generateArcadeStage(params: {
     rng,
     isBoss,
   });
+
+  if (playerCount > 1) {
+    carveSafeSpawnCorners(tiles, playerCount);
+  }
 
   const reachable = getReachableNonWallTiles(tiles, playerSpawn);
   const openCandidates: GridPoint[] = [];
@@ -572,12 +584,20 @@ export function generateArcadeStage(params: {
   const baseCount = isBoss ? 1 : Math.min(8, Math.max(3, 3 + Math.floor(level * 0.45)));
   const minEmptyComponentSize = 8;
 
+  const isFarFromAllSpawns = (pt: GridPoint): boolean => {
+    for (const sp of cornerSpawns) {
+      if (Math.abs(pt.x - sp.x) + Math.abs(pt.y - sp.y) < (playerCount > 1 ? 4 : 5)) {
+        return false;
+      }
+    }
+    return true;
+  };
+
   const findQualifiedEnemySpawns = (): GridPoint[] => {
     const { componentId, sizes } = getEmptyConnectedComponents(tiles);
     return openCandidates.filter((pt) => {
       if (tiles[pt.y][pt.x] !== TileType.EMPTY) return false;
-      const dist = Math.abs(pt.x - playerSpawn.x) + Math.abs(pt.y - playerSpawn.y);
-      if (dist < 5) return false;
+      if (!isFarFromAllSpawns(pt)) return false;
       const cid = componentId[pt.y][pt.x];
       if (cid < 0 || sizes[cid] < minEmptyComponentSize) return false;
       return countEmptyNeighbors(tiles, pt.x, pt.y) >= 2;
@@ -631,13 +651,27 @@ export function generateArcadeStage(params: {
   const enemySpawns: Array<{ gx: number; gy: number; type: EnemyTypeId }> = [];
   const pool = [...enemyCandidates];
   const roster = biome.enemyRoster;
-  for (let i = 0; i < baseCount && pool.length > 0; i++) {
+  const isMiniBoss = !isBoss && isMiniBossStage(level);
+
+  if (isMiniBoss && pool.length > 0) {
+    // Spawn Death Echo Mini-Boss at Manhattan distance >= 6 from playerSpawn when available
+    let bestPoolIdx = pool.findIndex(
+      (pt) => Math.abs(pt.x - playerSpawn.x) + Math.abs(pt.y - playerSpawn.y) >= 6
+    );
+    if (bestPoolIdx < 0) {
+      bestPoolIdx = rng.int(0, pool.length - 1);
+    }
+    const miniCell = pool.splice(bestPoolIdx, 1)[0];
+    enemySpawns.push({ gx: miniCell.x, gy: miniCell.y, type: 'DEATH_ECHO' });
+  }
+
+  for (let i = enemySpawns.length; i < baseCount && pool.length > 0; i++) {
     const idx = rng.int(0, pool.length - 1);
     const cell = pool.splice(idx, 1)[0];
     const roll = rng.next();
     let type: EnemyTypeId = roster[0] ?? 'ARANA';
     if (!isBoss && roster.length > 1) {
-      if (i === 0) {
+      if (i === (isMiniBoss ? 1 : 0)) {
         type = roster[Math.min(1, roster.length - 1)];
       } else {
         const pickedIdx = Math.min(roster.length - 1, Math.floor(roll * roster.length));
@@ -647,7 +681,7 @@ export function generateArcadeStage(params: {
     enemySpawns.push({ gx: cell.x, gy: cell.y, type });
   }
 
-  // Pre-seed 1 Beast Mount Egg + 1 classic upgrade hidden in destructible blocks
+  // Pre-seed 1 Variant Pet Egg + 1 VISOR +1 + 1 classic upgrade hidden in destructible blocks
   const itemSpawns: Array<{ gx: number; gy: number; powerupId: PowerupId }> = [];
   const blockCells: GridPoint[] = [];
   for (let y = 1; y < height - 1; y++) {
@@ -662,21 +696,51 @@ export function generateArcadeStage(params: {
     );
     const mountCell = rng.pick(nearBlocks.length > 0 ? nearBlocks : blockCells);
     if (mountCell) {
+      const stagePetVariant = pickPetEggVariantForLevel(seed, level);
       itemSpawns.push({
         gx: mountCell.x,
         gy: mountCell.y,
-        powerupId: 'MOUNT_BEAST',
+        powerupId: petVariantToPowerupId(stagePetVariant),
       });
     }
 
     const otherBlocks = blockCells.filter((b) => !mountCell || b.x !== mountCell.x || b.y !== mountCell.y);
-    const classicCell = rng.pick(otherBlocks);
+    const nearVisionBlocks = otherBlocks.filter(
+      (b) => Math.abs(b.x - playerSpawn.x) + Math.abs(b.y - playerSpawn.y) <= 7
+    );
+    const visionCell = rng.pick(nearVisionBlocks.length > 0 ? nearVisionBlocks : otherBlocks);
+    if (visionCell) {
+      itemSpawns.push({
+        gx: visionCell.x,
+        gy: visionCell.y,
+        powerupId: 'VISION_UP',
+      });
+    }
+
+    const remainingBlocks = otherBlocks.filter((b) => !visionCell || b.x !== visionCell.x || b.y !== visionCell.y);
+    const classicCell = rng.pick(remainingBlocks);
     if (classicCell) {
-      const stagePowerPool: PowerupId[] = ['BOMB_UP', 'FIRE_UP', 'SPEED_UP', 'KICK', 'GRAB'];
+      const stagePowerPool: PowerupId[] = ['BOMB_UP', 'FIRE_UP', 'SPEED_UP', 'KICK', 'GRAB', 'VISION_UP'];
       itemSpawns.push({
         gx: classicCell.x,
         gy: classicCell.y,
         powerupId: rng.pick(stagePowerPool) ?? 'BOMB_UP',
+      });
+    }
+
+    const packBlocks = remainingBlocks.filter((b) => !classicCell || b.x !== classicCell.x || b.y !== classicCell.y);
+    const packCell = rng.pick(packBlocks);
+    if (packCell) {
+      const bombPackPool: PowerupId[] = [
+        'BOMB_PACK_PIERCE',
+        'BOMB_PACK_CRYO',
+        'BOMB_PACK_CLUSTER',
+        'BOMB_PACK_REMOTE',
+      ];
+      itemSpawns.push({
+        gx: packCell.x,
+        gy: packCell.y,
+        powerupId: rng.pick(bombPackPool) ?? 'BOMB_PACK_PIERCE',
       });
     }
   }

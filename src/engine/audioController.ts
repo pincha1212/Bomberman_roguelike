@@ -1,3 +1,5 @@
+import { BombVariantId } from '../game/types';
+
 const STORAGE_KEY_MUSIC = 'bomberman_music_volume';
 const STORAGE_KEY_SFX = 'bomberman_sfx_volume';
 const STORAGE_KEY_MUTED = 'bomberman_audio_muted';
@@ -22,6 +24,7 @@ class RetroAudioEngine {
   private masterGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
 
   private musicVolume = 65;
   private sfxVolume = 80;
@@ -174,8 +177,263 @@ class RetroAudioEngine {
     }, 40);
   }
 
+  private ensureNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
+    if (this.noiseBuffer && this.noiseBuffer.sampleRate === ctx.sampleRate) {
+      return this.noiseBuffer;
+    }
+    try {
+      const length = Math.floor(ctx.sampleRate * 0.75);
+      const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      let lastOut = 0;
+      for (let i = 0; i < length; i++) {
+        const white = Math.random() * 2 - 1;
+        // Mild brown/pink weighting so explosion roars have warm low-mid body
+        lastOut = (lastOut + 0.06 * white) / 1.06;
+        data[i] = white * 0.72 + lastOut * 1.35;
+      }
+      this.noiseBuffer = buffer;
+      return buffer;
+    } catch {
+      return null;
+    }
+  }
+
+  public playBombPlaceSfx(variant: BombVariantId = 'classic'): void {
+    if (this.muted || this.sfxVolume <= 0) return;
+    const ctx = this.init();
+    if (!ctx || !this.sfxGain) return;
+
+    try {
+      const now = ctx.currentTime;
+      const baseFreq =
+        variant === 'cryo'
+          ? 240
+          : variant === 'remote'
+            ? 320
+            : variant === 'pierce'
+              ? 135
+              : variant === 'cluster'
+                ? 185
+                : 150;
+
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = variant === 'remote' ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(baseFreq, now);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(45, baseFreq * 0.48), now + 0.09);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.exponentialRampToValueAtTime(0.09, now + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+      osc.connect(g);
+      g.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.11);
+
+      if (variant === 'remote' || variant === 'pierce') {
+        const chirp = ctx.createOscillator();
+        const cg = ctx.createGain();
+        chirp.type = 'square';
+        chirp.frequency.setValueAtTime(variant === 'remote' ? 680 : 390, now + 0.015);
+        chirp.frequency.exponentialRampToValueAtTime(variant === 'remote' ? 960 : 510, now + 0.07);
+        cg.gain.setValueAtTime(0.0001, now + 0.015);
+        cg.gain.exponentialRampToValueAtTime(0.032, now + 0.024);
+        cg.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+        chirp.connect(cg);
+        cg.connect(this.sfxGain);
+        chirp.start(now + 0.015);
+        chirp.stop(now + 0.085);
+      }
+    } catch {
+      // ignore Web Audio errors
+    }
+  }
+
+  public playBombTickSfx(variant: BombVariantId = 'classic', stage = 0): void {
+    if (this.muted || this.sfxVolume <= 0) return;
+    const ctx = this.init();
+    if (!ctx || !this.sfxGain) return;
+
+    try {
+      const now = ctx.currentTime;
+      const stepPitch = 1 + Math.min(4, stage) * 0.11;
+      const baseFreq = (variant === 'cryo' ? 920 : variant === 'remote' ? 1140 : 660) * stepPitch;
+
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = variant === 'remote' ? 'sine' : 'square';
+      osc.frequency.setValueAtTime(baseFreq, now);
+      osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.18, now + 0.032);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.exponentialRampToValueAtTime(0.024, now + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.04);
+      osc.connect(g);
+      g.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.045);
+    } catch {
+      // ignore
+    }
+  }
+
+  public playBombKickSfx(): void {
+    if (this.muted || this.sfxVolume <= 0) return;
+    const ctx = this.init();
+    if (!ctx || !this.sfxGain) return;
+
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(165, now);
+      osc.frequency.exponentialRampToValueAtTime(58, now + 0.085);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.exponentialRampToValueAtTime(0.085, now + 0.007);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+      osc.connect(g);
+      g.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.1);
+    } catch {
+      // ignore
+    }
+  }
+
+  public playRemoteTriggerSfx(): void {
+    if (this.muted || this.sfxVolume <= 0) return;
+    const ctx = this.init();
+    if (!ctx || !this.sfxGain) return;
+
+    try {
+      const now = ctx.currentTime;
+      const freqs = [880, 1318.5];
+      freqs.forEach((f, idx) => {
+        const t = now + idx * 0.045;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(f, t);
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.exponentialRampToValueAtTime(0.06, t + 0.006);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.065);
+        osc.connect(g);
+        g.connect(this.sfxGain!);
+        osc.start(t);
+        osc.stop(t + 0.07);
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  public playBombExplosionSfx(variant: BombVariantId = 'classic', chainDepth = 0, isBoss = false): void {
+    if (this.muted || this.sfxVolume <= 0) return;
+    const ctx = this.init();
+    if (!ctx || !this.sfxGain) return;
+
+    try {
+      const now = ctx.currentTime;
+      const chainScale = 1 + Math.min(5, chainDepth) * 0.085;
+      const dur = isBoss ? 0.42 : variant === 'cryo' ? 0.36 : 0.34;
+      const jitter = 0.94 + Math.random() * 0.12;
+
+      // Layer 1: Sub-bass punch
+      const sub = ctx.createOscillator();
+      const subGain = ctx.createGain();
+      sub.type = 'sine';
+      const subStart = (isBoss ? 118 : variant === 'cryo' ? 140 : 108) * chainScale * jitter;
+      sub.frequency.setValueAtTime(subStart, now);
+      sub.frequency.exponentialRampToValueAtTime(28, now + dur * 0.88);
+      subGain.gain.setValueAtTime(0.0001, now);
+      subGain.gain.exponentialRampToValueAtTime(isBoss ? 0.18 : 0.145, now + 0.012);
+      subGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      sub.connect(subGain);
+      subGain.connect(this.sfxGain);
+      sub.start(now);
+      sub.stop(now + dur + 0.02);
+
+      // Layer 2: Filtered noise burst (blast crack + roar)
+      const nBuf = this.ensureNoiseBuffer(ctx);
+      if (nBuf) {
+        const src = ctx.createBufferSource();
+        src.buffer = nBuf;
+        const filter = ctx.createBiquadFilter();
+        filter.type = variant === 'cryo' ? 'bandpass' : 'lowpass';
+        filter.Q.setValueAtTime(variant === 'cryo' ? 2.2 : 1.1, now);
+        const startCut = (variant === 'cryo' ? 2400 : variant === 'pierce' ? 1750 : 1250) * chainScale;
+        const endCut = variant === 'cryo' ? 620 : 130;
+        filter.frequency.setValueAtTime(startCut, now);
+        filter.frequency.exponentialRampToValueAtTime(endCut, now + dur);
+
+        const nGain = ctx.createGain();
+        nGain.gain.setValueAtTime(0.0001, now);
+        nGain.gain.exponentialRampToValueAtTime(isBoss ? 0.15 : 0.115, now + 0.008);
+        nGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+        src.connect(filter);
+        filter.connect(nGain);
+        nGain.connect(this.sfxGain);
+        src.start(now);
+        src.stop(now + dur + 0.02);
+      }
+
+      // Layer 3: Variant signature tone
+      if (variant === 'cryo') {
+        const shimmer = ctx.createOscillator();
+        const sg = ctx.createGain();
+        shimmer.type = 'sine';
+        shimmer.frequency.setValueAtTime(1320 * chainScale, now);
+        shimmer.frequency.exponentialRampToValueAtTime(520, now + 0.24);
+        sg.gain.setValueAtTime(0.0001, now);
+        sg.gain.exponentialRampToValueAtTime(0.055, now + 0.01);
+        sg.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
+        shimmer.connect(sg);
+        sg.connect(this.sfxGain);
+        shimmer.start(now);
+        shimmer.stop(now + 0.26);
+      } else if (variant === 'pierce') {
+        const lance = ctx.createOscillator();
+        const lg = ctx.createGain();
+        lance.type = 'sawtooth';
+        lance.frequency.setValueAtTime(420 * chainScale, now);
+        lance.frequency.exponentialRampToValueAtTime(84, now + 0.2);
+        lg.gain.setValueAtTime(0.0001, now);
+        lg.gain.exponentialRampToValueAtTime(0.06, now + 0.008);
+        lg.gain.exponentialRampToValueAtTime(0.0001, now + 0.21);
+        lance.connect(lg);
+        lg.connect(this.sfxGain);
+        lance.start(now);
+        lance.stop(now + 0.22);
+      } else if (variant === 'cluster') {
+        const pop = ctx.createOscillator();
+        const pg = ctx.createGain();
+        pop.type = 'triangle';
+        pop.frequency.setValueAtTime(310 * chainScale, now + 0.04);
+        pop.frequency.exponentialRampToValueAtTime(95, now + 0.22);
+        pg.gain.setValueAtTime(0.0001, now + 0.04);
+        pg.gain.exponentialRampToValueAtTime(0.05, now + 0.05);
+        pg.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+        pop.connect(pg);
+        pg.connect(this.sfxGain);
+        pop.start(now + 0.04);
+        pop.stop(now + 0.24);
+      }
+    } catch {
+      // ignore Web Audio glitches
+    }
+  }
+
   public playSfx(kind: SfxKind): void {
     if (this.muted || this.sfxVolume <= 0) return;
+    if (kind === 'boom') {
+      this.playBombExplosionSfx('classic', 0, false);
+      return;
+    }
+    if (kind === 'bomb') {
+      this.playBombPlaceSfx('classic');
+      return;
+    }
     const ctx = this.init();
     if (!ctx || !this.sfxGain) return;
 

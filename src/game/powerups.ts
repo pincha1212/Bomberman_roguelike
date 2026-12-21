@@ -1,6 +1,22 @@
 import {
+  addBombAmmo,
+  createInitialBombStock,
+  powerupIdToBombPack,
+} from './bombs';
+import {
+  PET_VARIANTS,
+  applyPetEggPickup,
+  getPetEffectiveBonuses,
+  healPet,
+  powerupIdToPetVariant,
+} from './pets';
+import {
+  BombStockMap,
+  BombVariantId,
   CapabilityId,
+  Direction,
   MountId,
+  PetState,
   PowerupId,
   WallThemeId,
   WorldBiomeConfig,
@@ -12,6 +28,7 @@ export const PLAYER_CAPS = {
   maxBombs: 6,
   maxRange: 6,
   maxHealth: 8,
+  maxVision: 4,
 };
 
 export const BOSS_STAGE_INTERVAL = 4;
@@ -23,7 +40,7 @@ export const WORLD_BIOMES: readonly WorldBiomeConfig[] = [
     name: 'Fortaleza de Piedra',
     shortLabel: 'PIEDRA',
     accentColor: '#fbbf24',
-    backdropColor: '#17301e',
+    backdropColor: '#13261b',
     backdropGlow: 'rgba(34, 197, 94, 0.11)',
     floorTintCss: 'rgba(0, 0, 0, 0)',
     floorTintAlpha: 0,
@@ -41,12 +58,12 @@ export const WORLD_BIOMES: readonly WorldBiomeConfig[] = [
     name: 'Bastión Glacial',
     shortLabel: 'HIELO',
     accentColor: '#38bdf8',
-    backdropColor: '#0e2238',
+    backdropColor: '#0b1c2e',
     backdropGlow: 'rgba(56, 189, 248, 0.14)',
     floorTintCss: '#93c5fd',
     floorTintAlpha: 0.36,
     destructiblePool: [2, 3, 13, 15, 20, 24, 30],
-    enemyRoster: ['VOLADOR', 'DEATH_ECHO'],
+    enemyRoster: ['VOLADOR', 'ARANA'],
     bossType: 'BOSS_HIELO',
     bossName: 'Titán de Escarcha',
     bossTitle: 'TITÁN DE ESCARCHA',
@@ -59,12 +76,12 @@ export const WORLD_BIOMES: readonly WorldBiomeConfig[] = [
     name: 'Cráter Volcánico',
     shortLabel: 'VOLCÁN',
     accentColor: '#fb923c',
-    backdropColor: '#261314',
+    backdropColor: '#170b0d',
     backdropGlow: 'rgba(249, 115, 22, 0.14)',
     floorTintCss: '#57281a',
     floorTintAlpha: 0.44,
     destructiblePool: [17, 18, 19, 21, 22, 27, 29, 50],
-    enemyRoster: ['ESCARABAJO', 'DEATH_ECHO'],
+    enemyRoster: ['ESCARABAJO', 'ARANA'],
     bossType: 'BOSS_VOLCAN',
     bossName: 'Señor del Magma',
     bossTitle: 'SEÑOR DEL MAGMA',
@@ -77,12 +94,12 @@ export const WORLD_BIOMES: readonly WorldBiomeConfig[] = [
     name: 'Ruinas de Musgo',
     shortLabel: 'MUSGO',
     accentColor: '#4ade80',
-    backdropColor: '#10261b',
+    backdropColor: '#0d1f14',
     backdropGlow: 'rgba(74, 222, 128, 0.12)',
     floorTintCss: '#166534',
     floorTintAlpha: 0.24,
     destructiblePool: [1, 5, 7, 8, 9, 10, 12, 16, 44, 45, 46, 47, 48, 49, 51, 52, 53, 54, 55, 56],
-    enemyRoster: ['VOLADOR', 'ESCARABAJO', 'DEATH_ECHO'],
+    enemyRoster: ['VOLADOR', 'ESCARABAJO'],
     bossType: 'BOSS_MUSGO',
     bossName: 'Guardián de Raíz',
     bossTitle: 'GUARDIÁN DE RAÍZ',
@@ -95,7 +112,7 @@ export const WORLD_BIOMES: readonly WorldBiomeConfig[] = [
     name: 'Arrecife Coralino',
     shortLabel: 'CORAL',
     accentColor: '#2dd4bf',
-    backdropColor: '#0e2833',
+    backdropColor: '#0b222c',
     backdropGlow: 'rgba(45, 212, 191, 0.14)',
     floorTintCss: '#d9b978',
     floorTintAlpha: 0.34,
@@ -184,14 +201,14 @@ export interface MountDef {
 export const MOUNT_DEFS: Record<MountId, MountDef> = {
   beast: {
     id: 'beast',
-    name: 'Bestia',
+    name: 'Louie',
     statMultiplier: 3,
     grantsKick: true,
     bodyColor: '#f59e0b',
     shadeColor: '#b45309',
     accentColor: '#fde047',
     bellyColor: '#fef3c7',
-    desc: 'Bestia compañera: triplica bombas, alcance y velocidad, patea bombas y salta obstáculos.',
+    desc: 'Mascota compañera con rol táctico, habilidad exclusiva y vínculo evolutivo.',
   },
 };
 
@@ -207,17 +224,80 @@ export const POWERUP_META: Record<PowerupId, PowerupMeta> = {
   BOMB_UP: { id: 'BOMB_UP', label: 'BOMBA +1', shortTag: '+B', color: '#fbbf24', desc: '+1 bomba simultánea.' },
   FIRE_UP: { id: 'FIRE_UP', label: 'ALCANCE +1', shortTag: '+F', color: '#fb923c', desc: '+1 alcance de explosión.' },
   SPEED_UP: { id: 'SPEED_UP', label: 'VELOCIDAD', shortTag: '+V', color: '#34d399', desc: '+0.35 velocidad de movimiento.' },
-  HEALTH_UP: { id: 'HEALTH_UP', label: 'VIDA +1', shortTag: '+♥', color: '#f87171', desc: 'Recupera 1 corazón.' },
+  HEALTH_UP: { id: 'HEALTH_UP', label: 'VIDA +1', shortTag: '+♥', color: '#f87171', desc: 'Recupera 1 corazón y sana a tu mascota.' },
   SHIELD_UP: { id: 'SHIELD_UP', label: 'ESCUDO', shortTag: '🛡', color: '#38bdf8', desc: 'Bloquea el próximo impacto.' },
   KICK: { id: 'KICK', label: 'PATADA', shortTag: '👟', color: '#67e8f9', desc: 'Pateá bombas al chocar contra ellas.' },
   GRAB: { id: 'GRAB', label: 'AGARRE', shortTag: '🧤', color: '#22d3ee', desc: 'Levantá y transportá bombas con Espacio.' },
   THROW: { id: 'THROW', label: 'LANZAMIENTO', shortTag: '➜', color: '#a5f3fc', desc: 'Lanzá la bomba que transportás.' },
   MOUNT_BEAST: {
     id: 'MOUNT_BEAST',
-    label: 'BESTIA',
-    shortTag: 'x3',
+    label: 'LOUIE ÁMBAR',
+    shortTag: '🐾',
+    color: PET_VARIANTS.amber.bodyColor,
+    desc: PET_VARIANTS.amber.desc,
+  },
+  PET_EGG_AMBER: {
+    id: 'PET_EGG_AMBER',
+    label: 'LOUIE ÁMBAR',
+    shortTag: '🐾',
+    color: PET_VARIANTS.amber.bodyColor,
+    desc: PET_VARIANTS.amber.desc,
+  },
+  PET_EGG_CRIMSON: {
+    id: 'PET_EGG_CRIMSON',
+    label: 'LOUIE CARMESÍ',
+    shortTag: '🐾',
+    color: PET_VARIANTS.crimson.bodyColor,
+    desc: PET_VARIANTS.crimson.desc,
+  },
+  PET_EGG_CYAN: {
+    id: 'PET_EGG_CYAN',
+    label: 'LOUIE CIAN',
+    shortTag: '🐾',
+    color: PET_VARIANTS.cyan.bodyColor,
+    desc: PET_VARIANTS.cyan.desc,
+  },
+  PET_EGG_EMERALD: {
+    id: 'PET_EGG_EMERALD',
+    label: 'LOUIE ESMERALDA',
+    shortTag: '🐾',
+    color: PET_VARIANTS.emerald.bodyColor,
+    desc: PET_VARIANTS.emerald.desc,
+  },
+  VISION_UP: {
+    id: 'VISION_UP',
+    label: 'VISOR +1',
+    shortTag: '👁',
+    color: '#22d3ee',
+    desc: 'Amplía el radio de tu visor circular difuminado.',
+  },
+  BOMB_PACK_PIERCE: {
+    id: 'BOMB_PACK_PIERCE',
+    label: 'PERFORANTE +2',
+    shortTag: '➹',
+    color: '#fb7185',
+    desc: '+2 Bombas Perforantes: atraviesan 1 bloque blando y dañan x2 a blindados.',
+  },
+  BOMB_PACK_CRYO: {
+    id: 'BOMB_PACK_CRYO',
+    label: 'CRIOGÉNICA +2',
+    shortTag: '❄',
+    color: '#38bdf8',
+    desc: '+2 Bombas Criogénicas: nova 3x3 que congela enemigos y retrasa mechas.',
+  },
+  BOMB_PACK_CLUSTER: {
+    id: 'BOMB_PACK_CLUSTER',
+    label: 'RACIMO +2',
+    shortTag: '❖',
     color: '#f59e0b',
-    desc: 'Mascota bestia: triplica tus estadísticas, patea bombas y salta con Shift.',
+    desc: '+2 Bombas de Racimo: dispersan hasta 4 sub-bombas explosivas.',
+  },
+  BOMB_PACK_REMOTE: {
+    id: 'BOMB_PACK_REMOTE',
+    label: 'REMOTA +2',
+    shortTag: '◈',
+    color: '#34d399',
+    desc: '+2 Bombas Remotas: detónalas en el instante exacto con [R] o [F].',
   },
 };
 
@@ -226,14 +306,30 @@ export function getEffectivePlayerStats(player: {
   bombRange: number;
   speed: number;
   mount: MountId | null;
+  pet?: PetState | null;
   capabilities: CapabilityId[];
 }): {
   maxBombs: number;
   bombRange: number;
   speed: number;
   canKick: boolean;
+  visionTilesBonus: number;
+  magnetRadiusTiles: number;
   multiplier: 1 | 3;
 } {
+  if (player.pet) {
+    const bonuses = getPetEffectiveBonuses(player.pet);
+    return {
+      maxBombs: Math.min(8, player.maxBombs + bonuses.maxBombsBonus),
+      bombRange: Math.min(8, player.bombRange + bonuses.bombRangeBonus),
+      speed: +(Math.min(6.0, player.speed + bonuses.speedBonus)).toFixed(2),
+      canKick: Boolean(bonuses.grantsKick || player.capabilities.includes('KICK')),
+      visionTilesBonus: bonuses.visionTilesBonus,
+      magnetRadiusTiles: bonuses.magnetRadiusTiles,
+      multiplier: 1,
+    };
+  }
+
   const mountDef = player.mount ? MOUNT_DEFS[player.mount] : null;
   const multiplier: 1 | 3 = mountDef ? mountDef.statMultiplier : 1;
   return {
@@ -241,6 +337,8 @@ export function getEffectivePlayerStats(player: {
     bombRange: player.bombRange * multiplier,
     speed: +(player.speed * multiplier).toFixed(2),
     canKick: Boolean(mountDef?.grantsKick || player.capabilities.includes('KICK')),
+    visionTilesBonus: 0,
+    magnetRadiusTiles: 0,
     multiplier,
   };
 }
@@ -257,6 +355,9 @@ export function activateCapability(existing: CapabilityId[], cap: CapabilityId):
 
 export function applyPowerupToPlayer(
   player: {
+    x?: number;
+    y?: number;
+    dir?: Direction;
     maxBombs: number;
     bombRange: number;
     speed: number;
@@ -264,12 +365,40 @@ export function applyPowerupToPlayer(
     maxHealth: number;
     hasShield: boolean;
     mount: MountId | null;
+    pet?: PetState | null;
     capabilities: CapabilityId[];
+    visionLevel?: number;
+    activeBombVariant?: BombVariantId;
+    bombStock?: BombStockMap;
   },
   powerupId: PowerupId
 ): string {
   const meta = POWERUP_META[powerupId];
   let appliedDesc = meta.desc;
+
+  const bombPack = powerupIdToBombPack(powerupId);
+  if (bombPack) {
+    if (!player.bombStock) {
+      player.bombStock = createInitialBombStock();
+    }
+    const total = addBombAmmo(player.bombStock, bombPack.variant, bombPack.amount);
+    player.activeBombVariant = bombPack.variant;
+    return `${meta.desc} (Stock: ${total})`;
+  }
+
+  const petVariant = powerupIdToPetVariant(powerupId);
+  if (petVariant) {
+    const res = applyPetEggPickup(
+      player.pet ?? null,
+      petVariant,
+      player.x ?? 48,
+      player.y ?? 48,
+      player.dir ?? 'down'
+    );
+    player.pet = res.pet;
+    player.mount = res.pet.status === 'healthy' && res.pet.mounted ? 'beast' : null;
+    return res.message;
+  }
 
   switch (powerupId) {
     case 'BOMB_UP':
@@ -283,12 +412,16 @@ export function applyPowerupToPlayer(
       break;
     case 'HEALTH_UP':
       player.health = Math.min(player.maxHealth, player.health + 1);
+      if (player.pet && healPet(player.pet)) {
+        player.mount = 'beast';
+        appliedDesc = 'Recuperaste 1 corazón y tu mascota sanó al instante.';
+      }
       break;
     case 'SHIELD_UP':
       player.hasShield = true;
       break;
-    case 'MOUNT_BEAST':
-      player.mount = 'beast';
+    case 'VISION_UP':
+      player.visionLevel = Math.min(PLAYER_CAPS.maxVision, (player.visionLevel ?? 0) + 1);
       break;
     case 'KICK':
     case 'GRAB':

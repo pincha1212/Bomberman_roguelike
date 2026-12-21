@@ -1,7 +1,8 @@
 import React from 'react';
 import { User as FirebaseUser } from 'firebase/auth';
 import { GameSummary } from '../game/types';
-import { TrophyIcon } from './GameIcons';
+import { CharacterAvatar, TrophyIcon } from './GameIcons';
+import { getTeamDisplayMeta } from '../game/modes';
 
 interface PauseModalProps {
   musicVolume: number;
@@ -125,24 +126,59 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   onHardReset,
 }) => (
   <div className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-[#070a14]/85 overflow-y-auto" role="dialog" aria-label="Fin de la partida">
-    <div className="w-full max-w-[480px] my-auto max-h-[94dvh] overflow-y-auto rounded-2xl bg-[#12182b] border-2 border-rose-500/55 shadow-[0_24px_60px_rgba(0,0,0,0.85),0_8px_0_#070a14] p-4 sm:p-5 flex flex-col gap-3 text-slate-100">
+    <div className="w-full max-w-[500px] my-auto max-h-[94dvh] overflow-y-auto rounded-2xl bg-[#12182b] border-2 border-rose-500/55 shadow-[0_24px_60px_rgba(0,0,0,0.85),0_8px_0_#070a14] p-4 sm:p-5 flex flex-col gap-3 text-slate-100">
       <div className="text-center">
         <p className="font-mono-tabular text-[10px] tracking-[0.2em] uppercase text-rose-400">
           PARTIDA FINALIZADA
         </p>
         <h2 className="font-display text-lg sm:text-xl text-slate-50 mt-1">
-          {summary.victory ? '¡VICTORIA ARCADE!' : 'GAME OVER'}
+          {summary.victory ? '¡VICTORIA!' : 'FIN DE PARTIDA'}
         </h2>
-        <p className="text-xs text-slate-300 mt-1">
-          Causa: <strong className="text-rose-300">{summary.causeOfDeath}</strong>
+        {summary.winnerLabel && (
+          <p className="text-xs font-bold text-amber-300 mt-1">{summary.winnerLabel}</p>
+        )}
+        <p className="text-xs text-slate-300 mt-0.5">
+          {summary.gameMode === 'survival' ? `Oleada alcanzada: ${summary.wave ?? 1}` : `Causa: ${summary.causeOfDeath}`}
         </p>
       </div>
+
+      {/* Standings Table for Multiplayer / FFA / 2v2 */}
+      {summary.standings && summary.standings.length > 0 && (
+        <div className="rounded-xl bg-[#0b101d] border border-[#243150] p-3 flex flex-col gap-2">
+          <div className="text-[10px] font-bold tracking-wider uppercase text-slate-400">
+            Clasificación de la Partida
+          </div>
+          <div className="flex flex-col gap-1.5">
+            {summary.standings.map((st) => {
+              const teamMeta = getTeamDisplayMeta(st.team);
+              return (
+                <div key={st.id} className="flex items-center justify-between gap-2 p-1.5 rounded bg-slate-900/80 border border-slate-800 font-mono-tabular text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-bold text-amber-400 w-4">#{st.rank}</span>
+                    <CharacterAvatar characterId={st.characterId} className="w-6 h-6 shrink-0" />
+                    <span className="font-bold text-slate-100 truncate">{st.name}</span>
+                    {st.team !== 'none' && (
+                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded" style={{ color: teamMeta.color, backgroundColor: teamMeta.bg }}>
+                        {teamMeta.label}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-3 text-slate-300 shrink-0">
+                    <span>{st.kills} bajas</span>
+                    <span className="text-amber-300 font-bold">{st.score} pts</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Key Metrics */}
       <div className="grid grid-cols-3 gap-2 font-mono-tabular">
         <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
-          <div className="text-[10px] text-slate-400">NIVEL</div>
-          <div className="text-sm font-bold text-sky-300">{summary.level}</div>
+          <div className="text-[10px] text-slate-400">{summary.gameMode === 'survival' ? 'OLEADA' : 'NIVEL'}</div>
+          <div className="text-sm font-bold text-sky-300">{summary.gameMode === 'survival' ? (summary.wave ?? 1) : summary.level}</div>
         </div>
         <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
           <div className="text-[10px] text-slate-400">PUNTAJE</div>
@@ -151,18 +187,6 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
         <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
           <div className="text-[10px] text-slate-400">TIEMPO</div>
           <div className="text-sm font-bold text-slate-100">{summary.runTimeFormatted}</div>
-        </div>
-        <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
-          <div className="text-[10px] text-slate-400">ENEMIGOS</div>
-          <div className="text-sm font-bold text-rose-300">{summary.kills}</div>
-        </div>
-        <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
-          <div className="text-[10px] text-slate-400">MEJOR PUNTAJE</div>
-          <div className="text-sm font-bold text-amber-200">{summary.bestScore.toLocaleString()}</div>
-        </div>
-        <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
-          <div className="text-[10px] text-slate-400">RÉCORD</div>
-          <div className="text-sm font-bold text-emerald-300">N{summary.bestLevel}</div>
         </div>
       </div>
 
@@ -224,7 +248,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           onClick={onHardReset}
           className="py-3 px-3 rounded-xl bg-rose-950/75 hover:bg-rose-900 border border-rose-500/45 text-xs font-semibold text-rose-200 cursor-pointer"
         >
-          BORRAR PROGRESO
+          MENÚ PRINCIPAL
         </button>
       </div>
     </div>

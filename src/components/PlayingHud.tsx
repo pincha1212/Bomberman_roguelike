@@ -1,7 +1,10 @@
 import React, { useRef } from 'react';
 import { ToastNotice } from '../engine/GameSimulation';
-import { MOUNT_DEFS, getWorldBiomeForLevel } from '../game/powerups';
-import { HudSnapshot } from '../game/types';
+import { BOMB_VARIANT_ORDER, BOMB_VARIANTS, getBombAmmoCount } from '../game/bombs';
+import { PET_VARIANT_ORDER, PET_VARIANTS } from '../game/pets';
+import { getWorldBiomeForLevel } from '../game/powerups';
+import { getGameModeDef, getTeamDisplayMeta } from '../game/modes';
+import { BombVariantId, HudSnapshot } from '../game/types';
 import {
   BoltIcon,
   BombIcon,
@@ -19,7 +22,22 @@ import {
   SoundIcon,
   SpeedIcon,
   ThrowIcon,
+  VisionIcon,
+  CharacterAvatar,
 } from './GameIcons';
+
+const PET_STAGE_NAMES: Record<1 | 2 | 3, string> = {
+  1: 'Cría',
+  2: 'Adulta',
+  3: 'Alfa',
+};
+
+const PET_ABILITY_SHORT: Record<string, string> = {
+  amber: 'SALTO',
+  crimson: 'ARIETE',
+  cyan: 'PULSO',
+  emerald: 'ZARPA',
+};
 
 interface ArcadeScoreboardBarProps {
   hud: HudSnapshot;
@@ -27,6 +45,7 @@ interface ArcadeScoreboardBarProps {
   isInfoOpen: boolean;
   isFullscreen: boolean;
   onToggleCamera: () => void;
+  onTogglePetStance?: () => void;
   onToggleMute: () => void;
   onToggleInfo: () => void;
   onPause: () => void;
@@ -39,27 +58,41 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
   isInfoOpen,
   isFullscreen,
   onToggleCamera,
+  onTogglePetStance,
   onToggleMute,
   onToggleInfo,
   onPause,
   onToggleFullscreen,
 }) => {
+  const modeDef = getGameModeDef(hud.gameMode);
   const timerUrgent = hud.collapseActive || hud.collapseSecondsLeft <= 15;
-  const mountDef = hud.mount ? MOUNT_DEFS[hud.mount] : null;
+  const pet = hud.pet;
+  const petHealthy = Boolean(pet && pet.status === 'healthy');
   const bossHpPct = hud.boss ? Math.max(0, Math.min(100, (hud.boss.hp / hud.boss.maxHp) * 100)) : 0;
   const bossTrailPct = hud.boss
     ? Math.max(bossHpPct, Math.min(100, (hud.boss.trailingHp / hud.boss.maxHp) * 100))
     : 0;
+  const miniBossHpPct = hud.miniBoss
+    ? Math.max(0, Math.min(100, (hud.miniBoss.hp / hud.miniBoss.maxHp) * 100))
+    : 0;
+  const miniBossTrailPct = hud.miniBoss
+    ? Math.max(miniBossHpPct, Math.min(100, (hud.miniBoss.trailingHp / hud.miniBoss.maxHp) * 100))
+    : 0;
+
+  const matchSecLeft = Math.max(0, Math.ceil(hud.matchTimeLeftMs / 1000));
+  const matchMin = Math.floor(matchSecLeft / 60);
+  const matchSec = matchSecLeft % 60;
+  const timeFormatted = `${matchMin}:${String(matchSec).padStart(2, '0')}`;
 
   return (
     <header
       aria-label="Marcador de partida"
-      className="fixed top-2.5 left-1/2 -translate-x-1/2 z-20 w-[calc(100vw-20px)] max-w-[920px] rounded-xl bg-[#11182c]/92 border-2 border-[#2b3b64] shadow-[0_8px_24px_rgba(0,0,0,0.65)] px-2.5 sm:px-3.5 py-1.5 sm:py-2 flex flex-col gap-1.5"
+      className="fixed top-2.5 left-1/2 -translate-x-1/2 z-20 w-[calc(100vw-20px)] max-w-[960px] rounded-xl bg-[#11182c]/94 border-2 border-[#2b3b64] shadow-[0_8px_24px_rgba(0,0,0,0.65)] px-2.5 sm:px-3.5 py-1.5 sm:py-2 flex flex-col gap-1.5"
     >
       <div className="flex items-center justify-between gap-2 sm:gap-3">
         {/* Left: Bomber Face + Vitality + Score */}
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-          <BomberFaceIcon className="w-7 h-7 sm:w-8 sm:h-8 shrink-0" />
+          <CharacterAvatar characterId={hud.characterId} className="w-8 h-8 sm:w-9 sm:h-9 shrink-0" />
           <div className="flex flex-col gap-0.5 min-w-0">
             <div className="flex items-center gap-1">
               <div className="flex items-center gap-0.5" aria-label={`Vida ${hud.health} de ${hud.maxHealth}`}>
@@ -74,13 +107,13 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
               )}
               <div
                 className="hidden xs:flex sm:flex items-center gap-1 ml-1"
-                title={mountDef ? 'Energía de Salto (Shift / X)' : 'Energía de Dash (Shift / X)'}
+                title={petHealthy && pet ? `${pet.abilityName} (Shift / X)` : 'Energía de Dash (Shift / X)'}
               >
                 <BoltIcon className="w-3 h-3" />
                 <div className="w-8 sm:w-10 h-1.5 rounded-full bg-slate-900 overflow-hidden border border-slate-700">
                   <div
                     className={`h-full ${
-                      hud.dashEnergy >= 100 ? (mountDef ? 'bg-emerald-400' : 'bg-sky-400') : 'bg-sky-600'
+                      hud.dashEnergy >= 100 ? (petHealthy ? 'bg-emerald-400' : 'bg-sky-400') : 'bg-sky-600'
                     }`}
                     style={{ width: `${Math.round(hud.dashEnergy)}%` }}
                   />
@@ -90,35 +123,49 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
 
             <div className="flex items-center gap-2 sm:gap-2.5 font-mono-tabular text-[11px] sm:text-xs leading-none">
               <span className="font-bold text-amber-300" title="Puntaje">
-                {Math.round(hud.score).toLocaleString()}
+                {Math.round(hud.score).toLocaleString()} PTS
               </span>
-              <span className="sm:hidden font-semibold" style={{ color: hud.biomeAccent }}>
-                M{hud.worldIndex}·N{String(hud.level).padStart(2, '0')}
-              </span>
-              <span className={`sm:hidden font-semibold ${timerUrgent ? 'text-rose-400' : 'text-slate-300'}`}>
-                {hud.collapseActive ? 'COLAPSO' : `${Math.round(hud.collapseSecondsLeft)}s`}
+              <span className="font-semibold text-slate-300" style={{ color: modeDef.accentColor }}>
+                {modeDef.shortLabel}
               </span>
             </div>
           </div>
         </div>
 
-        {/* Center (Desktop): Progressive World, Level & Classic Arcade Clock */}
-        <div className="hidden sm:flex flex-col items-center justify-center px-3 py-1 rounded-lg bg-[#0b101d] border border-[#243150] min-w-[198px]">
-          <div className="text-[10px] font-bold tracking-wider uppercase text-slate-300 leading-none">
-            <span style={{ color: hud.biomeAccent }}>
-              MUNDO 0{hud.worldIndex} · {hud.worldShortLabel}
-            </span>
-            {' · '}
-            NIVEL {String(hud.level).padStart(2, '0')}
-            {hud.isBossStage ? <span className="text-rose-300"> · JEFE</span> : ''}
-          </div>
+        {/* Center: Mode-Specific Clock / Wave / Team Score Banner */}
+        <div className="flex flex-col items-center justify-center px-3 py-1 rounded-lg bg-[#0b101d] border border-[#243150] min-w-[190px]">
+          {hud.gameMode === 'teams2v2' ? (
+            <div className="flex items-center gap-3 font-mono-tabular text-[11px] font-bold">
+              <span className="text-sky-400">AZUL: {hud.teamScores.alpha}</span>
+              <span className="text-slate-500">VS</span>
+              <span className="text-rose-400">ROJO: {hud.teamScores.beta}</span>
+            </div>
+          ) : hud.gameMode === 'survival' ? (
+            <div className="text-[10px] font-bold tracking-wider uppercase text-purple-300 leading-none">
+              OLEADA {hud.wave} · <span className="text-amber-300">MULT x{(1 + (hud.wave - 1) * 0.25).toFixed(2)}</span>
+            </div>
+          ) : hud.gameMode === 'ffa' ? (
+            <div className="text-[10px] font-bold tracking-wider uppercase text-slate-300 leading-none">
+              TIEMPO: <span className="text-amber-300 font-mono-tabular">{timeFormatted}</span>
+            </div>
+          ) : (
+            <div className="text-[10px] font-bold tracking-wider uppercase text-slate-300 leading-none">
+              <span style={{ color: hud.biomeAccent }}>
+                MUNDO 0{hud.worldIndex} · {hud.worldShortLabel}
+              </span>
+              {' · '}
+              NIVEL {String(hud.level).padStart(2, '0')}
+              {hud.isBossStage ? <span className="text-rose-300"> · JEFE</span> : ''}
+            </div>
+          )}
+
           <div
-            className={`font-pixel text-[11px] mt-1 leading-none ${
-              timerUrgent ? 'text-rose-400' : 'text-amber-300'
+            className={`font-pixel text-[10.5px] mt-1 leading-none ${
+              timerUrgent ? 'text-rose-400' : 'text-slate-300'
             }`}
             title="Tiempo hasta colapso"
           >
-            {hud.collapseActive ? 'COLAPSO' : `${Math.round(hud.collapseSecondsLeft)}s`}
+            {hud.collapseActive ? 'COLAPSO ACTIVO' : `Colapso: ${Math.round(hud.collapseSecondsLeft)}s`}
           </div>
         </div>
 
@@ -133,22 +180,34 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
               <FlameIcon className="w-3.5 h-3.5" />
               {hud.bombRange}
             </span>
-            <span className="inline-flex items-center gap-0.5 text-emerald-300" title="Velocidad">
-              <SpeedIcon className="w-3.5 h-3.5" />
-              {hud.speed.toFixed(1)}
+            <span
+              className="inline-flex items-center gap-0.5 text-cyan-300"
+              title={`Visor circular Nv.${hud.visionLevel} · Radio ${hud.visionRangeTiles.toFixed(1)} casillas`}
+            >
+              <VisionIcon className="w-3.5 h-3.5" />
+              {hud.visionRangeTiles.toFixed(1)}c
             </span>
           </div>
 
-          {mountDef && (
-            <div
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#0b101d] border font-mono-tabular text-[10px] font-bold"
-              style={{ borderColor: `${mountDef.bodyColor}88`, color: mountDef.bodyColor }}
-              title={mountDef.desc}
+          {pet && (
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onTogglePetStance?.();
+              }}
+              title={`${pet.name} Nv.${pet.level} · ${pet.abilityName} [Shift]`}
+              className="inline-flex items-center gap-1 px-2 h-8 rounded-lg bg-[#0b101d] hover:bg-[#151f36] border font-mono-tabular text-[10px] font-bold transition cursor-pointer"
+              style={{
+                borderColor: pet.status === 'injured' ? '#fb7185' : `${pet.color}88`,
+                color: pet.status === 'injured' ? '#fda4af' : pet.color,
+              }}
             >
-              <MountIcon className="w-3.5 h-3.5" color={mountDef.bodyColor} />
-              <span className="sm:hidden">BESTIA x3</span>
-              <span className="hidden sm:inline">{mountDef.name.toUpperCase()} x3</span>
-            </div>
+              <MountIcon className="w-3.5 h-3.5 shrink-0" color={pet.color} injured={pet.status === 'injured'} />
+              <span>{pet.shortName}</span>
+              {pet.status === 'injured' ? <span className="text-[9px] text-rose-300">{pet.recoverySecondsLeft}s</span> : null}
+            </button>
           )}
 
           <button
@@ -158,7 +217,6 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
               e.currentTarget.blur();
               onToggleCamera();
             }}
-            aria-label={`Cámara ${hud.cameraMode === 'tactical' ? 'tablero completo' : 'zoom 2D'} [C]`}
             title="Alternar vista Tablero / Zoom 2D [C]"
             className="inline-flex items-center gap-1 px-2 h-8 rounded-lg bg-[#1b243d] hover:bg-[#253154] border border-[#32436e] font-mono-tabular text-[10px] font-bold text-sky-300 transition cursor-pointer"
           >
@@ -174,7 +232,6 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
               e.currentTarget.blur();
               onToggleMute();
             }}
-            aria-label={isMuted ? 'Activar sonido (M)' : 'Silenciar sonido (M)'}
             title="Silenciar / Activar audio [M]"
             className="w-8 h-8 rounded-lg bg-[#1b243d] hover:bg-[#253154] border border-[#32436e] text-slate-200 flex items-center justify-center transition cursor-pointer"
           >
@@ -190,7 +247,6 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
             }}
             aria-expanded={isInfoOpen}
             aria-controls="game-info-panel"
-            aria-label="Mostrar información del nivel y poderes [I]"
             title="Nivel y poderes [I]"
             className={`w-8 h-8 rounded-lg border flex items-center justify-center transition cursor-pointer ${
               isInfoOpen
@@ -207,7 +263,6 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
               e.currentTarget.blur();
               onPause();
             }}
-            aria-label="Pausar partida [Esc / P]"
             title="Pausar [Esc / P]"
             className="w-8 h-8 rounded-lg bg-[#1b243d] hover:bg-[#253154] border border-[#32436e] text-slate-200 flex items-center justify-center transition cursor-pointer"
           >
@@ -220,7 +275,6 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
               e.currentTarget.blur();
               onToggleFullscreen();
             }}
-            aria-label={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}
             title="Pantalla completa"
             className="hidden sm:flex w-8 h-8 rounded-lg bg-[#1b243d] hover:bg-[#253154] border border-[#32436e] text-slate-200 items-center justify-center transition cursor-pointer"
           >
@@ -229,7 +283,57 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
         </div>
       </div>
 
-      {/* Boss HP Strip integrated cleanly inside the Arcade Header */}
+      {/* Multiplayer Match Players Status Strip (FFA, 2v2, Coop) */}
+      {hud.matchPlayers && hud.matchPlayers.length > 0 && (
+        <div className="flex items-center gap-1.5 overflow-x-auto py-0.5 px-1 rounded-lg bg-[#0b101d] border border-[#243150] font-mono-tabular text-[10px]">
+          {hud.matchPlayers.map((mp) => {
+            const teamMeta = getTeamDisplayMeta(mp.team);
+            return (
+              <div
+                key={mp.id}
+                className={`flex items-center gap-1.5 px-2 py-0.5 rounded border shrink-0 ${
+                  mp.eliminated
+                    ? 'bg-rose-950/40 border-rose-900/60 opacity-60'
+                    : mp.downed
+                      ? 'bg-amber-950/40 border-amber-500/50 animate-pulse'
+                      : 'bg-slate-900/80 border-slate-700'
+                }`}
+              >
+                <CharacterAvatar characterId={mp.characterId} className="w-5 h-5 shrink-0" />
+                <span className="font-bold text-slate-200 truncate max-w-[80px]">{mp.name}</span>
+                {hud.gameMode === 'teams2v2' && (
+                  <span className="text-[9px] font-bold px-1 rounded" style={{ color: teamMeta.color, backgroundColor: teamMeta.bg }}>
+                    {teamMeta.label}
+                  </span>
+                )}
+                <span className="text-amber-300 font-bold">{mp.score}pts</span>
+                <span className="text-rose-300">♥{mp.lives}</span>
+                {mp.downed && <span className="text-emerald-400 font-extrabold">CAÍDO</span>}
+                {mp.eliminated && <span className="text-rose-400 font-extrabold">OUT</span>}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Active Temporary Survival Buffs Pill Strip */}
+      {hud.tempBuffs && hud.tempBuffs.length > 0 && (
+        <div className="flex items-center gap-1.5 overflow-x-auto py-0.5 px-1 rounded-lg bg-[#0b101d] border border-purple-500/40 font-mono-tabular text-[10px]">
+          <span className="text-purple-300 font-bold uppercase tracking-wider shrink-0">Buffs:</span>
+          {hud.tempBuffs.map((tb) => (
+            <span
+              key={tb.id}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border bg-purple-950/50 border-purple-400/50 text-purple-200 shrink-0"
+              style={{ borderColor: tb.color, color: tb.color }}
+            >
+              <strong>{tb.label}</strong>
+              <span className="text-[9px] opacity-80">{Math.ceil(tb.remainingMs / 1000)}s</span>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* Boss HP Strip */}
       {hud.boss && (
         <div className="flex items-center gap-2.5 bg-[#0b101d] border border-rose-500/45 rounded-lg px-2.5 py-1">
           <span className="text-[10px] font-bold text-rose-200 uppercase truncate shrink-0">
@@ -244,6 +348,22 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
           </span>
         </div>
       )}
+
+      {/* Mini-Boss HP Strip */}
+      {!hud.boss && hud.miniBoss && (
+        <div className="flex items-center gap-2.5 bg-[#0b101d] border border-cyan-400/50 rounded-lg px-2.5 py-1">
+          <span className="text-[10px] font-bold text-cyan-200 uppercase truncate shrink-0">
+            {hud.miniBoss.name}
+          </span>
+          <div className="flex-1 h-2 rounded-full bg-slate-900 border border-cyan-950 relative overflow-hidden">
+            <div className="absolute inset-y-0 left-0 bg-sky-200/75" style={{ width: `${miniBossTrailPct}%` }} />
+            <div className="absolute inset-y-0 left-0 bg-cyan-400" style={{ width: `${miniBossHpPct}%` }} />
+          </div>
+          <span className="font-mono-tabular text-[10px] font-bold text-cyan-300 shrink-0">
+            {Math.round(hud.miniBoss.hp)}/{hud.miniBoss.maxHp}
+          </span>
+        </div>
+      )}
     </header>
   );
 };
@@ -253,6 +373,8 @@ interface PlayingHudProps {
   isInfoOpen: boolean;
   toast: ToastNotice | null;
   onToggleGodMode: () => void;
+  onSelectBombVariant: (variant: BombVariantId) => void;
+  onDetonateRemote: () => void;
   onTouchVector: (x: number, y: number) => void;
   onTouchPrimary: () => void;
   onTouchDash: () => void;
@@ -263,6 +385,8 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
   isInfoOpen,
   toast,
   onToggleGodMode,
+  onSelectBombVariant,
+  onDetonateRemote,
   onTouchVector,
   onTouchPrimary,
   onTouchDash,
@@ -270,7 +394,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
   const gestureOrigin = useRef<{ x: number; y: number } | null>(null);
   const lastLeftTap = useRef<number>(0);
   const lastRightTap = useRef<number>(0);
-  const mountDef = hud.mount ? MOUNT_DEFS[hud.mount] : null;
+  const pet = hud.pet;
   const worldBiome = getWorldBiomeForLevel(hud.level);
   const activeSkills: string[] = [...hud.capabilities];
   if (hud.canKick && !activeSkills.includes('KICK')) {
@@ -333,20 +457,27 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
         />
       </div>
 
-      {/* Compact Active Capabilities & Mount Action Strip */}
-      {(activeSkills.length > 0 || hud.carryingBomb || mountDef) && (
-        <div className="fixed bottom-3 left-3 z-20 pointer-events-none flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#11182c]/92 border border-[#2b3b64] font-mono-tabular text-[10px] font-bold text-sky-300 shadow-lg">
+      {/* Compact Active Capabilities & Pet Action Strip */}
+      {(activeSkills.length > 0 || hud.carryingBomb || pet) && (
+        <div className="fixed bottom-14 sm:bottom-3 left-3 z-20 pointer-events-none flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#11182c]/92 border border-[#2b3b64] font-mono-tabular text-[10px] font-bold text-sky-300 shadow-lg">
           {hud.carryingBomb && (
             <span className="text-amber-300 inline-flex items-center gap-1">
               <ThrowIcon className="w-4 h-4 shrink-0" />
               {hud.capabilities.includes('THROW') ? 'LANZAR [ESPACIO]' : 'SOLTAR [ESPACIO]'}
             </span>
           )}
-          {mountDef && (
-            <span style={{ color: mountDef.bodyColor }}>
-              SALTO [SHIFT]
-            </span>
-          )}
+          {pet &&
+            (pet.status === 'healthy' ? (
+              <span className="inline-flex items-center gap-1.5" style={{ color: pet.color }}>
+                <span>{PET_ABILITY_SHORT[pet.variant] ?? 'HABILIDAD'} [SHIFT]</span>
+                <span className="text-slate-400">·</span>
+                <span className="text-slate-300">{pet.mounted ? '[E] SEGUIR' : '[E] MONTAR'}</span>
+              </span>
+            ) : (
+              <span className="text-rose-300">
+                ¡{pet.shortName} HERIDA · {pet.recoverySecondsLeft}s!
+              </span>
+            ))}
           {activeSkills.map((skill) => (
             <span key={skill} className="inline-flex items-center gap-1">
               {skill === 'KICK' || skill === 'PATADA' ? (
@@ -361,6 +492,88 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
           ))}
         </div>
       )}
+
+      {/* Compact Bomb Arsenal Selector & Remote Detonator */}
+      <div
+        aria-label="Arsenal de bombas"
+        className="fixed bottom-3 right-3 z-20 pointer-events-auto flex items-center gap-1.5"
+      >
+        {hud.activeRemoteCount > 0 && (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-remote-detonate="true"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onDetonateRemote();
+            }}
+            title="Detonar bombas remotas activas [R]"
+            className="inline-flex items-center gap-1.5 px-2.5 h-9 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400 text-emerald-200 font-mono-tabular text-[10px] font-extrabold shadow-lg transition cursor-pointer"
+          >
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" aria-hidden="true" />
+            <span>DETONAR ({hud.activeRemoteCount})</span>
+            <span className="text-[9px] text-emerald-300/80">[R]</span>
+          </button>
+        )}
+
+        <div className="flex items-center gap-1 p-1 rounded-lg bg-[#11182c]/92 border border-[#2b3b64] shadow-lg">
+          <span
+            className="hidden sm:inline-flex px-1.5 font-mono-tabular text-[9px] font-bold text-slate-400"
+            title="Cambiar tipo de bomba [Q]"
+          >
+            [Q]
+          </span>
+          {BOMB_VARIANT_ORDER.map((variantId) => {
+            const spec = BOMB_VARIANTS[variantId];
+            const ammo = getBombAmmoCount(hud.bombStock, variantId);
+            const active = hud.activeBombVariant === variantId;
+            const empty = variantId !== 'classic' && ammo <= 0;
+            return (
+              <button
+                key={variantId}
+                type="button"
+                tabIndex={-1}
+                data-bomb-variant={variantId}
+                aria-pressed={active}
+                disabled={empty}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onSelectBombVariant(variantId);
+                }}
+                title={`${spec.name} [${spec.hotkey}] · ${spec.desc}`}
+                className={`flex items-center gap-1 px-1.5 sm:px-2 h-7 rounded-md border font-mono-tabular text-[10px] font-bold transition ${
+                  empty
+                    ? 'opacity-40 bg-[#0b101d]/60 border-slate-800 text-slate-500 cursor-not-allowed'
+                    : active
+                      ? 'bg-[#1a2442] text-slate-100 cursor-pointer shadow-sm'
+                      : 'bg-[#0b101d] hover:bg-[#151f36] border-[#243150] text-slate-300 cursor-pointer'
+                }`}
+                style={
+                  active && !empty
+                    ? {
+                        borderColor: spec.accentColor,
+                        boxShadow: `0 0 0 1px ${spec.accentColor}44`,
+                      }
+                    : undefined
+                }
+              >
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: spec.accentColor }}
+                  aria-hidden="true"
+                />
+                <span className="hidden md:inline text-[9px] text-slate-400">{spec.hotkey}</span>
+                <span className="tracking-tight" style={{ color: active ? spec.accentColor : undefined }}>
+                  {spec.shortName.slice(0, 4)}
+                </span>
+                <span className="text-[9px] text-slate-300">
+                  {variantId === 'classic' ? '∞' : `x${ammo}`}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
       {/* Transient Bottom-Center Pickup Toast */}
       {toast && (
@@ -393,99 +606,24 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
         </div>
       )}
 
-      {/* Collapsible Level, Mount & Powerups Drawer */}
+      {/* Collapsible Info Drawer */}
       {isInfoOpen && (
         <aside
           id="game-info-panel"
           aria-label="Información de la partida"
-          className="fixed top-20 right-3 z-30 w-[268px] max-h-[calc(100dvh-96px)] overflow-y-auto rounded-xl bg-[#11172a] border-2 border-[#32436e] shadow-2xl p-3 flex flex-col gap-3 text-slate-100 pointer-events-auto"
+          className="fixed top-20 right-3 z-30 w-[292px] max-h-[calc(100dvh-144px)] overflow-y-auto rounded-xl bg-[#11172a] border-2 border-[#32436e] shadow-2xl p-2.5 flex flex-col gap-2.5 text-slate-100 pointer-events-auto"
         >
           <div className="border-b border-slate-800 pb-2">
             <div
               className="font-mono-tabular text-[10px] tracking-widest uppercase font-bold"
               style={{ color: hud.biomeAccent }}
             >
-              MUNDO 0{hud.worldIndex} · {hud.worldName.toUpperCase()}
-            </div>
-            <div className="font-mono-tabular text-[10px] tracking-wider text-slate-300 mt-0.5 uppercase">
-              NIVEL {String(hud.level).padStart(2, '0')}
-              {hud.isBossStage ? ' · JEFE DEL MUNDO' : ''}
+              MODO: {hud.gameMode.toUpperCase()} · MUNDO 0{hud.worldIndex}
             </div>
             <p className="text-[11px] text-slate-300 mt-1 leading-snug">
-              Eliminá a todos los enemigos para avanzar. En el nivel múltiplo de 4 te espera{' '}
-              <strong className="text-rose-300">{worldBiome.bossName}</strong>: {worldBiome.bossDesc}
-            </p>
-            <p className="text-[10.5px] text-sky-300/90 mt-1 leading-snug">
-              🌋 <strong className="text-sky-200">Géiseres:</strong> Al colocar o patear una bomba sobre un géiser, este se activa y la dispara por los aires a un suelo libre.
+              Modo actual <strong className="text-amber-300">{hud.gameMode}</strong>. Derrotá enemigos, aprovechá géiseres y mantenete en el visor circular.
             </p>
           </div>
-
-          <div className="flex flex-col gap-1.5">
-            <div className="text-[10px] font-bold tracking-wider uppercase text-slate-400">
-              Bestia montada
-            </div>
-            {mountDef ? (
-              <div className="rounded-lg bg-[#0b101d] border border-slate-700 p-2 flex flex-col gap-1">
-                <div className="text-xs font-bold" style={{ color: mountDef.bodyColor }}>
-                  {mountDef.name} (Stats x3)
-                </div>
-                <p className="text-[11px] text-slate-300 leading-snug">
-                  Bombas {hud.baseMaxBombs}→{hud.maxBombs} · Alcance {hud.baseBombRange}→{hud.bombRange} · Velocidad {hud.baseSpeed}→{hud.speed}
-                </p>
-                <p className="text-[10px] text-emerald-300">
-                  Patea bombas al caminar y salta obstáculos con Shift / X.
-                </p>
-              </div>
-            ) : (
-              <div className="rounded-lg bg-[#0b101d] border border-slate-800 p-2 text-[11px] text-slate-400">
-                Sin bestia · Buscá un huevo moteado dentro de los bloques para triplicar estadísticas, patear bombas y saltar.
-              </div>
-            )}
-          </div>
-
-          {activeSkills.length > 0 && (
-            <div className="flex flex-col gap-1.5">
-              <div className="text-[10px] font-bold tracking-wider uppercase text-slate-400">Capacidades activas</div>
-              <div className="flex flex-wrap gap-1.5 text-[11px] font-mono-tabular text-sky-300">
-                {activeSkills.map((skill) => (
-                  <span
-                    key={skill}
-                    className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#0b101d] border border-slate-700"
-                  >
-                    {skill === 'KICK' || skill === 'PATADA' ? (
-                      <BootIcon className="w-4 h-4 shrink-0" />
-                    ) : skill === 'GRAB' || skill === 'AGARRE' ? (
-                      <GrabIcon className="w-4 h-4 shrink-0" />
-                    ) : skill === 'THROW' || skill === 'LANZAMIENTO' ? (
-                      <ThrowIcon className="w-4 h-4 shrink-0" />
-                    ) : null}
-                    <span>{skill}</span>
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {import.meta.env.DEV && (
-            <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-2">
-              <div>
-                <div className="text-[10px] font-bold uppercase text-emerald-400">DEV · God Mode</div>
-                <div className="text-[10px] text-slate-400">Invulnerabilidad total</div>
-              </div>
-              <button
-                type="button"
-                aria-pressed={hud.godMode}
-                onClick={onToggleGodMode}
-                className={`px-2.5 py-1 rounded text-[10px] font-bold border transition cursor-pointer ${
-                  hud.godMode
-                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                    : 'bg-slate-900 border-slate-700 text-slate-400'
-                }`}
-              >
-                {hud.godMode ? 'ON' : 'OFF'}
-              </button>
-            </div>
-          )}
         </aside>
       )}
     </>

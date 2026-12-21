@@ -16,6 +16,41 @@ export type WallThemeId = 'stone' | 'ice' | 'volcanic' | 'moss' | 'coral';
 
 export type MountId = 'beast';
 
+export type PetVariantId = 'amber' | 'crimson' | 'cyan' | 'emerald';
+
+export type PetAbilityId = 'LEAP' | 'RAM' | 'PULSE' | 'SNATCH';
+
+export type PetStatus = 'healthy' | 'injured';
+
+export interface PetState {
+  variant: PetVariantId;
+  level: 1 | 2 | 3;
+  xp: number;
+  xpToNext: number;
+  status: PetStatus;
+  mounted: boolean;
+  recoveryTimerMs: number;
+  recoveryDurationMs: number;
+  x: number;
+  y: number;
+  dir: Direction;
+  walkCycle: number;
+  isMoving: boolean;
+  hitFlashMs: number;
+  invincibleTimerMs: number;
+  dangerAlert: boolean;
+  abilityFlashMs: number;
+}
+
+export interface SonarPing {
+  x: number;
+  y: number;
+  radiusPx: number;
+  lifeMs: number;
+  maxLifeMs: number;
+  color: string;
+}
+
 export type CapabilityId = 'KICK' | 'GRAB' | 'THROW';
 
 export type EnemyTypeId = 'ARANA' | 'ESCARABAJO' | 'VOLADOR' | 'DEATH_ECHO';
@@ -48,6 +83,10 @@ export interface WorldBiomeConfig {
 
 export type EnemyBehaviorId = 'chaser' | 'patroller' | 'evasive' | 'aggressive';
 
+export type BombVariantId = 'classic' | 'pierce' | 'cryo' | 'cluster' | 'remote';
+
+export type BombStockMap = Record<BombVariantId, number>;
+
 export type PowerupId =
   | 'BOMB_UP'
   | 'FIRE_UP'
@@ -57,7 +96,16 @@ export type PowerupId =
   | 'KICK'
   | 'GRAB'
   | 'THROW'
-  | 'MOUNT_BEAST';
+  | 'MOUNT_BEAST'
+  | 'PET_EGG_AMBER'
+  | 'PET_EGG_CRIMSON'
+  | 'PET_EGG_CYAN'
+  | 'PET_EGG_EMERALD'
+  | 'VISION_UP'
+  | 'BOMB_PACK_PIERCE'
+  | 'BOMB_PACK_CRYO'
+  | 'BOMB_PACK_CLUSTER'
+  | 'BOMB_PACK_REMOTE';
 
 export interface GridPoint {
   x: number;
@@ -66,7 +114,45 @@ export interface GridPoint {
 
 export type CameraMode = 'tactical' | 'action';
 
+export type CharacterId = 'classic' | 'ignis' | 'volt' | 'titan';
+
+export type GameModeId = 'roguelike' | 'ffa' | 'teams2v2' | 'coop' | 'survival';
+
+export type TeamId = 'alpha' | 'beta' | 'none';
+
+export type PlayerControlSlot = 'local1' | 'local2' | 'ai';
+
+export type VisibilityPriority = 'critical' | 'high' | 'normal';
+
+export type TempBuffId = 'overdrive' | 'mega_fire' | 'full_visor' | 'temp_shield';
+
+export interface TempBuffState {
+  id: TempBuffId;
+  label: string;
+  color: string;
+  remainingMs: number;
+  durationMs: number;
+}
+
 export interface PlayerState {
+  id?: string;
+  name?: string;
+  characterId?: CharacterId;
+  team?: TeamId;
+  controlSlot?: PlayerControlSlot;
+  isBot?: boolean;
+  livesLeft?: number;
+  score?: number;
+  kills?: number;
+  deaths?: number;
+  respawnTimerMs?: number;
+  isDead?: boolean;
+  isDowned?: boolean;
+  reviveProgressMs?: number;
+  spawnCornerIndex?: number;
+  tempBuffs?: TempBuffState[];
+  botCooldownMs?: number;
+  botTurnCommitMs?: number;
   x: number;
   y: number;
   width: number;
@@ -81,6 +167,7 @@ export interface PlayerState {
   maxHealth: number;
   hasShield: boolean;
   mount: MountId | null;
+  pet: PetState | null;
   capabilities: CapabilityId[];
   dashEnergy: number;
   maxDashEnergy: number;
@@ -101,11 +188,18 @@ export interface PlayerState {
   squashY: number;
   carryingBombId: string | null;
   godMode: boolean;
+  visionLevel: number;
+  visionAngle: number;
+  activeBombVariant?: BombVariantId;
+  bombStock?: BombStockMap;
 }
 
 export interface BombEntity {
   id: string;
   owner: 'player' | 'boss' | 'enemy';
+  ownerPlayerId?: string;
+  ownerTeam?: TeamId;
+  variant?: BombVariantId;
   gx: number;
   gy: number;
   px: number;
@@ -124,6 +218,11 @@ export interface BombEntity {
   startPy?: number;
   passThroughOwners: string[];
   maxArcHeight?: number;
+  manualTrigger?: boolean;
+  isSubMunition?: boolean;
+  chainTriggered?: boolean;
+  chainDepth?: number;
+  lastTickStage?: number;
 }
 
 export interface ExplosionCell {
@@ -131,11 +230,18 @@ export interface ExplosionCell {
   gy: number;
   isCenter: boolean;
   dir?: Direction;
+  isTip?: boolean;
 }
 
 export interface ExplosionEntity {
   id: string;
   owner: 'player' | 'boss' | 'enemy';
+  ownerPlayerId?: string;
+  ownerTeam?: TeamId;
+  variant?: BombVariantId;
+  originPx?: number;
+  originPy?: number;
+  damage?: number;
   cells: ExplosionCell[];
   timerMs: number;
   durationMs: number;
@@ -164,6 +270,7 @@ export interface EnemyEntity {
   speed: number;
   hp: number;
   maxHp: number;
+  trailingHp?: number;
   canFly: boolean;
   turnCommitMs: number;
   hitFlashMs: number;
@@ -171,6 +278,9 @@ export interface EnemyEntity {
   koTimerMs: number;
   dying: boolean;
   recentTiles: string[];
+  walkCycle: number;
+  isMiniBoss?: boolean;
+  ghostTrails?: Array<{ x: number; y: number; dir: Direction; alpha: number; ttlMs: number }>;
   actionCooldownMs?: number;
   enraged?: boolean;
   isJumping?: boolean;
@@ -180,6 +290,10 @@ export interface EnemyEntity {
   jumpStartPy?: number;
   jumpTargetPx?: number;
   jumpTargetPy?: number;
+  visionAngle?: number;
+  canSeePlayer?: boolean;
+  alertTimerMs?: number;
+  lastKnownPlayerTile?: GridPoint | null;
 }
 
 export type BossAiState = 'stalk' | 'windup' | 'chase' | 'lunge' | 'recover';
@@ -217,6 +331,10 @@ export interface BossEntity {
   squashX: number;
   squashY: number;
   patrolTarget: GridPoint | null;
+  visionAngle?: number;
+  canSeePlayer?: boolean;
+  alertTimerMs?: number;
+  lastKnownPlayerTile?: GridPoint | null;
 }
 
 export interface CollapseBlock {
@@ -303,9 +421,27 @@ export interface HudSnapshot {
   baseBombRange: number;
   baseSpeed: number;
   mount: MountId | null;
+  pet: {
+    variant: PetVariantId;
+    name: string;
+    shortName: string;
+    role: string;
+    abilityName: string;
+    abilityDesc: string;
+    color: string;
+    level: 1 | 2 | 3;
+    xp: number;
+    xpToNext: number;
+    status: PetStatus;
+    mounted: boolean;
+    recoverySecondsLeft: number;
+    recoveryPct: number;
+    dangerAlert: boolean;
+  } | null;
   canKick: boolean;
   capabilities: CapabilityId[];
   isBossStage: boolean;
+  isMiniBossStage: boolean;
   collapseSecondsLeft: number;
   collapseActive: boolean;
   boss: {
@@ -316,10 +452,58 @@ export interface HudSnapshot {
     trailingHp: number;
     phase: 1 | 2 | 3;
   } | null;
+  miniBoss: {
+    name: string;
+    hp: number;
+    maxHp: number;
+    trailingHp: number;
+    theme: WallThemeId;
+  } | null;
   godMode: boolean;
   quality: QualityLevel;
   carryingBomb: boolean;
   cameraMode: CameraMode;
+  visionLevel: number;
+  maxVisionLevel: number;
+  visionRangeTiles: number;
+  visionAngleDeg: number;
+  activeBombVariant: BombVariantId;
+  bombStock: BombStockMap;
+  activeRemoteCount: number;
+  gameMode: GameModeId;
+  characterId: CharacterId;
+  wave: number;
+  waveCountdownMs: number;
+  matchTimeLeftMs: number;
+  teamScores: { alpha: number; beta: number };
+  teamLives: { alpha: number; beta: number };
+  tempBuffs: TempBuffState[];
+  localP2Enabled: boolean;
+  matchPlayers: Array<{
+    id: string;
+    name: string;
+    characterId: CharacterId;
+    team: TeamId;
+    score: number;
+    kills: number;
+    lives: number;
+    health: number;
+    maxHealth: number;
+    downed: boolean;
+    eliminated: boolean;
+    isBot: boolean;
+  }>;
+}
+
+export interface MatchStanding {
+  id: string;
+  name: string;
+  characterId: CharacterId;
+  team: TeamId;
+  score: number;
+  kills: number;
+  deaths: number;
+  rank: number;
 }
 
 export interface GameSummary {
@@ -332,4 +516,9 @@ export interface GameSummary {
   kills: number;
   causeOfDeath: string;
   victory: boolean;
+  gameMode?: GameModeId;
+  characterId?: CharacterId;
+  wave?: number;
+  winnerLabel?: string;
+  standings?: MatchStanding[];
 }

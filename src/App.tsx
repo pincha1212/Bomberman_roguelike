@@ -4,7 +4,7 @@ import { GameSimulation, ToastNotice } from './engine/GameSimulation';
 import { audioController } from './engine/audioController';
 import { loginWithGoogle, subscribeToAuth } from './firebase/authService';
 import { RunSubmissionPayload, submitRunToLeaderboard } from './firebase/leaderboardService';
-import { GameSummary, HudSnapshot, QualityLevel } from './game/types';
+import { CharacterId, GameModeId, GameSummary, HudSnapshot, QualityLevel } from './game/types';
 import { GameOverModal, PauseModal } from './components/Modals';
 import { ArcadeScoreboardBar, PlayingHud } from './components/PlayingHud';
 import { TitleScreen } from './components/TitleScreen';
@@ -34,6 +34,11 @@ export const App: React.FC = () => {
   const [sfxVolume, setSfxVolume] = useState(() => audioController.getSfxVolume());
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [toast, setToast] = useState<ToastNotice | null>(null);
+
+  const [selectedMode, setSelectedMode] = useState<GameModeId>('roguelike');
+  const [selectedCharacter, setSelectedCharacter] = useState<CharacterId>('classic');
+  const [localP2Enabled, setLocalP2Enabled] = useState(false);
+  const [localP2Character, setLocalP2Character] = useState<CharacterId>('ignis');
 
   const [gameSummary, setGameSummary] = useState<GameSummary | null>(null);
   const [lastFinishedPayload, setLastFinishedPayload] = useState<RunSubmissionPayload | null>(null);
@@ -109,10 +114,19 @@ export const App: React.FC = () => {
     setHasSavedGame(sim.hasSavedGame());
     setHud(sim.getHudSnapshot());
 
-    // Support ?autostart=1 for automated test launches
+    // Support ?autostart=1 (and optional &mode=...&char=...&level=N) for automated test launches
     const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
-      sim.startNewGame();
+      const requestedLevel = Number(params.get('level') || 1);
+      const reqMode = (params.get('mode') as GameModeId) || 'roguelike';
+      const reqChar = (params.get('char') as CharacterId) || 'classic';
+      setSelectedMode(reqMode);
+      setSelectedCharacter(reqChar);
+      sim.startNewGame({
+        initialLevel: Number.isFinite(requestedLevel) && requestedLevel >= 1 ? Math.floor(requestedLevel) : 1,
+        gameMode: reqMode,
+        characterId: reqChar,
+      });
     }
 
     const unsubscribeAuth = subscribeToAuth((user) => {
@@ -176,7 +190,7 @@ export const App: React.FC = () => {
   return (
     <main
       className="relative h-dvh w-screen overflow-hidden bg-[#070a14] select-none"
-      aria-label="Bomberman Arcade 2D"
+      aria-label="Bomberman Arcade Expansion"
     >
       {/* Isolated Full-Bleed 2D Canvas Mount */}
       <div
@@ -194,6 +208,7 @@ export const App: React.FC = () => {
             isInfoOpen={isInfoOpen}
             isFullscreen={isFullscreen}
             onToggleCamera={() => simRef.current?.toggleCameraMode()}
+            onTogglePetStance={() => simRef.current?.togglePetStance()}
             onToggleMute={() => {
               const nextMuted = audioController.toggleMute();
               setIsMuted(nextMuted);
@@ -208,6 +223,8 @@ export const App: React.FC = () => {
             isInfoOpen={isInfoOpen}
             toast={toast}
             onToggleGodMode={() => simRef.current?.toggleGodMode()}
+            onSelectBombVariant={(variant) => simRef.current?.selectBombVariant(variant)}
+            onDetonateRemote={() => simRef.current?.detonateRemoteBombs()}
             onTouchVector={(x, y) => simRef.current?.setTouchVector(x, y)}
             onTouchPrimary={() => simRef.current?.triggerPrimaryAction()}
             onTouchDash={() => simRef.current?.triggerDash()}
@@ -221,10 +238,36 @@ export const App: React.FC = () => {
           quality={hud?.quality ?? initialQuality}
           hasSavedGame={hasSavedGame}
           isFullscreen={isFullscreen}
+          selectedMode={selectedMode}
+          selectedCharacter={selectedCharacter}
+          localP2Enabled={localP2Enabled}
+          localP2Character={localP2Character}
           onSelectQuality={(q: QualityLevel) => simRef.current?.setQuality(q)}
+          onSelectMode={(mode) => {
+            setSelectedMode(mode);
+            simRef.current?.setMatchConfig({ gameMode: mode });
+          }}
+          onSelectCharacter={(cid) => {
+            setSelectedCharacter(cid);
+            simRef.current?.setMatchConfig({ characterId: cid });
+          }}
+          onToggleLocalP2={(on) => {
+            setLocalP2Enabled(on);
+            simRef.current?.setMatchConfig({ localP2: on });
+          }}
+          onSelectP2Character={(cid) => {
+            setLocalP2Character(cid);
+            simRef.current?.setMatchConfig({ localP2CharacterId: cid });
+          }}
           onStartGame={() => {
             setGameSummary(null);
-            simRef.current?.startNewGame();
+            simRef.current?.startNewGame({
+              initialLevel: 1,
+              gameMode: selectedMode,
+              characterId: selectedCharacter,
+              localP2: localP2Enabled,
+              localP2CharacterId: localP2Character,
+            });
           }}
           onResumeSavedGame={() => {
             setGameSummary(null);
@@ -268,11 +311,17 @@ export const App: React.FC = () => {
           onRetrySubmission={handleRetrySubmission}
           onRestart={() => {
             setGameSummary(null);
-            simRef.current?.startNewGame();
+            simRef.current?.startNewGame({
+              initialLevel: 1,
+              gameMode: selectedMode,
+              characterId: selectedCharacter,
+              localP2: localP2Enabled,
+              localP2CharacterId: localP2Character,
+            });
           }}
           onHardReset={() => {
             setGameSummary(null);
-            simRef.current?.hardResetAll();
+            simRef.current?.returnToTitle();
           }}
         />
       )}

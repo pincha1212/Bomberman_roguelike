@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import { User as FirebaseUser } from 'firebase/auth';
-import { QualityLevel } from '../game/types';
+import { CharacterId, GameModeId, QualityLevel } from '../game/types';
+import { CHARACTER_ORDER, CHARACTER_ROSTER, getCharacterDef } from '../game/characters';
+import { GAME_MODE_DEFS, GAME_MODE_ORDER } from '../game/modes';
 import { AuthBar } from './AuthBar';
-import { FullscreenIcon, TitleEmblem, TrophyIcon } from './GameIcons';
+import { CharacterAvatar, FullscreenIcon, TitleEmblem, TrophyIcon } from './GameIcons';
 import { LeaderboardView } from './LeaderboardView';
 
 interface TitleScreenProps {
@@ -10,7 +12,15 @@ interface TitleScreenProps {
   quality: QualityLevel;
   hasSavedGame: boolean;
   isFullscreen: boolean;
+  selectedMode: GameModeId;
+  selectedCharacter: CharacterId;
+  localP2Enabled: boolean;
+  localP2Character: CharacterId;
   onSelectQuality: (q: QualityLevel) => void;
+  onSelectMode: (mode: GameModeId) => void;
+  onSelectCharacter: (charId: CharacterId) => void;
+  onToggleLocalP2: (val: boolean) => void;
+  onSelectP2Character: (charId: CharacterId) => void;
   onStartGame: () => void;
   onResumeSavedGame: () => void;
   onToggleFullscreen: () => void;
@@ -27,30 +37,41 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   quality,
   hasSavedGame,
   isFullscreen,
+  selectedMode,
+  selectedCharacter,
+  localP2Enabled,
+  localP2Character,
   onSelectQuality,
+  onSelectMode,
+  onSelectCharacter,
+  onToggleLocalP2,
+  onSelectP2Character,
   onStartGame,
   onResumeSavedGame,
   onToggleFullscreen,
 }) => {
   const [activeTab, setActiveTab] = useState<'play' | 'leaderboard'>('play');
+  const activeModeDef = GAME_MODE_DEFS[selectedMode];
+  const charDef = getCharacterDef(selectedCharacter);
+  const p2CharDef = getCharacterDef(localP2Character);
 
   return (
     <div
-      className="fixed inset-0 z-20 flex items-center justify-center sm:justify-start p-3 sm:p-8 bg-[#070a14]/38 overflow-y-auto"
+      className="fixed inset-0 z-25 flex items-center justify-center p-2 sm:p-6 bg-[#070a14]/65 overflow-y-auto"
       role="dialog"
-      aria-label="Menú principal"
+      aria-label="Menú principal Bomberman"
     >
-      <div className="w-full max-w-[430px] my-auto rounded-2xl bg-[#12182b]/95 border-2 border-[#f59e0b]/65 shadow-[0_24px_60px_rgba(0,0,0,0.85),0_8px_0_#070a14] p-4 sm:p-5 flex flex-col gap-3.5 text-slate-100">
-        {/* Classic Arcade Title Crest */}
+      <div className="w-full max-w-[480px] my-auto rounded-2xl bg-[#12182b]/98 border-2 border-[#f59e0b]/70 shadow-[0_24px_60px_rgba(0,0,0,0.85),0_8px_0_#070a14] p-3.5 sm:p-5 flex flex-col gap-3 text-slate-100">
+        {/* Header Title Lockup */}
         <div className="flex items-center justify-between gap-3 pb-2 border-b border-[#253152]">
           <div className="flex items-center gap-3 min-w-0">
-            <TitleEmblem className="w-14 h-14 shrink-0" />
+            <TitleEmblem className="w-12 h-12 sm:w-14 sm:h-14 shrink-0" />
             <div className="min-w-0">
               <h1 className="font-display text-sm sm:text-base tracking-wide text-amber-300 leading-snug drop-shadow-[0_2px_0_#15192b]">
                 BOMBERMAN
               </h1>
               <div className="font-mono-tabular text-[10px] tracking-widest text-slate-400">
-                v10.9.0
+                VISOR & GAMEPLAY EXPANSION v10.16
               </div>
             </div>
           </div>
@@ -73,28 +94,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0b101d] border border-[#243150]"
           role="tablist"
           aria-label="Secciones del menú"
-          onKeyDown={(event) => {
-            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-            event.preventDefault();
-            const nextTab =
-              event.key === 'Home'
-                ? 'play'
-                : event.key === 'End'
-                  ? 'leaderboard'
-                  : activeTab === 'play'
-                    ? 'leaderboard'
-                    : 'play';
-            setActiveTab(nextTab);
-            document.getElementById(nextTab === 'play' ? 'tab-play' : 'tab-leaderboard')?.focus();
-          }}
         >
           <button
             id="tab-play"
             type="button"
             role="tab"
             aria-selected={activeTab === 'play'}
-            aria-controls="menu-tab-panel"
-            tabIndex={activeTab === 'play' ? 0 : -1}
             onClick={() => setActiveTab('play')}
             className={`py-2 rounded-lg text-xs font-bold tracking-wider transition cursor-pointer ${
               activeTab === 'play'
@@ -109,8 +114,6 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             type="button"
             role="tab"
             aria-selected={activeTab === 'leaderboard'}
-            aria-controls="menu-tab-panel"
-            tabIndex={activeTab === 'leaderboard' ? 0 : -1}
             onClick={() => setActiveTab('leaderboard')}
             className={`py-2 rounded-lg text-xs font-bold tracking-wider flex items-center justify-center gap-1.5 transition cursor-pointer ${
               activeTab === 'leaderboard'
@@ -125,12 +128,139 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
         {/* Active Panel */}
         {activeTab === 'leaderboard' ? (
-          <div id="menu-tab-panel" role="tabpanel" aria-labelledby="tab-leaderboard">
+          <div role="tabpanel" aria-labelledby="tab-leaderboard">
             <LeaderboardView currentUser={currentUser} />
           </div>
         ) : (
-          <div id="menu-tab-panel" role="tabpanel" aria-labelledby="tab-play" className="flex flex-col gap-3">            {/* Quality Selector */}
+          <div role="tabpanel" aria-labelledby="tab-play" className="flex flex-col gap-3">
+            {/* Game Mode Selector */}
             <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold tracking-wider text-slate-400 uppercase">Modo de juego</span>
+                <span className="font-mono-tabular" style={{ color: activeModeDef.accentColor }}>
+                  {activeModeDef.tagline}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5" role="radiogroup" aria-label="Modo de juego">
+                {GAME_MODE_ORDER.map((modeId) => {
+                  const mDef = GAME_MODE_DEFS[modeId];
+                  const selected = selectedMode === modeId;
+                  return (
+                    <button
+                      key={modeId}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => onSelectMode(modeId)}
+                      className={`px-2 py-2 rounded-lg border text-left transition cursor-pointer ${
+                        selected
+                          ? 'bg-slate-900 border-amber-400 text-slate-100 shadow-sm'
+                          : 'bg-[#0b101d] border-[#243150] text-slate-400 hover:border-slate-600'
+                      }`}
+                      style={selected ? { borderColor: mDef.accentColor } : undefined}
+                    >
+                      <div className="text-[11px] font-bold tracking-wide truncate" style={{ color: selected ? mDef.accentColor : undefined }}>
+                        {mDef.shortLabel}
+                      </div>
+                      <div className="text-[9.5px] text-slate-400 truncate">{mDef.name}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Character Selector */}
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold tracking-wider text-slate-400 uppercase">Personaje P1 ({charDef.name})</span>
+                <span className="font-mono-tabular" style={{ color: charDef.palette.accent }}>
+                  {charDef.role}
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-1.5" role="radiogroup" aria-label="Selección de personaje">
+                {CHARACTER_ORDER.map((cid) => {
+                  const c = CHARACTER_ROSTER[cid];
+                  const selected = selectedCharacter === cid;
+                  return (
+                    <button
+                      key={cid}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => onSelectCharacter(cid)}
+                      className={`p-1.5 rounded-lg border flex flex-col items-center gap-1 transition cursor-pointer ${
+                        selected
+                          ? 'bg-slate-900 border-amber-400 text-amber-100 shadow-sm'
+                          : 'bg-[#0b101d] border-[#243150] text-slate-400 hover:border-slate-600'
+                      }`}
+                      style={selected ? { borderColor: c.palette.accent } : undefined}
+                    >
+                      <CharacterAvatar characterId={cid} className="w-8 h-8" />
+                      <span className="text-[10px] font-bold tracking-tight truncate" style={{ color: selected ? c.palette.accent : undefined }}>
+                        {c.name}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Local 2P Toggle & P2 Character Selector (available for figma/ffa/2v2/coop) */}
+            {selectedMode !== 'roguelike' && selectedMode !== 'survival' && (
+              <div className="rounded-xl bg-[#0b101d] border border-[#243150] p-2.5 flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <div className="flex flex-col">
+                    <span className="text-[11px] font-bold text-slate-200">Jugador 2 Local (Teclado Compartido)</span>
+                    <span className="text-[9.5px] text-slate-400">J1: WASD+Espacio · J2: Flechas+Enter</span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={localP2Enabled}
+                    onClick={() => onToggleLocalP2(!localP2Enabled)}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                      localP2Enabled
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                        : 'bg-slate-900 border-slate-700 text-slate-400'
+                    }`}
+                  >
+                    {localP2Enabled ? 'SÍ (2P)' : 'NO (BOT)'}
+                  </button>
+                </div>
+
+                {localP2Enabled && (
+                  <div className="flex flex-col gap-1 pt-1 border-t border-slate-800">
+                    <span className="text-[10px] font-semibold text-slate-400 uppercase">
+                      Personaje J2 ({p2CharDef.name})
+                    </span>
+                    <div className="grid grid-cols-4 gap-1">
+                      {CHARACTER_ORDER.map((cid) => {
+                        const c = CHARACTER_ROSTER[cid];
+                        const selected = localP2Character === cid;
+                        return (
+                          <button
+                            key={cid}
+                            type="button"
+                            onClick={() => onSelectP2Character(cid)}
+                            className={`p-1 rounded border flex items-center justify-center gap-1 transition cursor-pointer ${
+                              selected
+                                ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                                : 'bg-[#070b14] border-slate-800 text-slate-400'
+                            }`}
+                          >
+                            <CharacterAvatar characterId={cid} className="w-5 h-5" />
+                            <span className="text-[9.5px] font-bold truncate">{c.shortName}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Quality Selector */}
+            <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between text-[11px]">
                 <span className="font-semibold tracking-wider text-slate-400 uppercase">Calidad visual</span>
                 <span className="font-mono-tabular text-amber-300">
@@ -146,16 +276,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                       type="button"
                       role="radio"
                       aria-checked={selected}
-                      data-quality-option={opt.id}
                       onClick={() => onSelectQuality(opt.id)}
-                      className={`px-2 py-2 rounded-lg border text-center transition cursor-pointer ${
+                      className={`px-2 py-1.5 rounded-lg border text-center transition cursor-pointer ${
                         selected
                           ? 'bg-amber-500/20 border-amber-400 text-amber-100'
                           : 'bg-[#0b101d] border-[#243150] text-slate-400 hover:border-slate-600'
                       }`}
                     >
                       <div className="text-[11px] font-bold tracking-wide">{opt.label}</div>
-                      <div className="text-[10px] opacity-80">{opt.hint}</div>
+                      <div className="text-[9.5px] opacity-80">{opt.hint}</div>
                     </button>
                   );
                 })}
@@ -166,7 +295,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
         {/* Primary Actions */}
         <div className="flex flex-col gap-2 pt-0.5">
-          {hasSavedGame && (
+          {hasSavedGame && selectedMode === 'roguelike' && (
             <button
               type="button"
               onClick={(e) => {
@@ -185,29 +314,25 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               e.currentTarget.blur();
               onStartGame();
             }}
-            className="w-full py-3.5 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#12182b] font-display text-xs tracking-wider shadow-[0_5px_0_#b45309] active:translate-y-0.5 active:shadow-[0_2px_0_#b45309] transition cursor-pointer"
+            className="w-full py-3 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#12182b] font-display text-xs tracking-wider shadow-[0_5px_0_#b45309] active:translate-y-0.5 active:shadow-[0_2px_0_#b45309] transition cursor-pointer"
+            style={{ backgroundColor: activeModeDef.accentColor }}
           >
-            EMPEZAR PARTIDA
+            EMPEZAR {activeModeDef.name.toUpperCase()}
           </button>
         </div>
 
         {/* Concise Flat Keybind Strip */}
         <div
-          className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-slate-400 pt-2 border-t border-[#243150]"
-          aria-label="Controles: WASD o flechas para mover, Espacio para bomba, Shift o X para dash o salto con bestia, C para cámara"
+          className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[10px] text-slate-400 pt-1.5 border-t border-[#243150]"
+          aria-label="Controles: WASD, Espacio, Q, R, Shift, E, C"
         >
-          <span>
-            <strong className="text-slate-200 font-mono-tabular">WASD</strong> Mover
-          </span>
-          <span>
-            <strong className="text-slate-200 font-mono-tabular">ESPACIO</strong> Bomba
-          </span>
-          <span>
-            <strong className="text-slate-200 font-mono-tabular">SHIFT</strong> Dash / Salto
-          </span>
-          <span>
-            <strong className="text-slate-200 font-mono-tabular">C</strong> Cámara
-          </span>
+          <span><strong className="text-slate-200">WASD</strong> Mover</span>
+          <span><strong className="text-slate-200">ESPACIO</strong> Bomba</span>
+          <span><strong className="text-slate-200">Q</strong> Tipo</span>
+          <span><strong className="text-slate-200">R</strong> Detonar</span>
+          <span><strong className="text-slate-200">SHIFT</strong> Habilidad</span>
+          <span><strong className="text-slate-200">E</strong> Mascota</span>
+          <span><strong className="text-slate-200">C</strong> Cámara</span>
         </div>
       </div>
     </div>

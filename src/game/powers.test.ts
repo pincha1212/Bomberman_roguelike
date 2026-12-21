@@ -67,13 +67,23 @@ test('applyPowerupToPlayer handles classic powerups, caps, capabilities, and Bea
   applyPowerupToPlayer(player, 'GRAB');
   assert.deepEqual(player.capabilities, ['KICK', 'GRAB', 'THROW']);
 
-  // Beast Mount pickup equips the single beast
-  applyPowerupToPlayer(player, 'MOUNT_BEAST');
+  // Pet egg pickup hatches Louie Ámbar and sets mount sync
+  applyPowerupToPlayer(player, 'PET_EGG_AMBER');
   assert.equal(player.mount, 'beast');
+
+  // VISION_UP increments visionLevel up to PLAYER_CAPS.maxVision
+  const visionPlayer = { ...makeTestPlayer(), visionLevel: 0 };
+  applyPowerupToPlayer(visionPlayer, 'VISION_UP');
+  assert.equal(visionPlayer.visionLevel, 1);
+  for (let i = 0; i < 8; i++) applyPowerupToPlayer(visionPlayer, 'VISION_UP');
+  assert.equal(visionPlayer.visionLevel, PLAYER_CAPS.maxVision);
 });
 
-test('getEffectivePlayerStats triples bombs, range, and speed and enables bomb kicking while mounted', () => {
-  const player = makeTestPlayer();
+test('getEffectivePlayerStats applies balanced pet variant bonuses and suspends them while injured', () => {
+  const player = makeTestPlayer() as ReturnType<typeof makeTestPlayer> & {
+    pet?: import('./types').PetState | null;
+  };
+  player.pet = null;
 
   const onFoot = getEffectivePlayerStats(player);
   assert.equal(onFoot.multiplier, 1);
@@ -82,13 +92,34 @@ test('getEffectivePlayerStats triples bombs, range, and speed and enables bomb k
   assert.equal(onFoot.speed, 2.5);
   assert.equal(onFoot.canKick, false);
 
-  applyPowerupToPlayer(player, 'MOUNT_BEAST');
-  const mountedBeast = getEffectivePlayerStats(player);
-  assert.equal(mountedBeast.multiplier, 3);
-  assert.equal(mountedBeast.maxBombs, 3);
-  assert.equal(mountedBeast.bombRange, 6);
-  assert.equal(mountedBeast.speed, 7.5);
-  assert.equal(mountedBeast.canKick, true);
+  applyPowerupToPlayer(player, 'PET_EGG_CRIMSON');
+  const withCrimson = getEffectivePlayerStats(player);
+  assert.equal(withCrimson.multiplier, 1);
+  assert.equal(withCrimson.maxBombs, 2);
+  assert.equal(withCrimson.bombRange, 3);
+  assert.equal(withCrimson.speed, 2.65);
+  assert.equal(withCrimson.canKick, true);
+
+  applyPowerupToPlayer(player, 'PET_EGG_CYAN');
+  const withCyan = getEffectivePlayerStats(player);
+  assert.equal(withCyan.maxBombs, 1);
+  assert.equal(withCyan.bombRange, 3);
+  assert.equal(withCyan.visionTilesBonus, 1.2);
+  assert.equal(withCyan.canKick, false);
+
+  // When pet is injured, bonuses turn off and HEALTH_UP heals it back
+  if (player.pet) {
+    player.pet.status = 'injured';
+    player.pet.mounted = false;
+  }
+  const whileInjured = getEffectivePlayerStats(player);
+  assert.equal(whileInjured.bombRange, 2);
+  assert.equal(whileInjured.visionTilesBonus, 0);
+
+  applyPowerupToPlayer(player, 'HEALTH_UP');
+  assert.equal(player.pet?.status, 'healthy');
+  const afterHeal = getEffectivePlayerStats(player);
+  assert.equal(afterHeal.visionTilesBonus, 1.2);
 });
 
 test('movePlayerWithCornerAssist detects adjacent IDLE bomb for KICK', () => {
@@ -159,4 +190,78 @@ test('movePlayerWithCornerAssist enforces 4-way cardinal motion without diagonal
   assert.equal(noDiag.moved, true);
   assert.equal(noDiag.x > 1 * TILE_SIZE + 8, true);
   assert.equal(noDiag.y, 1 * TILE_SIZE + 8);
+});
+
+test('movePlayerWithCornerAssist smoothly slides around pillar corners into open perpendicular corridors', () => {
+  const tiles = makeOpenGrid(9);
+  tiles[2][2] = TileType.WALL;
+  tiles[2][4] = TileType.WALL;
+
+  // Player flush with row 2 (1px clear of edge), clipping pillar (2,2) on the left while pressing DOWN toward open corridor (3,2)
+  let px = 3 * TILE_SIZE - 14;
+  let py = 2 * TILE_SIZE - 31;
+
+  for (let tick = 0; tick < 5; tick++) {
+    const stepRes = movePlayerWithCornerAssist({
+      tiles,
+      x: px,
+      y: py,
+      width: 32,
+      height: 32,
+      dx: 0,
+      dy: 1,
+      stepPx: 5,
+      assistMarginPx: 20,
+      bombs: [],
+      ignoreBombIds: new Set<string>(),
+      insetPx: 2,
+    });
+    assert.equal(stepRes.moved, true, `Tick ${tick} should glide smoothly around corner instead of snagging`);
+    px = stepRes.x;
+    py = stepRes.y;
+  }
+
+  // Player has rounded the corner into column 3 and moved down into row 2
+  assert.ok(px >= 3 * TILE_SIZE - 2, `Expected player to clear pillar into column 3 (got px=${px})`);
+  assert.ok(py > 2 * TILE_SIZE - 31, `Expected player to hook downward into corridor (got py=${py})`);
+
+  // Pressing into a flat dead wall with no adjacent open corridor within assist margin still blocks cleanly
+  const blockedTiles = makeOpenGrid(9);
+  blockedTiles[2][1] = TileType.WALL;
+  blockedTiles[2][2] = TileType.WALL;
+  blockedTiles[2][3] = TileType.WALL;
+  const wallRes = movePlayerWithCornerAssist({
+    tiles: blockedTiles,
+    x: 2 * TILE_SIZE + 8,
+    y: 2 * TILE_SIZE - 31,
+    width: 32,
+    height: 32,
+    dx: 0,
+    dy: 1,
+    stepPx: 6,
+    assistMarginPx: 20,
+    bombs: [],
+    ignoreBombIds: new Set<string>(),
+    insetPx: 2,
+  });
+  assert.equal(wallRes.moved, false);
+  assert.equal(wallRes.x, 2 * TILE_SIZE + 8);
+  assert.equal(wallRes.y, 2 * TILE_SIZE - 31);
+
+  // Even when offset near the boundary of two solid wall tiles, player does not wiggle endlessly along a dead wall
+  const offsetWallRes = movePlayerWithCornerAssist({
+    tiles: blockedTiles,
+    x: 3 * TILE_SIZE - 14,
+    y: 2 * TILE_SIZE - 31,
+    width: 32,
+    height: 32,
+    dx: 0,
+    dy: 1,
+    stepPx: 6,
+    assistMarginPx: 20,
+    bombs: [],
+    ignoreBombIds: new Set<string>(),
+    insetPx: 2,
+  });
+  assert.equal(offsetWallRes.moved, false);
 });

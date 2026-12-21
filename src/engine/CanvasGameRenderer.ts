@@ -1,16 +1,34 @@
+import { BOMB_VARIANTS } from '../game/bombs';
+import {
+  collectPrioritizedDynamicLights,
+  computeLightIlluminationAt,
+  DynamicLight2D,
+  ExplosionAfterglow,
+  QUALITY_LIGHT_BUDGET,
+} from '../game/lighting';
+import { getPetEffectiveBonuses } from '../game/pets';
 import { CLASSIC_ARENA_PALETTE, getWorldBiomeByTheme } from '../game/powerups';
 import {
+  computeEntityPriorityAlpha,
+  getPlayerVisionProfile,
+  stepVisibilityAlpha,
+  VisionObserver,
+} from '../game/vision';
+import {
   BombEntity,
+  BombVariantId,
   BossEntity,
   CameraMode,
   CollapseBlock,
   EnemyEntity,
   ExplosionEntity,
   FloatingText,
+  GameModeId,
   GamePhase,
   ItemPickup,
   PlayerState,
   QualityLevel,
+  SonarPing,
   TILE_SIZE,
   TileType,
   TrampolineEntity,
@@ -19,7 +37,9 @@ import {
 import {
   drawBlockTile2D,
   drawBomb2D,
+  drawBombTelegraph2D,
   drawBoss2D,
+  drawCompanionPet2D,
   drawDirtTile2D,
   drawEnemy2D,
   drawExplosion2D,
@@ -28,13 +48,20 @@ import {
   drawPickup2D,
   drawPlayer2D,
   drawRoundedRect,
+  drawSonarPings2D,
   drawTrampoline2D,
   drawWallTile2D,
   getTerrainSpriteVersion,
 } from './sprites2d';
+import {
+  drawBossArenaCenterMedallion2D,
+  drawCornerBeaconGlows2D,
+  drawFloorContactOcclusion2D,
+} from './boardSprites';
 
 export interface RenderFrameInput {
   phase: GamePhase;
+  gameMode?: GameModeId;
   cameraMode: CameraMode;
   tiles: TileType[][];
   dirtTiles?: boolean[][];
@@ -43,28 +70,38 @@ export interface RenderFrameInput {
   wallTheme?: WallThemeId;
   bombs: BombEntity[];
   explosions: ExplosionEntity[];
+  afterglows?: ExplosionAfterglow[];
   items: ItemPickup[];
   enemies: EnemyEntity[];
   boss: BossEntity | null;
   player: PlayerState;
+  players?: PlayerState[];
   fallingBlocks: CollapseBlock[];
   floaters: FloatingText[];
   trampolines: TrampolineEntity[];
+  sonarPings?: SonarPing[];
+  sonarRevealMs?: number;
   shakeTrauma: number;
   animTimeMs: number;
   dtSec: number;
   quality: QualityLevel;
 }
 
-const TERRAIN_PADDING_TILES = 4;
+const TERRAIN_PADDING_TILES = 7;
 const TERRAIN_PADDING_PX = TERRAIN_PADDING_TILES * TILE_SIZE;
+const MAX_PARTICLES = 320;
+
+type ParticleKind = 'square' | 'ember' | 'shard' | 'smoke';
 
 interface Particle2D {
+  active: boolean;
+  kind: ParticleKind;
   x: number;
   y: number;
   vx: number;
   vy: number;
-  ay?: number;
+  ay: number;
+  drag: number;
   size: number;
   color: string;
   life: number;
@@ -77,6 +114,8 @@ export class CanvasGameRenderer {
   private ctx: CanvasRenderingContext2D;
   private terrainCanvas: HTMLCanvasElement;
   private terrainCtx: CanvasRenderingContext2D;
+  private darknessCanvas: HTMLCanvasElement;
+  private darknessCtx: CanvasRenderingContext2D;
   private resizeObserver: ResizeObserver;
   private resizeBound: () => void;
   private rafId: number | null = null;
@@ -99,8 +138,49 @@ export class CanvasGameRenderer {
   private camX = 360;
   private camY = 360;
   private camZoom = 1;
+  private smoothedVisorRadius = 268;
+  private glowSpriteCache = new Map<string, HTMLCanvasElement>();
 
-  private particles: Particle2D[] = [];
+  private particlePool: Particle2D[] = Array.from({ length: MAX_PARTICLES }, () => ({
+    active: false,
+    kind: 'square',
+    x: 0,
+    y: 0,
+    vx: 0,
+    vy: 0,
+    ay: 0,
+    drag: 4.5,
+    size: 3,
+    color: '#ffffff',
+    life: 0,
+    maxLife: 1,
+  }));
+  private particleCursor = 0;
+  private entityVisibilityAlpha = new Map<string, number>();
+
+  private getGlowSprite(tintColor: string, coreColor: string): HTMLCanvasElement {
+    const cacheKey = `${tintColor}|${coreColor}`;
+    const existing = this.glowSpriteCache.get(cacheKey);
+    if (existing) return existing;
+
+    const size = 128;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const gctx = c.getContext('2d');
+    if (gctx) {
+      const half = size / 2;
+      const grad = gctx.createRadialGradient(half, half, 2, half, half, half);
+      grad.addColorStop(0, `${coreColor}aa`);
+      grad.addColorStop(0.28, `${tintColor}66`);
+      grad.addColorStop(0.65, `${tintColor}22`);
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      gctx.fillStyle = grad;
+      gctx.fillRect(0, 0, size, size);
+    }
+    this.glowSpriteCache.set(cacheKey, c);
+    return c;
+  }
 
   constructor(mountEl: HTMLElement) {
     this.mountEl = mountEl;
@@ -124,6 +204,13 @@ export class CanvasGameRenderer {
     }
     tCtx.imageSmoothingEnabled = false;
     this.terrainCtx = tCtx;
+
+    this.darknessCanvas = document.createElement('canvas');
+    const dCtx = this.darknessCanvas.getContext('2d');
+    if (!dCtx) {
+      throw new Error('Darkness 2D canvas context unavailable');
+    }
+    this.darknessCtx = dCtx;
 
     this.resizeBound = () => this.handleResize();
     this.handleResize();
@@ -164,6 +251,12 @@ export class CanvasGameRenderer {
         this.timerId = null;
         this.rafId = window.requestAnimationFrame(cb);
       }, 16);
+    } else if (elapsed > 28) {
+      // Under heavy CPU/software rasterization, yield 2ms so compositor & input remain responsive
+      this.timerId = window.setTimeout(() => {
+        this.timerId = null;
+        this.rafId = window.requestAnimationFrame(cb);
+      }, 2);
     } else {
       this.rafId = window.requestAnimationFrame(cb);
     }
@@ -184,7 +277,7 @@ export class CanvasGameRenderer {
     this.cancelScheduledFrame();
     this.resizeObserver.disconnect();
     window.removeEventListener('resize', this.resizeBound);
-    this.particles = [];
+    this.clearParticles();
     if (this.canvas.parentElement === this.mountEl) {
       this.mountEl.removeChild(this.canvas);
     }
@@ -230,14 +323,14 @@ export class CanvasGameRenderer {
       (maxY - minY + 1) * TILE_SIZE
     );
 
-    // Pass 1: Biome-tinted grass base
+    // Pass 1: Biome floor tiles
     for (let ty = minY; ty <= maxY; ty++) {
       for (let tx = minX; tx <= maxX; tx++) {
-        drawFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, wallTheme);
+        drawFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
       }
     }
 
-    // Pass 2: Dirt remains (include 1 extra ring so overlapping dirt edges stay continuous)
+    // Pass 2: Explosion-scorched blast marks (include 1 extra ring so edges stay clean)
     if (dirtTiles) {
       const dMinX = Math.max(0, minX - 1);
       const dMaxX = Math.min(gridW - 1, maxX + 1);
@@ -246,9 +339,16 @@ export class CanvasGameRenderer {
       for (let ty = dMinY; ty <= dMaxY; ty++) {
         for (let tx = dMinX; tx <= dMaxX; tx++) {
           if (dirtTiles[ty]?.[tx] && tiles[ty][tx] !== TileType.WALL) {
-            drawDirtTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE);
+            drawDirtTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, wallTheme);
           }
         }
+      }
+    }
+
+    // Pass 2.5: Wall-to-floor ambient occlusion & cast south shadows
+    for (let ty = minY; ty <= maxY; ty++) {
+      for (let tx = minX; tx <= maxX; tx++) {
+        drawFloorContactOcclusion2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, tiles);
       }
     }
 
@@ -259,7 +359,7 @@ export class CanvasGameRenderer {
         if (tileType === TileType.WALL) {
           drawWallTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
         } else if (tileType === TileType.BLOCK) {
-          drawBlockTile2D(tCtx, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, tx, ty, mapSalt);
+          drawBlockTile2D(tCtx, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, tx, ty, mapSalt, wallTheme);
         }
       }
     }
@@ -268,7 +368,38 @@ export class CanvasGameRenderer {
   }
 
   public clearParticles(): void {
-    this.particles = [];
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      this.particlePool[i].active = false;
+    }
+    this.particleCursor = 0;
+  }
+
+  private allocParticle(
+    kind: ParticleKind,
+    x: number,
+    y: number,
+    vx: number,
+    vy: number,
+    ay: number,
+    drag: number,
+    size: number,
+    color: string,
+    maxLife: number
+  ): void {
+    const slot = this.particlePool[this.particleCursor];
+    this.particleCursor = (this.particleCursor + 1) % MAX_PARTICLES;
+    slot.active = true;
+    slot.kind = kind;
+    slot.x = x;
+    slot.y = y;
+    slot.vx = vx;
+    slot.vy = vy;
+    slot.ay = ay;
+    slot.drag = drag;
+    slot.size = size;
+    slot.color = color;
+    slot.life = maxLife;
+    slot.maxLife = maxLife;
   }
 
   public spawnBurstPx(px: number, py: number, colorHex: string, count: number, speedScale = 1): void {
@@ -276,19 +407,58 @@ export class CanvasGameRenderer {
       const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
       const speed = (65 + Math.random() * 135) * speedScale;
       const maxLife = 0.24 + Math.random() * 0.24;
-      this.particles.push({
-        x: px,
-        y: py,
-        vx: Math.cos(angle) * speed,
-        vy: Math.sin(angle) * speed,
-        size: 2.5 + Math.random() * 3.5,
-        color: colorHex,
-        life: maxLife,
-        maxLife,
-      });
+      this.allocParticle(
+        'square',
+        px,
+        py,
+        Math.cos(angle) * speed,
+        Math.sin(angle) * speed,
+        0,
+        4.5,
+        2.5 + Math.random() * 3.5,
+        colorHex,
+        maxLife
+      );
     }
-    if (this.particles.length > 260) {
-      this.particles.splice(0, this.particles.length - 260);
+  }
+
+  public spawnBombExplosionFx(px: number, py: number, variant: BombVariantId = 'classic', isBoss = false): void {
+    const spec = BOMB_VARIANTS[variant] ?? BOMB_VARIANTS.classic;
+    const count = isBoss ? 24 : 18;
+    const emberKind: ParticleKind = variant === 'cryo' ? 'shard' : 'ember';
+    for (let i = 0; i < count; i++) {
+      const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.5;
+      const speed = (95 + Math.random() * 175) * (isBoss ? 1.2 : 1);
+      const color = i % 3 === 0 ? spec.coreFire : i % 2 === 0 ? spec.midFire : spec.particleColor;
+      this.allocParticle(
+        emberKind,
+        px + (Math.random() - 0.5) * 8,
+        py + (Math.random() - 0.5) * 8,
+        Math.cos(angle) * speed,
+        Math.sin(angle) * speed - 18,
+        variant === 'cryo' ? 35 : -25,
+        3.2,
+        2.8 + Math.random() * 3.4,
+        color,
+        0.28 + Math.random() * 0.26
+      );
+    }
+    // Soft smoke plumes
+    for (let s = 0; s < 5; s++) {
+      const ang = Math.random() * Math.PI * 2;
+      const sp = 28 + Math.random() * 44;
+      this.allocParticle(
+        'smoke',
+        px + (Math.random() - 0.5) * 14,
+        py + (Math.random() - 0.5) * 14,
+        Math.cos(ang) * sp,
+        Math.sin(ang) * sp - 24,
+        -20,
+        2.4,
+        8 + Math.random() * 6,
+        variant === 'cryo' ? '#bae6fd' : '#475569',
+        0.42 + Math.random() * 0.25
+      );
     }
   }
 
@@ -299,20 +469,18 @@ export class CanvasGameRenderer {
       const speedX = (Math.random() - 0.5) * (intense ? 46 : 24);
       const speedY = -(intense ? 75 + Math.random() * 95 : 28 + Math.random() * 44);
       const maxLife = intense ? 0.34 + Math.random() * 0.28 : 0.28 + Math.random() * 0.24;
-      this.particles.push({
-        x: px + spreadX,
-        y: py - Math.random() * 6,
-        vx: speedX,
-        vy: speedY,
-        ay: intense ? -65 : -35,
-        size: intense ? 2 + Math.random() * 2 : 1.6 + Math.random() * 1.4,
-        color: palette[Math.floor(Math.random() * palette.length)],
-        life: maxLife,
-        maxLife,
-      });
-    }
-    if (this.particles.length > 260) {
-      this.particles.splice(0, this.particles.length - 260);
+      this.allocParticle(
+        'ember',
+        px + spreadX,
+        py - Math.random() * 6,
+        speedX,
+        speedY,
+        intense ? -65 : -35,
+        3.8,
+        intense ? 2 + Math.random() * 2 : 1.6 + Math.random() * 1.4,
+        palette[Math.floor(Math.random() * palette.length)],
+        maxLife
+      );
     }
   }
 
@@ -360,32 +528,50 @@ export class CanvasGameRenderer {
     tCtx.save();
     tCtx.translate(TERRAIN_PADDING_PX, TERRAIN_PADDING_PX);
 
-    // Pass 1: Biome-tinted grass sprite field covers the entire arena and outer meadow border seamlessly.
+    // Pass 1: Biome floor tiles inside arena + deep sunken void apron outside
     for (let gy = -TERRAIN_PADDING_TILES; gy < gridH + TERRAIN_PADDING_TILES; gy++) {
       for (let gx = -TERRAIN_PADDING_TILES; gx < gridW + TERRAIN_PADDING_TILES; gx++) {
-        drawFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, wallTheme);
+        drawFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
       }
     }
 
-    // Pass 2: Explosion-scorched dirt remains sit over grass and merge organically across blasted tiles.
+    // Subtle Boss Arena Center Medallion only when center 7x7 boss arena pillars (6,6)/(8,8) are open
+    const midX = Math.floor(gridW / 2);
+    const midY = Math.floor(gridH / 2);
+    if (
+      tiles[midY]?.[midX] !== TileType.WALL &&
+      tiles[midY - 1]?.[midX - 1] !== TileType.WALL &&
+      tiles[midY + 1]?.[midX + 1] !== TileType.WALL
+    ) {
+      drawBossArenaCenterMedallion2D(tCtx, gridW, gridH, wallTheme);
+    }
+
+    // Pass 2: Explosion-scorched blast craters sit over floor tiles
     if (dirtTiles) {
       for (let gy = 0; gy < gridH; gy++) {
         for (let gx = 0; gx < gridW; gx++) {
           if (dirtTiles[gy]?.[gx] && tiles[gy][gx] !== TileType.WALL) {
-            drawDirtTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE);
+            drawDirtTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, wallTheme);
           }
         }
       }
     }
 
-    // Pass 3: Walls and destructible blocks sit cleanly on top of grass/dirt.
+    // Pass 2.5: Directional wall-to-floor drop shadows & ambient occlusion
+    for (let gy = 0; gy < gridH; gy++) {
+      for (let gx = 0; gx < gridW; gx++) {
+        drawFloorContactOcclusion2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, tiles);
+      }
+    }
+
+    // Pass 3: 2.5D Walls and destructible blocks sit cleanly on top of floor/scorch/AO
     for (let gy = 0; gy < gridH; gy++) {
       for (let gx = 0; gx < gridW; gx++) {
         const tile = tiles[gy][gx];
         if (tile === TileType.WALL) {
           drawWallTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
         } else if (tile === TileType.BLOCK) {
-          drawBlockTile2D(tCtx, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, gx, gy, mapSalt);
+          drawBlockTile2D(tCtx, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, gx, gy, mapSalt, wallTheme);
         }
       }
     }
@@ -393,20 +579,22 @@ export class CanvasGameRenderer {
   }
 
   private updateParticles(dtSec: number): void {
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i];
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      const p = this.particlePool[i];
+      if (!p.active) continue;
       p.life -= dtSec;
       if (p.life <= 0) {
-        this.particles.splice(i, 1);
+        p.active = false;
         continue;
       }
       p.x += p.vx * dtSec;
       p.y += p.vy * dtSec;
-      if (p.ay) {
+      if (p.ay !== 0) {
         p.vy += p.ay * dtSec;
       }
-      p.vx *= Math.max(0, 1 - 4.5 * dtSec);
-      p.vy *= Math.max(0, 1 - 4.5 * dtSec);
+      const damp = Math.max(0, 1 - p.drag * dtSec);
+      p.vx *= damp;
+      p.vy *= damp;
     }
   }
 
@@ -414,6 +602,7 @@ export class CanvasGameRenderer {
     phase: GamePhase,
     cameraMode: CameraMode,
     player: PlayerState,
+    players: PlayerState[] | undefined,
     worldW: number,
     worldH: number,
     dtSec: number,
@@ -426,18 +615,42 @@ export class CanvasGameRenderer {
     const availW = Math.max(200, this.viewportW - sidePad * 2);
     const availH = Math.max(200, this.viewportH - topHudMargin - bottomPad);
     const fitZoom = Math.min(availW / worldW, availH / worldH);
+    const clampedDt = Math.min(0.05, Math.max(0.001, dtSec));
+    const expLerp = (rate: number) => 1 - Math.exp(-rate * clampedDt);
 
     if (phase === 'title') {
-      this.camZoom += (fitZoom * 1.03 - this.camZoom) * Math.min(1, dtSec * 8);
-      this.camX += (worldW * 0.45 - this.camX) * Math.min(1, dtSec * 6);
-      this.camY += (worldH * 0.5 - this.camY) * Math.min(1, dtSec * 6);
+      this.camZoom += (fitZoom * 1.03 - this.camZoom) * expLerp(7.5);
+      this.camX += (worldW * 0.45 - this.camX) * expLerp(6);
+      this.camY += (worldH * 0.5 - this.camY) * expLerp(6);
       return { topInset: 0 };
     }
 
     if (cameraMode === 'action') {
-      const targetZoom = Math.max(fitZoom * 1.48, Math.min(1.65, fitZoom * 1.6));
-      const px = player.x + player.width / 2;
-      const py = player.y + player.height / 2;
+      const localHumans = (players ?? [player]).filter((p) => !p.isDead && p.controlSlot !== 'ai');
+      const focusPlayers = localHumans.length > 0 ? localHumans : [player];
+      let sumX = 0;
+      let sumY = 0;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const fp of focusPlayers) {
+        const fx = fp.x + fp.width / 2;
+        const fy = fp.y + fp.height / 2;
+        sumX += fx;
+        sumY += fy;
+        if (fx < minX) minX = fx;
+        if (fx > maxX) maxX = fx;
+        if (fy < minY) minY = fy;
+        if (fy > maxY) maxY = fy;
+      }
+      const px = sumX / focusPlayers.length;
+      const py = sumY / focusPlayers.length;
+      const spanW = Math.max(180, maxX - minX + TILE_SIZE * 5);
+      const spanH = Math.max(180, maxY - minY + TILE_SIZE * 5);
+      const multiFitZoom = focusPlayers.length > 1 ? Math.min(availW / spanW, availH / spanH) : fitZoom * 1.54;
+      const targetZoom = Math.max(fitZoom, Math.min(1.62, multiFitZoom));
+
       const halfVisW = availW / (2 * targetZoom);
       const halfVisH = availH / (2 * targetZoom);
 
@@ -446,14 +659,15 @@ export class CanvasGameRenderer {
       const clampedY =
         halfVisH * 2 >= worldH ? worldH / 2 : Math.max(halfVisH, Math.min(worldH - halfVisH, py));
 
-      const smooth = Math.min(1, dtSec * 9.5);
-      this.camZoom += (targetZoom - this.camZoom) * smooth;
-      this.camX += (clampedX - this.camX) * smooth;
-      this.camY += (clampedY - this.camY) * smooth;
+      const smoothPos = expLerp(9.5);
+      const smoothZoom = expLerp(7.2);
+      this.camZoom += (targetZoom - this.camZoom) * smoothZoom;
+      this.camX += (clampedX - this.camX) * smoothPos;
+      this.camY += (clampedY - this.camY) * smoothPos;
       return { topInset: topHudMargin - bottomPad };
     }
 
-    const smooth = Math.min(1, dtSec * 10);
+    const smooth = expLerp(9.0);
     this.camZoom += (fitZoom - this.camZoom) * smooth;
     this.camX += (worldW / 2 - this.camX) * smooth;
     this.camY += (worldH / 2 - this.camY) * smooth;
@@ -463,6 +677,7 @@ export class CanvasGameRenderer {
   public render(input: RenderFrameInput): void {
     const {
       phase,
+      gameMode = 'roguelike',
       cameraMode,
       tiles,
       dirtTiles,
@@ -471,16 +686,21 @@ export class CanvasGameRenderer {
       wallTheme = 'stone',
       bombs,
       explosions,
+      afterglows = [],
       items,
       enemies,
       boss,
       player,
+      players,
       fallingBlocks,
       floaters,
       trampolines,
+      sonarPings = [],
+      sonarRevealMs = 0,
       shakeTrauma,
       animTimeMs,
       dtSec,
+      quality,
     } = input;
 
     const gridH = tiles.length;
@@ -496,6 +716,7 @@ export class CanvasGameRenderer {
       phase,
       cameraMode,
       player,
+      players,
       worldW,
       worldH,
       dtSec,
@@ -506,34 +727,37 @@ export class CanvasGameRenderer {
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
 
-    // 1. World biome deep arena backdrop
+    // 1. World biome deep arena backdrop (darkened seamlessly during tactical vision gameplay)
+    const isPlayingVision = phase === 'playing' || phase === 'paused';
     const biome = getWorldBiomeByTheme(wallTheme);
-    ctx.fillStyle = biome.backdropColor || CLASSIC_ARENA_PALETTE.background;
+    ctx.fillStyle = isPlayingVision ? '#04070f' : biome.backdropColor || CLASSIC_ARENA_PALETTE.background;
     ctx.fillRect(0, 0, this.viewportW, this.viewportH);
 
-    if (
-      !this.cachedBgGrad ||
-      this.cachedBgTheme !== wallTheme ||
-      this.cachedBgW !== this.viewportW ||
-      this.cachedBgH !== this.viewportH
-    ) {
-      const bgGrad = ctx.createRadialGradient(
-        this.viewportW / 2,
-        this.viewportH / 2,
-        40,
-        this.viewportW / 2,
-        this.viewportH / 2,
-        Math.max(this.viewportW, this.viewportH) * 0.7
-      );
-      bgGrad.addColorStop(0, biome.backdropGlow || 'rgba(34, 197, 94, 0.10)');
-      bgGrad.addColorStop(1, 'rgba(0,0,0,0)');
-      this.cachedBgGrad = bgGrad;
-      this.cachedBgTheme = wallTheme;
-      this.cachedBgW = this.viewportW;
-      this.cachedBgH = this.viewportH;
+    if (!isPlayingVision) {
+      if (
+        !this.cachedBgGrad ||
+        this.cachedBgTheme !== wallTheme ||
+        this.cachedBgW !== this.viewportW ||
+        this.cachedBgH !== this.viewportH
+      ) {
+        const bgGrad = ctx.createRadialGradient(
+          this.viewportW / 2,
+          this.viewportH / 2,
+          40,
+          this.viewportW / 2,
+          this.viewportH / 2,
+          Math.max(this.viewportW, this.viewportH) * 0.7
+        );
+        bgGrad.addColorStop(0, biome.backdropGlow || 'rgba(34, 197, 94, 0.10)');
+        bgGrad.addColorStop(1, 'rgba(0,0,0,0)');
+        this.cachedBgGrad = bgGrad;
+        this.cachedBgTheme = wallTheme;
+        this.cachedBgW = this.viewportW;
+        this.cachedBgH = this.viewportH;
+      }
+      ctx.fillStyle = this.cachedBgGrad;
+      ctx.fillRect(0, 0, this.viewportW, this.viewportH);
     }
-    ctx.fillStyle = this.cachedBgGrad;
-    ctx.fillRect(0, 0, this.viewportW, this.viewportH);
 
     // 2. Camera transform + trauma screen shake
     const shakeMag = shakeTrauma * shakeTrauma * 11;
@@ -552,76 +776,547 @@ export class CanvasGameRenderer {
     drawRoundedRect(ctx, -6, -6, worldW + 12, worldH + 14, 10);
     ctx.fill();
 
-    // 3. Cached static tiles plus the surrounding grass field.
+    // 3. Cached static tiles plus the surrounding architectural void apron.
     ctx.drawImage(this.terrainCanvas, -TERRAIN_PADDING_PX, -TERRAIN_PADDING_PX);
 
-    // 3b. Trampolines (Trampolines / Vents / Springs)
+    // 3a. Animated glowing sconces on the 4 corner bastions
+    drawCornerBeaconGlows2D(ctx, gridW, gridH, wallTheme, animTimeMs);
+
+    // 3b. Trampolines (Jump Pads / Arcane Vents)
     for (const t of trampolines) {
       drawTrampoline2D(ctx, t.gx * TILE_SIZE, t.gy * TILE_SIZE, t.phase, animTimeMs);
     }
 
-    // 4. Revealed Powerups & Spotted Beast Eggs
+    const allPlayers = players && players.length > 0 ? players : [player];
+    const isMultiMode = gameMode === 'ffa' || gameMode === 'teams2v2' || gameMode === 'coop' || allPlayers.length > 1;
+    const px = player.x + player.width / 2;
+    const py = player.y + player.height / 2;
+    const petBonuses = getPetEffectiveBonuses(player.pet);
+    const tempVisorBonus = (player.tempBuffs ?? []).some((b) => b.id === 'full_visor' && b.remainingMs > 0) ? 2.6 : 0;
+    const playerVis = getPlayerVisionProfile(player.visionLevel ?? 0, petBonuses.visionTilesBonus + tempVisorBonus);
+
+    // Smoothly interpolate visor radius so picking up Vision+/buffs never snaps abruptly
+    const visorLerp = 1 - Math.exp(-8 * Math.min(0.05, Math.max(0.001, dtSec)));
+    this.smoothedVisorRadius += (playerVis.softCircleRadiusPx - this.smoothedVisorRadius) * visorLerp;
+
+    const observers: VisionObserver[] = [];
+    for (const p of allPlayers) {
+      if (p.isDead && !p.isDowned) continue;
+      const isPrimary = p === player || p.id === player.id;
+      const sharesVision =
+        isPrimary ||
+        (gameMode === 'coop') ||
+        (gameMode === 'teams2v2' && player.team && p.team === player.team) ||
+        p.controlSlot === 'local2';
+      if (!sharesVision) continue;
+
+      const pPet = getPetEffectiveBonuses(p.pet);
+      const pBuffBonus = (p.tempBuffs ?? []).some((b) => b.id === 'full_visor' && b.remainingMs > 0) ? 2.6 : 0;
+      const pVis = getPlayerVisionProfile(p.visionLevel ?? 0, pPet.visionTilesBonus + pBuffBonus);
+      const softR = isPrimary ? this.smoothedVisorRadius : pVis.softCircleRadiusPx;
+      observers.push({
+        x: p.x + p.width / 2,
+        y: p.y + p.height / 2,
+        fullRadiusPx: pVis.ambientRadiusPx,
+        fadeRadiusPx: softR + 72,
+      });
+    }
+    if (observers.length === 0) {
+      observers.push({
+        x: px,
+        y: py,
+        fullRadiusPx: playerVis.ambientRadiusPx,
+        fadeRadiusPx: this.smoothedVisorRadius + 72,
+      });
+    }
+
+    const dynamicLights = isPlayingVision
+      ? collectPrioritizedDynamicLights(bombs, explosions, afterglows, animTimeMs, quality)
+      : [];
+    const lightBudget = QUALITY_LIGHT_BUDGET[quality] ?? QUALITY_LIGHT_BUDGET.medium;
+    const seenVisKeys = new Set<string>();
+
+    if (!isPlayingVision && this.entityVisibilityAlpha.size > 0) {
+      this.entityVisibilityAlpha.clear();
+    }
+
+    let visiblePickupCount = 0;
+    let visibleBombCount = 0;
+
+    // 4. Revealed Powerups & Spotted Beast Eggs (priority floor >= 0.50, never abruptly hidden)
     for (const item of items) {
-      if (tiles[item.gy]?.[item.gx] !== TileType.BLOCK) {
+      if (tiles[item.gy]?.[item.gx] === TileType.BLOCK) continue;
+      const targetAlpha = !isPlayingVision
+        ? 1
+        : computeEntityPriorityAlpha({
+            tiles,
+            observers,
+            lights: dynamicLights,
+            priority: 'normal',
+            rx: item.gx * TILE_SIZE + 8,
+            ry: item.gy * TILE_SIZE + 8,
+            rw: TILE_SIZE - 16,
+            rh: TILE_SIZE - 16,
+          });
+      const alpha = !isPlayingVision
+        ? 1
+        : this.resolveSmoothedAlpha(`item:${item.id}`, targetAlpha, dtSec, seenVisKeys);
+      if (alpha <= 0.02) continue;
+      visiblePickupCount += 1;
+      if (alpha < 0.995) {
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        drawPickup2D(ctx, item, animTimeMs);
+        ctx.restore();
+      } else {
         drawPickup2D(ctx, item, animTimeMs);
       }
     }
 
-    // 5. Grounded & sliding bombs
+    // 5. Grounded & sliding bombs + pre-detonation danger floor telegraphs (critical priority)
+    const visibleBombsForDraw: Array<{ bomb: BombEntity; alpha: number }> = [];
     for (const bomb of bombs) {
       if (bomb.state !== 'CARRIED' && bomb.state !== 'THROWN') {
-        drawBomb2D(ctx, bomb, player, animTimeMs);
+        const targetAlpha = !isPlayingVision
+          ? 1
+          : computeEntityPriorityAlpha({
+              tiles,
+              observers,
+              lights: dynamicLights,
+              priority: 'critical',
+              rx: bomb.px - 14,
+              ry: bomb.py - 14,
+              rw: 28,
+              rh: 28,
+            });
+        const alpha = !isPlayingVision
+          ? 1
+          : this.resolveSmoothedAlpha(`bomb:${bomb.id}`, targetAlpha, dtSec, seenVisKeys);
+        if (alpha <= 0.02) continue;
+        visibleBombCount += 1;
+        visibleBombsForDraw.push({ bomb, alpha });
       }
     }
 
-    // 6. Explosions
+    // 5a. Floor danger telegraphs sit beneath bombs and entities
+    for (const entry of visibleBombsForDraw) {
+      if (entry.alpha < 0.995) {
+        ctx.save();
+        ctx.globalAlpha = entry.alpha;
+        drawBombTelegraph2D(ctx, entry.bomb, tiles, animTimeMs);
+        ctx.restore();
+      } else {
+        drawBombTelegraph2D(ctx, entry.bomb, tiles, animTimeMs);
+      }
+    }
+
+    // 5b. Bomb sprites
+    for (const entry of visibleBombsForDraw) {
+      if (entry.alpha < 0.995) {
+        ctx.save();
+        ctx.globalAlpha = entry.alpha;
+        drawBomb2D(ctx, entry.bomb, player, animTimeMs);
+        ctx.restore();
+      } else {
+        drawBomb2D(ctx, entry.bomb, player, animTimeMs);
+      }
+    }
+
+    // 6. Explosions (bright dynamic fire cores)
     for (const exp of explosions) {
       drawExplosion2D(ctx, exp);
     }
 
-    // 7. Enemies, Boss, Player (drawn after grounded bombs/flames; when jumping, player floats clearly above!)
+    let visibleEnemyCount = 0;
+
+    // 7. Enemies & Boss (high priority: smooth silhouette floor outside visor, full brightness near bomb light or visor)
     for (const enemy of enemies) {
-      drawEnemy2D(ctx, enemy, animTimeMs);
-    }
-    if (boss) {
-      drawBoss2D(ctx, boss, animTimeMs);
-    }
-    if (phase !== 'title') {
-      drawPlayer2D(ctx, player, animTimeMs);
+      const targetAlpha = !isPlayingVision
+        ? 1
+        : computeEntityPriorityAlpha({
+            tiles,
+            observers,
+            lights: dynamicLights,
+            priority: 'high',
+            rx: enemy.x,
+            ry: enemy.y,
+            rw: enemy.width,
+            rh: enemy.height,
+          });
+      const alpha = !isPlayingVision
+        ? 1
+        : this.resolveSmoothedAlpha(`enemy:${enemy.id}`, targetAlpha, dtSec, seenVisKeys);
+      if (alpha <= 0.02) continue;
+      visibleEnemyCount += 1;
+
+      if (alpha < 0.995) {
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        drawEnemy2D(ctx, enemy, animTimeMs);
+        ctx.restore();
+      } else {
+        drawEnemy2D(ctx, enemy, animTimeMs);
+      }
+
+      if (lightBudget.enableRimTint && dynamicLights.length > 0) {
+        const ex = enemy.x + enemy.width * 0.5;
+        const ey = enemy.y + enemy.height * 0.5;
+        const { illumination, dominantColor } = computeLightIlluminationAt(ex, ey, dynamicLights);
+        if (illumination > 0.16 && dominantColor) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.globalAlpha = Math.min(0.42, illumination * 0.45);
+          ctx.fillStyle = dominantColor;
+          ctx.beginPath();
+          ctx.arc(ex, ey, enemy.width * 0.42, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
     }
 
-    // 8. Carried & airborne thrown bombs render on top of player/arena
+    if (boss) {
+      const targetAlpha = !isPlayingVision
+        ? 1
+        : computeEntityPriorityAlpha({
+            tiles,
+            observers,
+            lights: dynamicLights,
+            priority: 'high',
+            rx: boss.x,
+            ry: boss.y,
+            rw: boss.width,
+            rh: boss.height,
+          });
+      const alpha = !isPlayingVision
+        ? 1
+        : this.resolveSmoothedAlpha(`boss:${boss.id}`, targetAlpha, dtSec, seenVisKeys);
+      if (alpha > 0.02) {
+        visibleEnemyCount += 1;
+        if (alpha < 0.995) {
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          drawBoss2D(ctx, boss, animTimeMs);
+          ctx.restore();
+        } else {
+          drawBoss2D(ctx, boss, animTimeMs);
+        }
+      }
+    }
+
+    // 8. Carried & airborne thrown bombs (critical priority)
     for (const bomb of bombs) {
       if (bomb.state === 'CARRIED' || bomb.state === 'THROWN') {
-        drawBomb2D(ctx, bomb, player, animTimeMs);
+        const targetAlpha =
+          !isPlayingVision || bomb.state === 'CARRIED'
+            ? 1
+            : computeEntityPriorityAlpha({
+                tiles,
+                observers,
+                lights: dynamicLights,
+                priority: 'critical',
+                rx: bomb.px - 14,
+                ry: bomb.py - 14,
+                rw: 28,
+                rh: 28,
+              });
+        const alpha = !isPlayingVision
+          ? 1
+          : this.resolveSmoothedAlpha(`bomb:${bomb.id}`, targetAlpha, dtSec, seenVisKeys);
+        if (alpha > 0.02) {
+          visibleBombCount += 1;
+          if (alpha < 0.995) {
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            drawBomb2D(ctx, bomb, player, animTimeMs);
+            ctx.restore();
+          } else {
+            drawBomb2D(ctx, bomb, player, animTimeMs);
+          }
+        }
       }
+    }
+
+    if (isPlayingVision) {
+      for (const existingKey of this.entityVisibilityAlpha.keys()) {
+        if (!seenVisKeys.has(existingKey)) {
+          this.entityVisibilityAlpha.delete(existingKey);
+        }
+      }
+      this.canvas.dataset.visibleEnemies = String(visibleEnemyCount);
+      this.canvas.dataset.visionLevel = String(playerVis.level);
+      this.canvas.dataset.visiblePickups = String(visiblePickupCount);
+      this.canvas.dataset.visibleBombs = String(visibleBombCount);
+      this.canvas.dataset.activeLights = String(dynamicLights.length);
     }
 
     // 9. Falling Collapse Monoliths
     for (const fb of fallingBlocks) {
-      const px = fb.gx * TILE_SIZE;
-      const py = fb.gy * TILE_SIZE;
+      const fpx = fb.gx * TILE_SIZE;
+      const fpy = fb.gy * TILE_SIZE;
       const dropOffset = (1 - fb.progress) * 90;
       ctx.fillStyle = 'rgba(239, 68, 68, 0.35)';
-      ctx.fillRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4);
+      ctx.fillRect(fpx + 2, fpy + 2, TILE_SIZE - 4, TILE_SIZE - 4);
       ctx.save();
       ctx.globalAlpha = Math.min(1, 0.35 + fb.progress * 0.65);
-      drawWallTile2D(ctx, fb.gx, fb.gy, px, py - dropOffset, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
+      drawWallTile2D(ctx, fb.gx, fb.gy, fpx, fpy - dropOffset, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
       ctx.restore();
     }
 
-    // 10. Particle bursts
-    for (const pt of this.particles) {
-      const alpha = Math.max(0, pt.life / pt.maxLife);
+    // 10. Particle bursts (zero-GC ring buffer)
+    ctx.save();
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      const pt = this.particlePool[i];
+      if (!pt.active) continue;
+      const ratio = Math.max(0, pt.life / pt.maxLife);
       ctx.fillStyle = pt.color;
-      ctx.globalAlpha = alpha;
-      ctx.fillRect(pt.x - pt.size / 2, pt.y - pt.size / 2, pt.size, pt.size);
+      if (pt.kind === 'smoke') {
+        ctx.globalAlpha = ratio * 0.34;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pt.size * (1.25 - ratio * 0.4), 0, Math.PI * 2);
+        ctx.fill();
+      } else if (pt.kind === 'shard') {
+        ctx.globalAlpha = ratio;
+        ctx.beginPath();
+        ctx.moveTo(pt.x, pt.y - pt.size);
+        ctx.lineTo(pt.x + pt.size * 0.7, pt.y);
+        ctx.lineTo(pt.x, pt.y + pt.size);
+        ctx.lineTo(pt.x - pt.size * 0.7, pt.y);
+        ctx.closePath();
+        ctx.fill();
+      } else if (pt.kind === 'ember') {
+        ctx.globalAlpha = ratio;
+        const r = Math.max(1.2, pt.size * 0.55);
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.globalAlpha = ratio;
+        ctx.fillRect(pt.x - pt.size / 2, pt.y - pt.size / 2, pt.size, pt.size);
+      }
     }
-    ctx.globalAlpha = 1;
+    ctx.restore();
 
-    // 11. Floating combat/pickup text
-    drawFloaters2D(ctx, floaters);
+    // 11. Diffused Multi-Observer Visor + Local Bomb & Explosion Dynamic Lighting Mask
+    if (isPlayingVision) {
+      this.renderDarknessMask(ctx, worldW, worldH, observers, dynamicLights);
+
+      // Additive dynamic light bounce over nearby ground, blocks, bombs & characters
+      if (lightBudget.enableBounce && dynamicLights.length > 0) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        for (let i = 0; i < dynamicLights.length; i++) {
+          const light = dynamicLights[i];
+          const glowCanvas = this.getGlowSprite(light.tintColor, light.coreColor);
+          const drawRadius = light.radiusPx * (light.kind === 'explosion' ? 1.15 : 0.96);
+          ctx.globalAlpha = Math.min(0.85, light.intensity * (light.kind === 'bomb' ? 0.42 : 0.68));
+          ctx.drawImage(
+            glowCanvas,
+            light.x - drawRadius,
+            light.y - drawRadius,
+            drawRadius * 2,
+            drawRadius * 2
+          );
+        }
+        ctx.restore();
+      }
+    }
+
+    // 11b. Cyan Pet Sonar Ping Rings & Brief Threat Markers through darkness
+    if (isPlayingVision && sonarPings.length > 0) {
+      drawSonarPings2D(ctx, sonarPings);
+    }
+    if (isPlayingVision && sonarRevealMs > 0) {
+      const markerAlpha = Math.min(0.85, sonarRevealMs / 800);
+      ctx.save();
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = 2;
+      ctx.globalAlpha = markerAlpha;
+      const pulseR = 16 + Math.sin(animTimeMs * 0.015) * 3;
+      for (const enemy of enemies) {
+        if (enemy.dying) continue;
+        const ex = enemy.x + enemy.width / 2;
+        const ey = enemy.y + enemy.height / 2;
+        if (Math.hypot(ex - px, ey - py) <= 6.2 * TILE_SIZE) {
+          ctx.beginPath();
+          ctx.arc(ex, ey, pulseR, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+      if (boss && !boss.defeated) {
+        const bx = boss.x + boss.width / 2;
+        const by = boss.y + boss.height / 2;
+        if (Math.hypot(bx - px, by - py) <= 6.8 * TILE_SIZE) {
+          ctx.beginPath();
+          ctx.arc(bx, by, pulseR + 10, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    // 12. Autonomous / Injured Companion Pets + All Active Bombers sorted by Y
+    if (phase !== 'title') {
+      const sortedPlayers = allPlayers.length > 1
+        ? [...allPlayers].sort((a, b) => a.y - b.y)
+        : allPlayers;
+
+      for (const bp of sortedPlayers) {
+        if (bp.isDead && !bp.isDowned) continue;
+        const isPrimaryOrAlly =
+          bp === player ||
+          bp.id === player.id ||
+          gameMode === 'coop' ||
+          (gameMode === 'teams2v2' && player.team && bp.team === player.team);
+
+        let pAlpha = 1;
+        if (isPlayingVision && !isPrimaryOrAlly) {
+          const targetAlpha = computeEntityPriorityAlpha({
+            tiles,
+            observers,
+            lights: dynamicLights,
+            priority: 'high',
+            rx: bp.x,
+            ry: bp.y,
+            rw: bp.width,
+            rh: bp.height,
+          });
+          pAlpha = this.resolveSmoothedAlpha(`player:${bp.id ?? bp.name ?? 'ally'}`, targetAlpha, dtSec, seenVisKeys);
+        }
+
+        if (pAlpha <= 0.02) continue;
+
+        if (bp.pet && (!bp.pet.mounted || bp.pet.status === 'injured')) {
+          drawCompanionPet2D(ctx, bp.pet, animTimeMs);
+        }
+
+        if (pAlpha < 0.995) {
+          ctx.save();
+          ctx.globalAlpha = pAlpha;
+          drawPlayer2D(ctx, bp, animTimeMs, isMultiMode);
+          ctx.restore();
+        } else {
+          drawPlayer2D(ctx, bp, animTimeMs, isMultiMode);
+        }
+
+        if (lightBudget.enableRimTint && dynamicLights.length > 0) {
+          const bcx = bp.x + bp.width * 0.5;
+          const bcy = bp.y + bp.height * 0.5;
+          const { illumination, dominantColor } = computeLightIlluminationAt(bcx, bcy, dynamicLights);
+          if (illumination > 0.22 && dominantColor) {
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+            ctx.globalAlpha = Math.min(0.32, illumination * 0.34);
+            ctx.fillStyle = dominantColor;
+            ctx.beginPath();
+            ctx.arc(bcx, bcy, 18, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          }
+        }
+      }
+    }
+
+    // 13. Floating combat/pickup text (visible near any observer or active light)
+    const visibleFloaters = isPlayingVision
+      ? floaters.filter((fl) => {
+          for (const obs of observers) {
+            if (Math.hypot(fl.x - obs.x, fl.y - obs.y) <= obs.fadeRadiusPx + 36) return true;
+          }
+          const { illumination } = computeLightIlluminationAt(fl.x, fl.y, dynamicLights);
+          return illumination > 0.2;
+        })
+      : floaters;
+    drawFloaters2D(ctx, visibleFloaters);
 
     ctx.restore();
+  }
+
+  private resolveSmoothedAlpha(
+    key: string,
+    targetAlpha: number,
+    dtSec: number,
+    seenKeys: Set<string>
+  ): number {
+    seenKeys.add(key);
+    const prev = this.entityVisibilityAlpha.get(key) ?? targetAlpha;
+    const next = stepVisibilityAlpha(prev, targetAlpha, dtSec);
+    if (next <= 0.005) {
+      this.entityVisibilityAlpha.delete(key);
+      return 0;
+    }
+    this.entityVisibilityAlpha.set(key, next);
+    return next;
+  }
+
+  private renderDarknessMask(
+    ctx: CanvasRenderingContext2D,
+    worldW: number,
+    worldH: number,
+    observers: readonly VisionObserver[],
+    lights: readonly DynamicLight2D[]
+  ): void {
+    const pad = TERRAIN_PADDING_PX;
+    const maskW = worldW + pad * 2;
+    const maskH = worldH + pad * 2;
+    const maskScale = 0.5;
+    const bufW = Math.max(1, Math.ceil(maskW * maskScale));
+    const bufH = Math.max(1, Math.ceil(maskH * maskScale));
+    if (this.darknessCanvas.width !== bufW || this.darknessCanvas.height !== bufH) {
+      this.darknessCanvas.width = bufW;
+      this.darknessCanvas.height = bufH;
+    }
+
+    const dCtx = this.darknessCtx;
+    dCtx.save();
+    dCtx.globalCompositeOperation = 'source-over';
+    dCtx.clearRect(0, 0, bufW, bufH);
+    dCtx.fillStyle = 'rgba(4, 7, 15, 0.74)';
+    dCtx.fillRect(0, 0, bufW, bufH);
+
+    dCtx.scale(maskScale, maskScale);
+    dCtx.translate(pad, pad);
+    dCtx.globalCompositeOperation = 'destination-out';
+
+    // 1. Diffused circular visor holes for all active observers (primary + shared allies)
+    for (let i = 0; i < observers.length; i++) {
+      const obs = observers[i];
+      const outerR = obs.fadeRadiusPx;
+      if (outerR <= 0) continue;
+      const diffGrad = dCtx.createRadialGradient(obs.x, obs.y, 10, obs.x, obs.y, outerR);
+      diffGrad.addColorStop(0, 'rgba(0, 0, 0, 1)');
+      diffGrad.addColorStop(0.45, 'rgba(0, 0, 0, 0.94)');
+      diffGrad.addColorStop(0.72, 'rgba(0, 0, 0, 0.65)');
+      diffGrad.addColorStop(0.88, 'rgba(0, 0, 0, 0.25)');
+      diffGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      dCtx.fillStyle = diffGrad;
+      dCtx.beginPath();
+      dCtx.arc(obs.x, obs.y, outerR, 0, Math.PI * 2);
+      dCtx.fill();
+    }
+
+    // 2. Dynamic local lights for active bombs, explosion flashes & fading afterglows
+    for (let i = 0; i < lights.length; i++) {
+      const light = lights[i];
+      if (light.radiusPx <= 4 || light.cutoutStrength <= 0.02) continue;
+      const a0 = Math.min(1, light.cutoutStrength).toFixed(3);
+      const a1 = (Math.min(1, light.cutoutStrength) * 0.62).toFixed(3);
+      const lGrad = dCtx.createRadialGradient(light.x, light.y, 4, light.x, light.y, light.radiusPx);
+      lGrad.addColorStop(0, `rgba(0, 0, 0, ${a0})`);
+      lGrad.addColorStop(0.48, `rgba(0, 0, 0, ${a1})`);
+      lGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      dCtx.fillStyle = lGrad;
+      dCtx.beginPath();
+      dCtx.arc(light.x, light.y, light.radiusPx, 0, Math.PI * 2);
+      dCtx.fill();
+    }
+
+    dCtx.restore();
+
+    // Composite seamless darkness + diffused visors + dynamic light cutouts over the entire arena
+    const prevSmooth = ctx.imageSmoothingEnabled;
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(this.darknessCanvas, -pad, -pad, maskW, maskH);
+    ctx.imageSmoothingEnabled = prevSmooth;
   }
 }

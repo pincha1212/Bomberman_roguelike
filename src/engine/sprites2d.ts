@@ -1,4 +1,8 @@
+import modernBombSpriteUrl from '../assets/images/modern_bomb_sprite_1797873312758.jpg';
+import { BOMB_VARIANTS, computeBombExplosionCells, getEffectiveBombRange } from '../game/bombs';
+import { getCharacterDef } from '../game/characters';
 import { DESTRUCTIBLE_VARIANT_COUNT } from '../game/dungeon';
+import { PET_VARIANTS, powerupIdToPetVariant } from '../game/pets';
 import {
   BaseArenaPalette,
   CLASSIC_ARENA_PALETTE,
@@ -7,16 +11,21 @@ import {
 } from '../game/powerups';
 import {
   BombEntity,
+  BombVariantId,
   BossEntity,
   BossTypeId,
+  CharacterId,
   Direction,
   EnemyEntity,
   EnemyTypeId,
   ExplosionEntity,
   FloatingText,
   ItemPickup,
+  PetState,
+  PetVariantId,
   PlayerState,
   PowerupId,
+  SonarPing,
   TILE_SIZE,
   TileType,
   TrampolinePhase,
@@ -33,11 +42,19 @@ export const USER_VOLCANIC_WALL_SPRITE_SRC = publicAsset('assets/aistudio/179649
 export const USER_MOSS_WALL_SPRITE_SRC = publicAsset('assets/aistudio/1796496355720_705c3806.jpg');
 export const USER_CORAL_WALL_SPRITE_SRC = publicAsset('assets/aistudio/1796496478761_78a2fe34.jpg');
 export const DESTRUCTIBLES_ATLAS_SRC = publicAsset('assets/sprites/destructibles-96.png');
+import {
+  drawModernBlockTile2D,
+  drawModernDirtTile2D,
+  drawModernFloorTile2D,
+  drawModernTrampoline2D,
+  drawModernWallTile2D,
+  getBoardSpriteVersion,
+  getModernDestructibleParticleColor,
+} from './boardSprites';
 export { DESTRUCTIBLE_VARIANT_COUNT };
 
-let terrainSpriteVersion = 0;
 export function getTerrainSpriteVersion(): number {
-  return terrainSpriteVersion;
+  return getBoardSpriteVersion();
 }
 
 let userGrassAtlasCanvas: HTMLCanvasElement | null = null;
@@ -337,8 +354,6 @@ function processGroundSpriteImage(): void {
         }
       }
     }
-
-    terrainSpriteVersion += 1;
   } catch {
     // Ignored if canvas cross-origin or security restriction
   }
@@ -355,18 +370,14 @@ if (userGroundRawImage) {
 const DESTRUCTIBLES_ATLAS: HTMLImageElement | null =
   typeof Image !== 'undefined' ? new Image() : null;
 if (DESTRUCTIBLES_ATLAS) {
-  DESTRUCTIBLES_ATLAS.onload = () => {
-    terrainSpriteVersion += 1;
-  };
   DESTRUCTIBLES_ATLAS.src = DESTRUCTIBLES_ATLAS_SRC;
 }
 
-export const USER_SPIDER_SPRITE_SRC = publicAsset('assets/aistudio/1796299434012_ee8db764.jpg');
-export const USER_WINGED_ENEMY_SPRITE_SRC = publicAsset('assets/sprites/enemy_winged_wisp_1797548149247.jpg');
-export const USER_BEETLE_SPRITE_SRC = publicAsset('assets/sprites/enemy_armored_beetle_1797548149819.jpg');
-export const USER_DEATH_ECHO_ATLAS_48_SRC = publicAsset('assets/sprites/death-echo-walk-48.png');
+export const USER_SPIDER_SPRITE_SRC = publicAsset('assets/sprites/spider_walk_v10_10.jpg');
+export const USER_WINGED_ENEMY_SPRITE_SRC = publicAsset('assets/sprites/flyer_flap_v10_10.jpg');
+export const USER_BEETLE_SPRITE_SRC = publicAsset('assets/sprites/beetle_walk_v10_10.jpg');
 
-export const USER_BOSS_SPIDER_SPRITE_SRC = publicAsset('assets/aistudio/1796302234855_0233e059.jpg');
+export const USER_BOSS_SPIDER_SPRITE_SRC = publicAsset('assets/sprites/boss_spider_v10_10.jpg');
 export const USER_BOSS_ICE_SPRITE_SRC = publicAsset('assets/sprites/boss_ice_titan_1797548147408.jpg');
 export const USER_BOSS_MAGMA_SPRITE_SRC = publicAsset('assets/sprites/boss_magma_lord_1797548147462.jpg');
 export const USER_BOSS_MOSS_SPRITE_SRC = publicAsset('assets/sprites/boss_moss_guardian_1797548148789.jpg');
@@ -854,7 +865,6 @@ function processWallSpriteImage(theme: WallThemeId, rawImage: HTMLImageElement |
     const atlas = buildWallAtlasFromImage(rawImage);
     if (!atlas) return;
     wallAtlases[theme] = atlas;
-    terrainSpriteVersion += 1;
   } catch {
     // Ignored if canvas cross-origin or security restriction
   }
@@ -905,14 +915,13 @@ export function getDestructibleVariantIndex(_gx: number, _gy: number, mapSalt = 
   return normalized < 0 ? normalized + DESTRUCTIBLE_VARIANT_COUNT : normalized;
 }
 
-export function getDestructibleParticleColor(gx: number, gy: number, mapSalt = 0): string {
-  const idx = getDestructibleVariantIndex(gx, gy, mapSalt);
-  if (idx < 23) return '#b8793e';
-  if (idx < 38) return '#d98a5b';
-  if (idx < 44) return '#d6c3a5';
-  if (idx === 50) return '#c86e4b';
-  if (idx < 53) return '#8da27c';
-  return '#5c9e49';
+export function getDestructibleParticleColor(
+  gx: number,
+  gy: number,
+  mapSalt = 0,
+  wallTheme: WallThemeId = 'stone'
+): string {
+  return getModernDestructibleParticleColor(gx, gy, mapSalt, wallTheme);
 }
 
 function drawDestructibleAtlasCell(
@@ -991,12 +1000,14 @@ if (userPlayerRawImage) {
 const preprocessedSpriteSheet: HTMLImageElement | null =
   typeof Image !== 'undefined' ? new Image() : null;
 if (preprocessedSpriteSheet) {
+  preprocessedSpriteSheet.onload = () => rebuildDeathEchoPhantomAtlas();
   preprocessedSpriteSheet.src = USER_PLAYER_TRANSPARENT_SRC;
 }
 
 const atlas48SpriteSheet: HTMLImageElement | null =
   typeof Image !== 'undefined' ? new Image() : null;
 if (atlas48SpriteSheet) {
+  atlas48SpriteSheet.onload = () => rebuildDeathEchoPhantomAtlas();
   atlas48SpriteSheet.src = USER_PLAYER_ATLAS_48_SRC;
 }
 
@@ -1178,13 +1189,74 @@ function keyMagentaCanvas(
 export const USER_BEAST_SPRITE_SRC = publicAsset('assets/aistudio/1796259845886_7d755031.jpg');
 
 let userBeastSpriteCanvas: HTMLCanvasElement | null = null;
+const beastVariantCanvasCache: Partial<Record<PetVariantId, HTMLCanvasElement>> = {};
 const userBeastRawImage: HTMLImageElement | null =
   typeof Image !== 'undefined' ? new Image() : null;
+
+function buildVariantBeastCanvas(base: HTMLCanvasElement, variant: PetVariantId): HTMLCanvasElement {
+  if (variant === 'amber') return base;
+  const c = document.createElement('canvas');
+  c.width = base.width;
+  c.height = base.height;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return base;
+  ctx.drawImage(base, 0, 0);
+  const imgData = ctx.getImageData(0, 0, c.width, c.height);
+  const data = imgData.data;
+
+  // Target fur hue remapping while preserving outlines, eyes, and bright belly highlights
+  for (let i = 0; i < data.length; i += 4) {
+    const a = data[i + 3];
+    if (a < 20) continue;
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    const maxC = Math.max(r, g, b);
+    const minC = Math.min(r, g, b);
+    const sat = maxC - minC;
+    // Skip dark outlines / eyes / pale grey-white belly
+    if (maxC < 75 || sat < 24) continue;
+    const lum = (r * 0.299 + g * 0.587 + b * 0.114) / 255;
+
+    if (variant === 'crimson') {
+      // Warm orange fur -> rich ruby crimson
+      data[i] = Math.min(255, Math.round(r * 1.04));
+      data[i + 1] = Math.max(20, Math.round(g * 0.36));
+      data[i + 2] = Math.max(25, Math.round(b * 0.55 + lum * 24));
+    } else if (variant === 'cyan') {
+      // Warm orange fur -> cool glacial cyan
+      data[i] = Math.max(22, Math.round(b * 0.68 + lum * 22));
+      data[i + 1] = Math.min(255, Math.round(g * 1.12 + 24));
+      data[i + 2] = Math.min(255, Math.round(r * 1.05));
+    } else if (variant === 'emerald') {
+      // Warm orange fur -> vibrant jade emerald
+      data[i] = Math.max(20, Math.round(b * 0.55 + lum * 20));
+      data[i + 1] = Math.min(255, Math.round(r * 0.88 + 18));
+      data[i + 2] = Math.min(255, Math.round(g * 0.72 + 26));
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+  return c;
+}
+
+function getVariantBeastCanvas(variant: PetVariantId): HTMLCanvasElement | null {
+  if (!userBeastSpriteCanvas) return null;
+  if (variant === 'amber') return userBeastSpriteCanvas;
+  const cached = beastVariantCanvasCache[variant];
+  if (cached) return cached;
+  const built = buildVariantBeastCanvas(userBeastSpriteCanvas, variant);
+  beastVariantCanvasCache[variant] = built;
+  return built;
+}
 
 function processBeastSpriteImage(): void {
   if (!userBeastRawImage) return;
   try {
     userBeastSpriteCanvas = createMagentaKeyedCanvas(userBeastRawImage);
+    delete beastVariantCanvasCache.crimson;
+    delete beastVariantCanvasCache.cyan;
+    delete beastVariantCanvasCache.emerald;
   } catch {
     // Ignored if canvas cross-origin or security restriction
   }
@@ -1198,74 +1270,23 @@ if (userBeastRawImage) {
   }
 }
 
-// Direct reference to the authored mutant spider enemy sprite sheet uploaded by the user:
-// 2048x2048 sheet (4 walk frames per row; Row 0 = DOWN, Row 2 = UP, Row 3 = RIGHT, Row 4 = LEFT)
-// on neon magenta background.
+// Authoring row map: DOWN=0, UP=1, LEFT=2 (mirrored from right-facing stride row 2), RIGHT=3 (row 2)
 let userSpiderSpriteCanvas: HTMLCanvasElement | null = null;
 const userSpiderRawImage: HTMLImageElement | null =
   typeof Image !== 'undefined' ? new Image() : null;
 
+const SPIDER_ROW_MAP: ReadonlyArray<{ srcRow: number; flipX?: boolean }> = [
+  { srcRow: 0 },
+  { srcRow: 1 },
+  { srcRow: 2, flipX: true },
+  { srcRow: 2 },
+];
+
 function processSpiderSpriteImage(): void {
   if (!userSpiderRawImage) return;
   try {
-    const keyed = createMagentaKeyedCanvas(userSpiderRawImage);
-    if (!keyed) return;
-    const W = keyed.width;
-    const H = keyed.height;
-    const sxScale = W / 2048;
-    const syScale = H / 2048;
-
-    // Mask out the 2px center overlap where Row 1's top abdomen tip touches Row 0's bottom edge
-    const kctx = keyed.getContext('2d');
-    if (kctx) {
-      const clearY = Math.floor(458 * syScale);
-      const clearH = Math.ceil(6 * syScale);
-      const clearW = Math.round(192 * sxScale);
-      const colW = W / 4;
-      for (let col = 0; col < 4; col++) {
-        kctx.clearRect(Math.round(col * colW + 160 * sxScale), clearY, clearW, clearH);
-      }
-    }
-
-    // Repack the 4 directional rows (DOWN, UP, LEFT, RIGHT) into a clean 4x4 atlas
-    const cellW = Math.round(512 * sxScale);
-    const cellH = Math.round(440 * syScale);
-    const bottomPad = Math.round(12 * syScale);
-    const atlas = document.createElement('canvas');
-    atlas.width = cellW * 4;
-    atlas.height = cellH * 4;
-    const actx = atlas.getContext('2d');
-    if (!actx) {
-      userSpiderSpriteCanvas = keyed;
-      return;
-    }
-
-    const rowSlices: Array<{ sy: number; sh: number }> = [
-      { sy: Math.round(50 * syScale), sh: Math.round(412 * syScale) },   // dstRow 0: DOWN (src row 0)
-      { sy: Math.round(869 * syScale), sh: Math.round(340 * syScale) },  // dstRow 1: UP (src row 2)
-      { sy: Math.round(1648 * syScale), sh: Math.round(350 * syScale) }, // dstRow 2: LEFT (src row 4)
-      { sy: Math.round(1259 * syScale), sh: Math.round(349 * syScale) }, // dstRow 3: RIGHT (src row 3)
-    ];
-
-    for (let dstRow = 0; dstRow < 4; dstRow++) {
-      const slice = rowSlices[dstRow];
-      const dstY = dstRow * cellH + Math.max(0, cellH - bottomPad - slice.sh);
-      for (let col = 0; col < 4; col++) {
-        actx.drawImage(
-          keyed,
-          col * cellW,
-          slice.sy,
-          cellW,
-          slice.sh,
-          col * cellW,
-          dstY,
-          cellW,
-          slice.sh
-        );
-      }
-    }
-
-    userSpiderSpriteCanvas = atlas;
+    userSpiderSpriteCanvas = buildNormalized4x4EnemyAtlas(userSpiderRawImage, 'center', SPIDER_ROW_MAP);
+    enemyBiomeAtlasCache.clear();
   } catch {
     // Ignored if canvas cross-origin or security restriction
   }
@@ -1279,99 +1300,110 @@ if (userSpiderRawImage) {
   }
 }
 
-// Direct reference to the authored Mutant Mother Spider boss sprite sheet uploaded by the user:
-// 2048x2048 sheet (2 rows x 4 frames) on neon magenta background.
-// Row 0: [0] wide stance, [1] walk step, [2] claw slash A, [3] looming walk step
-// Row 1: [4] poised stance, [5] horned rear-up roar/windup, [6] claw slash B, [7] poised stance
+// Authoring 4x2 combat pose atlas for Mutant Mother Spider boss (boss_spider_v10_10.jpg, 1376x768 4x3 grid):
+// Row 0: [0] wide stance, [1] stepped walk stride, [2] asymmetric left claw slash, [3] mirrored right claw slash
+// Row 1: [4] poised stance, [5] giant horned rear-up roar, [6] forward crouch lunge, [7] low crouch recover
 let userBossSpiderSpriteCanvas: HTMLCanvasElement | null = null;
 const userBossSpiderRawImage: HTMLImageElement | null =
   typeof Image !== 'undefined' ? new Image() : null;
 
+function cropBossSpiderBox(
+  img: HTMLImageElement,
+  sx: number,
+  sy: number,
+  sw: number,
+  sh: number
+): HTMLCanvasElement | null {
+  const cw = Math.max(1, Math.round(sw));
+  const ch = Math.max(1, Math.round(sh));
+  const temp = document.createElement('canvas');
+  temp.width = cw;
+  temp.height = ch;
+  const tctx = temp.getContext('2d', { willReadFrequently: true });
+  if (!tctx) return null;
+  tctx.drawImage(img, Math.round(sx), Math.round(sy), cw, ch, 0, 0, cw, ch);
+  return keyMagentaCanvas(temp, {
+    seedMinR: 185,
+    seedMinB: 145,
+    seedMaxG: 80,
+    seedMinRG: 105,
+    seedMinBG: 70,
+    expandMinR: 105,
+    expandMinB: 95,
+    expandMaxG: 90,
+    expandMinRG: 50,
+    expandMinBG: 45,
+    expandMaxRB: 90,
+    fringeMaxRB: 90,
+    fringePasses: 3,
+  });
+}
+
 function processBossSpiderSpriteImage(): void {
   if (!userBossSpiderRawImage) return;
   try {
-    const keyed = createMagentaKeyedCanvas(userBossSpiderRawImage, {
-      seedMinR: 185,
-      seedMinB: 140,
-      seedMaxG: 80,
-      seedMinRG: 115,
-      seedMinBG: 75,
-      expandMinR: 110,
-      expandMinB: 95,
-      expandMaxG: 95,
-      expandMinRG: 55,
-      expandMinBG: 45,
-      expandMaxRB: 95,
-      fringeMaxRB: 95,
-      fringePasses: 3,
-    });
-    if (!keyed) return;
-    const W = keyed.width;
-    const H = keyed.height;
-    const sxScale = W / 2048;
-    const syScale = H / 2048;
+    const W = userBossSpiderRawImage.naturalWidth;
+    const H = userBossSpiderRawImage.naturalHeight;
+    if (!W || !H) return;
 
-    const dstCellSize = Math.round(560 * sxScale);
-    const atlas = document.createElement('canvas');
-    atlas.width = dstCellSize * 4;
-    atlas.height = dstCellSize * 2;
-    const actx = atlas.getContext('2d');
-    if (!actx) {
-      userBossSpiderSpriteCanvas = keyed;
-      return;
-    }
+    const colW = W / 4;
+    const mx = Math.max(6, Math.round(W * 0.008));
+    const my = Math.max(6, Math.round(H * 0.012));
+    const yRow1 = Math.round(H * 0.333);
+    const yRow2 = Math.round(H * 0.666);
 
-    // Per-frame source bounds & torso center X so every frame aligns cleanly on the body axis
-    // and vertically shares the exact same carapace baseline.
-    const rowsConfig: Array<{
-      sy: number;
-      sh: number;
-      frames: Array<{ sx0: number; sx1: number; torsoCx: number }>;
-    }> = [
-      {
-        sy: Math.round(115 * syScale),
-        sh: Math.round(555 * syScale),
-        frames: [
-          { sx0: 0, sx1: Math.round(523 * sxScale), torsoCx: Math.round(270 * sxScale) },
-          { sx0: Math.round(524 * sxScale), sx1: Math.round(1025 * sxScale), torsoCx: Math.round(777 * sxScale) },
-          { sx0: Math.round(1025 * sxScale), sx1: Math.round(1526 * sxScale), torsoCx: Math.round(1273 * sxScale) },
-          { sx0: Math.round(1526 * sxScale), sx1: W, torsoCx: Math.round(1779 * sxScale) },
-        ],
-      },
-      {
-        sy: Math.round(898 * syScale),
-        sh: Math.round(555 * syScale),
-        frames: [
-          { sx0: 0, sx1: Math.round(517 * sxScale), torsoCx: Math.round(266 * sxScale) },
-          { sx0: Math.round(517 * sxScale), sx1: Math.round(1022 * sxScale), torsoCx: Math.round(768 * sxScale) },
-          { sx0: Math.round(1022 * sxScale), sx1: Math.round(1531 * sxScale), torsoCx: Math.round(1276 * sxScale) },
-          { sx0: Math.round(1531 * sxScale), sx1: W, torsoCx: Math.round(1786 * sxScale) },
-        ],
-      },
+    const frameSpecs: ReadonlyArray<{ x0: number; y0: number; x1: number; y1: number; flipX?: boolean }> = [
+      { x0: mx, y0: my, x1: colW - mx, y1: yRow1 - my }, // [0] wide stance (Col 0 Top)
+      { x0: mx, y0: yRow1 + my, x1: colW - mx, y1: yRow2 - my }, // [1] walk stride (Col 0 Mid)
+      { x0: colW * 2 + mx, y0: yRow2 + my, x1: colW * 3 - mx, y1: H - my }, // [2] left claw slash (Col 2 Bot)
+      { x0: colW * 2 + mx, y0: yRow2 + my, x1: colW * 3 - mx, y1: H - my, flipX: true }, // [3] right claw slash
+      { x0: colW * 3 + mx, y0: my, x1: W - mx, y1: yRow1 - my }, // [4] poised stance (Col 3 Top)
+      { x0: colW + mx, y0: Math.round(H * 0.54), x1: colW * 2 - mx, y1: H - my }, // [5] horned rear-up roar (Col 1 Bot)
+      { x0: mx, y0: yRow2 + my, x1: colW - mx, y1: H - my }, // [6] forward crouch lunge (Col 0 Bot)
+      { x0: colW * 3 + mx, y0: yRow2 + my, x1: W - mx, y1: H - my }, // [7] low crouch recover (Col 3 Bot)
     ];
 
-    for (let r = 0; r < 2; r++) {
-      const rowCfg = rowsConfig[r];
-      for (let c = 0; c < 4; c++) {
-        const f = rowCfg.frames[c];
-        const sw = Math.max(1, f.sx1 - f.sx0);
-        const torsoOffsetInSlice = f.torsoCx - f.sx0;
-        const dstCellX = c * dstCellSize;
-        const dstCellY = r * dstCellSize;
-        const dstX = Math.round(dstCellX + dstCellSize / 2 - torsoOffsetInSlice);
-        const dstY = Math.round(dstCellY + (dstCellSize - rowCfg.sh) / 2);
+    const dstCell = 280;
+    const pad = 16;
+    const maxDraw = dstCell - pad * 2;
+    const atlas = document.createElement('canvas');
+    atlas.width = dstCell * 4;
+    atlas.height = dstCell * 2;
+    const actx = atlas.getContext('2d');
+    if (!actx) return;
+    actx.imageSmoothingEnabled = true;
+    actx.imageSmoothingQuality = 'high';
 
-        actx.drawImage(
-          keyed,
-          f.sx0,
-          rowCfg.sy,
-          sw,
-          rowCfg.sh,
-          dstX,
-          dstY,
-          sw,
-          rowCfg.sh
-        );
+    for (let i = 0; i < frameSpecs.length; i++) {
+      const spec = frameSpecs[i];
+      const cell = cropBossSpiderBox(
+        userBossSpiderRawImage,
+        spec.x0,
+        spec.y0,
+        spec.x1 - spec.x0,
+        spec.y1 - spec.y0
+      );
+      if (!cell) continue;
+      const bounds = getOpaqueBounds(cell, 0, 0, cell.width, cell.height);
+      if (!bounds) continue;
+      const bw = bounds.maxX - bounds.minX + 1;
+      const bh = bounds.maxY - bounds.minY + 1;
+      const scale = Math.min(maxDraw / bw, maxDraw / bh);
+      const dw = Math.max(1, Math.round(bw * scale));
+      const dh = Math.max(1, Math.round(bh * scale));
+      const col = i % 4;
+      const row = Math.floor(i / 4);
+      const dx = Math.round(col * dstCell + (dstCell - dw) / 2);
+      const dy = Math.round(row * dstCell + dstCell - pad - dh);
+
+      if (spec.flipX) {
+        actx.save();
+        actx.translate(dx + dw, dy);
+        actx.scale(-1, 1);
+        actx.drawImage(cell, bounds.minX, bounds.minY, bw, bh, 0, 0, dw, dh);
+        actx.restore();
+      } else {
+        actx.drawImage(cell, bounds.minX, bounds.minY, bw, bh, dx, dy, dw, dh);
       }
     }
 
@@ -1428,9 +1460,24 @@ function getOpaqueBounds(
   };
 }
 
+const DEFAULT_4X4_ROW_MAP: ReadonlyArray<{ srcRow: number; flipX?: boolean }> = [
+  { srcRow: 0 },
+  { srcRow: 1 },
+  { srcRow: 2 },
+  { srcRow: 3 },
+];
+
+const SIDE_LEFT_MIRRORED_ROW_MAP: ReadonlyArray<{ srcRow: number; flipX?: boolean }> = [
+  { srcRow: 0 },
+  { srcRow: 1 },
+  { srcRow: 2 },
+  { srcRow: 2, flipX: true },
+];
+
 function buildNormalized4x4EnemyAtlas(
   rawImg: HTMLImageElement,
-  verticalAlign: 'bottom' | 'center'
+  verticalAlign: 'bottom' | 'center',
+  rowMap: ReadonlyArray<{ srcRow: number; flipX?: boolean }> = DEFAULT_4X4_ROW_MAP
 ): HTMLCanvasElement | null {
   const keyed = createMagentaKeyedCanvas(rawImg, {
     seedMinR: 185,
@@ -1461,12 +1508,13 @@ function buildNormalized4x4EnemyAtlas(
   actx.imageSmoothingEnabled = true;
   actx.imageSmoothingQuality = 'high';
 
-  for (let r = 0; r < 4; r++) {
+  for (let dstRow = 0; dstRow < 4; dstRow++) {
+    const mapCfg = rowMap[dstRow] ?? { srcRow: dstRow };
     for (let c = 0; c < 4; c++) {
       const bounds = getOpaqueBounds(
         keyed,
         c * srcCellW,
-        r * srcCellH,
+        mapCfg.srcRow * srcCellH,
         srcCellW,
         srcCellH
       );
@@ -1479,10 +1527,18 @@ function buildNormalized4x4EnemyAtlas(
       const dx = Math.round(c * dstCell + (dstCell - dw) / 2);
       const dy =
         verticalAlign === 'bottom'
-          ? Math.round(r * dstCell + dstCell - pad - dh)
-          : Math.round(r * dstCell + (dstCell - dh) / 2);
+          ? Math.round(dstRow * dstCell + dstCell - pad - dh)
+          : Math.round(dstRow * dstCell + (dstCell - dh) / 2);
 
-      actx.drawImage(keyed, bounds.minX, bounds.minY, bw, bh, dx, dy, dw, dh);
+      if (mapCfg.flipX) {
+        actx.save();
+        actx.translate(dx + dw, dy);
+        actx.scale(-1, 1);
+        actx.drawImage(keyed, bounds.minX, bounds.minY, bw, bh, 0, 0, dw, dh);
+        actx.restore();
+      } else {
+        actx.drawImage(keyed, bounds.minX, bounds.minY, bw, bh, dx, dy, dw, dh);
+      }
     }
   }
   return atlas;
@@ -1493,12 +1549,168 @@ let userBeetleEnemyCanvas: HTMLCanvasElement | null = null;
 let userDeathEchoCanvas: HTMLCanvasElement | null = null;
 const enemyBiomeAtlasCache = new Map<string, HTMLCanvasElement>();
 
+const characterCompactAtlasCache = new Map<string, HTMLCanvasElement>();
+
+function parseHexColorRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  const n = parseInt(full, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function getCharacterRemappedAtlas(
+  baseSource: HTMLImageElement,
+  characterId: CharacterId
+): CanvasImageSource {
+  if (characterId === 'classic') return baseSource;
+  const cached = characterCompactAtlasCache.get(characterId);
+  if (cached) return cached;
+
+  try {
+    const w = baseSource.naturalWidth || 192;
+    const h = baseSource.naturalHeight || 192;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return baseSource;
+
+    ctx.drawImage(baseSource, 0, 0, w, h);
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const d = imgData.data;
+
+    const charDef = getCharacterDef(characterId);
+    const [hR, hG, hB] = parseHexColorRgb(charDef.palette.helmet);
+    const [hsR, hsG, hsB] = parseHexColorRgb(charDef.palette.helmetShade);
+    const [sR, sG, sB] = parseHexColorRgb(charDef.palette.suit);
+    const [ssR, ssG, ssB] = parseHexColorRgb(charDef.palette.suitShade);
+    const [aR, aG, aB] = parseHexColorRgb(charDef.palette.accent);
+
+    for (let i = 0; i < d.length; i += 4) {
+      const a = d[i + 3];
+      if (a < 20) continue;
+      const r = d[i];
+      const g = d[i + 1];
+      const b = d[i + 2];
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+      const sat = maxC - minC;
+
+      // Preserve crisp black ink outlines and eyes
+      if (maxC < 70) continue;
+
+      // Preserve warm face skin tones (peach/beige: r high, g mid, b lower)
+      const isSkin = r > 175 && g > 125 && g < 215 && b < 175 && r - b > 36 && r - g < 75;
+      if (isSkin) continue;
+
+      // Blue suit / boots -> character suit palette
+      if (b > r + 18 && b > g + 6 && sat > 22) {
+        const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+        const bright = lum > 0.42;
+        d[i] = Math.min(255, Math.round((bright ? sR : ssR) * (0.72 + lum * 0.55)));
+        d[i + 1] = Math.min(255, Math.round((bright ? sG : ssG) * (0.72 + lum * 0.55)));
+        d[i + 2] = Math.min(255, Math.round((bright ? sB : ssB) * (0.72 + lum * 0.55)));
+        continue;
+      }
+
+      // Red / magenta pom-pom & belt buckle -> character accent palette
+      if (r > b + 24 && r > g + 28 && sat > 36) {
+        const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+        d[i] = Math.min(255, Math.round(aR * (0.75 + lum * 0.5)));
+        d[i + 1] = Math.min(255, Math.round(aG * (0.75 + lum * 0.5)));
+        d[i + 2] = Math.min(255, Math.round(aB * (0.75 + lum * 0.5)));
+        continue;
+      }
+
+      // White / silver helmet & gloves -> character helmet armor tint
+      if (maxC >= 168 && sat <= 46) {
+        const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+        const isLit = lum >= 0.78;
+        const tR = isLit ? hR : hsR;
+        const tG = isLit ? hG : hsG;
+        const tB = isLit ? hB : hsB;
+        d[i] = Math.min(255, Math.round(r * 0.25 + tR * 0.75));
+        d[i + 1] = Math.min(255, Math.round(g * 0.25 + tG * 0.75));
+        d[i + 2] = Math.min(255, Math.round(b * 0.25 + tB * 0.75));
+      }
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+    characterCompactAtlasCache.set(characterId, canvas);
+    return canvas;
+  } catch {
+    return baseSource;
+  }
+}
+
+function rebuildDeathEchoPhantomAtlas(): void {
+  characterCompactAtlasCache.clear();
+  try {
+    const source =
+      atlas48SpriteSheet && atlas48SpriteSheet.complete && atlas48SpriteSheet.naturalWidth >= 192
+        ? atlas48SpriteSheet
+        : preprocessedSpriteSheet && preprocessedSpriteSheet.complete && preprocessedSpriteSheet.naturalWidth >= 192
+          ? preprocessedSpriteSheet
+          : null;
+    if (!source) return;
+
+    const w = source.naturalWidth || 192;
+    const h = source.naturalHeight || 192;
+    const out = document.createElement('canvas');
+    out.width = w;
+    out.height = h;
+    const ctx = out.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return;
+
+    ctx.drawImage(source, 0, 0, w, h);
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const d = imgData.data;
+
+    for (let i = 0; i < d.length; i += 4) {
+      const a = d[i + 3];
+      if (a < 16) {
+        d[i + 3] = 0;
+        continue;
+      }
+      const r = d[i];
+      const g = d[i + 1];
+      const b = d[i + 2];
+      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+
+      // Translucent cyan spectral shading while preserving sharp retro ink outlines
+      if (lum < 0.22) {
+        d[i] = 10;
+        d[i + 1] = 48;
+        d[i + 2] = 86;
+        d[i + 3] = Math.round(a * 0.92);
+      } else {
+        d[i] = Math.min(255, Math.round(70 + lum * 120));
+        d[i + 1] = Math.min(255, Math.round(195 + lum * 60));
+        d[i + 2] = 255;
+        d[i + 3] = Math.round(a * 0.82);
+      }
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+    userDeathEchoCanvas = out;
+    enemyBiomeAtlasCache.clear();
+  } catch {
+    // Ignore canvas security restrictions
+  }
+}
+
+rebuildDeathEchoPhantomAtlas();
+
 const userWingedEnemyRawImage: HTMLImageElement | null =
   typeof Image !== 'undefined' ? new Image() : null;
 if (userWingedEnemyRawImage) {
   const process = () => {
     try {
-      userWingedEnemyCanvas = buildNormalized4x4EnemyAtlas(userWingedEnemyRawImage, 'center');
+      userWingedEnemyCanvas = buildNormalized4x4EnemyAtlas(
+        userWingedEnemyRawImage,
+        'center',
+        SIDE_LEFT_MIRRORED_ROW_MAP
+      );
       enemyBiomeAtlasCache.clear();
     } catch {
       // Ignore canvas security restrictions
@@ -1516,7 +1728,11 @@ const userBeetleEnemyRawImage: HTMLImageElement | null =
 if (userBeetleEnemyRawImage) {
   const process = () => {
     try {
-      userBeetleEnemyCanvas = buildNormalized4x4EnemyAtlas(userBeetleEnemyRawImage, 'bottom');
+      userBeetleEnemyCanvas = buildNormalized4x4EnemyAtlas(
+        userBeetleEnemyRawImage,
+        'bottom',
+        SIDE_LEFT_MIRRORED_ROW_MAP
+      );
       enemyBiomeAtlasCache.clear();
     } catch {
       // Ignore canvas security restrictions
@@ -1529,43 +1745,23 @@ if (userBeetleEnemyRawImage) {
   }
 }
 
-const userDeathEchoRawImage: HTMLImageElement | null =
-  typeof Image !== 'undefined' ? new Image() : null;
-if (userDeathEchoRawImage) {
-  const process = () => {
-    try {
-      const c = document.createElement('canvas');
-      c.width = userDeathEchoRawImage.naturalWidth || 192;
-      c.height = userDeathEchoRawImage.naturalHeight || 192;
-      const ctx = c.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(userDeathEchoRawImage, 0, 0);
-        userDeathEchoCanvas = c;
-        enemyBiomeAtlasCache.clear();
-      }
-    } catch {
-      // Ignore canvas security restrictions
-    }
-  };
-  userDeathEchoRawImage.onload = process;
-  userDeathEchoRawImage.src = USER_DEATH_ECHO_ATLAS_48_SRC;
-  if (userDeathEchoRawImage.complete && userDeathEchoRawImage.naturalWidth > 0) {
-    process();
-  }
-}
-
 function getBiomeTintedEnemyAtlas(
   type: EnemyTypeId,
   theme: WallThemeId = 'stone'
 ): HTMLCanvasElement | null {
+  if (type === 'DEATH_ECHO') {
+    if (!userDeathEchoCanvas) {
+      rebuildDeathEchoPhantomAtlas();
+    }
+    return userDeathEchoCanvas;
+  }
+
   const base =
     type === 'VOLADOR'
       ? userWingedEnemyCanvas
       : type === 'ESCARABAJO'
         ? userBeetleEnemyCanvas
-        : type === 'DEATH_ECHO'
-          ? userDeathEchoCanvas
-          : userSpiderSpriteCanvas;
+        : userSpiderSpriteCanvas;
   if (!base) return null;
 
   if (type === 'ARANA') return base;
@@ -1591,27 +1787,7 @@ function getBiomeTintedEnemyAtlas(
     const g = d[i + 1];
     const b = d[i + 2];
 
-    if (type === 'DEATH_ECHO') {
-      // Dark phantom shadow grading: keep dark outlines black/crimson, tint mid-light shell per biome
-      if (theme === 'ice') {
-        d[i] = Math.round(r * 0.35 + 14);
-        d[i + 1] = Math.round(g * 0.72 + 28);
-        d[i + 2] = Math.min(255, Math.round(b * 0.96 + 44));
-      } else if (theme === 'volcanic') {
-        d[i] = Math.min(255, Math.round(r * 0.88 + 38));
-        d[i + 1] = Math.round(g * 0.28 + 10);
-        d[i + 2] = Math.round(b * 0.32 + 16);
-      } else if (theme === 'moss') {
-        d[i] = Math.round(r * 0.42 + 18);
-        d[i + 1] = Math.min(255, Math.round(g * 0.86 + 26));
-        d[i + 2] = Math.round(b * 0.48 + 20);
-      } else {
-        // Dark obsidian/violet shade
-        d[i] = Math.round(r * 0.56 + 20);
-        d[i + 1] = Math.round(g * 0.34 + 12);
-        d[i + 2] = Math.min(255, Math.round(b * 0.88 + 38));
-      }
-    } else if (type === 'VOLADOR') {
+    if (type === 'VOLADOR') {
       if (theme === 'moss') {
         d[i] = Math.round(r * 0.65);
         d[i + 1] = Math.min(255, Math.round(b * 0.94 + g * 0.22));
@@ -2052,164 +2228,109 @@ if (userTrampolineRawImage) {
   }
 }
 
-export const USER_BOMB_SPRITE_SRC = publicAsset('assets/aistudio/1796313637703_f5118bf1.jpg');
+export const USER_BOMB_SPRITE_SRC = modernBombSpriteUrl;
 
-interface BombSpriteFrame {
+interface ModernBombSpriteCache {
   canvas: HTMLCanvasElement;
-  anchorX: number;
-  anchorY: number;
-  diam: number;
-  nozzleX?: number;
-  nozzleY?: number;
+  cropX: number;
+  cropY: number;
+  cropW: number;
+  cropH: number;
+  sphereCenterX: number;
+  sphereCenterY: number;
+  sphereRadius: number;
+  sparkTipX: number;
+  sparkTipY: number;
 }
 
-interface BombSpriteAtlas {
-  bodies: BombSpriteFrame[];
-  fuses: BombSpriteFrame[];
-  thrown: BombSpriteFrame[];
-  sliding: BombSpriteFrame[];
-}
-
-let userBombAtlas: BombSpriteAtlas | null = null;
-const userBombRawImage: HTMLImageElement | null =
+let modernBombCache: ModernBombSpriteCache | null = null;
+const modernBombRawImage: HTMLImageElement | null =
   typeof Image !== 'undefined' ? new Image() : null;
 
-function cropAndKeyBombCell(
-  img: HTMLImageElement,
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
-  sxScale: number,
-  syScale: number
-): HTMLCanvasElement | null {
-  const sx = Math.round(x0 * sxScale);
-  const sy = Math.round(y0 * syScale);
-  const sw = Math.max(1, Math.round((x1 - x0 + 1) * sxScale));
-  const sh = Math.max(1, Math.round((y1 - y0 + 1) * syScale));
-  const cell = document.createElement('canvas');
-  cell.width = sw;
-  cell.height = sh;
-  const cctx = cell.getContext('2d', { willReadFrequently: true });
-  if (!cctx) return null;
-  cctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
-  return keyMagentaCanvas(cell, {
-    seedMinR: 205,
-    seedMinB: 205,
-    seedMaxG: 55,
-    expandMinR: 115,
-    expandMinB: 115,
-    expandMaxG: 80,
-    expandMinRG: 60,
-    expandMinBG: 60,
-    expandMaxRB: 75,
-    fringeMaxRB: 75,
-    fringePasses: 2,
-  });
-}
-
 function processBombSpriteImage(): void {
-  if (!userBombRawImage) return;
+  if (!modernBombRawImage) return;
   try {
-    const W = userBombRawImage.naturalWidth;
-    const H = userBombRawImage.naturalHeight;
+    const W = modernBombRawImage.naturalWidth;
+    const H = modernBombRawImage.naturalHeight;
     if (!W || !H) return;
-    const sxScale = W / 2816;
-    const syScale = H / 1536;
 
-    // Exact interior cell bounds inside the 4x7 purple grid divider lines (2816x1536 reference)
-    const cols: ReadonlyArray<[number, number]> = [
-      [11, 397],
-      [413, 796],
-      [811, 1190],
-      [1205, 1578],
-      [1593, 1990],
-      [2005, 2402],
-      [2418, 2804],
-    ];
-    const rows: ReadonlyArray<[number, number]> = [
-      [6, 376],
-      [391, 760],
-      [775, 1142],
-      [1157, 1528],
-    ];
+    const keyed = createMagentaKeyedCanvas(modernBombRawImage, {
+      seedMinR: 200,
+      seedMinB: 200,
+      seedMaxG: 65,
+      expandMinR: 115,
+      expandMinB: 115,
+      expandMaxG: 85,
+      expandMinRG: 55,
+      expandMinBG: 55,
+      expandMaxRB: 78,
+      fringeMaxRB: 78,
+      fringePasses: 2,
+    });
+    if (!keyed) return;
 
-    const extract = (
-      r: number,
-      c: number,
-      anchorX: number,
-      anchorY: number,
-      diam: number,
-      nozzleX?: number,
-      nozzleY?: number
-    ): BombSpriteFrame | null => {
-      const [x0, x1] = cols[c];
-      const [y0, y1] = rows[r];
-      const canvas = cropAndKeyBombCell(userBombRawImage, x0, y0, x1, y1, sxScale, syScale);
-      if (!canvas) return null;
-      return {
-        canvas,
-        anchorX: anchorX * sxScale,
-        anchorY: anchorY * syScale,
-        diam: diam * sxScale,
-        nozzleX: nozzleX !== undefined ? nozzleX * sxScale : undefined,
-        nozzleY: nozzleY !== undefined ? nozzleY * syScale : undefined,
-      };
-    };
+    const kctx = keyed.getContext('2d', { willReadFrequently: true });
+    if (!kctx) return;
+    const imgData = kctx.getImageData(0, 0, W, H);
+    const d = imgData.data;
 
-    // Row 0, Cols 0..1: Base bomb bodies (unlit spheres + top nozzle)
-    const bodies = [
-      extract(0, 0, 193.5, 198, 242, 193.5, 61),
-      extract(0, 1, 191.5, 198, 242, 190.5, 61),
-    ].filter((f): f is BombSpriteFrame => f !== null);
-
-    // Row 0 (Cols 2..6) + Row 1 (Cols 1..6): 11 progressive fuse frames anchored at stem base
-    const fuses = [
-      extract(0, 2, 136.5, 297, 242),
-      extract(0, 3, 144.0, 297, 242),
-      extract(0, 4, 162.0, 297, 242),
-      extract(0, 5, 162.5, 297, 242),
-      extract(0, 6, 158.5, 297, 242),
-      extract(1, 1, 158.5, 296, 242),
-      extract(1, 2, 156.0, 294, 242),
-      extract(1, 3, 157.0, 294, 242),
-      extract(1, 4, 173.5, 294, 242),
-      extract(1, 5, 171.5, 294, 242),
-      extract(1, 6, 168.0, 294, 242),
-    ].filter((f): f is BombSpriteFrame => f !== null);
-
-    // Row 2 (Cols 1..6): 6 airborne THROWN frames with sweeping fire trail
-    const thrown = [
-      extract(2, 1, 132.5, 211, 144),
-      extract(2, 2, 130.0, 181, 145),
-      extract(2, 3, 130.5, 131, 144),
-      extract(2, 4, 133.5, 141, 146),
-      extract(2, 5, 255.5, 181, 146),
-      extract(2, 6, 217.5, 181, 144),
-    ].filter((f): f is BombSpriteFrame => f !== null);
-
-    // Row 3 (Cols 1..6): SLIDING / rolling frames with ground dust & sparks
-    const sliding = [
-      extract(3, 1, 179.0, 238, 164),
-      extract(3, 2, 197.0, 208, 175),
-      extract(3, 3, 184.5, 208, 176),
-      extract(3, 4, 221.0, 208, 169),
-      extract(3, 5, 222.5, 208, 172),
-      extract(3, 6, 217.5, 208, 168),
-    ].filter((f): f is BombSpriteFrame => f !== null);
-
-    if (bodies.length > 0 && fuses.length > 0) {
-      userBombAtlas = { bodies, fuses, thrown, sliding };
+    let minX = W;
+    let minY = H;
+    let maxX = 0;
+    let maxY = 0;
+    for (let y = 0; y < H; y++) {
+      const row = y * W;
+      for (let x = 0; x < W; x++) {
+        if (d[((row + x) << 2) + 3] > 20) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
     }
+
+    if (maxX <= minX || maxY <= minY) return;
+    const cropW = maxX - minX + 1;
+    const cropH = maxY - minY + 1;
+
+    // Pre-bake keyed sprite into a crisp 96px offscreen buffer to avoid per-frame 900px downsampling
+    const maxDim = Math.max(cropW, cropH);
+    const bakeScale = 96 / maxDim;
+    const bakedW = Math.max(1, Math.round(cropW * bakeScale));
+    const bakedH = Math.max(1, Math.round(cropH * bakeScale));
+    const baked = document.createElement('canvas');
+    baked.width = bakedW;
+    baked.height = bakedH;
+    const bctx = baked.getContext('2d');
+    if (bctx) {
+      bctx.imageSmoothingEnabled = true;
+      bctx.imageSmoothingQuality = 'high';
+      bctx.drawImage(keyed, minX, minY, cropW, cropH, 0, 0, bakedW, bakedH);
+    }
+
+    // Proportions measured directly from modern_bomb_sprite (sphere slightly left of crop center due to right spark)
+    modernBombCache = {
+      canvas: bctx ? baked : keyed,
+      cropX: bctx ? 0 : minX,
+      cropY: bctx ? 0 : minY,
+      cropW: bctx ? bakedW : cropW,
+      cropH: bctx ? bakedH : cropH,
+      sphereCenterX: (bctx ? 0 : minX) + (bctx ? bakedW : cropW) * 0.43,
+      sphereCenterY: (bctx ? 0 : minY) + (bctx ? bakedH : cropH) * 0.67,
+      sphereRadius: (bctx ? bakedW : cropW) * 0.365,
+      sparkTipX: (bctx ? 0 : minX) + (bctx ? bakedW : cropW) * 0.87,
+      sparkTipY: (bctx ? 0 : minY) + (bctx ? bakedH : cropH) * 0.14,
+    };
   } catch {
     // Ignored if canvas cross-origin or security restriction
   }
 }
 
-if (userBombRawImage) {
-  userBombRawImage.onload = processBombSpriteImage;
-  userBombRawImage.src = USER_BOMB_SPRITE_SRC;
-  if (userBombRawImage.complete && userBombRawImage.naturalWidth > 0) {
+if (modernBombRawImage) {
+  modernBombRawImage.onload = processBombSpriteImage;
+  modernBombRawImage.src = USER_BOMB_SPRITE_SRC;
+  if (modernBombRawImage.complete && modernBombRawImage.naturalWidth > 0) {
     processBombSpriteImage();
   }
 }
@@ -2242,7 +2363,8 @@ export function drawAuthenticPlayerSprite(
   walkCycle: number,
   isMoving: boolean,
   alpha = 1,
-  hitFlash = false
+  hitFlash = false,
+  characterId: CharacterId = 'classic'
 ): void {
   const row = getPlayerSpriteRow(dir);
   const frame = isMoving ? (Math.floor(walkCycle * 1.3) % 4 + 4) % 4 : 0;
@@ -2266,9 +2388,6 @@ export function drawAuthenticPlayerSprite(
   // Prefer the compact 4x4 atlas: its 48x48 cells avoid assumptions about
   // crop offsets in the original high-resolution upload.
   let drawn = false;
-  // Both user-authored PNG exports are 192x192 (a 4x4 grid of 48px cells).
-  // The transparent PNG was previously rejected because this branch incorrectly
-  // expected the dimensions of the original 2400x1792 JPG.
   const compactSpriteSheet =
     atlas48SpriteSheet &&
     atlas48SpriteSheet.complete &&
@@ -2283,10 +2402,11 @@ export function drawAuthenticPlayerSprite(
         : null;
 
   if (compactSpriteSheet) {
+    const sourceAtlas = getCharacterRemappedAtlas(compactSpriteSheet, characterId);
     const sourceX = frame * 48;
     const sourceY = row * 48;
     ctx.drawImage(
-      compactSpriteSheet,
+      sourceAtlas,
       sourceX, sourceY, 48, 48,
       Math.round(cx - 24), Math.round(feetBaseY - 48), 48, 48
     );
@@ -2370,43 +2490,12 @@ export function drawFloorTile2D(
   gy: number,
   px: number,
   py: number,
-  pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE,
-  wallTheme: WallThemeId = 'stone'
+  _pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE,
+  wallTheme: WallThemeId = 'stone',
+  gridW = 15,
+  gridH = 15
 ): void {
-  const floorAtlas = getBiomeGrassAtlas(wallTheme);
-  if (floorAtlas) {
-    const modX = ((gx % 4) + 4) % 4;
-    const col = modX < 2 ? modX : 3 - modX;
-    const flipX = modX >= 2;
-    const row = ((gy % 2) + 2) % 2;
-
-    ctx.save();
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    if (flipX) {
-      ctx.translate(Math.round(px) + TILE_SIZE, Math.round(py));
-      ctx.scale(-1, 1);
-      ctx.drawImage(floorAtlas, col * 96, row * 96, 96, 96, 0, 0, TILE_SIZE, TILE_SIZE);
-    } else {
-      ctx.drawImage(
-        floorAtlas,
-        col * 96,
-        row * 96,
-        96,
-        96,
-        Math.round(px),
-        Math.round(py),
-        TILE_SIZE,
-        TILE_SIZE
-      );
-    }
-    ctx.restore();
-    return;
-  }
-
-  // Minimal solid base while the grass sprite decodes on the first frame
-  ctx.fillStyle = getWorldBiomeByTheme(wallTheme).backdropColor || pal.floorA;
-  ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+  drawModernFloorTile2D(ctx, gx, gy, px, py, wallTheme, gridW, gridH);
 }
 
 export function drawDirtTile2D(
@@ -2414,43 +2503,10 @@ export function drawDirtTile2D(
   gx: number,
   gy: number,
   px: number,
-  py: number
+  py: number,
+  wallTheme: WallThemeId = 'stone'
 ): void {
-  const destW = 58;
-  const destH = 54;
-  const cx = Math.round(px + TILE_SIZE / 2);
-  const cy = Math.round(py + TILE_SIZE / 2);
-  const flipX = (tileHash(gx, gy, 91) & 1) === 1;
-
-  if (userDirtTileCanvas) {
-    ctx.save();
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.translate(cx, cy);
-    if (flipX) {
-      ctx.scale(-1, 1);
-    }
-    ctx.drawImage(
-      userDirtTileCanvas,
-      0,
-      0,
-      userDirtTileCanvas.width,
-      userDirtTileCanvas.height,
-      -Math.round(destW / 2),
-      -Math.round(destH / 2),
-      destW,
-      destH
-    );
-    ctx.restore();
-    return;
-  }
-
-  // Minimal fallback while the dirt sprite decodes on the first frame
-  ctx.save();
-  ctx.fillStyle = '#5c4028';
-  drawRoundedRect(ctx, px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
-  ctx.fill();
-  ctx.restore();
+  drawModernDirtTile2D(ctx, gx, gy, px, py, wallTheme);
 }
 
 function drawWallPieceCentered(
@@ -2490,129 +2546,7 @@ export function drawWallTile2D(
   tiles?: TileType[][],
   wallTheme: WallThemeId = 'stone'
 ): void {
-  const seed = tileHash(gx, gy, 71);
-  const hasN = tiles ? tiles[gy - 1]?.[gx] === TileType.WALL : false;
-  const hasE = tiles ? tiles[gy]?.[gx + 1] === TileType.WALL : false;
-  const hasS = tiles ? tiles[gy + 1]?.[gx] === TileType.WALL : false;
-  const hasW = tiles ? tiles[gy]?.[gx - 1] === TileType.WALL : false;
-  const hasNE = tiles ? tiles[gy - 1]?.[gx + 1] === TileType.WALL : false;
-  const hasSE = tiles ? tiles[gy + 1]?.[gx + 1] === TileType.WALL : false;
-  const hasSW = tiles ? tiles[gy + 1]?.[gx - 1] === TileType.WALL : false;
-  const hasNW = tiles ? tiles[gy - 1]?.[gx - 1] === TileType.WALL : false;
-  const mask = (hasN ? 1 : 0) | (hasE ? 2 : 0) | (hasS ? 4 : 0) | (hasW ? 8 : 0);
-
-  const cx = px + TILE_SIZE / 2;
-  const atlas = wallAtlases[wallTheme];
-  const style = WALL_THEME_STYLES[wallTheme];
-
-  if (atlas) {
-    // Ground contact shadow only beneath walls whose bottom edge borders open ground
-    if (!hasS) {
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
-      ctx.beginPath();
-      ctx.ellipse(cx, py + TILE_SIZE - 2.5, 21, 5, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    if (mask === 0) {
-      // Isolated 1x1 pillar — clean standalone stone/ice brick variants
-      const piece = atlas.soloVariants[seed % atlas.soloVariants.length];
-      drawWallPieceCentered(ctx, piece, px, py, TILE_SIZE, TILE_SIZE);
-      return;
-    }
-
-    // Connected wall (straight runs, end-caps, L-corners, T-junctions, crosses, borders):
-    // Draw ONE unified brick surface variant (no second wall underneath)
-    const basePiece = atlas.connectedVariants[(seed + gx * 3 + gy * 5) % atlas.connectedVariants.length];
-    drawWallPieceCentered(ctx, basePiece, px, py, TILE_SIZE, TILE_SIZE);
-
-    // Draw outer pixel-art outline & directional 2.5D bevels strictly on exposed sides
-    const x0 = Math.round(px);
-    const y0 = Math.round(py);
-    const s = TILE_SIZE;
-    const b = 2;
-    const outline = style.outline;
-
-    if (!hasN) {
-      const lx = hasW ? 0 : b;
-      const rx = hasE ? 0 : b;
-      ctx.fillStyle = style.northHighlightA;
-      ctx.fillRect(x0 + lx, y0 + b, s - lx - rx, 3);
-      ctx.fillStyle = style.northHighlightB;
-      ctx.fillRect(x0 + lx, y0 + b, s - lx - rx, 1);
-      ctx.fillStyle = outline;
-      ctx.fillRect(x0, y0, s, b);
-    }
-
-    if (!hasS) {
-      const lx = hasW ? 0 : b;
-      const rx = hasE ? 0 : b;
-      ctx.fillStyle = style.southShadow;
-      ctx.fillRect(x0 + lx, y0 + s - b - 3, s - lx - rx, 3);
-      ctx.fillStyle = outline;
-      ctx.fillRect(x0, y0 + s - b, s, b);
-    }
-
-    if (!hasW) {
-      const ty = hasN ? 0 : b;
-      const by = hasS ? 0 : b;
-      ctx.fillStyle = style.westHighlight;
-      ctx.fillRect(x0 + b, y0 + ty, 2, s - ty - by);
-      ctx.fillStyle = outline;
-      ctx.fillRect(x0, y0, b, s);
-    }
-
-    if (!hasE) {
-      const ty = hasN ? 0 : b;
-      const by = hasS ? 0 : b;
-      ctx.fillStyle = style.eastShadow;
-      ctx.fillRect(x0 + s - b - 2, y0 + ty, 2, s - ty - by);
-      ctx.fillStyle = outline;
-      ctx.fillRect(x0 + s - b, y0, b, s);
-    }
-
-    // Mitered inner-corner bevels where two connected arms meet open diagonal floor
-    if (hasN && hasW && !hasNW) {
-      ctx.fillStyle = outline;
-      ctx.fillRect(x0, y0, 3, 3);
-      ctx.fillStyle = style.cornerHighlight;
-      ctx.fillRect(x0 + 3, y0, 1, 3);
-      ctx.fillRect(x0, y0 + 3, 4, 1);
-    }
-    if (hasN && hasE && !hasNE) {
-      ctx.fillStyle = outline;
-      ctx.fillRect(x0 + s - 3, y0, 3, 3);
-      ctx.fillStyle = style.cornerShadow;
-      ctx.fillRect(x0 + s - 4, y0, 1, 4);
-      ctx.fillStyle = style.cornerHighlightSoft;
-      ctx.fillRect(x0 + s - 3, y0 + 3, 3, 1);
-    }
-    if (hasS && hasW && !hasSW) {
-      ctx.fillStyle = outline;
-      ctx.fillRect(x0, y0 + s - 3, 3, 3);
-      ctx.fillStyle = style.cornerShadow;
-      ctx.fillRect(x0, y0 + s - 4, 4, 1);
-      ctx.fillStyle = style.westHighlight;
-      ctx.fillRect(x0 + 3, y0 + s - 3, 1, 3);
-    }
-    if (hasS && hasE && !hasSE) {
-      ctx.fillStyle = outline;
-      ctx.fillRect(x0 + s - 3, y0 + s - 3, 3, 3);
-      ctx.fillStyle = style.cornerShadowDeep;
-      ctx.fillRect(x0 + s - 4, y0 + s - 4, 4, 1);
-      ctx.fillRect(x0 + s - 4, y0 + s - 3, 1, 3);
-    }
-    return;
-  }
-
-  // Minimal fallback while the sprite sheet decodes on the first frame
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
-  ctx.beginPath();
-  ctx.ellipse(cx, py + TILE_SIZE - 5, 18, 5, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = style.fallbackFill;
-  drawRoundedRect(ctx, px + 4, py + 4, TILE_SIZE - 8, TILE_SIZE - 8, 6);
-  ctx.fill();
+  drawModernWallTile2D(ctx, gx, gy, px, py, tiles, wallTheme);
 }
 
 export function drawBlockTile2D(
@@ -2622,28 +2556,10 @@ export function drawBlockTile2D(
   _pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE,
   gx = 0,
   gy = 0,
-  mapSalt = 0
+  mapSalt = 0,
+  wallTheme: WallThemeId = 'stone'
 ): void {
-  const s = TILE_SIZE;
-  const cx = px + s / 2;
-  const variant = getDestructibleVariantIndex(gx, gy, mapSalt);
-
-  // Ground shadow proportioned to item category (vases/amphorae have a narrower footprint)
-  const isVase = variant >= 23 && variant < 38;
-  const shadowRx = isVase ? 14 : 18;
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
-  ctx.beginPath();
-  ctx.ellipse(cx, py + s - 4.5, shadowRx, 5.2, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  if (drawDestructibleAtlasCell(ctx, variant, px, py, s, s, 0, -1)) {
-    return;
-  }
-
-  // Minimal silhouette placeholder only while destructibles-96.png decodes on frame 0
-  ctx.fillStyle = '#3b332b';
-  drawRoundedRect(ctx, px + 7, py + 7, s - 14, s - 12, 6);
-  ctx.fill();
+  drawModernBlockTile2D(ctx, px, py, gx, gy, mapSalt, wallTheme);
 }
 
 export function drawPickup2D(ctx: CanvasRenderingContext2D, item: ItemPickup, timeMs: number): void {
@@ -2661,14 +2577,16 @@ export function drawPickup2D(ctx: CanvasRenderingContext2D, item: ItemPickup, ti
   ctx.ellipse(cx, py + TILE_SIZE - 5, 16, 4.5, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Spotted Beast Egg for the single beast mount
-  if (item.powerupId === 'MOUNT_BEAST') {
-    const spotColor = '#f59e0b';
-    const spotShade = '#b45309';
+  // Spotted Pet Egg for any of the 4 Louie pet variants (or legacy MOUNT_BEAST)
+  const eggVariant = powerupIdToPetVariant(item.powerupId);
+  if (eggVariant) {
+    const def = PET_VARIANTS[eggVariant];
+    const spotColor = def.bodyColor;
+    const spotShade = def.shadeColor;
 
-    // Animated SB4 yellow energy crackles around the egg
+    // Animated energy crackles around the egg matching the variant color
     const sparkFlip = Math.floor(timeMs / 130) % 2 === 0;
-    ctx.strokeStyle = '#facc15';
+    ctx.strokeStyle = def.accentColor;
     ctx.lineWidth = 2.4;
     ctx.lineCap = 'round';
     for (const side of [-1, 1]) {
@@ -2682,7 +2600,7 @@ export function drawPickup2D(ctx: CanvasRenderingContext2D, item: ItemPickup, ti
       ctx.stroke();
     }
 
-    // Oval Beast Egg shell
+    // Oval Pet Egg shell
     ctx.fillStyle = OUTLINE;
     ctx.beginPath();
     ctx.ellipse(cx, cy, 16.5, 13.5, 0, 0, Math.PI * 2);
@@ -2697,7 +2615,7 @@ export function drawPickup2D(ctx: CanvasRenderingContext2D, item: ItemPickup, ti
     ctx.ellipse(cx, cy, 14.5, 11.5, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Characteristic SB4 Beast spots on egg
+    // Characteristic spotted markings colored by variant
     ctx.fillStyle = spotColor;
     ctx.beginPath();
     ctx.ellipse(cx - 6.5, cy - 2.5, 4.2, 3.3, -0.35, 0, Math.PI * 2);
@@ -2755,6 +2673,7 @@ export const POWERUP_SPRITE_URLS: Partial<Record<PowerupId, string>> = {
   GRAB: publicAsset('assets/sprites/powerup-grab-96.png'),
   THROW: publicAsset('assets/sprites/powerup-throw-96.png'),
   KICK: publicAsset('assets/sprites/powerup-kick-96.png'),
+  VISION_UP: publicAsset('assets/sprites/powerup-vision-up-96.png'),
 };
 
 const powerupImages: Partial<Record<PowerupId, HTMLImageElement>> = {};
@@ -2905,6 +2824,48 @@ function drawPickupGlyph2D(
       ctx.fill();
       break;
     }
+    case 'VISION_UP': {
+      ctx.fillStyle = '#06b6d4';
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy - 1, 10, 6.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#34d399';
+      ctx.beginPath();
+      ctx.arc(cx, cy - 1, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(cx - 6, cy + 7, 3, 4);
+      ctx.fillRect(cx - 1.5, cy + 7, 3, 4);
+      ctx.fillRect(cx + 3, cy + 7, 3, 4);
+      break;
+    }
+    case 'BOMB_PACK_PIERCE':
+    case 'BOMB_PACK_CRYO':
+    case 'BOMB_PACK_CLUSTER':
+    case 'BOMB_PACK_REMOTE': {
+      ctx.fillStyle = OUTLINE;
+      ctx.beginPath();
+      ctx.arc(cx, cy + 2, 9.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#1e293b';
+      ctx.beginPath();
+      ctx.arc(cx, cy + 2, 7.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(cx, cy + 2, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(cx - 2.4, cy - 0.8, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(cx - 3.5, cy - 8, 7, 3);
+      break;
+    }
     default: {
       ctx.font = 'bold 13px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
@@ -2920,15 +2881,77 @@ function drawPickupGlyph2D(
   ctx.restore();
 }
 
+export function drawBombTelegraph2D(
+  ctx: CanvasRenderingContext2D,
+  bomb: BombEntity,
+  tiles: TileType[][],
+  timeMs: number
+): void {
+  if (bomb.state === 'CARRIED' || bomb.state === 'THROWN') return;
+  const variant: BombVariantId = bomb.variant ?? 'classic';
+  const spec = BOMB_VARIANTS[variant] ?? BOMB_VARIANTS.classic;
+  const fuseRatio = Math.max(0, Math.min(1, bomb.timerMs / Math.max(1, bomb.fuseTotalMs)));
+  const isCritical = bomb.isSubMunition || (!bomb.manualTrigger && fuseRatio <= 0.36);
+  if (!isCritical) return;
+
+  const effectiveRange =
+    bomb.owner === 'player' && !bomb.isSubMunition
+      ? getEffectiveBombRange(bomb.range, variant)
+      : bomb.range;
+  const cells = computeBombExplosionCells(tiles, bomb.gx, bomb.gy, effectiveRange, variant);
+
+  const urgency = bomb.isSubMunition ? 0.8 : Math.min(1, (0.36 - fuseRatio) / 0.36);
+  const pulse = 0.5 + 0.5 * Math.sin(timeMs * (0.018 + urgency * 0.018));
+  const fillAlpha = 0.08 + urgency * 0.14 + pulse * 0.09;
+  const strokeAlpha = 0.34 + pulse * 0.42;
+
+  ctx.save();
+  for (const c of cells) {
+    const x0 = c.gx * TILE_SIZE + 4;
+    const y0 = c.gy * TILE_SIZE + 4;
+    const size = TILE_SIZE - 8;
+
+    ctx.fillStyle = spec.outerFire;
+    ctx.globalAlpha = fillAlpha;
+    drawRoundedRect(ctx, x0, y0, size, size, 6);
+    ctx.fill();
+
+    // Crisp corner brackets so tiles stay readable underneath
+    ctx.strokeStyle = spec.midFire;
+    ctx.globalAlpha = strokeAlpha;
+    ctx.lineWidth = 2;
+    const b = 8;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0 + b);
+    ctx.lineTo(x0, y0);
+    ctx.lineTo(x0 + b, y0);
+    ctx.moveTo(x0 + size - b, y0);
+    ctx.lineTo(x0 + size, y0);
+    ctx.lineTo(x0 + size, y0 + b);
+    ctx.moveTo(x0, y0 + size - b);
+    ctx.lineTo(x0, y0 + size);
+    ctx.lineTo(x0 + b, y0 + size);
+    ctx.moveTo(x0 + size - b, y0 + size);
+    ctx.lineTo(x0 + size, y0 + size);
+    ctx.lineTo(x0 + size, y0 + size - b);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 export function drawBomb2D(
   ctx: CanvasRenderingContext2D,
   bomb: BombEntity,
   player: PlayerState,
   timeMs: number
 ): void {
+  const variant: BombVariantId = bomb.variant ?? 'classic';
+  const spec = BOMB_VARIANTS[variant] ?? BOMB_VARIANTS.classic;
+  const subScale = bomb.isSubMunition ? 0.64 : 1;
+
   let drawX = bomb.px;
   let drawY = bomb.py;
-  let scale = 1;
+  let scale = subScale;
   let liftY = 0;
 
   if (bomb.state === 'CARRIED') {
@@ -2936,176 +2959,244 @@ export function drawBomb2D(
       drawX = player.x + player.width / 2;
       drawY = player.y - (player.mount ? 22 : 14);
       liftY = 16;
-      scale = 0.88;
+      scale = 0.88 * subScale;
     }
   } else if (bomb.state === 'THROWN') {
     const arc = bomb.arcProgress ?? 0;
     const maxLift = bomb.maxArcHeight ?? 36;
     liftY = Math.sin(arc * Math.PI) * maxLift;
-    scale = 1 + Math.sin(arc * Math.PI) * (maxLift > 36 ? 0.32 : 0.2);
+    scale = subScale * (1 + Math.sin(arc * Math.PI) * (maxLift > 36 ? 0.34 : 0.22));
   }
 
   const fuseRatio = Math.max(0, Math.min(1, bomb.timerMs / Math.max(1, bomb.fuseTotalMs)));
+  const isCritical = !bomb.manualTrigger && (bomb.isSubMunition || fuseRatio < 0.35);
 
   ctx.save();
-  // Grounded shadow
+  // Grounded elliptical shadow
   if (bomb.state !== 'CARRIED') {
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.44)';
     const maxLift = bomb.maxArcHeight ?? 36;
-    const shScale = Math.max(0.35, 1 - liftY / Math.max(65, maxLift * 1.5));
+    const shScale = Math.max(0.32, 1 - liftY / Math.max(65, maxLift * 1.5)) * subScale;
     ctx.beginPath();
-    ctx.ellipse(drawX, drawY + 17, 17 * shScale, 6 * shScale, 0, 0, Math.PI * 2);
+    ctx.ellipse(drawX, drawY + 17 * subScale, 17 * shScale, 6 * shScale, 0, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  let drawn = false;
-  const targetSpherePx = 33 * scale;
-  const centerY = drawY - liftY + 2;
+  const centerY = drawY - liftY + 1;
 
-  if (userBombAtlas) {
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-
-    if (bomb.state === 'THROWN' && userBombAtlas.thrown.length > 0) {
-      const arc = Math.max(0, Math.min(0.9999, bomb.arcProgress ?? 0));
-      const frameIdx = Math.floor(arc * userBombAtlas.thrown.length);
-      const frame = userBombAtlas.thrown[frameIdx];
-      const s = targetSpherePx / frame.diam;
-      const moveDx = ((bomb.targetGx ?? bomb.gx) + 0.5) * TILE_SIZE - (bomb.startPx ?? bomb.px);
-      const flipX = moveDx > 4 ? -1 : 1;
-
-      ctx.save();
-      ctx.translate(drawX, centerY);
-      ctx.scale(flipX, 1);
-      ctx.drawImage(
-        frame.canvas,
-        -frame.anchorX * s,
-        -frame.anchorY * s,
-        frame.canvas.width * s,
-        frame.canvas.height * s
-      );
-      ctx.restore();
-      drawn = true;
-    } else if (bomb.state === 'SLIDING' && userBombAtlas.sliding.length >= 2) {
-      // Loop the 5 continuous ground-rolling & dust frames (R3C2..R3C6)
-      const rollCount = userBombAtlas.sliding.length - 1;
-      const frameIdx = 1 + (Math.floor(timeMs / 70) % rollCount);
-      const frame = userBombAtlas.sliding[frameIdx];
-      const s = targetSpherePx / frame.diam;
-      const flipX = bomb.vx < -1 ? -1 : 1;
-
-      ctx.save();
-      ctx.translate(drawX, centerY);
-      ctx.scale(flipX, 1);
-      ctx.drawImage(
-        frame.canvas,
-        -frame.anchorX * s,
-        -frame.anchorY * s,
-        frame.canvas.width * s,
-        frame.canvas.height * s
-      );
-      ctx.restore();
-      drawn = true;
-    } else {
-      // IDLE, WARNING, or CARRIED: composite animated bomb body + progressive burning fuse
-      const isCritical = fuseRatio < 0.3;
-      const bodyIdx = isCritical
-        ? Math.floor(timeMs / 75) % userBombAtlas.bodies.length
-        : Math.floor(timeMs / 420) % 4 === 0 && userBombAtlas.bodies.length > 1
-          ? 1
-          : 0;
-      const body = userBombAtlas.bodies[bodyIdx];
-      const s = targetSpherePx / body.diam;
-
-      // Subtle squash/stretch pulse as the fuse approaches detonation
-      const pulseSpeed = isCritical ? 0.028 : 0.011;
-      const pulseAmp = isCritical ? 0.065 : 0.022;
-      const pulse = 1 + Math.sin(timeMs * pulseSpeed) * pulseAmp;
-      const scaleX = pulse;
-      const scaleY = 2 - pulse;
-
-      // Pick fuse frame from the 11 progressive stages (long coiled spark -> short starburst)
-      let fuseIdx = 0;
-      const fuseMax = userBombAtlas.fuses.length - 1;
-      if (fuseRatio > 0.76) {
-        fuseIdx = Math.floor(timeMs / 95) % 2;
-      } else if (fuseRatio > 0.58) {
-        fuseIdx = 2 + (Math.floor(timeMs / 100) % 2);
-      } else if (fuseRatio > 0.44) {
-        fuseIdx = 3 + (Math.floor(timeMs / 90) % 2);
-      } else if (fuseRatio >= 0.3) {
-        fuseIdx = 5 + (Math.floor(timeMs / 80) % 3);
-      } else {
-        const starBase = Math.max(0, fuseMax - 2);
-        fuseIdx = starBase + (Math.floor(timeMs / 55) % 3);
-      }
-      const fuse = userBombAtlas.fuses[Math.min(fuseMax, fuseIdx)];
-
-      ctx.save();
-      ctx.translate(drawX, centerY);
-      ctx.scale(scaleX, scaleY);
-
-      if (fuseRatio < 0.16 && Math.floor(timeMs / 70) % 2 === 0) {
-        ctx.filter = 'brightness(1.22) sepia(0.45) saturate(2.4)';
-      }
-
-      // Draw bomb body centered on its sphere
-      ctx.drawImage(
-        body.canvas,
-        -body.anchorX * s,
-        -body.anchorY * s,
-        body.canvas.width * s,
-        body.canvas.height * s
-      );
-      ctx.filter = 'none';
-
-      // Draw progressive fuse anchored into the bomb's top nozzle pit
-      const fuseScale = s * 0.62;
-      const nozzleRelX = ((body.nozzleX ?? body.anchorX) - body.anchorX) * s;
-      const nozzleRelY = ((body.nozzleY ?? 61) - body.anchorY) * s;
-      ctx.drawImage(
-        fuse.canvas,
-        nozzleRelX - fuse.anchorX * fuseScale,
-        nozzleRelY - fuse.anchorY * fuseScale,
-        fuse.canvas.width * fuseScale,
-        fuse.canvas.height * fuseScale
-      );
-
-      ctx.restore();
-      drawn = true;
-    }
-  }
-
-  if (!drawn) {
-    const urgencySpeed = fuseRatio < 0.35 ? 0.025 : 0.011;
-    const pulse = 1 + Math.sin(timeMs * urgencySpeed) * (fuseRatio < 0.35 ? 0.11 : 0.05);
-    const redFlash = fuseRatio < 0.25 && Math.floor(timeMs / 70) % 2 === 0;
-
-    ctx.translate(drawX, drawY - liftY);
-    ctx.scale(scale * pulse, scale * (2 - pulse * 0.94));
-
-    ctx.fillStyle = OUTLINE;
-    drawRoundedRect(ctx, -6.5, -22, 13, 8, 3);
-    ctx.fill();
-    ctx.fillStyle = '#94a3b8';
-    drawRoundedRect(ctx, -4.5, -20.5, 9, 5, 2);
-    ctx.fill();
-
-    const mainBody = redFlash ? '#dc2626' : '#1e293b';
-    const shadeBody = redFlash ? '#7f1d1d' : '#090d1a';
-    ctx.fillStyle = OUTLINE;
-    ctx.beginPath();
-    ctx.arc(0, 0, 19.5, 0, Math.PI * 2);
-    ctx.fill();
-
-    const grad = ctx.createRadialGradient(-6, -7, 2, 0, 0, 18.5);
-    grad.addColorStop(0, '#64748b');
-    grad.addColorStop(0.45, mainBody);
-    grad.addColorStop(1, shadeBody);
+  // Variant ground aura under the bomb for instant tactical identification
+  if (variant !== 'classic' || isCritical) {
+    const auraPulse = 0.78 + 0.22 * Math.sin(timeMs * (isCritical ? 0.022 : 0.008));
+    const auraR = 21 * scale * auraPulse;
+    const grad = ctx.createRadialGradient(drawX, centerY + 3, 2, drawX, centerY + 3, auraR);
+    grad.addColorStop(0, variant === 'classic' ? 'rgba(249, 115, 22, 0.38)' : `${spec.accentColor}55`);
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.arc(0, 0, 17.5, 0, Math.PI * 2);
+    ctx.arc(drawX, centerY + 3, auraR, 0, Math.PI * 2);
     ctx.fill();
+  }
+
+  const pulseSpeed = isCritical ? 0.026 : bomb.manualTrigger ? 0.007 : 0.011;
+  const pulseAmp = isCritical ? 0.085 : 0.032;
+  const pulse = 1 + Math.sin(timeMs * pulseSpeed) * pulseAmp;
+  const scaleX = scale * pulse;
+  const scaleY = scale * (2 - pulse);
+
+  let rotAngle = 0;
+  if (bomb.state === 'SLIDING') {
+    const dirSign = bomb.vx < 0 || bomb.vy < 0 ? -1 : 1;
+    rotAngle = ((timeMs * 0.012) % (Math.PI * 2)) * dirSign;
+  } else if (bomb.state === 'THROWN') {
+    const arc = bomb.arcProgress ?? 0;
+    rotAngle = Math.sin(arc * Math.PI * 2) * 0.32;
+  }
+
+  const targetRadiusPx = 15.5;
+  let sparkWorldX = drawX + 13 * scaleX;
+  let sparkWorldY = centerY - 18 * scaleY;
+
+  ctx.save();
+  ctx.translate(drawX, centerY);
+  if (rotAngle !== 0) {
+    ctx.rotate(rotAngle);
+  }
+  ctx.scale(scaleX, scaleY);
+
+  if (modernBombCache) {
+    const s = targetRadiusPx / modernBombCache.sphereRadius;
+    const drawW = modernBombCache.cropW * s;
+    const drawH = modernBombCache.cropH * s;
+    const offX = -(modernBombCache.sphereCenterX - modernBombCache.cropX) * s;
+    const offY = -(modernBombCache.sphereCenterY - modernBombCache.cropY) * s;
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(
+      modernBombCache.canvas,
+      modernBombCache.cropX,
+      modernBombCache.cropY,
+      modernBombCache.cropW,
+      modernBombCache.cropH,
+      offX,
+      offY,
+      drawW,
+      drawH
+    );
+
+    const relSparkX = (modernBombCache.sparkTipX - modernBombCache.sphereCenterX) * s;
+    const relSparkY = (modernBombCache.sparkTipY - modernBombCache.sphereCenterY) * s;
+    const cosR = Math.cos(rotAngle);
+    const sinR = Math.sin(rotAngle);
+    sparkWorldX = drawX + (relSparkX * scaleX * cosR - relSparkY * scaleY * sinR);
+    sparkWorldY = centerY + (relSparkX * scaleX * sinR + relSparkY * scaleY * cosR);
+  } else {
+    // Crisp vector fallback matching the new bomb proportions
+    ctx.fillStyle = OUTLINE;
+    drawRoundedRect(ctx, -6.5, -21, 13, 8, 3);
+    ctx.fill();
+    ctx.fillStyle = '#f59e0b';
+    drawRoundedRect(ctx, -4.5, -19.5, 9, 5, 2);
+    ctx.fill();
+
+    ctx.fillStyle = OUTLINE;
+    ctx.beginPath();
+    ctx.arc(0, 0, 17, 0, Math.PI * 2);
+    ctx.fill();
+
+    const grad = ctx.createRadialGradient(-5, -6, 2, 0, 0, 15.5);
+    grad.addColorStop(0, '#64748b');
+    grad.addColorStop(0.45, '#1e293b');
+    grad.addColorStop(1, '#090d1a');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, 15, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#bae6fd';
+    ctx.beginPath();
+    ctx.ellipse(-5.5, -5.5, 3.6, 2.2, -0.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Variant-specific tactical hardware & danger flash overlays (zero ctx.filter overhead!)
+  if (variant === 'pierce') {
+    // Crimson steel collar & diamond drill chevron
+    ctx.fillStyle = '#e11d48';
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 1.4;
+    drawRoundedRect(ctx, -8.5, -15, 17, 5, 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffe4e6';
+    ctx.beginPath();
+    ctx.moveTo(0, -3.5);
+    ctx.lineTo(5, 2);
+    ctx.lineTo(0, 7.5);
+    ctx.lineTo(-5, 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (variant === 'cryo') {
+    // Frost cyan crystal collar & glowing ice core diamond
+    ctx.fillStyle = '#38bdf8';
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 1.4;
+    drawRoundedRect(ctx, -8.5, -15, 17, 5, 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#e0f2fe';
+    ctx.beginPath();
+    ctx.moveTo(0, -4);
+    ctx.lineTo(4.2, 2);
+    ctx.lineTo(0, 8);
+    ctx.lineTo(-4.2, 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (variant === 'cluster') {
+    // Amber hazard stripe belt + 3 sub-charge pips
+    ctx.fillStyle = '#f59e0b';
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 1.3;
+    drawRoundedRect(ctx, -12, 0.5, 24, 5.5, 2.5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#0b1020';
+    ctx.fillRect(-7, 2, 3, 2.5);
+    ctx.fillRect(-1.5, 2, 3, 2.5);
+    ctx.fillRect(4, 2, 3, 2.5);
+  } else if (variant === 'remote') {
+    // Emerald C4 receiver dish & pulsing LED beacon
+    const blinkOn = Math.floor(timeMs / 220) % 2 === 0;
+    ctx.fillStyle = '#059669';
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 1.4;
+    drawRoundedRect(ctx, -9, -15.5, 18, 5.5, 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = blinkOn ? '#6ee7b7' : '#10b981';
+    ctx.beginPath();
+    ctx.arc(0, 3, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Hot detonation core flash overlay when fuse < 26%
+  if (!bomb.manualTrigger && fuseRatio < 0.26 && Math.floor(timeMs / 65) % 2 === 0) {
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = variant === 'cryo' ? 'rgba(103, 232, 249, 0.42)' : 'rgba(249, 115, 22, 0.42)';
+    ctx.beginPath();
+    ctx.arc(0, 0, 15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  ctx.restore();
+
+  // Animated dynamic sparks & fuse glow at fuse tip (not for manual remote waiting unless sliding)
+  if (!bomb.manualTrigger) {
+    const sparkFreq = isCritical ? 0.032 : 0.016;
+    const sparkSize = (isCritical ? 4.8 : 3.4) * subScale * (0.82 + 0.25 * Math.sin(timeMs * sparkFreq));
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = spec.outerFire;
+    ctx.beginPath();
+    ctx.arc(sparkWorldX, sparkWorldY, sparkSize * 1.45, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fffbeb';
+    ctx.beginPath();
+    ctx.arc(sparkWorldX, sparkWorldY, sparkSize * 0.65, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 3 orbiting micro-sparks
+    for (let sIdx = 0; sIdx < 3; sIdx++) {
+      const ang = timeMs * 0.015 + sIdx * ((Math.PI * 2) / 3);
+      const dist = (4.2 + Math.sin(timeMs * 0.024 + sIdx) * 2.2) * subScale;
+      ctx.fillStyle = sIdx === 0 ? '#ffffff' : spec.midFire;
+      ctx.fillRect(
+        sparkWorldX + Math.cos(ang) * dist - 1.2,
+        sparkWorldY + Math.sin(ang) * dist - 1.2,
+        2.4,
+        2.4
+      );
+    }
+    ctx.restore();
+  } else {
+    // Remote bomb tactical sonar ping ring
+    const ringPhase = (timeMs % 1100) / 1100;
+    ctx.save();
+    ctx.strokeStyle = '#34d399';
+    ctx.globalAlpha = (1 - ringPhase) * 0.55;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(drawX, centerY, 10 + ringPhase * 15, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
   }
 
   ctx.restore();
@@ -3113,21 +3204,49 @@ export function drawBomb2D(
 
 export function drawExplosion2D(ctx: CanvasRenderingContext2D, exp: ExplosionEntity): void {
   const t = Math.max(0, Math.min(1, exp.timerMs / Math.max(1, exp.durationMs)));
-  const outerColor = CLASSIC_ARENA_PALETTE.fireOuter;
-  const midColor = CLASSIC_ARENA_PALETTE.fireMiddle;
-  const coreColor = CLASSIC_ARENA_PALETTE.fireCore;
-  const beamScale = 0.62 + 0.38 * Math.sin(t * Math.PI);
+  const progress = 1 - t;
+  const variant: BombVariantId = exp.variant ?? 'classic';
+  const spec = BOMB_VARIANTS[variant] ?? BOMB_VARIANTS.classic;
+  const outerColor = spec.outerFire;
+  const midColor = spec.midFire;
+  const coreColor = spec.coreFire;
+  const beamScale = Math.sin(Math.min(1, progress * 1.15) * Math.PI * 0.88) * 0.44 + 0.58 * t;
 
   ctx.save();
+
+  // Stage 1: Initial expanding additive shockwave ring from origin
+  if (progress < 0.52 && exp.originPx !== undefined && exp.originPy !== undefined) {
+    const ringP = progress / 0.52;
+    const radius = 16 + ringP * 58;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = midColor;
+    ctx.globalAlpha = (1 - ringP) * 0.58;
+    ctx.lineWidth = Math.max(1.5, 5.5 * (1 - ringP));
+    ctx.beginPath();
+    ctx.arc(exp.originPx, exp.originPy, radius, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   for (const cell of exp.cells) {
     const px = cell.gx * TILE_SIZE;
     const py = cell.gy * TILE_SIZE;
     const cx = px + TILE_SIZE / 2;
     const cy = py + TILE_SIZE / 2;
-    ctx.globalAlpha = Math.min(1, 0.35 + t * 0.75);
+    ctx.globalAlpha = Math.min(1, 0.25 + t * 0.85);
 
     if (cell.isCenter) {
-      const r = 22 * beamScale;
+      const r = 24 * beamScale;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = Math.min(0.45, t * 0.55);
+      ctx.fillStyle = outerColor;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 1.28, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
       ctx.fillStyle = outerColor;
       ctx.beginPath();
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
@@ -3145,46 +3264,65 @@ export function drawExplosion2D(ctx: CanvasRenderingContext2D, exp: ExplosionEnt
       continue;
     }
 
-    const outerT = 36 * beamScale;
-    const midT = 23 * beamScale;
-    const coreT = 11 * beamScale;
+    const outerT = 38 * beamScale;
+    const midT = 24 * beamScale;
+    const coreT = 11.5 * beamScale;
 
     if (cell.dir === 'left' || cell.dir === 'right') {
+      const tipTrim = cell.isTip ? 4 : 0;
+      const drawX = cell.dir === 'left' ? px + tipTrim : px - 2;
+      const drawW = TILE_SIZE + 4 - tipTrim;
+      const rRad = cell.isTip ? outerT * 0.48 : outerT * 0.26;
       ctx.fillStyle = outerColor;
-      drawRoundedRect(ctx, px - 2, cy - outerT / 2, TILE_SIZE + 4, outerT, outerT * 0.35);
+      drawRoundedRect(ctx, drawX, cy - outerT / 2, drawW, outerT, rRad);
       ctx.fill();
 
       ctx.fillStyle = midColor;
-      drawRoundedRect(ctx, px - 2, cy - midT / 2, TILE_SIZE + 4, midT, midT * 0.35);
+      drawRoundedRect(ctx, drawX + 1, cy - midT / 2, Math.max(4, drawW - 2), midT, midT * 0.4);
       ctx.fill();
 
       ctx.fillStyle = coreColor;
-      drawRoundedRect(ctx, px - 1, cy - coreT / 2, TILE_SIZE + 2, coreT, coreT * 0.4);
+      drawRoundedRect(ctx, drawX + 2, cy - coreT / 2, Math.max(4, drawW - 4), coreT, coreT * 0.45);
       ctx.fill();
     } else if (cell.dir === 'up' || cell.dir === 'down') {
+      const tipTrim = cell.isTip ? 4 : 0;
+      const drawY = cell.dir === 'up' ? py + tipTrim : py - 2;
+      const drawH = TILE_SIZE + 4 - tipTrim;
+      const rRad = cell.isTip ? outerT * 0.48 : outerT * 0.26;
       ctx.fillStyle = outerColor;
-      drawRoundedRect(ctx, cx - outerT / 2, py - 2, outerT, TILE_SIZE + 4, outerT * 0.35);
+      drawRoundedRect(ctx, cx - outerT / 2, drawY, outerT, drawH, rRad);
       ctx.fill();
 
       ctx.fillStyle = midColor;
-      drawRoundedRect(ctx, cx - midT / 2, py - 2, midT, TILE_SIZE + 4, midT * 0.35);
+      drawRoundedRect(ctx, cx - midT / 2, drawY + 1, midT, Math.max(4, drawH - 2), midT * 0.4);
       ctx.fill();
 
       ctx.fillStyle = coreColor;
-      drawRoundedRect(ctx, cx - coreT / 2, py - 1, coreT, TILE_SIZE + 2, coreT * 0.4);
+      drawRoundedRect(ctx, cx - coreT / 2, drawY + 2, coreT, Math.max(4, drawH - 4), coreT * 0.45);
       ctx.fill();
     } else {
+      // Diagonal cryo nova / secondary splash tiles
       ctx.fillStyle = outerColor;
       ctx.beginPath();
-      ctx.arc(cx, cy, 17 * beamScale, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 18.5 * beamScale, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = midColor;
       ctx.beginPath();
-      ctx.arc(cx, cy, 11.5 * beamScale, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 12 * beamScale, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = coreColor;
       ctx.beginPath();
-      ctx.arc(cx, cy, 6 * beamScale, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 6.2 * beamScale, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Stage 4: Subtle cooling smoke puff in final 28% of explosion
+    if (progress > 0.72) {
+      const smokeA = (1 - t) * 0.28;
+      ctx.fillStyle = variant === 'cryo' ? 'rgba(224, 242, 254, 0.4)' : 'rgba(51, 65, 85, 0.5)';
+      ctx.globalAlpha = smokeA;
+      ctx.beginPath();
+      ctx.arc(cx + Math.sin(cx + progress * 8) * 3, cy - (progress - 0.72) * 18, 12, 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -3208,8 +3346,8 @@ export function getBeastSpriteRow(dir: Direction): number {
 }
 
 /**
- * Renders the single authentic beast sprite provided by the user with its
- * magenta background keyed out, preserving directional rows and walk cycles.
+ * Renders the authentic horned companion sprite provided by the user with its
+ * magenta background keyed out, supporting palette variants, scale, and animations.
  */
 export function drawAuthenticBeastSprite(
   ctx: CanvasRenderingContext2D,
@@ -3219,17 +3357,20 @@ export function drawAuthenticBeastSprite(
   walkCycle: number,
   isMoving: boolean,
   alpha = 1,
-  hitFlash = false
+  hitFlash = false,
+  variant: PetVariantId = 'amber',
+  scale = 1
 ): void {
-  if (!userBeastSpriteCanvas) return;
+  const sheet = getVariantBeastCanvas(variant);
+  if (!sheet) return;
 
   const row = getBeastSpriteRow(dir);
   const frame = isMoving ? (Math.floor(walkCycle * 1.3) % 4 + 4) % 4 : 0;
-  const cellW = userBeastSpriteCanvas.width / 4;
-  const cellH = userBeastSpriteCanvas.height / 4;
+  const cellW = sheet.width / 4;
+  const cellH = sheet.height / 4;
 
-  const destW = 54;
-  const destH = 54;
+  const destW = Math.round(54 * scale);
+  const destH = Math.round(54 * scale);
   const destX = Math.round(cx - destW / 2);
   const destY = Math.round(feetBaseY - destH);
 
@@ -3243,7 +3384,7 @@ export function drawAuthenticBeastSprite(
   }
 
   ctx.drawImage(
-    userBeastSpriteCanvas,
+    sheet,
     frame * cellW,
     row * cellH,
     cellW,
@@ -3257,22 +3398,226 @@ export function drawAuthenticBeastSprite(
   ctx.restore();
 }
 
-export function drawPlayer2D(ctx: CanvasRenderingContext2D, player: PlayerState, timeMs: number): void {
-  if (player.isInvincible && !player.isDashing && !player.isJumping && Math.floor(timeMs / 75) % 2 === 1) {
+function drawPetDangerAlertBadge(ctx: CanvasRenderingContext2D, cx: number, topY: number, timeMs: number): void {
+  const bounce = Math.sin(timeMs * 0.018) * 2.5;
+  const y = topY + bounce;
+  ctx.save();
+  ctx.fillStyle = '#0b1020';
+  ctx.beginPath();
+  ctx.arc(cx, y, 8.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#facc15';
+  ctx.beginPath();
+  ctx.arc(cx, y, 7, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#7f1d1d';
+  ctx.font = 'bold 11px monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('!', cx, y + 0.5);
+  ctx.restore();
+}
+
+function drawPetLevelCrown(ctx: CanvasRenderingContext2D, cx: number, topY: number, color: string, timeMs: number): void {
+  const pulse = 0.85 + Math.sin(timeMs * 0.008) * 0.15;
+  ctx.save();
+  ctx.globalAlpha = pulse;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.ellipse(cx, topY, 11, 4, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+export function drawCompanionPet2D(
+  ctx: CanvasRenderingContext2D,
+  pet: PetState,
+  timeMs: number
+): void {
+  const def = PET_VARIANTS[pet.variant];
+  const isInjured = pet.status === 'injured';
+  const blinkHidden = isInjured && pet.invincibleTimerMs > 0 && Math.floor(timeMs / 80) % 2 === 1;
+  if (blinkHidden) return;
+
+  const cx = pet.x + 16;
+  const feetY = pet.y + 34;
+  const idleBob = pet.isMoving ? Math.abs(Math.cos(pet.walkCycle)) * 2.2 : Math.sin(timeMs * 0.006) * 1.1;
+  const scale = isInjured ? 0.78 : 0.9;
+  const alpha = isInjured ? 0.82 : 1;
+  const isHit = pet.hitFlashMs > 0 && Math.floor(timeMs / 45) % 2 === 0;
+
+  ctx.save();
+  // Grounded oval shadow
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
+  ctx.beginPath();
+  ctx.ellipse(cx, feetY + 2, isInjured ? 14 : 17, 5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Variant energy ring when ability recently fired or Lv.3 Alfa
+  if (pet.abilityFlashMs > 0 || (pet.level >= 3 && !isInjured)) {
+    const auraAlpha = pet.abilityFlashMs > 0 ? Math.min(0.65, pet.abilityFlashMs / 280) : 0.25;
+    ctx.strokeStyle = def.bodyColor;
+    ctx.globalAlpha = auraAlpha;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(cx, feetY - 18, 22, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  drawAuthenticBeastSprite(
+    ctx,
+    cx,
+    feetY - idleBob,
+    pet.dir,
+    pet.walkCycle,
+    pet.isMoving,
+    alpha,
+    isHit,
+    pet.variant,
+    scale
+  );
+
+  // Lv.3 Alfa crown halo
+  if (pet.level >= 3 && !isInjured) {
+    drawPetLevelCrown(ctx, cx, feetY - 52, def.accentColor, timeMs);
+  }
+
+  // Injured recovery bar & status cue
+  if (isInjured) {
+    const pct = Math.max(0, Math.min(1, 1 - pet.recoveryTimerMs / Math.max(1, pet.recoveryDurationMs)));
+    const barW = 28;
+    const barX = cx - barW / 2;
+    const barY = feetY - 46;
+    ctx.fillStyle = 'rgba(11, 16, 32, 0.9)';
+    ctx.fillRect(barX - 1, barY - 1, barW + 2, 6);
+    ctx.fillStyle = '#fb7185';
+    ctx.fillRect(barX, barY, Math.round(barW * pct), 4);
+    ctx.strokeStyle = '#fda4af';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(barX - 1, barY - 1, barW + 2, 6);
+  }
+
+  // Danger alert exclamation if nearby hot bomb threatens
+  if (pet.dangerAlert) {
+    drawPetDangerAlertBadge(ctx, cx + 12, feetY - 44, timeMs);
+  }
+
+  ctx.restore();
+}
+
+export function drawSonarPings2D(ctx: CanvasRenderingContext2D, pings: SonarPing[]): void {
+  if (!pings.length) return;
+  ctx.save();
+  for (const ping of pings) {
+    const prog = 1 - Math.max(0, ping.lifeMs / Math.max(1, ping.maxLifeMs));
+    const r = Math.max(8, ping.radiusPx * prog);
+    const alpha = Math.max(0, 1 - prog) * 0.72;
+    ctx.strokeStyle = ping.color;
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(ping.x, ping.y, r, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.globalAlpha = alpha * 0.25;
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.arc(ping.x, ping.y, Math.max(4, r * 0.88), 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawCharacterCrestOverlay(
+  ctx: CanvasRenderingContext2D,
+  characterId: CharacterId,
+  cx: number,
+  headTopY: number,
+  dir: Direction,
+  timeMs: number
+): void {
+  const charDef = getCharacterDef(characterId);
+  if (characterId === 'classic') return;
+
+  ctx.save();
+  if (charDef.crestStyle === 'flame') {
+    const flicker = Math.sin(timeMs * 0.015) * 1.5;
+    ctx.fillStyle = charDef.palette.glow;
+    ctx.beginPath();
+    ctx.moveTo(cx, headTopY - 8 - flicker);
+    ctx.lineTo(cx + 5, headTopY + 1);
+    ctx.lineTo(cx, headTopY + 3);
+    ctx.lineTo(cx - 5, headTopY + 1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.arc(cx, headTopY - 2, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (charDef.crestStyle === 'visor') {
+    if (dir !== 'up') {
+      const scanX = dir === 'left' ? -5 : dir === 'right' ? 5 : 0;
+      ctx.fillStyle = 'rgba(34, 211, 238, 0.85)';
+      ctx.strokeStyle = '#083344';
+      ctx.lineWidth = 1;
+      drawRoundedRect(ctx, cx - 8 + scanX * 0.5, headTopY + 11, 16, 4.5, 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#a5f3fc';
+    ctx.beginPath();
+    ctx.arc(cx, headTopY - 2, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (charDef.crestStyle === 'crown') {
+    ctx.fillStyle = charDef.palette.helmet;
+    ctx.strokeStyle = '#451a03';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(cx - 7, headTopY + 2);
+    ctx.lineTo(cx - 7, headTopY - 5);
+    ctx.lineTo(cx - 3, headTopY - 1);
+    ctx.lineTo(cx, headTopY - 7);
+    ctx.lineTo(cx + 3, headTopY - 1);
+    ctx.lineTo(cx + 7, headTopY - 5);
+    ctx.lineTo(cx + 7, headTopY + 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+export function drawPlayer2D(
+  ctx: CanvasRenderingContext2D,
+  player: PlayerState,
+  timeMs: number,
+  showMultiBadge = false
+): void {
+  if (player.isDead && !player.isDowned) return;
+  if (player.isInvincible && !player.isDashing && !player.isJumping && !player.isDowned && Math.floor(timeMs / 75) % 2 === 1) {
     return;
   }
+
+  const charId: CharacterId = player.characterId ?? 'classic';
+  const charDef = getCharacterDef(charId);
+  const activeMountedPet = player.pet && player.pet.status === 'healthy' && player.pet.mounted ? player.pet : null;
+  const isMounted = Boolean(activeMountedPet || player.mount);
+  const petVariant: PetVariantId = activeMountedPet ? activeMountedPet.variant : 'amber';
+  const petDef = PET_VARIANTS[petVariant];
 
   // Smooth translucent dash/jump afterimages using the authentic sprites
   for (const ghost of player.dashGhostTrails) {
     const ghostAlpha = Math.max(0, (ghost.ttlMs / 240) * 0.45);
     const gCx = ghost.x + player.width / 2;
     const gCy = ghost.y + player.height / 2;
-    if (player.mount) {
+    if (isMounted) {
       if (ghost.dir === 'down') {
-        drawAuthenticPlayerSprite(ctx, gCx, gCy + 2, ghost.dir, 0, false, ghostAlpha, false);
-        drawAuthenticBeastSprite(ctx, gCx, gCy + 25, ghost.dir, 0, false, ghostAlpha, false);
+        drawAuthenticPlayerSprite(ctx, gCx, gCy + 2, ghost.dir, 0, false, ghostAlpha, false, charId);
+        drawAuthenticBeastSprite(ctx, gCx, gCy + 25, ghost.dir, 0, false, ghostAlpha, false, petVariant);
       } else {
-        drawAuthenticBeastSprite(ctx, gCx, gCy + 24, ghost.dir, 0, false, ghostAlpha, false);
+        drawAuthenticBeastSprite(ctx, gCx, gCy + 24, ghost.dir, 0, false, ghostAlpha, false, petVariant);
         const riderShiftX = ghost.dir === 'left' ? 4 : ghost.dir === 'right' ? -4 : 0;
         drawAuthenticPlayerSprite(
           ctx,
@@ -3282,7 +3627,8 @@ export function drawPlayer2D(ctx: CanvasRenderingContext2D, player: PlayerState,
           0,
           false,
           ghostAlpha,
-          false
+          false,
+          charId
         );
       }
     } else {
@@ -3294,7 +3640,8 @@ export function drawPlayer2D(ctx: CanvasRenderingContext2D, player: PlayerState,
         0,
         false,
         ghostAlpha,
-        false
+        false,
+        charId
       );
     }
   }
@@ -3305,11 +3652,42 @@ export function drawPlayer2D(ctx: CanvasRenderingContext2D, player: PlayerState,
   const shadowScale = Math.max(0.45, 1 - jumpLiftPx / 62);
 
   ctx.save();
+  if (player.isDowned) {
+    ctx.globalAlpha = 0.58 + 0.18 * Math.sin(timeMs * 0.01);
+  }
+
   // Grounded oval shadow under boots / Beast
   ctx.fillStyle = 'rgba(0, 0, 0, 0.44)';
   ctx.beginPath();
-  ctx.ellipse(cx, player.y + player.height + 5, (player.mount ? 22 : 17) * shadowScale, 6 * shadowScale, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx, player.y + player.height + 5, (isMounted ? 22 : 17) * shadowScale, 6 * shadowScale, 0, 0, Math.PI * 2);
   ctx.fill();
+
+  // Distinct character/team ring on floor in multiplayer or non-classic characters
+  if (showMultiBadge || charId !== 'classic') {
+    const ringColor =
+      player.team === 'alpha'
+        ? '#38bdf8'
+        : player.team === 'beta'
+          ? '#fb7185'
+          : charDef.palette.ring;
+    ctx.strokeStyle = ringColor;
+    ctx.lineWidth = showMultiBadge ? 2.2 : 1.5;
+    ctx.globalAlpha = showMultiBadge ? 0.78 : 0.42;
+    ctx.beginPath();
+    ctx.ellipse(cx, player.y + player.height + 4, isMounted ? 23 : 18, 7, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = player.isDowned ? 0.65 : 1;
+  }
+
+  // Revive progress arc when downed in Co-op
+  if (player.isDowned) {
+    const progress = Math.max(0, Math.min(1, (player.reviveProgressMs ?? 0) / 1500));
+    ctx.strokeStyle = '#34d399';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.arc(cx, cy + 4, 22, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0.08, progress));
+    ctx.stroke();
+  }
 
   const effectiveCy = cy - jumpLiftPx;
 
@@ -3319,7 +3697,7 @@ export function drawPlayer2D(ctx: CanvasRenderingContext2D, player: PlayerState,
     ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
     ctx.lineWidth = 2.4;
     ctx.beginPath();
-    ctx.arc(cx, effectiveCy - (player.mount ? 6 : 4), (player.mount ? 32 : 27) * pulse, 0, Math.PI * 2);
+    ctx.arc(cx, effectiveCy - (isMounted ? 6 : 4), (isMounted ? 32 : 27) * pulse, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
   }
@@ -3338,12 +3716,12 @@ export function drawPlayer2D(ctx: CanvasRenderingContext2D, player: PlayerState,
 
   const isHit = player.hitFlashMs > 0 && Math.floor(timeMs / 45) % 2 === 0;
 
-  if (player.mount) {
+  if (isMounted) {
     const hopBob = player.isJumping
       ? -2
       : player.isMoving
         ? Math.abs(Math.cos(player.walkCycle)) * 2
-        : 0;
+        : Math.sin(timeMs * 0.006) * 0.8;
     if (player.dir === 'down') {
       // Facing camera: draw rider slightly behind/above the beast's head so both faces are visible
       drawAuthenticPlayerSprite(
@@ -3354,8 +3732,10 @@ export function drawPlayer2D(ctx: CanvasRenderingContext2D, player: PlayerState,
         player.walkCycle,
         player.isMoving,
         1,
-        isHit
+        isHit,
+        charId
       );
+      drawCharacterCrestOverlay(ctx, charId, cx, effectiveCy - 40 - hopBob, player.dir, timeMs);
       drawAuthenticBeastSprite(
         ctx,
         cx,
@@ -3364,7 +3744,8 @@ export function drawPlayer2D(ctx: CanvasRenderingContext2D, player: PlayerState,
         player.walkCycle,
         player.isMoving,
         1,
-        isHit
+        isHit,
+        petVariant
       );
     } else {
       drawAuthenticBeastSprite(
@@ -3375,7 +3756,8 @@ export function drawPlayer2D(ctx: CanvasRenderingContext2D, player: PlayerState,
         player.walkCycle,
         player.isMoving,
         1,
-        isHit
+        isHit,
+        petVariant
       );
       const riderShiftX = player.dir === 'left' ? 4 : player.dir === 'right' ? -4 : 0;
       const riderFeetY = effectiveCy + (player.dir === 'up' ? 3 : 5) - hopBob;
@@ -3387,8 +3769,17 @@ export function drawPlayer2D(ctx: CanvasRenderingContext2D, player: PlayerState,
         player.walkCycle,
         player.isMoving,
         1,
-        isHit
+        isHit,
+        charId
       );
+      drawCharacterCrestOverlay(ctx, charId, cx + riderShiftX, riderFeetY - 42, player.dir, timeMs);
+    }
+
+    if (activeMountedPet && activeMountedPet.level >= 3) {
+      drawPetLevelCrown(ctx, cx, effectiveCy - 34, petDef.accentColor, timeMs);
+    }
+    if (activeMountedPet?.dangerAlert) {
+      drawPetDangerAlertBadge(ctx, cx + 16, effectiveCy - 24, timeMs);
     }
   } else {
     drawAuthenticPlayerSprite(
@@ -3399,8 +3790,29 @@ export function drawPlayer2D(ctx: CanvasRenderingContext2D, player: PlayerState,
       player.walkCycle,
       player.isMoving,
       1,
-      isHit
+      isHit,
+      charId
     );
+    drawCharacterCrestOverlay(ctx, charId, cx, effectiveCy - 24, player.dir, timeMs);
+  }
+
+  // Compact overhead tag for multi-bomber modes (no rounded pills)
+  if (showMultiBadge) {
+    const tag = player.controlSlot === 'local2' ? 'J2' : player.controlSlot === 'ai' ? 'BOT' : 'J1';
+    const tagColor =
+      player.team === 'alpha'
+        ? '#7dd3fc'
+        : player.team === 'beta'
+          ? '#fda4af'
+          : charDef.palette.glow;
+    ctx.font = 'bold 10px monospace';
+    ctx.textAlign = 'center';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(2, 6, 23, 0.9)';
+    const labelY = effectiveCy - (isMounted ? 48 : 34);
+    ctx.strokeText(player.isDowned ? 'CAÍDO' : tag, cx, labelY);
+    ctx.fillStyle = player.isDowned ? '#34d399' : tagColor;
+    ctx.fillText(player.isDowned ? 'CAÍDO' : tag, cx, labelY);
   }
 
   ctx.restore();
@@ -3675,6 +4087,41 @@ export function drawAuthenticSpiderSprite(
   ctx.restore();
 }
 
+function drawDeathEchoGlowingEyes(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  feetBaseY: number,
+  dir: Direction,
+  timeMs: number
+): void {
+  if (dir === 'up') return;
+  const pulse = 0.7 + 0.3 * Math.sin(timeMs * 0.016);
+  const eyeY = feetBaseY - 29;
+  const offsets =
+    dir === 'left'
+      ? [-9, -3]
+      : dir === 'right'
+        ? [3, 9]
+        : [-4.5, 4.5];
+
+  ctx.save();
+  for (const ox of offsets) {
+    const ex = cx + ox;
+    const glow = ctx.createRadialGradient(ex, eyeY, 0.5, ex, eyeY, 6.5);
+    glow.addColorStop(0, `rgba(224, 242, 254, ${0.95 * pulse})`);
+    glow.addColorStop(0.5, `rgba(34, 211, 238, ${0.65 * pulse})`);
+    glow.addColorStop(1, 'rgba(34, 211, 238, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(ex, eyeY, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#e0f2fe';
+    ctx.fillRect(Math.round(ex - 1.2), Math.round(eyeY - 2), 2.4, 4);
+  }
+  ctx.restore();
+}
+
 export function drawEnemy2D(
   ctx: CanvasRenderingContext2D,
   enemy: EnemyEntity,
@@ -3685,10 +4132,41 @@ export function drawEnemy2D(
   const cx = enemy.x + enemy.width / 2;
   const cy = enemy.y + enemy.height / 2;
   const theme = enemy.variantTheme ?? 'stone';
+  const isGhost = enemy.type === 'DEATH_ECHO';
+
+  // Render translucent cyan phantom trails behind Death Echo
+  if (isGhost && !enemy.dying && enemy.ghostTrails && enemy.ghostTrails.length > 0) {
+    const ghostAtlas = getBiomeTintedEnemyAtlas('DEATH_ECHO', theme);
+    if (ghostAtlas) {
+      const cellW = ghostAtlas.width / 4;
+      const cellH = ghostAtlas.height / 4;
+      for (const tr of enemy.ghostTrails) {
+        const gAlpha = Math.max(0, (tr.ttlMs / 260) * 0.36);
+        const gCx = tr.x + enemy.width / 2;
+        const gFeetY = tr.y + enemy.height + 6;
+        const gRow = getPlayerSpriteRow(tr.dir);
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.globalAlpha = gAlpha;
+        ctx.drawImage(
+          ghostAtlas,
+          0,
+          gRow * cellH,
+          cellW,
+          cellH,
+          Math.round(gCx - 24),
+          Math.round(gFeetY - 48),
+          48,
+          48
+        );
+        ctx.restore();
+      }
+    }
+  }
 
   ctx.save();
   if (enemy.dying) {
-    const progress = Math.max(0, enemy.koTimerMs / 320);
+    const progress = Math.max(0, enemy.koTimerMs / 360);
     ctx.globalAlpha = progress;
     ctx.translate(cx, cy);
     ctx.scale(1.35 - progress * 0.35, progress);
@@ -3696,15 +4174,29 @@ export function drawEnemy2D(
   }
 
   const isFlyer = enemy.type === 'VOLADOR';
+  const isWalking = !enemy.dying && enemy.stunTimerMs <= 0 && !enemy.isJumping;
+  const frame = isWalking || isFlyer
+    ? ((Math.floor(enemy.walkCycle) % 4) + 4) % 4
+    : 0;
+  const stepBob = !isFlyer && !enemy.dying && isWalking && frame % 2 === 1 ? 2.5 : 0;
   const hoverBob = isFlyer && !enemy.dying ? Math.sin(timeMs * 0.009 + cx * 0.05) * 4.5 : 0;
+  const spectralFloat = isGhost && !enemy.dying ? 2 + Math.sin(timeMs * 0.008) * 2.2 : 0;
   const jumpLiftPx =
     enemy.isJumping && enemy.jumpProgress !== undefined
       ? Math.sin(enemy.jumpProgress * Math.PI) * 34
       : 0;
-  const totalLift = jumpLiftPx + (isFlyer ? 8 + hoverBob : 0);
+  const totalLift = jumpLiftPx + (isFlyer ? 8 + hoverBob : stepBob + spectralFloat);
   const shadowScale = Math.max(0.45, 1 - totalLift / 68);
 
-  ctx.fillStyle = isFlyer ? 'rgba(0, 0, 0, 0.30)' : 'rgba(0, 0, 0, 0.42)';
+  // Ground shadow (or spectral cyan aura ring under Death Echo)
+  if (isGhost && !enemy.dying) {
+    const auraPulse = 0.5 + 0.5 * Math.sin(timeMs * 0.014);
+    ctx.fillStyle = `rgba(34, 211, 238, ${0.18 + auraPulse * 0.14})`;
+    ctx.beginPath();
+    ctx.ellipse(cx, enemy.y + enemy.height + 4, 21 + auraPulse * 2, 7.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = isFlyer ? 'rgba(0, 0, 0, 0.30)' : isGhost ? 'rgba(8, 47, 73, 0.42)' : 'rgba(0, 0, 0, 0.42)';
   ctx.beginPath();
   ctx.ellipse(
     cx,
@@ -3717,10 +4209,6 @@ export function drawEnemy2D(
   );
   ctx.fill();
 
-  const isWalking = !enemy.dying && enemy.stunTimerMs <= 0 && !enemy.isJumping;
-  const frameOffset = enemy.id.charCodeAt(enemy.id.length - 1) || 0;
-  const frameRate = enemy.enraged ? 85 : enemy.type === 'VOLADOR' ? 95 : 135;
-  const frame = isWalking || isFlyer ? (Math.floor(timeMs / frameRate) + frameOffset) % 4 : 0;
   const isHit = enemy.hitFlashMs > 0 && Math.floor(timeMs / 45) % 2 === 0;
 
   // Enraged aura ring for armored beetles surviving their first hit
@@ -3734,23 +4222,40 @@ export function drawEnemy2D(
   }
 
   const feetBaseY = enemy.y + enemy.height + 6 - totalLift;
+  const walkLean =
+    !isFlyer && !enemy.dying && isWalking
+      ? Math.sin(enemy.walkCycle * Math.PI * 0.5) * 0.045
+      : 0;
+
   if (enemy.type === 'ARANA') {
+    ctx.save();
+    if (walkLean !== 0) {
+      ctx.translate(cx, feetBaseY);
+      ctx.rotate(walkLean);
+      ctx.translate(-cx, -feetBaseY);
+    }
     drawAuthenticSpiderSprite(ctx, cx, feetBaseY, enemy.dir, frame, 1, isHit);
+    ctx.restore();
   } else {
     const atlas = getBiomeTintedEnemyAtlas(enemy.type, theme);
     if (atlas) {
-      const row =
-        enemy.type === 'DEATH_ECHO'
-          ? getPlayerSpriteRow(enemy.dir)
-          : getSpiderSpriteRow(enemy.dir);
+      const row = isGhost ? getPlayerSpriteRow(enemy.dir) : getSpiderSpriteRow(enemy.dir);
       const cellW = atlas.width / 4;
       const cellH = atlas.height / 4;
-      const destW = enemy.type === 'ESCARABAJO' ? 50 : enemy.type === 'VOLADOR' ? 48 : 44;
-      const destH = enemy.type === 'ESCARABAJO' ? 50 : enemy.type === 'VOLADOR' ? 48 : 46;
+      const destW = enemy.type === 'ESCARABAJO' ? 50 : enemy.type === 'VOLADOR' ? 48 : 48;
+      const destH = enemy.type === 'ESCARABAJO' ? 50 : enemy.type === 'VOLADOR' ? 48 : 48;
 
       ctx.save();
-      ctx.imageSmoothingEnabled = enemy.type !== 'DEATH_ECHO';
-      if (enemy.type !== 'DEATH_ECHO') {
+      if (walkLean !== 0 && !isGhost) {
+        ctx.translate(cx, feetBaseY);
+        ctx.rotate(walkLean);
+        ctx.translate(-cx, -feetBaseY);
+      }
+      if (isGhost) {
+        ctx.globalAlpha *= 0.88 + Math.sin(timeMs * 0.01) * 0.06;
+      }
+      ctx.imageSmoothingEnabled = !isGhost;
+      if (!isGhost) {
         ctx.imageSmoothingQuality = 'high';
       }
       if (isHit) {
@@ -3769,7 +4274,12 @@ export function drawEnemy2D(
         destW,
         destH
       );
+      if (isGhost && !enemy.dying && !isHit) {
+        drawDeathEchoGlowingEyes(ctx, cx, feetBaseY, enemy.dir, timeMs);
+      }
       ctx.restore();
+    } else if (isGhost) {
+      drawAuthenticPlayerSprite(ctx, cx, feetBaseY, enemy.dir, enemy.walkCycle, true, 0.65, isHit);
     } else {
       drawAuthenticSpiderSprite(ctx, cx, feetBaseY, enemy.dir, frame, 1, isHit);
     }
@@ -3790,7 +4300,7 @@ export function drawEnemy2D(
     }
   }
 
-  if (enemy.maxHp > 1 && !enemy.dying) {
+  if (!enemy.isMiniBoss && enemy.maxHp > 1 && !enemy.dying) {
     for (let h = 0; h < enemy.maxHp; h++) {
       const px = cx - enemy.maxHp * 4.5 + h * 9;
       ctx.fillStyle = OUTLINE;
@@ -3815,16 +4325,16 @@ function selectBossSpiderFrame(boss: BossEntity, timeMs: number): number {
     return 5;
   }
   if (boss.aiState === 'lunge') {
-    return Math.floor(timeMs / 75) % 2 === 0 ? 2 : 6;
+    return Math.floor(timeMs / 85) % 2 === 0 ? 2 : 3;
   }
   if (boss.aiState === 'chase') {
-    const chaseSeq = [1, 3, 6, 0, 7, 3];
+    const chaseSeq = [1, 6, 4, 2, 3, 6];
     const idx = ((Math.floor(boss.walkCycle * 1.45) % chaseSeq.length) + chaseSeq.length) % chaseSeq.length;
     return chaseSeq[idx];
   }
   if (boss.aiState === 'stalk') {
     if (boss.isMoving) {
-      const stalkSeq = [0, 1, 3, 4, 7];
+      const stalkSeq = [0, 1, 4, 6];
       const idx = ((Math.floor(boss.walkCycle * 1.1) % stalkSeq.length) + stalkSeq.length) % stalkSeq.length;
       return stalkSeq[idx];
     }
@@ -3832,7 +4342,7 @@ function selectBossSpiderFrame(boss: BossEntity, timeMs: number): number {
     return Math.floor(timeMs / 240) % 7 === 0 ? 1 : 0;
   }
   // Recover state
-  return Math.floor(timeMs / 320) % 2 === 0 ? 4 : 7;
+  return Math.floor(timeMs / 280) % 2 === 0 ? 4 : 7;
 }
 
 const BOSS_AURA_COLORS: Record<BossTypeId, [number, number, number]> = {
@@ -4008,12 +4518,12 @@ export function drawTileAt(
   const py = gy * TILE_SIZE;
   drawFloorTile2D(ctx, gx, gy, px, py, pal, wallTheme);
   if (isDirt && tile !== TileType.WALL) {
-    drawDirtTile2D(ctx, gx, gy, px, py);
+    drawDirtTile2D(ctx, gx, gy, px, py, wallTheme);
   }
   if (tile === TileType.WALL) {
     drawWallTile2D(ctx, gx, gy, px, py, pal, tiles, wallTheme);
   } else if (tile === TileType.BLOCK) {
-    drawBlockTile2D(ctx, px, py, pal, gx, gy, mapSalt);
+    drawBlockTile2D(ctx, px, py, pal, gx, gy, mapSalt, wallTheme);
   }
 }
 
@@ -4022,33 +4532,7 @@ export function drawTrampoline2D(
   px: number,
   py: number,
   phase: TrampolinePhase,
-  _animTimeMs: number
+  animTimeMs: number
 ): void {
-  if (!userTrampolineSpriteCanvas) return;
-
-  const frameIdx = phase === 'normal' ? 0 : phase === 'charging' ? 1 : 2;
-  const cellW = userTrampolineSpriteCanvas.width / 3;
-  const cellH = userTrampolineSpriteCanvas.height;
-
-  // All 3 cells align on the exact same stone basin center & baseline (500x800 aspect)
-  const destW = 54;
-  const destH = Math.round(destW * (cellH / cellW));
-  const destX = Math.round(px + TILE_SIZE / 2 - destW / 2);
-  const destY = Math.round(py + 41 - destH * 0.975);
-
-  ctx.save();
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(
-    userTrampolineSpriteCanvas,
-    frameIdx * cellW,
-    0,
-    cellW,
-    cellH,
-    destX,
-    destY,
-    destW,
-    destH
-  );
-  ctx.restore();
+  drawModernTrampoline2D(ctx, px, py, phase, animTimeMs);
 }

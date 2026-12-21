@@ -21,26 +21,27 @@ export const ENEMY_BASE_STATS: Record<
   ARANA: { speed: 0.8, canFly: false, hp: 1, name: 'Araña', burstColor: '#91a38a' },
   ESCARABAJO: { speed: 0.72, canFly: false, hp: 2, name: 'Escarabajo Blindado', burstColor: '#94a3b8' },
   VOLADOR: { speed: 0.88, canFly: true, hp: 1, name: 'Espectro Alado', burstColor: '#67e8f9' },
-  DEATH_ECHO: { speed: 0.84, canFly: false, hp: 2, name: 'Death Echo', burstColor: '#cbd5e1' },
+  DEATH_ECHO: { speed: 0.92, canFly: false, hp: 4, name: 'Death Echo', burstColor: '#22d3ee' },
 };
 
 const BIOME_ENEMY_META: Partial<Record<WallThemeId, Partial<Record<EnemyTypeId, { name: string; burstColor: string }>>>> = {
   stone: {
     ARANA: { name: 'Araña de Túnel', burstColor: '#91a38a' },
     ESCARABAJO: { name: 'Escarabajo Pétreo', burstColor: '#94a3b8' },
+    DEATH_ECHO: { name: 'Death Echo', burstColor: '#22d3ee' },
   },
   ice: {
     VOLADOR: { name: 'Polilla Glacial', burstColor: '#7dd3fc' },
-    DEATH_ECHO: { name: 'Death Echo Glacial', burstColor: '#bae6fd' },
+    DEATH_ECHO: { name: 'Death Echo Glacial', burstColor: '#67e8f9' },
   },
   volcanic: {
     ESCARABAJO: { name: 'Escarabajo Ígneo', burstColor: '#fb923c' },
-    DEATH_ECHO: { name: 'Death Echo Ígneo', burstColor: '#fdba74' },
+    DEATH_ECHO: { name: 'Death Echo Ígneo', burstColor: '#22d3ee' },
   },
   moss: {
     VOLADOR: { name: 'Espora Alada', burstColor: '#86efac' },
     ESCARABAJO: { name: 'Escarabajo Musgoso', burstColor: '#4ade80' },
-    DEATH_ECHO: { name: 'Death Echo Silvestre', burstColor: '#a7f3d0' },
+    DEATH_ECHO: { name: 'Death Echo Silvestre', burstColor: '#5eead4' },
   },
   coral: {
     VOLADOR: { name: 'Manta Abisal', burstColor: '#5eead4' },
@@ -87,6 +88,10 @@ export const BOSS_CONFIG = {
 
 export function isBossStage(level: number): boolean {
   return level >= 1 && level % BOSS_STAGE_INTERVAL === 0;
+}
+
+export function isMiniBossStage(level: number): boolean {
+  return level >= 3 && level % BOSS_STAGE_INTERVAL === 3;
 }
 
 export function getBossPhase(hp: number, maxHp: number): 1 | 2 | 3 {
@@ -206,17 +211,17 @@ function moveSingleSubStep(params: {
   const nextX = axis === 'x' ? x + delta : x;
   const nextY = axis === 'y' ? y + delta : y;
 
-  // Forward movement has priority. Centering is applied in the same step
-  // and is discarded if the combined position would collide.
+  // Case A: Forward movement succeeds cleanly — apply subtle centering within current lane
   if (canOccupyRect(tiles, nextX, nextY, width, height, opts)) {
     const margin = Math.max(0, assistMarginPx);
     if (margin > 0) {
+      const softLimit = Math.min(margin, 8);
       if (axis === 'x') {
         const centerY = y + height / 2;
         const laneCenterY = (Math.floor(centerY / TILE_SIZE) + 0.5) * TILE_SIZE;
         const error = laneCenterY - centerY;
-        if (Math.abs(error) > 0.5 && Math.abs(error) <= margin) {
-          const correction = Math.sign(error) * Math.min(Math.abs(error), stepPx * 0.45);
+        if (Math.abs(error) > 0.5 && Math.abs(error) <= softLimit) {
+          const correction = Math.sign(error) * Math.min(Math.abs(error), stepPx * 0.4);
           if (canOccupyRect(tiles, nextX, y + correction, width, height, opts)) {
             return { x: nextX, y: y + correction, moved: true, hitBomb: null, hitBombDir: null };
           }
@@ -225,10 +230,10 @@ function moveSingleSubStep(params: {
         const centerX = x + width / 2;
         const laneCenterX = (Math.floor(centerX / TILE_SIZE) + 0.5) * TILE_SIZE;
         const error = laneCenterX - centerX;
-        if (Math.abs(error) > 0.5 && Math.abs(error) <= margin) {
-          const correction = Math.sign(error) * Math.min(Math.abs(error), stepPx * 0.45);
-          if (canOccupyRect(tiles, nextX + correction, nextY, width, height, opts)) {
-            return { x: nextX + correction, y: nextY, moved: true, hitBomb: null, hitBombDir: null };
+        if (Math.abs(error) > 0.5 && Math.abs(error) <= softLimit) {
+          const correction = Math.sign(error) * Math.min(Math.abs(error), stepPx * 0.4);
+          if (canOccupyRect(tiles, x + correction, nextY, width, height, opts)) {
+            return { x: x + correction, y: nextY, moved: true, hitBomb: null, hitBombDir: null };
           }
         }
       }
@@ -236,8 +241,7 @@ function moveSingleSubStep(params: {
     return { x: nextX, y: nextY, moved: true, hitBomb: null, hitBombDir: null };
   }
 
-  // A failed forward step must remain blocked; assistance never substitutes
-  // lateral movement for the player's requested direction.
+  // Case B: Clipped a tile corner or bomb ahead. Detect direct IDLE bomb contact first for KICK.
   const leadEdgeX = axis === 'x' ? (delta > 0 ? nextX + width - insetPx : nextX + insetPx) : nextX + width / 2;
   const leadEdgeY = axis === 'y' ? (delta > 0 ? nextY + height - insetPx : nextY + insetPx) : nextY + height / 2;
   const leadGx = Math.floor(leadEdgeX / TILE_SIZE);
@@ -246,15 +250,80 @@ function moveSingleSubStep(params: {
   const curGy = Math.floor((y + height / 2) / TILE_SIZE);
   const frontGx = curGx + dx;
   const frontGy = curGy + dy;
+  const hitBombDir: Direction = axis === 'x'
+    ? (delta > 0 ? 'right' : 'left')
+    : (delta > 0 ? 'down' : 'up');
+
+  const curLaneCenterX = (curGx + 0.5) * TILE_SIZE;
+  const curLaneCenterY = (curGy + 0.5) * TILE_SIZE;
+  const alignedWithCurrentLane =
+    axis === 'x'
+      ? Math.abs(y + height / 2 - curLaneCenterY) <= 12
+      : Math.abs(x + width / 2 - curLaneCenterX) <= 12;
+
+  const frontBomb = bombs.find(
+    (b) =>
+      b.state === 'IDLE' &&
+      !ignoreBombIds.has(b.id) &&
+      b.gx === frontGx &&
+      b.gy === frontGy
+  );
+  if (frontBomb && alignedWithCurrentLane) {
+    return {
+      x,
+      y,
+      moved: false,
+      hitBomb: frontBomb,
+      hitBombDir,
+    };
+  }
+
+  // Smooth arcade corner-sliding: if an adjacent perpendicular corridor is open within margin,
+  // glide perpendicular around the corner and immediately hook forward once aligned.
+  const margin = Math.max(0, assistMarginPx);
+  if (margin > 0) {
+    const perpSize = axis === 'x' ? height : width;
+    const maxCornerDist = margin + Math.max(0, (TILE_SIZE - perpSize) / 2);
+    const curPerpCenter = axis === 'x' ? y + height / 2 : x + width / 2;
+    const curLane = axis === 'x' ? curGy : curGx;
+    const candidates = [curLane, curLane - 1, curLane + 1]
+      .map((lane) => {
+        const laneCenter = (lane + 0.5) * TILE_SIZE;
+        return { lane, laneCenter, error: laneCenter - curPerpCenter };
+      })
+      .filter((c) => Math.abs(c.error) > 0.25 && Math.abs(c.error) <= maxCornerDist)
+      .sort((a, b) => Math.abs(a.error) - Math.abs(b.error));
+
+    for (const cand of candidates) {
+      const alignedPerpPos = cand.laneCenter - perpSize / 2;
+      const corridorOpen =
+        axis === 'x'
+          ? canOccupyRect(tiles, nextX, alignedPerpPos, width, height, opts)
+          : canOccupyRect(tiles, alignedPerpPos, nextY, width, height, opts);
+      if (!corridorOpen) continue;
+
+      const slideAmount = Math.sign(cand.error) * Math.min(Math.abs(cand.error), stepPx);
+      const slidX = axis === 'x' ? x : x + slideAmount;
+      const slidY = axis === 'x' ? y + slideAmount : y;
+
+      if (!canOccupyRect(tiles, slidX, slidY, width, height, opts)) continue;
+
+      const hookX = axis === 'x' ? nextX : slidX;
+      const hookY = axis === 'x' ? slidY : nextY;
+      if (canOccupyRect(tiles, hookX, hookY, width, height, opts)) {
+        return { x: hookX, y: hookY, moved: true, hitBomb: null, hitBombDir: null };
+      }
+
+      return { x: slidX, y: slidY, moved: true, hitBomb: null, hitBombDir: null };
+    }
+  }
+
   const bumped = bombs.find(
     (b) =>
       b.state === 'IDLE' &&
       !ignoreBombIds.has(b.id) &&
       ((b.gx === leadGx && b.gy === leadGy) || (b.gx === frontGx && b.gy === frontGy))
   );
-  const hitBombDir: Direction = axis === 'x'
-    ? (delta > 0 ? 'right' : 'left')
-    : (delta > 0 ? 'down' : 'up');
 
   return {
     x,
@@ -519,7 +588,7 @@ export function chooseEnemyDirection(
   enemy: EnemyEntity,
   tiles: TileType[][],
   bombs: BombEntity[],
-  playerTile: GridPoint,
+  targetTile: GridPoint | null,
   rng: () => number = Math.random
 ): Direction {
   const gx = Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE);
@@ -544,8 +613,9 @@ export function chooseEnemyDirection(
   if (valid.length === 1) return valid[0].dir;
 
   const params = ENEMY_BEHAVIOR_PARAMS[enemy.behavior];
-  const distToPlayer = Math.abs(gx - playerTile.x) + Math.abs(gy - playerTile.y);
-  const shouldFlee = enemy.behavior === 'evasive' && distToPlayer <= (params.fleeRadius ?? 5);
+  const hasTarget = targetTile !== null;
+  const distToPlayer = hasTarget ? Math.abs(gx - targetTile.x) + Math.abs(gy - targetTile.y) : 99;
+  const shouldFlee = hasTarget && enemy.behavior === 'evasive' && distToPlayer <= (params.fleeRadius ?? 5);
 
   let bestDir = valid[0].dir;
   let bestScore = -Infinity;
@@ -553,17 +623,19 @@ export function chooseEnemyDirection(
   for (const candidate of valid) {
     const nx = gx + candidate.dx;
     const ny = gy + candidate.dy;
-    const nextDist = Math.abs(nx - playerTile.x) + Math.abs(ny - playerTile.y);
-    const deltaDist = distToPlayer - nextDist;
 
-    let score = rng() * 0.45;
-    if (shouldFlee) {
-      score += -deltaDist * 3.2;
-    } else {
-      score += deltaDist * params.distanceWeight;
+    let score = rng() * (hasTarget ? 0.45 : 1.35);
+    if (hasTarget) {
+      const nextDist = Math.abs(nx - targetTile.x) + Math.abs(ny - targetTile.y);
+      const deltaDist = distToPlayer - nextDist;
+      if (shouldFlee) {
+        score += -deltaDist * 3.2;
+      } else {
+        score += deltaDist * params.distanceWeight;
+      }
     }
 
-    if (candidate.dir === enemy.dir) score += params.sameDirBonus;
+    if (candidate.dir === enemy.dir) score += hasTarget ? params.sameDirBonus : params.sameDirBonus * 0.85;
     if (candidate.dir === opposite[enemy.dir]) score -= params.reversePenalty;
 
     const tileKey = `${nx},${ny}`;

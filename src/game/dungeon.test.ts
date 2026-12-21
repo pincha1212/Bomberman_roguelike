@@ -11,6 +11,7 @@ import {
   selectLevelWallTheme,
 } from './dungeon';
 import { getWorldBiomeForLevel } from './powerups';
+import { isMiniBossStage } from './rules';
 import { TileType } from './types';
 
 test('deterministic stage generation produces identical layouts for same seed', () => {
@@ -49,14 +50,22 @@ test('player always spawns at (1,1) with >=2 open escape tiles and pre-seeded Be
     const reachable = getReachableNonWallTiles(map.tiles, map.playerSpawn);
     assert.ok(reachable.size >= 15, `Stage ${level} should have walkable tiles`);
 
-    // Every enemy spawns at Manhattan distance >= 5 from playerSpawn, belongs to the world roster, and is reachable
+    // Every enemy spawns at Manhattan distance >= 5 from playerSpawn, belongs to the world roster (or DEATH_ECHO mini-boss on level % 4 === 3), and is reachable
     const levelBiome = getWorldBiomeForLevel(level);
+    const miniBossCount = map.enemySpawns.filter((e) => e.type === 'DEATH_ECHO').length;
+    assert.equal(
+      miniBossCount,
+      isMiniBossStage(level) ? 1 : 0,
+      `Level ${level} mini-boss count mismatch`
+    );
     for (const enemy of map.enemySpawns) {
-      assert.equal(
-        levelBiome.enemyRoster.includes(enemy.type),
-        true,
-        `Enemy ${enemy.type} at level ${level} must belong to biome roster (${levelBiome.wallTheme})`
-      );
+      if (enemy.type !== 'DEATH_ECHO') {
+        assert.equal(
+          levelBiome.enemyRoster.includes(enemy.type),
+          true,
+          `Enemy ${enemy.type} at level ${level} must belong to biome roster (${levelBiome.wallTheme})`
+        );
+      }
       const dist = Math.abs(enemy.gx - 1) + Math.abs(enemy.gy - 1);
       assert.ok(dist >= 5, `Enemy at (${enemy.gx},${enemy.gy}) too close to spawn (${dist})`);
       assert.equal(
@@ -66,9 +75,10 @@ test('player always spawns at (1,1) with >=2 open escape tiles and pre-seeded Be
       );
     }
 
-    // Every level pre-seeds MOUNT_BEAST inside a destructible block
-    const mountSpawn = map.itemSpawns.find((it) => it.powerupId === 'MOUNT_BEAST');
-    assert.ok(mountSpawn, `Level ${level} must pre-seed MOUNT_BEAST`);
+    // Every level pre-seeds a variant pet egg inside a destructible block
+    const petEggIds = new Set(['PET_EGG_AMBER', 'PET_EGG_CRIMSON', 'PET_EGG_CYAN', 'PET_EGG_EMERALD']);
+    const mountSpawn = map.itemSpawns.find((it) => petEggIds.has(it.powerupId));
+    assert.ok(mountSpawn, `Level ${level} must pre-seed a variant pet egg`);
     assert.equal(map.tiles[mountSpawn.gy][mountSpawn.gx], TileType.BLOCK);
 
     // Every trampoline spawns strictly on an open EMPTY floor tile (no blocks or walls)

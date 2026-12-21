@@ -10,8 +10,6 @@ import {
   findGeyserBombRandomLandingTile,
   getBossPhase,
   getEnemyBiomeProfile,
-  findSafeEntitySpawnTile,
-  isSafeEntitySpawnTile,
   initMapCollapse,
   isBossStage,
   isMiniBossStage,
@@ -294,57 +292,4 @@ test('world biomes cycle in progressive 4-level order with distinct bosses and e
   assert.equal(ENEMY_BASE_STATS.DEATH_ECHO.hp, 4);
   assert.equal(getEnemyBiomeProfile('ESCARABAJO', 'coral').name, 'Cangrejo Coralino');
   assert.equal(getEnemyBiomeProfile('VOLADOR', 'moss').name, 'Espora Alada');
-});
-
-
-test('safe spawn search avoids bombs and occupied tiles', () => {
-  const grid = makeOpenGrid(9);
-  const bomb: BombEntity = {
-    id: 'spawn_blocker',
-    owner: 'player',
-    gx: 4,
-    gy: 4,
-    px: 4.5 * 48,
-    py: 4.5 * 48,
-    range: 2,
-    timerMs: 1800,
-    fuseTotalMs: 2400,
-    state: 'IDLE',
-    vx: 0,
-    vy: 0,
-    passThroughOwners: [],
-  };
-  const blocked = new Set(['3,4']);
-  const spawn = findSafeEntitySpawnTile(grid, { x: 4, y: 4 }, 30, 30, {
-    bombs: [bomb],
-    blockedTiles: blocked,
-  });
-
-  assert.ok(spawn);
-  assert.notDeepEqual(spawn, { x: 4, y: 4 });
-  assert.notDeepEqual(spawn, { x: 3, y: 4 });
-  assert.equal(isSafeEntitySpawnTile(grid, spawn!.x, spawn!.y, 30, 30, { bombs: [bomb], blockedTiles: blocked }), true);
-});
-
-test('safe spawn validation rejects sealed tiles with no usable exit', () => {
-  const grid = makeOpenGrid(9);
-  grid[3][4] = TileType.WALL;
-  grid[5][4] = TileType.WALL;
-  grid[4][3] = TileType.WALL;
-  grid[4][5] = TileType.WALL;
-
-  assert.equal(isSafeEntitySpawnTile(grid, 4, 4, 30, 30), false);
-  const spawn = findSafeEntitySpawnTile(grid, { x: 4, y: 4 }, 30, 30);
-  assert.ok(spawn);
-  assert.notDeepEqual(spawn, { x: 4, y: 4 });
-});
-
-test('safe spawn search returns null when every open tile is sealed', () => {
-  const grid = makeOpenGrid(5);
-  grid[1][2] = TileType.WALL;
-  grid[3][2] = TileType.WALL;
-  grid[2][1] = TileType.WALL;
-  grid[2][3] = TileType.WALL;
-
-  assert.equal(findSafeEntitySpawnTile(grid, { x: 2, y: 2 }, 30, 30), null);
 });

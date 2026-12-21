@@ -35,6 +35,7 @@ import {
   findGeyserBombRandomLandingTile,
   findMountJumpLandingTile,
   findSafeCenterTile,
+  findSafeEntitySpawnTile,
   findThrowLandingTile,
   findTrampolineLandingTile,
   formatRunDuration,
@@ -1176,6 +1177,9 @@ export class GameSimulation {
     this.afterglows = [];
     this.floaters = [];
     this.renderer.clearParticles();
+    this.collapse = initMapCollapse(this.currentIsBoss);
+    this.enemies = [];
+    this.boss = null;
 
     this.items = generated.itemSpawns.map((sp) => ({
       id: `item_${this.nextIdCounter++}`,
@@ -1204,7 +1208,14 @@ export class GameSimulation {
       // Roguelike & Coop enemies
       const coopMult = this.gameMode === 'coop' ? 1.25 : 1;
       const enemySpeedScale = 1 + (level - 1) * 0.028;
-      this.enemies = generated.enemySpawns.map((sp, idx) => {
+      const reservedSpawnTiles = new Set(
+        this.players
+          .filter((candidate) => !candidate.isDead)
+          .map((candidate) =>
+            `${Math.floor((candidate.x + candidate.width / 2) / TILE_SIZE)},${Math.floor((candidate.y + candidate.height / 2) / TILE_SIZE)}`
+          )
+      );
+      this.enemies = generated.enemySpawns.flatMap((sp, idx) => {
         const base = ENEMY_BASE_STATS[sp.type];
         const profile = getEnemyBiomeProfile(sp.type, generated.wallTheme);
         const isMiniBoss = sp.type === 'DEATH_ECHO';
@@ -1212,16 +1223,25 @@ export class GameSimulation {
         const behaviorParams = ENEMY_BEHAVIOR_PARAMS[behavior];
         const size = isMiniBoss ? 32 : 30;
         const hp = Math.round((isMiniBoss ? base.hp + Math.floor((level - 1) / 4) : base.hp) * (isMiniBoss ? coopMult : 1));
+        const safeSpawn = findSafeEntitySpawnTile(
+          this.tiles,
+          { x: sp.gx, y: sp.gy },
+          size,
+          size,
+          { canFly: base.canFly, blockedTiles: reservedSpawnTiles }
+        );
+        if (!safeSpawn) return [];
+        reservedSpawnTiles.add(`${safeSpawn.x},${safeSpawn.y}`);
 
         const spawnDir = (['up', 'down', 'left', 'right'] as Direction[])[idx % 4];
-        return {
+        return [{
           id: `enemy_${level}_${idx}_${this.nextIdCounter++}`,
           type: sp.type,
           variantTheme: generated.wallTheme,
           behavior,
           name: isMiniBoss ? `${profile.name} · Mini-Jefe` : profile.name,
-          x: sp.gx * TILE_SIZE + (TILE_SIZE - size) / 2,
-          y: sp.gy * TILE_SIZE + (TILE_SIZE - size) / 2,
+          x: safeSpawn.x * TILE_SIZE + (TILE_SIZE - size) / 2,
+          y: safeSpawn.y * TILE_SIZE + (TILE_SIZE - size) / 2,
           width: size,
           height: size,
           dir: spawnDir,
@@ -1245,7 +1265,7 @@ export class GameSimulation {
           canSeePlayer: false,
           alertTimerMs: 0,
           lastKnownPlayerTile: null,
-        };
+        }];
       });
 
       // Spawn Biome Boss every 4th level
@@ -1329,7 +1349,6 @@ export class GameSimulation {
     }
 
     this.stageClearTimerMs = 0;
-    this.collapse = initMapCollapse(this.currentIsBoss);
     this.updateCamera();
   }
 
@@ -1940,6 +1959,26 @@ export class GameSimulation {
     };
   }
 
+  private getOccupiedEntitySpawnTiles(excludePlayer?: PlayerState): Set<string> {
+    const blocked = new Set<string>();
+    for (const candidate of this.players) {
+      if (candidate === excludePlayer || candidate.isDead) continue;
+      const gx = Math.floor((candidate.x + candidate.width / 2) / TILE_SIZE);
+      const gy = Math.floor((candidate.y + candidate.height / 2) / TILE_SIZE);
+      blocked.add(`${gx},${gy}`);
+    }
+    for (const enemy of this.enemies) {
+      if (enemy.dying) continue;
+      const gx = Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE);
+      const gy = Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE);
+      blocked.add(`${gx},${gy}`);
+    }
+    for (const block of this.collapse.fallingBlocks) {
+      blocked.add(`${block.gx},${block.gy}`);
+    }
+    return blocked;
+  }
+
   private respawnBomberAtCorner(bp: PlayerState): void {
     const gridH = this.tiles.length;
     const gridW = this.tiles[0]?.length ?? 15;
@@ -1947,19 +1986,62 @@ export class GameSimulation {
     const corners = getCornerSpawnPoints(gridW, gridH);
     const squadSpawns = getSquadSpawnPoints({ x: 1, y: 1 }, gridW, gridH);
     const spawns = isSquadMode ? squadSpawns : corners;
-    const sp = spawns[(bp.spawnCornerIndex ?? 0) % spawns.length] ?? { x: 1, y: 1 };
+    const preferred = spawns[(bp.spawnCornerIndex ?? 0) % spawns.length] ?? { x: 1, y: 1 };
+    const blockedTiles = this.getOccupiedEntitySpawnTiles(bp);
+    for (const key of this.getDangerousTileSet()) blockedTiles.add(key);
+    const safeSpawn = findSafeEntitySpawnTile(
+      this.tiles,
+      preferred,
+      bp.width,
+      bp.height,
+      { bombs: this.bombs, blockedTiles }
+    );
+
+    if (!safeSpawn) {
+      bp.respawnTimerMs = 350;
+      return;
+    }
+
+    if (bp.carryingBombId) {
+      this.bombs = this.bombs.filter((bomb) => bomb.id !== bp.carryingBombId);
+      bp.carryingBombId = null;
+    }
+
+    bp.x = safeSpawn.x * TILE_SIZE + (TILE_SIZE - bp.width) / 2;
+    bp.y = safeSpawn.y * TILE_SIZE + (TILE_SIZE - bp.height) / 2;
     bp.isDead = false;
     bp.isDowned = false;
+    bp.reviveProgressMs = 0;
     bp.respawnTimerMs = 0;
     bp.health = bp.maxHealth;
+    bp.isMoving = false;
+    bp.isDashing = false;
+    bp.dashTimerMs = 0;
+    bp.isJumping = false;
+    bp.jumpProgress = 0;
+    bp.jumpStartPx = bp.x;
+    bp.jumpStartPy = bp.y;
+    bp.jumpTargetPx = bp.x;
+    bp.jumpTargetPy = bp.y;
     bp.isInvincible = true;
     bp.invincibleTimerMs = 2000;
     bp.hitFlashMs = 0;
-    bp.x = sp.x * TILE_SIZE + (TILE_SIZE - bp.width) / 2;
-    bp.y = sp.y * TILE_SIZE + (TILE_SIZE - bp.height) / 2;
-    bp.dir = sp.y > gridH / 2 ? 'up' : 'down';
+    bp.carryingBombId = null;
+    bp.dashGhostTrails = [];
+    bp.botCooldownMs = 320;
+    bp.botTurnCommitMs = 0;
+    bp.dir = safeSpawn.y > gridH / 2 ? 'up' : 'down';
+    bp.visionAngle = directionToAngle(bp.dir);
     bp.squashX = 0.82;
     bp.squashY = 1.2;
+
+    if (bp.pet) {
+      bp.pet.x = bp.x;
+      bp.pet.y = bp.y;
+      bp.pet.dir = bp.dir;
+      bp.pet.isMoving = false;
+    }
+
     this.renderer.spawnBurstPx(bp.x + bp.width / 2, bp.y + bp.height / 2, getCharacterDef(bp.characterId).palette.glow, 16, 1.0);
     this.spawnFloater('¡REAPARECE!', bp.x + bp.width / 2, bp.y - 8, getCharacterDef(bp.characterId).palette.accent);
   }
@@ -4052,6 +4134,10 @@ export class GameSimulation {
 
     if (p.health <= 0) {
       audioController.playSfx('death');
+      if (p.carryingBombId) {
+        this.bombs = this.bombs.filter((bomb) => bomb.id !== p.carryingBombId);
+        p.carryingBombId = null;
+      }
       this.pendingDeathCause = cause;
       const attacker = attackerPlayerId ? this.players.find((x) => x.id === attackerPlayerId) : undefined;
 

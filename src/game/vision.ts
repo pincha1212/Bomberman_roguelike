@@ -379,6 +379,42 @@ export function computeCircularSightAlpha(
 }
 
 /**
+ * Computes Bomberman visibility strictly from observer sight.
+ * Unlike priority visibility for hazards, this does not reveal a player through
+ * nearby-wall proximity or unrelated dynamic lights.
+ */
+export function computePlayerVisibilityAlpha(params: {
+  tiles: TileType[][];
+  observers: readonly VisionObserver[];
+  rx: number;
+  ry: number;
+  rw: number;
+  rh: number;
+}): number {
+  const { tiles, observers, rx, ry, rw, rh } = params;
+  let bestAlpha = 0;
+
+  for (let i = 0; i < observers.length; i++) {
+    const observer = observers[i];
+    const alpha = computeCircularSightAlpha(
+      tiles,
+      observer.x,
+      observer.y,
+      observer.fullRadiusPx,
+      observer.fadeRadiusPx,
+      rx,
+      ry,
+      rw,
+      rh
+    );
+    if (alpha > bestAlpha) bestAlpha = alpha;
+    if (bestAlpha >= 1) return 1;
+  }
+
+  return bestAlpha;
+}
+
+/**
  * Computes multi-observer + dynamic-light priority visibility opacity [0..1].
  * Prevents interactive elements (bombs, enemies, power-ups) from disappearing abruptly
  * behind single pillars or beyond ~2 tiles, while maintaining tactical contrast.

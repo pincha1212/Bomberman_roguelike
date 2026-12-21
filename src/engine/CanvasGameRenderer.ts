@@ -10,6 +10,7 @@ import { getPetEffectiveBonuses } from '../game/pets';
 import { CLASSIC_ARENA_PALETTE, getWorldBiomeByTheme } from '../game/powerups';
 import {
   computeEntityPriorityAlpha,
+  computePlayerVisibilityAlpha,
   getPlayerVisionProfile,
   stepVisibilityAlpha,
   VisionObserver,
@@ -803,6 +804,15 @@ export class CanvasGameRenderer {
     for (const p of allPlayers) {
       if (p.isDead && !p.isDowned) continue;
       const isPrimary = p === player || p.id === player.id;
+      const isTeamMode =
+        gameMode === 'teams2v2' || gameMode === 'roguelike' || gameMode === 'survival';
+      const sharesVision =
+        isPrimary ||
+        gameMode === 'coop' ||
+        (isTeamMode && Boolean(player.team) && player.team !== 'none' && p.team === player.team) ||
+        p.controlSlot === 'local2';
+      if (!sharesVision) continue;
+
       const pPet = getPetEffectiveBonuses(p.pet);
       const pBuffBonus = (p.tempBuffs ?? []).some((b) => b.id === 'full_visor' && b.remainingMs > 0) ? 2.6 : 0;
       const pVis = getPlayerVisionProfile(p.visionLevel ?? 0, pPet.visionTilesBonus + pBuffBonus);
@@ -1164,6 +1174,34 @@ export class CanvasGameRenderer {
 
       for (const bp of sortedPlayers) {
         if (bp.isDead && !bp.isDowned) continue;
+
+        const isTeamMode =
+          gameMode === 'teams2v2' || gameMode === 'roguelike' || gameMode === 'survival';
+        const isPrimaryOrAlly =
+          bp === player ||
+          bp.id === player.id ||
+          gameMode === 'coop' ||
+          (isTeamMode && Boolean(player.team) && player.team !== 'none' && bp.team === player.team);
+
+        let pAlpha = 1;
+        if (isPlayingVision && !isPrimaryOrAlly) {
+          const targetAlpha = computePlayerVisibilityAlpha({
+            tiles,
+            observers,
+            rx: bp.x,
+            ry: bp.y,
+            rw: bp.width,
+            rh: bp.height,
+          });
+          pAlpha = this.resolveSmoothedAlpha(
+            `player:${bp.id ?? bp.name ?? 'bomber'}`,
+            targetAlpha,
+            dtSec,
+            seenVisKeys
+          );
+        }
+
+        if (pAlpha <= 0.02) continue;
 
         if (bp.pet && (!bp.pet.mounted || bp.pet.status === 'injured')) {
           drawCompanionPet2D(ctx, bp.pet, animTimeMs);

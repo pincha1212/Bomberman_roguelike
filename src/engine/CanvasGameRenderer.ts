@@ -804,10 +804,12 @@ export class CanvasGameRenderer {
     for (const p of allPlayers) {
       if (p.isDead && !p.isDowned) continue;
       const isPrimary = p === player || p.id === player.id;
+      const isTeamMode =
+        gameMode === 'teams2v2' || gameMode === 'roguelike' || gameMode === 'survival';
       const sharesVision =
         isPrimary ||
         gameMode === 'coop' ||
-        (gameMode === 'teams2v2' && Boolean(player.team) && p.team === player.team) ||
+        (isTeamMode && Boolean(player.team) && player.team !== 'none' && p.team === player.team) ||
         p.controlSlot === 'local2';
       if (!sharesVision) continue;
 
@@ -1173,11 +1175,13 @@ export class CanvasGameRenderer {
       for (const bp of sortedPlayers) {
         if (bp.isDead && !bp.isDowned) continue;
 
+        const isTeamMode =
+          gameMode === 'teams2v2' || gameMode === 'roguelike' || gameMode === 'survival';
         const isPrimaryOrAlly =
           bp === player ||
           bp.id === player.id ||
           gameMode === 'coop' ||
-          (gameMode === 'teams2v2' && Boolean(player.team) && bp.team === player.team);
+          (isTeamMode && Boolean(player.team) && player.team !== 'none' && bp.team === player.team);
 
         let pAlpha = 1;
         if (isPlayingVision && !isPrimaryOrAlly) {

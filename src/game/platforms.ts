@@ -38,7 +38,9 @@ function isInside(tiles: TileType[][], point: GridPoint): boolean {
 export function getRaisedPlatformGroundAccessTiles(width: number, height: number): GridPoint[] {
   if (width < 13 || height < 13) return [];
   const x = Math.floor((width - 7) / 2);
-  const y = Math.floor((height - 7) / 2);
+  // Shift the deck one tile south: both ground approaches then avoid the
+  // perimeter and sky-bridge rail corridors beneath the elevated structure.
+  const y = Math.floor((height - 7) / 2) + 1;
   return [
     { x: x + 3, y: y - 1 },
     { x: x + 3, y: y + 7 },

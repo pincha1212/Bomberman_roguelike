@@ -2663,7 +2663,7 @@ export class GameSimulation {
     const endGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
     const entryConnection =
       activeFloorLevel === 0
-        ? getPlatformEntryConnectionAt(this.platform, p.x, p.width, endGy, p.dir)
+        ? getPlatformEntryConnectionAt(this.platform, p.x, endGy, p.dir)
         : null;
     if (entryConnection) {
       p.floorLevel = 1;

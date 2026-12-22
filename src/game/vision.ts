@@ -459,7 +459,7 @@ export function computeEntityPriorityAlpha(params: {
     // Soft proximity awareness outside the core visor radius
     if (dist <= obs.fadeRadiusPx) {
       const proxT = Math.max(0, Math.min(1, 1 - dist / Math.max(1, obs.fadeRadiusPx)));
-      const proximityFloor = priority === 'critical' ? 0.85 : priority === 'high' ? 0.42 + proxT * 0.34 : 0.48 + proxT * 0.25;
+      const proximityFloor = priority === 'critical' ? 0.85 : priority === 'high' ? 0 : 0.48 + proxT * 0.25;
       if (proximityFloor > bestSight) bestSight = proximityFloor;
     }
   }

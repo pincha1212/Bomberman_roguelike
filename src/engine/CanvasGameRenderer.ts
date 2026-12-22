@@ -626,6 +626,7 @@ export class CanvasGameRenderer {
     players: PlayerState[] | undefined,
     worldW: number,
     worldH: number,
+    platform: RaisedPlatformLayer | null,
     dtSec: number,
     hasBossHud: boolean
   ): { topInset: number } {
@@ -640,6 +641,7 @@ export class CanvasGameRenderer {
     const availW = Math.max(200, this.viewportW - sidePad * 2);
     const availH = Math.max(200, this.viewportH - topHudMargin - bottomPad);
     const fitZoom = Math.min(availW / worldW, availH / worldH);
+    const platformOffsetX = platform ? platform.worldOffset.x * TILE_SIZE : 0;
     const clampedDt = Math.min(0.05, Math.max(0.001, dtSec));
     const expLerp = (rate: number) => 1 - Math.exp(-rate * clampedDt);
 
@@ -662,7 +664,8 @@ export class CanvasGameRenderer {
       let minY = Infinity;
       let maxY = -Infinity;
       for (const fp of focusPlayers) {
-        const fx = fp.x + fp.width / 2;
+        const floorOffsetX = (fp.floorLevel ?? 0) === 1 ? platformOffsetX : 0;
+        const fx = fp.x + fp.width / 2 + floorOffsetX;
         const fy = fp.y + fp.height / 2;
         sumX += fx;
         sumY += fy;
@@ -739,7 +742,11 @@ export class CanvasGameRenderer {
     const gridW = tiles[0]?.length ?? 0;
     if (gridW === 0 || gridH === 0) return;
 
-    const worldW = gridW * TILE_SIZE;
+    const groundWorldW = gridW * TILE_SIZE;
+    const platformWorldRight = platform
+      ? (platform.worldOffset.x + platform.bounds.x + platform.bounds.width) * TILE_SIZE
+      : groundWorldW;
+    const worldW = Math.max(groundWorldW, platformWorldRight);
     const worldH = gridH * TILE_SIZE;
 
     this.ensureTerrainCache(tiles, gridRevision, mapSalt, dirtTiles, wallTheme);
@@ -751,6 +758,7 @@ export class CanvasGameRenderer {
       players,
       worldW,
       worldH,
+      platform,
       dtSec,
       Boolean(boss && !boss.defeated)
     );
@@ -830,68 +838,76 @@ export class CanvasGameRenderer {
 
     const floorTilesFor = (floorLevel: 0 | 1): TileType[][] =>
       floorLevel === 1 && platform ? platform.tiles : tiles;
-    const floorOffsetFor = (floorLevel: 0 | 1): number =>
-      floorLevel === 1 && platform ? -platform.elevationPx : 0;
-    // Raised platform is a real second deck, drawn above the base arena.
+    const floorOffsetXFor = (floorLevel: 0 | 1): number =>
+      floorLevel === 1 && platform ? platform.worldOffset.x * TILE_SIZE : 0;
+
+    // A separate board occupies its own world-space area to the right.
+    // It reuses the main board's exact floor, wall, block and AO sprite routines.
     if (platform) {
       const { x, y, width, height } = platform.bounds;
-      const elevation = platform.elevationPx;
-      ctx.save();
-      ctx.fillStyle = 'rgba(4, 10, 22, 0.38)';
-      ctx.fillRect(x * TILE_SIZE + 3, (y + height) * TILE_SIZE - elevation + 4, width * TILE_SIZE - 6, elevation + 8);
+      const boardOffsetX = platform.worldOffset.x * TILE_SIZE;
+      const boardX = x * TILE_SIZE + boardOffsetX;
+      const boardY = y * TILE_SIZE;
 
+      ctx.save();
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+      ctx.fillRect(boardX + 5, boardY + 5, width * TILE_SIZE - 10, height * TILE_SIZE - 10);
+
+      // Pass 1: biome floor sprites, identical to ensureTerrainCache().
+      for (let gy = y; gy < y + height; gy++) {
+        for (let gx = x; gx < x + width; gx++) {
+          drawFloorTile2D(
+            ctx, gx, gy, gx * TILE_SIZE + boardOffsetX, gy * TILE_SIZE,
+            CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH
+          );
+        }
+      }
+
+      // Pass 2: same contact shadows and ambient occlusion as the main board.
+      for (let gy = y; gy < y + height; gy++) {
+        for (let gx = x; gx < x + width; gx++) {
+          drawFloorContactOcclusion2D(
+            ctx, gx, gy, gx * TILE_SIZE + boardOffsetX, gy * TILE_SIZE, platform.tiles
+          );
+        }
+      }
+
+      // Pass 3: same 2.5D wall and destructible-block sprites, theme and salt.
       for (let gy = y; gy < y + height; gy++) {
         for (let gx = x; gx < x + width; gx++) {
           const tile = platform.tiles[gy]?.[gx] ?? TileType.WALL;
-          const px = gx * TILE_SIZE;
-          const py = gy * TILE_SIZE - elevation;
-          if (tile === TileType.EMPTY) {
-            drawFloorTile2D(ctx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
-          } else if (tile === TileType.WALL) {
-            drawFloorTile2D(ctx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
+          const px = gx * TILE_SIZE + boardOffsetX;
+          const py = gy * TILE_SIZE;
+          if (tile === TileType.WALL) {
             drawWallTile2D(ctx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, platform.tiles, wallTheme);
           } else if (tile === TileType.BLOCK) {
-            drawFloorTile2D(ctx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
             drawBlockTile2D(ctx, px, py, CLASSIC_ARENA_PALETTE, gx, gy, mapSalt, wallTheme);
           }
         }
       }
 
-      // Visible 3D side face and bright outline make this read as a separate board.
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.96)';
-      ctx.fillRect(x * TILE_SIZE + 2, (y + height) * TILE_SIZE - elevation, width * TILE_SIZE - 4, elevation - 2);
-      ctx.fillStyle = 'rgba(30, 41, 59, 0.94)';
-      ctx.fillRect(x * TILE_SIZE + 2, y * TILE_SIZE - elevation + 2, 9, height * TILE_SIZE - 4);
-      ctx.strokeStyle = 'rgba(125, 211, 252, 0.85)';
-      ctx.lineWidth = 3;
-      ctx.strokeRect(
-        x * TILE_SIZE + 2,
-        y * TILE_SIZE - elevation + 2,
-        width * TILE_SIZE - 4,
-        height * TILE_SIZE - 4
-      );
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.72)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(x * TILE_SIZE + 3, (y + height) * TILE_SIZE - elevation);
-      ctx.lineTo((x + width) * TILE_SIZE - 3, (y + height) * TILE_SIZE - elevation);
-      ctx.stroke();
+      // The frame identifies the second board without replacing its artwork.
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.95)';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(boardX + 2, boardY + 2, width * TILE_SIZE - 4, height * TILE_SIZE - 4);
+      ctx.strokeStyle = 'rgba(30, 64, 90, 0.95)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(boardX + 7, boardY + 7, width * TILE_SIZE - 14, height * TILE_SIZE - 14);
 
-      ctx.save();
-      ctx.fillStyle = 'rgba(191, 219, 254, 0.9)';
-      ctx.font = 'bold 10px sans-serif';
+      ctx.fillStyle = 'rgba(191, 219, 254, 0.96)';
+      ctx.font = 'bold 11px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('NIVEL ELEVADO', (x + width / 2) * TILE_SIZE, (y + 1) * TILE_SIZE - elevation + 12);
-      ctx.restore();
+      ctx.fillText('PLATAFORMA ELEVADA', boardX + (width * TILE_SIZE) / 2, boardY - 8);
 
+      // The stairs and bridge cross the visible gap between both independent boards.
       for (const connection of platform.connections) {
         const gx = (connection.ground.x + 0.5) * TILE_SIZE;
         const gy = (connection.ground.y + 0.5) * TILE_SIZE;
-        const px = (connection.platform.x + 0.5) * TILE_SIZE;
-        const py = (connection.platform.y + 0.5) * TILE_SIZE - elevation;
+        const px = (connection.platform.x + platform.worldOffset.x + 0.5) * TILE_SIZE;
+        const py = (connection.platform.y + 0.5) * TILE_SIZE;
 
-        ctx.strokeStyle = 'rgba(15, 23, 42, 0.95)';
-        ctx.lineWidth = 22;
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.98)';
+        ctx.lineWidth = 24;
         ctx.lineCap = 'square';
         ctx.beginPath();
         ctx.moveTo(gx, gy);
@@ -899,8 +915,7 @@ export class CanvasGameRenderer {
         ctx.stroke();
 
         ctx.strokeStyle = connection.kind === 'stairs' ? '#60a5fa' : '#cbd5e1';
-        ctx.lineWidth = 15;
-        ctx.lineCap = 'square';
+        ctx.lineWidth = 16;
         ctx.beginPath();
         ctx.moveTo(gx, gy);
         ctx.lineTo(px, py);
@@ -909,22 +924,21 @@ export class CanvasGameRenderer {
         if (connection.kind === 'stairs') {
           ctx.strokeStyle = '#dbeafe';
           ctx.lineWidth = 3;
-          for (let step = 1; step <= 3; step++) {
-            const t = step / 4;
+          for (let step = 1; step <= 4; step++) {
+            const t = step / 5;
             const cx = gx + (px - gx) * t;
-            const cy = gy + (py - gy) * t;
             ctx.beginPath();
-            ctx.moveTo(cx - 15, cy);
-            ctx.lineTo(cx + 15, cy);
+            ctx.moveTo(cx, gy - 13);
+            ctx.lineTo(cx, gy + 13);
             ctx.stroke();
           }
         } else {
-          ctx.strokeStyle = 'rgba(71, 85, 105, 0.95)';
+          ctx.strokeStyle = 'rgba(71, 85, 105, 0.98)';
           ctx.lineWidth = 2;
           for (const side of [-1, 1]) {
             ctx.beginPath();
-            ctx.moveTo(gx + side * 12, gy);
-            ctx.lineTo(px + side * 12, py);
+            ctx.moveTo(gx, gy + side * 12);
+            ctx.lineTo(px, py + side * 12);
             ctx.stroke();
           }
         }

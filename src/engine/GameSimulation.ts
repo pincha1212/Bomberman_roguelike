@@ -2758,7 +2758,7 @@ export class GameSimulation {
           );
         const shouldPlaceBomb =
           targetInBlast ||
-          (nearBlock && target?.kind === 'block');
+          (nearBlock && (target?.kind === 'block' || target?.kind === 'hostile'));
 
         if (shouldPlaceBomb) {
           const bombDanger = new Set(dangerSet);

@@ -5,6 +5,7 @@ import {
   PlatformAccessConnection,
   RaisedPlatformLayer,
   TileType,
+  TILE_SIZE,
 } from './types';
 
 const OPPOSITE: Record<Direction, Direction> = {
@@ -394,7 +395,7 @@ export function getConnectionRiseProgress(
   const startX = connection.route[0]?.x ?? 0;
   const rampLength = connection.kind === 'bridge' ? 1 : connection.length;
   const endX = startX + rampLength;
-  return Math.max(0, Math.min(1, (worldX - startX * 48) / Math.max(1, (endX - startX) * 48)));
+  return Math.max(0, Math.min(1, (worldX - startX * TILE_SIZE) / Math.max(1, (endX - startX) * TILE_SIZE)));
 }
 
 export function isInsideRaisedPlatform(

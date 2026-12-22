@@ -368,6 +368,44 @@ export function getPlatformConnectionAt(
   );
 }
 
+/**
+ * Entry begins only after the player's complete left edge has crossed the
+ * secondary board's west boundary. Switching earlier leaves part of the
+ * collision rectangle outside the destination grid.
+ */
+export function getPlatformEntryConnectionAt(
+  layer: RaisedPlatformLayer | null | undefined,
+  playerX: number,
+  playerWidth: number,
+  centerGy: number,
+  direction: Direction
+): PlatformAccessConnection | null {
+  if (!layer || direction !== 'right') return null;
+  return layer.connections.find((connection) =>
+    direction === connection.direction &&
+    centerGy === connection.platform.y &&
+    playerX >= (layer.worldOffset.x + connection.platform.x) * TILE_SIZE
+  ) ?? null;
+}
+
+/**
+ * Exit begins only once the player's complete right edge fits inside the
+ * one-cell doorway. The whole character then fits in the connected main grid.
+ */
+export function getPlatformExitConnectionAt(
+  layer: RaisedPlatformLayer | null | undefined,
+  playerX: number,
+  playerWidth: number,
+  centerGy: number,
+  direction: Direction
+): PlatformAccessConnection | null {
+  if (!layer || direction !== 'left') return null;
+  return layer.connections.find((connection) =>
+    centerGy === connection.platform.y &&
+    playerX + playerWidth <= (connection.platform.x + 1) * TILE_SIZE
+  ) ?? null;
+}
+
 export function getConnectionRiseProgress(
   connection: PlatformAccessConnection,
   worldX: number

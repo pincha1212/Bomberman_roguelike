@@ -96,7 +96,7 @@ test('boss stages, spawn safety zones and undersized maps do not generate a rais
   const safeRng = createRng('platform-spawn-safe');
   assert.equal(
     generateRaisedPlatformLayer(makeGround(), () => safeRng.next(), {
-      spawnZones: [{ x: 5, y: 7 }, { x: 9, y: 7 }],
+      spawnZones: [{ x: 13, y: 6 }, { x: 13, y: 8 }],
     }),
     null
   );
@@ -125,8 +125,15 @@ test('every normal generated stage has a visible raised board and two protected 
     assert.equal(validateRaisedPlatformLayer(platform), true);
     assert.equal(platform.bounds.width, 7);
     assert.equal(platform.bounds.height, 7);
+    assert.ok(
+      platform.worldOffset.x + platform.bounds.x >= stage.width + 2,
+      'The secondary board must sit outside the main board with a visible two-tile gap'
+    );
+    assert.equal(platform.worldOffset.y, 0);
 
     for (const connection of platform.connections) {
+      assert.equal(connection.ground.x, stage.width - 2);
+      assert.equal(connection.ground.y, connection.platform.y);
       assert.equal(stage.tiles[connection.ground.y][connection.ground.x], TileType.EMPTY);
       assert.equal(platform.tiles[connection.platform.y][connection.platform.x], TileType.EMPTY);
       assert.equal(

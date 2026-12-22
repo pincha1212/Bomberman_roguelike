@@ -7,6 +7,7 @@ import {
   QUALITY_LIGHT_BUDGET,
 } from '../game/lighting';
 import { isBombTelegraphVisibleTo, shouldShareVisionWith } from '../game/modes';
+import { getConnectionRiseProgress } from '../game/platforms';
 import { getPetEffectiveBonuses } from '../game/pets';
 import { CLASSIC_ARENA_PALETTE, getWorldBiomeByTheme } from '../game/powerups';
 import {
@@ -845,6 +846,17 @@ export class CanvasGameRenderer {
       floorLevel === 1 && platform ? platform.worldOffset.x * TILE_SIZE : 0;
     const floorOffsetYFor = (floorLevel: 0 | 1): number =>
       floorLevel === 1 && platform ? -platform.elevationPx : 0;
+    const floorOffsetYAt = (floorLevel: 0 | 1, worldX: number, worldY: number): number => {
+      if (floorLevel === 1) return floorOffsetYFor(1);
+      if (!platform) return 0;
+      const tileY = Math.floor(worldY / TILE_SIZE);
+      const connection = platform.connections.find((candidate) =>
+        candidate.route.some((cell) => cell.y === tileY) &&
+        worldX >= candidate.route[0].x * TILE_SIZE &&
+        worldX <= (candidate.route[0].x + candidate.length) * TILE_SIZE
+      );
+      return connection ? -connection.risePx * getConnectionRiseProgress(connection, worldX) : 0;
+    };
 
     // The secondary board is a distinct 9x9 structure beside the main arena.
     // Its sprite passes reuse the existing floor, AO, wall and destructible art.
@@ -1070,7 +1082,7 @@ export class CanvasGameRenderer {
       ? collectPrioritizedDynamicLights(bombs, explosions, afterglows, animTimeMs, quality).map((light) => ({
           ...light,
           x: light.x + floorOffsetXFor((light.floorLevel ?? 0) as 0 | 1),
-          y: light.y + floorOffsetYFor((light.floorLevel ?? 0) as 0 | 1),
+          y: light.y + floorOffsetYAt((light.floorLevel ?? 0) as 0 | 1, light.x, light.y),
         }))
       : [];
     const lightBudget = QUALITY_LIGHT_BUDGET[quality] ?? QUALITY_LIGHT_BUDGET.medium;
@@ -1089,7 +1101,7 @@ export class CanvasGameRenderer {
       const itemTiles = floorTilesFor(itemFloor);
       if (itemTiles[item.gy]?.[item.gx] === TileType.BLOCK) continue;
       const itemOffsetX = floorOffsetXFor(itemFloor);
-      const itemOffsetY = floorOffsetYFor(itemFloor);
+      const itemOffsetY = floorOffsetYAt(itemFloor, item.gx * TILE_SIZE + TILE_SIZE / 2, item.gy * TILE_SIZE + TILE_SIZE / 2);
       const targetAlpha = !isPlayingVision
         ? 1
         : computeEntityPriorityAlpha({
@@ -1120,7 +1132,7 @@ export class CanvasGameRenderer {
       const bombFloor = (bomb.floorLevel ?? 0) as 0 | 1;
       if (bomb.state !== 'CARRIED' && bomb.state !== 'THROWN') {
         const bombOffsetX = floorOffsetXFor(bombFloor);
-        const bombOffsetY = floorOffsetYFor(bombFloor);
+        const bombOffsetY = floorOffsetYAt(bombFloor, bomb.px, bomb.py);
         const targetAlpha = !isPlayingVision
           ? 1
           : computeEntityPriorityAlpha({
@@ -1180,8 +1192,10 @@ export class CanvasGameRenderer {
     // 6. Explosions stay on the floor where their bomb detonated.
     for (const exp of explosions) {
       const expFloor = (exp.floorLevel ?? 0) as 0 | 1;
+      const expOriginX = exp.originPx ?? ((exp.cells[0]?.gx ?? 0) + 0.5) * TILE_SIZE;
+      const expOriginY = exp.originPy ?? ((exp.cells[0]?.gy ?? 0) + 0.5) * TILE_SIZE;
       ctx.save();
-      ctx.translate(floorOffsetXFor(expFloor), floorOffsetYFor(expFloor));
+      ctx.translate(floorOffsetXFor(expFloor), floorOffsetYAt(expFloor, expOriginX, expOriginY));
       drawExplosion2D(ctx, exp);
       ctx.restore();
     }
@@ -1192,6 +1206,7 @@ export class CanvasGameRenderer {
     for (const enemy of enemies) {
       const enemyFloor = (enemy.floorLevel ?? 0) as 0 | 1;
       const enemyOffsetX = floorOffsetXFor(enemyFloor);
+      const enemyOffsetY = floorOffsetYAt(enemyFloor, enemy.x + enemy.width / 2, enemy.y + enemy.height / 2);
       const targetAlpha = !isPlayingVision
         ? 1
         : computeEntityPriorityAlpha({
@@ -1200,7 +1215,7 @@ export class CanvasGameRenderer {
             lights: dynamicLights,
             priority: 'high',
             rx: enemy.x + enemyOffsetX,
-            ry: enemy.y,
+            ry: enemy.y + enemyOffsetY,
             rw: enemy.width,
             rh: enemy.height,
           });
@@ -1211,14 +1226,14 @@ export class CanvasGameRenderer {
       visibleEnemyCount += 1;
 
       ctx.save();
-      ctx.translate(enemyOffsetX, 0);
+      ctx.translate(enemyOffsetX, enemyOffsetY);
       ctx.globalAlpha = alpha;
       drawEnemy2D(ctx, enemy, animTimeMs);
       ctx.restore();
 
       if (lightBudget.enableRimTint && dynamicLights.length > 0) {
         const ex = enemy.x + enemy.width * 0.5 + enemyOffsetX;
-        const ey = enemy.y + enemy.height * 0.5;
+        const ey = enemy.y + enemy.height * 0.5 + enemyOffsetY;
         const { illumination, dominantColor } = computeLightIlluminationAt(ex, ey, dynamicLights);
         if (illumination > 0.16 && dominantColor) {
           ctx.save();
@@ -1267,7 +1282,7 @@ export class CanvasGameRenderer {
       if (bomb.state === 'CARRIED' || bomb.state === 'THROWN') {
         const bombFloor = (bomb.floorLevel ?? 0) as 0 | 1;
         const bombOffsetX = floorOffsetXFor(bombFloor);
-        const bombOffsetY = floorOffsetYFor(bombFloor);
+        const bombOffsetY = floorOffsetYAt(bombFloor, bomb.px, bomb.py);
         const targetAlpha =
           !isPlayingVision || bomb.state === 'CARRIED'
             ? 1
@@ -1574,7 +1589,7 @@ export class CanvasGameRenderer {
     const worldFloaters = floaters.map((fl) => ({
       ...fl,
       x: fl.x + floorOffsetXFor((fl.floorLevel ?? 0) as 0 | 1),
-      y: fl.y + floorOffsetYFor((fl.floorLevel ?? 0) as 0 | 1),
+      y: fl.y + floorOffsetYAt((fl.floorLevel ?? 0) as 0 | 1, fl.x, fl.y),
     }));
     const visibleFloaters = isPlayingVision
       ? worldFloaters.filter((fl) => {

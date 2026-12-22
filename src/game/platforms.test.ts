@@ -72,7 +72,7 @@ test('platform footprint and upper-level solid/destructible tiles are explicit',
   assert.equal(isInsideRaisedPlatform(platform, 1, 1), false);
   assert.deepEqual(platform.bounds, { x, y, width: 7, height: 7 });
   assert.equal(platform.tiles[y + 1][x + 1], TileType.WALL);
-  assert.equal(platform.tiles[y + 3][x + 5], TileType.BLOCK);
+  assert.equal(platform.tiles[y + 1][x + 5], TileType.BLOCK);
   assert.equal(platform.tiles[y + 5][x + 1], TileType.BLOCK);
   assert.equal(platform.tiles[y + 3][x + 3], TileType.EMPTY);
   assert.equal(platform.tiles[y + 4][x + 3], TileType.EMPTY);

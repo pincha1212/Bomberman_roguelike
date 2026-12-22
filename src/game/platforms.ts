@@ -243,9 +243,8 @@ export function generateRaisedPlatformLayer(
 
 /**
  * Builds the main-floor collision grid in world coordinates:
- * main arena + three bridge cells + the full secondary board.
- * The original main grid remains unchanged in dimensions and is still used
- * by map rendering, enemy spawns and arena collapse.
+ * main arena + three bridge cells + the single opening at the secondary board.
+ * The full secondary board keeps its own local collision grid.
  */
 export function createConnectedGroundLayer(
   groundTiles: TileType[][],
@@ -253,7 +252,7 @@ export function createConnectedGroundLayer(
 ): TileType[][] {
   if (!layer || groundTiles.length === 0) return groundTiles;
   const mainWidth = groundTiles[0]?.length ?? 0;
-  const newWidth = layer.worldOffset.x + layer.bounds.width;
+  const newWidth = layer.worldOffset.x + 1;
   const result = groundTiles.map((row) => {
     const expanded = Array.from({ length: newWidth }, () => TileType.WALL);
     for (let x = 0; x < row.length; x++) expanded[x] = row[x];
@@ -265,9 +264,9 @@ export function createConnectedGroundLayer(
     for (const cell of connection.route) result[cell.y][cell.x] = TileType.EMPTY;
   }
 
-  for (let y = 0; y < layer.tiles.length; y++) {
-    for (let x = 0; x < layer.tiles[y].length; x++) {
-      result[y][layer.worldOffset.x + x] = layer.tiles[y][x];
+  for (const connection of layer.connections) {
+    for (const opening of connection.platformOpening) {
+      result[opening.y][layer.worldOffset.x + opening.x] = TileType.EMPTY;
     }
   }
 

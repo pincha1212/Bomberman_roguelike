@@ -3695,6 +3695,8 @@ export class GameSimulation {
       if (!b) continue;
 
       if (b.state === 'CARRIED') {
+        const carrierNow = this.players.find((p) => p.carryingBombId === b.id);
+        if (carrierNow) b.floorLevel = (carrierNow.floorLevel ?? 0) as FloorLevel;
         if (!b.manualTrigger) {
           b.timerMs -= dtMs * 0.45;
           if (b.timerMs <= 0) {
@@ -3733,13 +3735,13 @@ export class GameSimulation {
             if (bp.isDead) continue;
             const pgxNow = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
             const pgyNow = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
-            if (b.gx === pgxNow && b.gy === pgyNow && bp.id) {
+            if ((bp.floorLevel ?? 0) === (b.floorLevel ?? 0) && b.gx === pgxNow && b.gy === pgyNow && bp.id) {
               overlappingOwners.push(bp.id);
             }
           }
           b.passThroughOwners = overlappingOwners;
 
-          const landingGeyser = this.trampolines.find((t) => t.gx === b.gx && t.gy === b.gy);
+          const landingGeyser = (b.floorLevel ?? 0) === 0 ? this.trampolines.find((t) => t.gx === b.gx && t.gy === b.gy) : undefined;
           if (landingGeyser) {
             this.launchBombFromGeyser(b, landingGeyser);
           }

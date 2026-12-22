@@ -21,6 +21,9 @@ const VECTOR: Record<Direction, GridPoint> = {
   right: { x: 1, y: 0 },
 };
 
+const PLATFORM_SIZE = 7;
+const PLATFORM_GAP_TILES = 2;
+
 function pointKey(point: GridPoint): string {
   return `${point.x},${point.y}`;
 }
@@ -29,19 +32,26 @@ function isInside(tiles: TileType[][], point: GridPoint): boolean {
   return point.y >= 0 && point.x >= 0 && point.y < tiles.length && point.x < (tiles[0]?.length ?? 0);
 }
 
+function getPlatformBounds(width: number, height: number) {
+  return {
+    x: Math.floor((width - PLATFORM_SIZE) / 2),
+    y: Math.floor((height - PLATFORM_SIZE) / 2),
+    width: PLATFORM_SIZE,
+    height: PLATFORM_SIZE,
+  };
+}
 
 /**
- * Builds a separate, elevated 7x7 board with a 5x5 walkable interior.
- * The lower map remains unchanged; access is only possible through its
- * explicit stair and bridge connections.
+ * Returns the two reserved access cells at the east edge of the main board.
+ * The secondary board is rendered to the right of the main board, with a
+ * visible two-tile gap crossed by the stairs and bridge.
  */
 export function getRaisedPlatformGroundAccessTiles(width: number, height: number): GridPoint[] {
   if (width < 13 || height < 13) return [];
-  const x = Math.floor((width - 7) / 2);
-  const y = Math.floor((height - 7) / 2);
+  const centerY = Math.floor(height / 2);
   return [
-    { x, y: y + 3 },
-    { x: x + 6, y: y + 3 },
+    { x: width - 2, y: centerY - 1 },
+    { x: width - 2, y: centerY + 1 },
   ];
 }
 
@@ -61,18 +71,16 @@ export function generateRaisedPlatformLayer(
 
   const reserved = options.reservedTileKeys ?? new Set<string>();
   const spawnZones = options.spawnZones ?? [];
-  const x = Math.floor((width - 7) / 2);
-  const y = Math.floor((height - 7) / 2);
-  const bounds = { x, y, width: 7, height: 7 };
-  if (x < 1 || y < 1 || x + 7 >= width - 1 || y + 7 >= height - 1) return null;
+  const bounds = getPlatformBounds(width, height);
+  const { x, y } = bounds;
+  if (x < 1 || y < 1 || x + PLATFORM_SIZE >= width - 1 || y + PLATFORM_SIZE >= height - 1) return null;
 
-  // West/east access points avoid the minecart rail corridors and lead to
-  // the same raised 5x5 walkable deck.
-  const [westGround, eastGround] = getRaisedPlatformGroundAccessTiles(width, height);
-  const westPlatform = { x: x + 1, y: y + 3 };
-  const eastPlatform = { x: x + 5, y: y + 3 };
-  const groundApproaches = [westGround, eastGround];
-  const platformEntrances = [westPlatform, eastPlatform];
+  const [stairsGround, bridgeGround] = getRaisedPlatformGroundAccessTiles(width, height);
+  const platformEntrances = [
+    { x, y: y + 2 },
+    { x, y: y + 4 },
+  ];
+  const groundApproaches = [stairsGround, bridgeGround];
 
   if ([...groundApproaches, ...platformEntrances].some((point) => !isInside(groundTiles, point))) return null;
   if (groundApproaches.some((point) => groundTiles[point.y][point.x] !== TileType.EMPTY)) return null;
@@ -83,34 +91,52 @@ export function generateRaisedPlatformLayer(
     )
   ) return null;
 
+  // This is a local, independent board. Its tiles are never drawn over the
+  // main map; worldOffset moves the complete 7x7 board to the right.
   const platformTiles = Array.from({ length: height }, () =>
     Array.from({ length: width }, () => TileType.WALL)
   );
 
-  // A spacious 5x5 walkable deck; the central west/east route stays open.
   for (let py = y + 1; py <= y + 5; py++) {
     for (let px = x + 1; px <= x + 5; px++) platformTiles[py][px] = TileType.EMPTY;
   }
-  platformTiles[westGround.y][westGround.x] = TileType.EMPTY;
-  platformTiles[eastGround.y][eastGround.x] = TileType.EMPTY;
-  platformTiles[westPlatform.y][westPlatform.x] = TileType.EMPTY;
-  platformTiles[eastPlatform.y][eastPlatform.x] = TileType.EMPTY;
 
-  // Solid and destructible obstacles sit beside, never across, the central route.
+  // Two open gates on the west edge lead into the same walkable deck.
+  for (const entrance of platformEntrances) {
+    platformTiles[entrance.y][entrance.x] = TileType.EMPTY;
+  }
+
+  // Solid and destructible structures occupy separate corners; the central
+  // route and both gate approaches remain open.
   platformTiles[y + 1][x + 1] = TileType.WALL;
   platformTiles[y + 1][x + 5] = TileType.BLOCK;
   platformTiles[y + 5][x + 1] = TileType.BLOCK;
 
   const connections: PlatformAccessConnection[] = [
-    { id: 'platform-stairs-west', kind: 'stairs', ground: westGround, platform: westPlatform, direction: 'right' },
-    { id: 'platform-bridge-east', kind: 'bridge', ground: eastGround, platform: eastPlatform, direction: 'left' },
+    {
+      id: 'platform-stairs-west',
+      kind: 'stairs',
+      ground: stairsGround,
+      platform: platformEntrances[0],
+      direction: 'right',
+    },
+    {
+      id: 'platform-bridge-west',
+      kind: 'bridge',
+      ground: bridgeGround,
+      platform: platformEntrances[1],
+      direction: 'right',
+    },
   ];
 
   const layer: RaisedPlatformLayer = {
     tiles: platformTiles,
     bounds,
     connections,
-    elevationPx: 24,
+    worldOffset: {
+      x: width + PLATFORM_GAP_TILES - x,
+      y: 0,
+    },
   };
 
   return validateRaisedPlatformLayer(layer) ? layer : null;
@@ -125,12 +151,16 @@ export function validateRaisedPlatformLayer(layer: RaisedPlatformLayer): boolean
     height === 0 ||
     !Number.isInteger(x) ||
     !Number.isInteger(y) ||
-    boundsWidth !== 7 ||
-    boundsHeight !== 7 ||
+    boundsWidth !== PLATFORM_SIZE ||
+    boundsHeight !== PLATFORM_SIZE ||
     x < 1 ||
     y < 1 ||
     x + boundsWidth >= width ||
     y + boundsHeight >= height ||
+    !Number.isInteger(layer.worldOffset.x) ||
+    !Number.isInteger(layer.worldOffset.y) ||
+    layer.worldOffset.y !== 0 ||
+    layer.worldOffset.x + x < width + PLATFORM_GAP_TILES ||
     layer.connections.length !== 2
   ) {
     return false;
@@ -140,19 +170,25 @@ export function validateRaisedPlatformLayer(layer: RaisedPlatformLayer): boolean
   if (!connectionKinds.has('stairs') || !connectionKinds.has('bridge')) return false;
 
   for (const connection of layer.connections) {
-    const delta = VECTOR[connection.direction];
-    if (
-      connection.ground.x + delta.x !== connection.platform.x ||
-      connection.ground.y + delta.y !== connection.platform.y ||
-      !isInside(layer.tiles, connection.platform) ||
-      layer.tiles[connection.platform.y][connection.platform.x] !== TileType.EMPTY
-    ) {
-      return false;
-    }
+    const isWithinDeck =
+      connection.platform.x >= x &&
+      connection.platform.x < x + boundsWidth &&
+      connection.platform.y > y &&
+      connection.platform.y < y + boundsHeight;
+    const isOpen =
+      isInside(layer.tiles, connection.platform) &&
+      layer.tiles[connection.platform.y][connection.platform.x] === TileType.EMPTY;
+    const isAligned =
+      connection.direction === 'right' &&
+      connection.ground.x === width - 2 &&
+      connection.ground.y === connection.platform.y;
+    const visibleGap =
+      connection.platform.x + layer.worldOffset.x - connection.ground.x >= PLATFORM_GAP_TILES + 1;
+
+    if (!isWithinDeck || !isOpen || !isAligned || !visibleGap) return false;
   }
 
-  // Flood-fill from one access point and require every other access to belong
-  // to that same walkable component; two separate landing pads are not enough.
+  // Both gates must connect to the same interior walkable component.
   const firstAccess = layer.connections[0]?.platform;
   if (!firstAccess) return false;
   const walkable = new Set<string>([pointKey(firstAccess)]);

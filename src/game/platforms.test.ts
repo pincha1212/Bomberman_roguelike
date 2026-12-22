@@ -226,6 +226,8 @@ test('every normal generated stage has a connected procedural board and two clea
     }
 
     assert.ok(stage.platform, `Normal level ${level} must always receive a secondary board`);
+    assert.equal(stage.tiles.length, 15, 'The main arena height must remain unchanged');
+    assert.equal(stage.tiles[0].length, 15, 'The main arena width must remain unchanged');
     const platform = stage.platform!;
     assert.equal(validateRaisedPlatformLayer(platform), true);
     assert.equal(platform.bounds.width, 9);

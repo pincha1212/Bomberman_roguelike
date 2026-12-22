@@ -537,11 +537,7 @@ export class CanvasGameRenderer {
     this.cachedGridH = gridH;
 
     const worldW = gridW * TILE_SIZE;
-    const groundWorldH = gridH * TILE_SIZE;
-    const platformWorldBottom = platform
-      ? (platform.worldOffset.y + platform.bounds.y + platform.bounds.height) * TILE_SIZE + platform.elevationPx
-      : groundWorldH;
-    const worldH = Math.max(groundWorldH, platformWorldBottom);
+    const worldH = gridH * TILE_SIZE;
     const canvasW = worldW + TERRAIN_PADDING_PX * 2;
     const canvasH = worldH + TERRAIN_PADDING_PX * 2;
     if (this.terrainCanvas.width !== canvasW || this.terrainCanvas.height !== canvasH) {
@@ -755,7 +751,11 @@ export class CanvasGameRenderer {
       ? (platform.worldOffset.x + platform.bounds.x + platform.bounds.width) * TILE_SIZE
       : groundWorldW;
     const worldW = Math.max(groundWorldW, platformWorldRight);
-    const worldH = gridH * TILE_SIZE;
+    const groundWorldH = gridH * TILE_SIZE;
+    const platformWorldBottom = platform
+      ? (platform.worldOffset.y + platform.bounds.y + platform.bounds.height) * TILE_SIZE + platform.elevationPx
+      : groundWorldH;
+    const worldH = Math.max(groundWorldH, platformWorldBottom);
 
     this.ensureTerrainCache(tiles, gridRevision, mapSalt, dirtTiles, wallTheme);
     this.updateParticles(dtSec);

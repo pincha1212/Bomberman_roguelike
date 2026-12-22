@@ -13,6 +13,8 @@ import {
   getPlayerSpawnSafetyZoneBlockedTiles,
   findSafeEntitySpawnTile,
   findBotPathDirection,
+  movePlayerWithCornerAssist,
+  shouldBotRetreat,
   getBotReachableDistanceMap,
   findBotSearchTile,
   findBotSupportTile,
@@ -27,6 +29,11 @@ import {
 } from './rules';
 import { WORLD_BIOMES, activateCapability, getWorldBiomeForLevel } from './powerups';
 import { BotPersonalityId, BombEntity, EnemyEntity, TileType } from './types';
+
+function getOverlapAreaForTest(x: number, y: number, width: number, height: number, rect: { x: number; y: number; width: number; height: number }): number {
+  return Math.max(0, Math.min(x + width, rect.x + rect.width) - Math.max(x, rect.x)) *
+    Math.max(0, Math.min(y + height, rect.y + rect.height) - Math.max(y, rect.y));
+}
 
 function makeOpenGrid(size = 9): TileType[][] {
   return Array.from({ length: size }, (_, y) =>
@@ -586,4 +593,79 @@ test('bot search returns no destination when every reachable tile has already be
   );
 
   assert.equal(target, null);
+});
+
+
+test('bot movement stops at enemy bodies instead of passing through them', () => {
+  const grid = makeOpenGrid(9);
+  const enemyRect = { x: 4 * 48 + 7, y: 4 * 48 + 7, width: 34, height: 34 };
+  const result = movePlayerWithCornerAssist({
+    tiles: grid,
+    x: 2 * 48 + 8,
+    y: 4 * 48 + 8,
+    width: 32,
+    height: 32,
+    dx: 1,
+    dy: 0,
+    stepPx: 120,
+    assistMarginPx: 0,
+    bombs: [],
+    ignoreBombIds: new Set(),
+    blockedRects: [enemyRect],
+  });
+  assert.equal(getOverlapAreaForTest(result.x, result.y, 32, 32, enemyRect), 0);
+  assert.ok(result.x < enemyRect.x);
+});
+
+test('bot movement can escape an overlap caused by an enemy moving into its position', () => {
+  const grid = makeOpenGrid(9);
+  const enemyRect = { x: 4 * 48 + 7, y: 4 * 48 + 7, width: 34, height: 34 };
+  const startX = enemyRect.x - 18;
+  const result = movePlayerWithCornerAssist({
+    tiles: grid,
+    x: startX,
+    y: 4 * 48 + 8,
+    width: 32,
+    height: 32,
+    dx: -1,
+    dy: 0,
+    stepPx: 30,
+    assistMarginPx: 0,
+    bombs: [],
+    ignoreBombIds: new Set(),
+    blockedRects: [enemyRect],
+  });
+  assert.ok(result.x < startX);
+  assert.ok(getOverlapAreaForTest(result.x, result.y, 32, 32, enemyRect) <
+    getOverlapAreaForTest(startX, 4 * 48 + 8, 32, 32, enemyRect));
+});
+
+test('bots retreat sooner at low health and under pressure, regardless of personality', () => {
+  const roles: BotPersonalityId[] = ['guardian', 'hunter', 'tactician', 'opportunist'];
+  for (const personality of roles) {
+    assert.equal(shouldBotRetreat({
+      healthRatio: 0.35,
+      nearestThreatDistance: 2,
+      nearbyThreatCount: 1,
+      personality,
+    }), true, `${personality} should retreat before health becomes critical`);
+  }
+  assert.equal(shouldBotRetreat({
+    healthRatio: 1,
+    nearestThreatDistance: 4,
+    nearbyThreatCount: 1,
+    personality: 'hunter',
+  }), false);
+  assert.equal(shouldBotRetreat({
+    healthRatio: 0.7,
+    nearestThreatDistance: 0,
+    nearbyThreatCount: 1,
+    personality: 'hunter',
+  }), true);
+  assert.equal(shouldBotRetreat({
+    healthRatio: 0.55,
+    nearestThreatDistance: 3,
+    nearbyThreatCount: 3,
+    personality: 'opportunist',
+  }), true);
 });

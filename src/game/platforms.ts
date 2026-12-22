@@ -38,12 +38,10 @@ function isInside(tiles: TileType[][], point: GridPoint): boolean {
 export function getRaisedPlatformGroundAccessTiles(width: number, height: number): GridPoint[] {
   if (width < 13 || height < 13) return [];
   const x = Math.floor((width - 7) / 2);
-  // Shift the deck one tile south: both ground approaches then avoid the
-  // perimeter and sky-bridge rail corridors beneath the elevated structure.
-  const y = Math.floor((height - 7) / 2) + 1;
+  const y = Math.floor((height - 7) / 2);
   return [
-    { x: x + 3, y: y - 1 },
-    { x: x + 3, y: y + 7 },
+    { x, y: y + 3 },
+    { x: x + 6, y: y + 3 },
   ];
 }
 
@@ -64,16 +62,17 @@ export function generateRaisedPlatformLayer(
   const reserved = options.reservedTileKeys ?? new Set<string>();
   const spawnZones = options.spawnZones ?? [];
   const x = Math.floor((width - 7) / 2);
-  const y = Math.floor((height - 7) / 2) + 1;
+  const y = Math.floor((height - 7) / 2);
   const bounds = { x, y, width: 7, height: 7 };
   if (x < 1 || y < 1 || x + 7 >= width - 1 || y + 7 >= height - 1) return null;
 
-  // North/south access points lead to the same raised 5x5 walkable deck.
-  const [upperGround, lowerGround] = getRaisedPlatformGroundAccessTiles(width, height);
-  const upperPlatform = { x: x + 3, y };
-  const lowerPlatform = { x: x + 3, y: y + 6 };
-  const groundApproaches = [upperGround, lowerGround];
-  const platformEntrances = [upperPlatform, lowerPlatform];
+  // West/east access points avoid the minecart rail corridors and lead to
+  // the same raised 5x5 walkable deck.
+  const [westGround, eastGround] = getRaisedPlatformGroundAccessTiles(width, height);
+  const westPlatform = { x: x + 1, y: y + 3 };
+  const eastPlatform = { x: x + 5, y: y + 3 };
+  const groundApproaches = [westGround, eastGround];
+  const platformEntrances = [westPlatform, eastPlatform];
 
   if ([...groundApproaches, ...platformEntrances].some((point) => !isInside(groundTiles, point))) return null;
   if (groundApproaches.some((point) => groundTiles[point.y][point.x] !== TileType.EMPTY)) return null;
@@ -97,12 +96,12 @@ export function generateRaisedPlatformLayer(
 
   // Solid and destructible obstacles sit beside, never across, the central route.
   platformTiles[y + 1][x + 1] = TileType.WALL;
-  platformTiles[y + 3][x + 5] = TileType.BLOCK;
+  platformTiles[y + 1][x + 5] = TileType.BLOCK;
   platformTiles[y + 5][x + 1] = TileType.BLOCK;
 
   const connections: PlatformAccessConnection[] = [
-    { id: 'platform-stairs-north', kind: 'stairs', ground: upperGround, platform: upperPlatform, direction: 'down' },
-    { id: 'platform-bridge-south', kind: 'bridge', ground: lowerGround, platform: lowerPlatform, direction: 'up' },
+    { id: 'platform-stairs-west', kind: 'stairs', ground: westGround, platform: westPlatform, direction: 'right' },
+    { id: 'platform-bridge-east', kind: 'bridge', ground: eastGround, platform: eastPlatform, direction: 'left' },
   ];
 
   const layer: RaisedPlatformLayer = {

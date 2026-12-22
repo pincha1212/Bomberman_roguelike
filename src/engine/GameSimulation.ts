@@ -145,7 +145,7 @@ import {
 import {
   createConnectedGroundLayer,
   getPlatformConnectionAt,
-  getStaircaseProgress,
+  getConnectionRiseProgress,
 } from '../game/platforms';
 import {
   applyDamageToMinecart,
@@ -2645,14 +2645,15 @@ export class GameSimulation {
     } else if (activeFloorLevel === 0 && this.platform) {
       const centerX = p.x + p.width / 2;
       const centerY = Math.floor((p.y + p.height / 2) / TILE_SIZE);
-      const stair = this.platform.connections.find(
+      const connector = this.platform.connections.find(
         (connection) =>
-          connection.kind === 'stairs' &&
           connection.route.some((cell) => cell.y === centerY) &&
           centerX >= connection.route[0].x * TILE_SIZE &&
           centerX <= (connection.route[0].x + connection.length) * TILE_SIZE
       );
-      p.accessVisualOffsetPx = stair ? stair.risePx * getStaircaseProgress(stair, centerX) : 0;
+      p.accessVisualOffsetPx = connector
+        ? connector.risePx * getConnectionRiseProgress(connector, centerX)
+        : 0;
     }
     p.isMoving = res.moved && Boolean(primaryDir);
     if (p.isMoving) {

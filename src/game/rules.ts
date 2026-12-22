@@ -122,6 +122,74 @@ export function getBotReachableDistanceMap(
 }
 
 /**
+ * Finds a reachable flank tile next to a human teammate.
+ * Bots use this as a concrete support objective when no higher-priority task exists,
+ * instead of wandering between arbitrary neighboring tiles.
+ */
+export function findBotSupportTile(
+  start: GridPoint,
+  teammate: GridPoint,
+  gridWidth: number,
+  gridHeight: number,
+  canStep: (x: number, y: number) => boolean,
+  options: {
+    blockedTiles?: ReadonlySet<string>;
+    reservedTiles?: ReadonlySet<string>;
+    recentTiles?: readonly string[];
+  } = {}
+): GridPoint | null {
+  const blockedTiles = options.blockedTiles ?? new Set<string>();
+  const reservedTiles = options.reservedTiles ?? new Set<string>();
+  const recentCounts = new Map<string, number>();
+  for (const key of options.recentTiles ?? []) {
+    recentCounts.set(key, (recentCounts.get(key) ?? 0) + 1);
+  }
+
+  const distances = getBotReachableDistanceMap(start, gridWidth, gridHeight, canStep, blockedTiles);
+  const offsets: readonly GridPoint[] = [
+    { x: -1, y: 0 },
+    { x: 1, y: 0 },
+    { x: 0, y: -1 },
+    { x: 0, y: 1 },
+    { x: -2, y: 0 },
+    { x: 2, y: 0 },
+    { x: 0, y: -2 },
+    { x: 0, y: 2 },
+    { x: -1, y: -1 },
+    { x: -1, y: 1 },
+    { x: 1, y: -1 },
+    { x: 1, y: 1 },
+  ];
+
+  let bestTile: GridPoint | null = null;
+  let bestScore = Infinity;
+  for (let index = 0; index < offsets.length; index++) {
+    const offset = offsets[index];
+    const x = teammate.x + offset.x;
+    const y = teammate.y + offset.y;
+    if (x < 0 || y < 0 || x >= gridWidth || y >= gridHeight) continue;
+
+    const key = `${x},${y}`;
+    if (blockedTiles.has(key) || reservedTiles.has(key)) continue;
+    if ((x !== start.x || y !== start.y) && !canStep(x, y)) continue;
+
+    const routeDistance = distances.get(key);
+    if (routeDistance === undefined) continue;
+
+    const ringDistance = Math.abs(offset.x) + Math.abs(offset.y);
+    const repeatPenalty = (recentCounts.get(key) ?? 0) * 3.5;
+    const ringPenalty = ringDistance > 1 ? 4.5 : 0;
+    const score = routeDistance + repeatPenalty + ringPenalty + index * 0.001;
+    if (score < bestScore) {
+      bestScore = score;
+      bestTile = { x, y };
+    }
+  }
+
+  return bestTile;
+}
+
+/**
  * Finds a low-risk route to a target (or to the nearest safe tile).
  * Recent tiles receive an extra cost so bots stop repeating short movement loops.
  */

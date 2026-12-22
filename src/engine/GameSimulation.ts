@@ -38,6 +38,7 @@ import {
   findBotPathDirection,
   getBotPersonalityForPlayerIndex,
   getBotReachableDistanceMap,
+  findBotSupportTile,
   getBotTargetPriority,
   isSafeEntitySpawnTile,
   findThrowLandingTile,
@@ -1158,6 +1159,7 @@ export class GameSimulation {
       bp.botNoProgressMs = 0;
       bp.botLoopRecoveryMs = 0;
       bp.botTurnCommitMs = 0;
+      bp.botObjective = undefined;
       bp.x = sp.x * TILE_SIZE + (TILE_SIZE - bp.width) / 2;
       bp.y = sp.y * TILE_SIZE + (TILE_SIZE - bp.height) / 2;
       bp.dir = sp.y > generated.height / 2 ? 'up' : 'down';
@@ -2297,6 +2299,7 @@ export class GameSimulation {
     const personality = bot.botPersonality ?? getBotPersonalityForPlayerIndex(bot.spawnCornerIndex ?? 0);
     const dangerSet = this.getDangerousTileSet();
     const inDanger = dangerSet.has(currentKey);
+    if (inDanger) bot.botObjective = undefined;
 
     // Record tile changes. A repeated A-B-A-B pattern triggers a temporary anti-loop response.
     if (bot.botLastTileKey && bot.botLastTileKey !== currentKey) {
@@ -2335,6 +2338,7 @@ export class GameSimulation {
     const forwardSafe = canStep(gx + forward.dx, gy + forward.dy) &&
       !dangerSet.has(`${gx + forward.dx},${gy + forward.dy}`);
     const mustReplan =
+      inDanger ||
       (bot.botTurnCommitMs ?? 0) <= 0 ||
       !forwardSafe ||
       (bot.botNoProgressMs ?? 0) >= 750;
@@ -2356,19 +2360,20 @@ export class GameSimulation {
       return Math.abs(tx - gx) + Math.abs(ty - gy);
     };
     const dirs: Direction[] = ['up', 'down', 'left', 'right'];
-    const alliedBots = this.players.filter(
+    const alliedTeammates = this.players.filter(
       (other) =>
         other !== bot &&
-        other.controlSlot === 'ai' &&
         !other.isDead &&
         !other.isDowned &&
+        bot.team !== undefined &&
+        bot.team !== 'none' &&
         other.team === bot.team
     );
 
     type BotTarget = {
       gx: number;
       gy: number;
-      kind: 'rescue' | 'hostile' | 'item' | 'block';
+      kind: 'rescue' | 'hostile' | 'item' | 'block' | 'support';
       objectiveGx: number;
       objectiveGy: number;
     };
@@ -2380,11 +2385,11 @@ export class GameSimulation {
     const addTarget = (
       tx: number,
       ty: number,
-      kind: BotTarget['kind'],
+      kind: Exclude<BotTarget['kind'], 'support'>,
       bonus = 0,
       objective: { x: number; y: number } = { x: tx, y: ty }
     ): void => {
-      if (inDanger || tx < 0 || ty < 0 || tx >= gridWidth || ty >= gridHeight) return;
+      if (!shouldPlanObjectives || inDanger || tx < 0 || ty < 0 || tx >= gridWidth || ty >= gridHeight) return;
 
       // Objective selection uses real walkable distance when replanning.
       const distance = routeDistance(tx, ty);
@@ -2394,7 +2399,7 @@ export class GameSimulation {
       const distanceWeight = personality === 'tactician' && kind === 'hostile' ? 0.9 : 1;
       const myObjectiveDistance =
         Math.abs(objective.x - gx) + Math.abs(objective.y - gy);
-      const allyDistances = alliedBots.map((ally) => {
+      const allyDistances = alliedTeammates.map((ally) => {
         const allyX = Math.floor((ally.x + ally.width / 2) / TILE_SIZE);
         const allyY = Math.floor((ally.y + ally.height / 2) / TILE_SIZE);
         return Math.abs(objective.x - allyX) + Math.abs(objective.y - allyY);
@@ -2404,7 +2409,7 @@ export class GameSimulation {
         Infinity
       );
       const nearbyAllyCount = allyDistances.filter((value) => value <= 2).length;
-      const allyHasObjectiveLead = alliedBots.some((ally) => {
+      const allyHasObjectiveLead = alliedTeammates.some((ally) => {
         const allyX = Math.floor((ally.x + ally.width / 2) / TILE_SIZE);
         const allyY = Math.floor((ally.y + ally.height / 2) / TILE_SIZE);
         const allyDistance = Math.abs(objective.x - allyX) + Math.abs(objective.y - allyY);
@@ -2542,17 +2547,63 @@ export class GameSimulation {
     }
 
     // Approach destructible blocks from a reachable, safe neighboring tile.
-    for (let ty = Math.max(1, gy - 5); ty <= Math.min(gridHeight - 2, gy + 5); ty++) {
-      for (let tx = Math.max(1, gx - 5); tx <= Math.min(gridWidth - 2, gx + 5); tx++) {
-        if (this.tiles[ty]?.[tx] !== TileType.BLOCK) continue;
-        for (const direction of dirs) {
-          const vector = DIR_VECTOR[direction];
-          const approachX = tx + vector.dx;
-          const approachY = ty + vector.dy;
-          if (!canStep(approachX, approachY) || dangerSet.has(`${approachX},${approachY}`)) continue;
-          addTarget(approachX, approachY, 'block', 0, { x: tx, y: ty });
+    if (shouldPlanObjectives) {
+      for (let ty = Math.max(1, gy - 5); ty <= Math.min(gridHeight - 2, gy + 5); ty++) {
+        for (let tx = Math.max(1, gx - 5); tx <= Math.min(gridWidth - 2, gx + 5); tx++) {
+          if (this.tiles[ty]?.[tx] !== TileType.BLOCK) continue;
+          for (const direction of dirs) {
+            const vector = DIR_VECTOR[direction];
+            const approachX = tx + vector.dx;
+            const approachY = ty + vector.dy;
+            if (!canStep(approachX, approachY) || dangerSet.has(`${approachX},${approachY}`)) continue;
+            addTarget(approachX, approachY, 'block', 0, { x: tx, y: ty });
+          }
         }
       }
+
+      // If no tactical objective is reachable, Volt and the other teammates take
+      // a concrete support position beside the human player instead of wandering.
+      if (!target) {
+        const humanAlly = alliedTeammates.find((ally) => ally.controlSlot !== 'ai');
+        if (humanAlly) {
+          const humanGx = Math.floor((humanAlly.x + humanAlly.width / 2) / TILE_SIZE);
+          const humanGy = Math.floor((humanAlly.y + humanAlly.height / 2) / TILE_SIZE);
+          const reservedSupportTiles = new Set<string>();
+          for (const ally of alliedTeammates) {
+            const allyX = Math.floor((ally.x + ally.width / 2) / TILE_SIZE);
+            const allyY = Math.floor((ally.y + ally.height / 2) / TILE_SIZE);
+            reservedSupportTiles.add(`${allyX},${allyY}`);
+            if (ally.botObjective?.kind === 'support') {
+              reservedSupportTiles.add(`${ally.botObjective.gx},${ally.botObjective.gy}`);
+            }
+          }
+          const supportTile = findBotSupportTile(
+            { x: gx, y: gy },
+            { x: humanGx, y: humanGy },
+            gridWidth,
+            gridHeight,
+            canStep,
+            {
+              blockedTiles: dangerSet,
+              reservedTiles: reservedSupportTiles,
+              recentTiles: bot.botRecentTiles ?? [],
+            }
+          );
+          if (supportTile) {
+            target = {
+              gx: supportTile.x,
+              gy: supportTile.y,
+              kind: 'support',
+              objectiveGx: supportTile.x,
+              objectiveGy: supportTile.y,
+            };
+          }
+        }
+      }
+
+      bot.botObjective = target ? { ...target } : undefined;
+    } else {
+      target = bot.botObjective ? { ...bot.botObjective } : null;
     }
 
     const targetGx = target?.gx ?? gx;
@@ -2630,7 +2681,7 @@ export class GameSimulation {
             return bThreat - aThreat || aVisits - bVisits;
           });
           chosenDir = retreatOptions[0] ?? null;
-        } else {
+        } else if (target) {
           chosenDir = findBotPathDirection(
             { x: gx, y: gy },
             { x: targetGx, y: targetGy },
@@ -2645,7 +2696,9 @@ export class GameSimulation {
             }
           );
 
-          if (!chosenDir) {
+          // Keep a reached support position. For a tactical target, a missing
+          // path is not permission to wander randomly; wait for the next replan.
+          if (!chosenDir && target.kind !== 'support' && (targetGx !== gx || targetGy !== gy)) {
             const alternatives = dirs.filter((direction) => {
               const vector = DIR_VECTOR[direction];
               const nx = gx + vector.dx;
@@ -2666,6 +2719,10 @@ export class GameSimulation {
             });
             chosenDir = alternatives[0] ?? null;
           }
+        } else {
+          // No task and no teammate to support: stop rather than loop through
+          // arbitrary neighboring tiles without completing an objective.
+          chosenDir = null;
         }
 
         const decisionInterval =
@@ -2701,7 +2758,7 @@ export class GameSimulation {
           );
         const shouldPlaceBomb =
           targetInBlast ||
-          (nearBlock && target?.kind !== 'rescue' && target?.kind !== 'item');
+          (nearBlock && (target?.kind === 'block' || target?.kind === 'hostile'));
 
         if (shouldPlaceBomb) {
           const bombDanger = new Set(dangerSet);

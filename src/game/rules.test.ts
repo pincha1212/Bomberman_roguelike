@@ -14,6 +14,7 @@ import {
   findSafeEntitySpawnTile,
   findBotPathDirection,
   getBotReachableDistanceMap,
+  findBotSupportTile,
   getBotPersonalityForPlayerIndex,
   getBotTargetPriority,
   isSafeEntitySpawnTile,
@@ -429,6 +430,54 @@ test('bot route distances follow reachable corridors and reject dangerous tiles'
     (x, y) => grid[y]?.[x] === TileType.EMPTY
   );
   assert.equal(disconnected.has('5,3'), false);
+});
+
+test('bot support routing selects a reachable flank beside the human teammate', () => {
+  const grid = makeOpenGrid(9);
+  const target = findBotSupportTile(
+    { x: 2, y: 4 },
+    { x: 4, y: 4 },
+    9,
+    9,
+    (x, y) => grid[y]?.[x] === TileType.EMPTY
+  );
+
+  assert.deepEqual(target, { x: 3, y: 4 });
+});
+
+test('bot already on a valid support flank keeps that position instead of circling the teammate', () => {
+  const grid = makeOpenGrid(9);
+  const target = findBotSupportTile(
+    { x: 3, y: 4 },
+    { x: 4, y: 4 },
+    9,
+    9,
+    (x, y) => grid[y]?.[x] === TileType.EMPTY
+  );
+
+  assert.deepEqual(target, { x: 3, y: 4 });
+});
+
+test('bot support routing avoids occupied, dangerous, and repeatedly visited flank tiles', () => {
+  const grid = makeOpenGrid(9);
+  const target = findBotSupportTile(
+    { x: 2, y: 4 },
+    { x: 4, y: 4 },
+    9,
+    9,
+    (x, y) => grid[y]?.[x] === TileType.EMPTY,
+    {
+      blockedTiles: new Set(['4,3']),
+      reservedTiles: new Set(['3,4']),
+      recentTiles: ['4,5', '4,5'],
+    }
+  );
+
+  assert.ok(target);
+  assert.notEqual(`${target!.x},${target!.y}`, '4,3');
+  assert.notEqual(`${target!.x},${target!.y}`, '3,4');
+  assert.notDeepEqual(target, { x: 4, y: 5 });
+  assert.ok(Math.abs(target!.x - 4) + Math.abs(target!.y - 4) <= 2);
 });
 
 test('bot pathfinding avoids recently visited tiles to break side-to-side loops', () => {

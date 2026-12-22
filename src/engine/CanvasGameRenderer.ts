@@ -1074,8 +1074,9 @@ export class CanvasGameRenderer {
     const observers: VisionObserver[] = [];
     for (const p of allPlayers) {
       if (p.isDead && !p.isDowned) continue;
+      const isSameBoard = (p.floorLevel ?? 0) === playerFloorLevel;
       const isPrimary = p === player || p.id === player.id;
-      const sharesVision = isPrimary || shouldShareVisionWith(gameMode, player, p);
+      const sharesVision = isSameBoard && (isPrimary || shouldShareVisionWith(gameMode, player, p));
       if (!sharesVision) continue;
 
       const pPet = getPetEffectiveBonuses(p.pet);
@@ -1522,9 +1523,8 @@ export class CanvasGameRenderer {
           : -(bp.accessVisualOffsetPx ?? 0);
 
         const isPrimaryOrAlly =
-          bp === player ||
-          bp.id === player.id ||
-          shouldShareVisionWith(gameMode, player, bp);
+          bomberFloor === playerFloorLevel &&
+          (bp === player || bp.id === player.id || shouldShareVisionWith(gameMode, player, bp));
 
         let pAlpha = 1;
         if (isPlayingVision && !isPrimaryOrAlly) {

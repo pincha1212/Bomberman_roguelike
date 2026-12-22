@@ -147,7 +147,6 @@ export interface PlayerState {
   score?: number;
   kills?: number;
   deaths?: number;
-  respawnTimerMs?: number;
   isDead?: boolean;
   isDowned?: boolean;
   reviveProgressMs?: number;

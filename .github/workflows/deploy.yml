@@ -2,12 +2,14 @@ name: Deploy to GitHub Pages
 
 on:
   push:
+    # Feature branches run build, tests and sprite validation; deployment remains main-only.
     branches:
       - main
       - ci/validate-spider-only
       - feat/raised-platform-levels
       - fix/visible-raised-platform-board
       - fix/separate-platform-board
+      - feat/physical-platform-access
   workflow_dispatch:
 
 permissions:

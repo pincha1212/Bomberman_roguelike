@@ -142,7 +142,11 @@ import {
   TrampolineEntity,
   WallThemeId,
 } from '../game/types';
-import { getPlatformConnectionAt } from '../game/platforms';
+import {
+  createConnectedGroundLayer,
+  getPlatformConnectionAt,
+  getConnectionRiseProgress,
+} from '../game/platforms';
 import {
   applyDamageToMinecart,
   buildRailMap,
@@ -271,7 +275,10 @@ export class GameSimulation {
   private currentIsBoss = false;
   private currentIsMiniBoss = false;
 
+  /** Original arena grid used by map layout, spawns, enemies and collapse. */
   private tiles: TileType[][] = [];
+  /** Extended collision grid used only by players and their bombs on the main floor. */
+  private connectedGroundTiles: TileType[][] | null = null;
   private platform: RaisedPlatformLayer | null = null;
   private dirtTiles: boolean[][] = [];
   private gridRevision = 0;
@@ -1265,7 +1272,28 @@ export class GameSimulation {
   }
 
   private getTilesForFloorLevel(floorLevel: FloorLevel = 0): TileType[][] {
-    return floorLevel === 1 && this.platform ? this.platform.tiles : this.tiles;
+    if (floorLevel === 1 && this.platform) return this.platform.tiles;
+    return this.connectedGroundTiles ?? this.tiles;
+  }
+
+  /**
+   * Enemies and tactical bots still use single-floor navigation. Keep them
+   * outside connector doors until their path planners understand both boards.
+   * Human players continue to use these same cells as real walkable routes.
+   */
+  private getPlatformConnectorBlockedKeys(): Set<string> {
+    const blocked = new Set<string>();
+    if (!this.platform) return blocked;
+
+    for (const connection of this.platform.connections) {
+      for (const cell of [...connection.groundOpening, ...connection.route]) {
+        blocked.add(`${cell.x},${cell.y}`);
+      }
+      for (const cell of connection.platformOpening) {
+        blocked.add(`${cell.x + this.platform.worldOffset.x},${cell.y}`);
+      }
+    }
+    return blocked;
   }
 
   private loadLevel(level: number, seed: string): void {
@@ -1286,7 +1314,8 @@ export class GameSimulation {
 
     this.tiles = generated.tiles;
     this.platform = generated.platform ?? null;
-    this.dirtTiles = generated.tiles.map((row) => row.map(() => false));
+    this.connectedGroundTiles = createConnectedGroundLayer(this.tiles, this.platform);
+    this.dirtTiles = this.tiles.map((row) => row.map(() => false));
     this.gridRevision += 1;
     this.mapVisualSalt = generated.destructibleVariant;
     this.wallTheme = generated.wallTheme;
@@ -1313,6 +1342,7 @@ export class GameSimulation {
       bp.botTurnCommitMs = 0;
       bp.botObjective = undefined;
       bp.floorLevel = 0;
+      bp.accessVisualOffsetPx = 0;
       bp.x = sp.x * TILE_SIZE + (TILE_SIZE - bp.width) / 2;
       bp.y = sp.y * TILE_SIZE + (TILE_SIZE - bp.height) / 2;
       bp.dir = sp.y > generated.height / 2 ? 'up' : 'down';
@@ -1377,6 +1407,13 @@ export class GameSimulation {
       phaseTimerMs: 0,
     }));
 
+    const connectorLandingReservations = this.platform
+      ? this.platform.connections.flatMap((connection) => [
+          connection.ground,
+          { x: connection.ground.x, y: connection.ground.y + 1 },
+          ...connection.groundOpening,
+        ])
+      : [];
     const mechanics = generateArenaMechanics({
       seed,
       level,
@@ -1385,6 +1422,7 @@ export class GameSimulation {
       tiles: this.tiles,
       trampolines: this.trampolines.map((t) => ({ x: t.gx, y: t.gy })),
       spawnPoints: this.levelPlayerSpawnZones,
+      blockedTiles: connectorLandingReservations,
       isBoss: this.currentIsBoss,
     });
     this.conveyors = mechanics.conveyors;
@@ -2279,7 +2317,7 @@ export class GameSimulation {
     const ownerSpeedPxPerSec = effective.speed * TILE_SIZE * 1.15;
     stepPetFollowMovement({
       pet,
-      tiles: this.tiles,
+      tiles: this.getTilesForFloorLevel((p.floorLevel ?? 0) as FloorLevel),
       ownerX: p.x,
       ownerY: p.y,
       ownerWidth: p.width,
@@ -2568,8 +2606,8 @@ export class GameSimulation {
         : null;
     if (exitConnection) {
       p.floorLevel = 0;
-      p.x += (exitConnection.ground.x - exitConnection.platform.x) * TILE_SIZE;
-      p.y += (exitConnection.ground.y - exitConnection.platform.y) * TILE_SIZE;
+      p.x += (this.platform?.worldOffset.x ?? 0) * TILE_SIZE;
+      p.accessVisualOffsetPx = exitConnection.risePx;
     }
     const activeFloorLevel = (p.floorLevel ?? 0) as FloorLevel;
     const movementTiles = this.getTilesForFloorLevel(activeFloorLevel);
@@ -2634,9 +2672,21 @@ export class GameSimulation {
       activeFloorLevel === 0 ? getPlatformConnectionAt(this.platform, 0, endGx, endGy, p.dir) : null;
     if (entryConnection) {
       p.floorLevel = 1;
-      p.x += (entryConnection.platform.x - entryConnection.ground.x) * TILE_SIZE;
-      p.y += (entryConnection.platform.y - entryConnection.ground.y) * TILE_SIZE;
+      p.x -= (this.platform?.worldOffset.x ?? 0) * TILE_SIZE;
+      p.accessVisualOffsetPx = 0;
       this.spawnFloater('SEGUNDO TABLERO', p.x + p.width / 2, p.y - 8, '#7dd3fc', 1);
+    } else if (activeFloorLevel === 0 && this.platform) {
+      const centerX = p.x + p.width / 2;
+      const centerY = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+      const connector = this.platform.connections.find(
+        (connection) =>
+          connection.route.some((cell) => cell.y === centerY) &&
+          centerX >= connection.route[0].x * TILE_SIZE &&
+          centerX <= (connection.route[0].x + connection.length) * TILE_SIZE
+      );
+      p.accessVisualOffsetPx = connector
+        ? connector.risePx * getConnectionRiseProgress(connector, centerX)
+        : 0;
     }
     p.isMoving = res.moved && Boolean(primaryDir);
     if (p.isMoving) {
@@ -2666,7 +2716,13 @@ export class GameSimulation {
     const danger = new Set<string>();
     for (const b of this.bombs) {
       if ((b.floorLevel ?? 0) !== 0 || b.state === 'CARRIED') continue;
-      const cells = computeBombExplosionCells(this.tiles, b.gx, b.gy, b.range, b.variant ?? 'classic');
+      const cells = computeBombExplosionCells(
+        this.getTilesForFloorLevel(0),
+        b.gx,
+        b.gy,
+        b.range,
+        b.variant ?? 'classic'
+      );
       for (const c of cells) danger.add(`${c.gx},${c.gy}`);
     }
     for (const exp of this.explosions) {
@@ -2786,9 +2842,14 @@ export class GameSimulation {
       markEnemyOccupiedTiles(this.boss.x, this.boss.y, this.boss.width, this.boss.height);
     }
 
+    const blockedConnectorTiles = this.getPlatformConnectorBlockedKeys();
     const canStep = (tx: number, ty: number): boolean => {
       const tile = this.tiles[ty]?.[tx];
-      if (tile !== TileType.EMPTY || enemyBlockedTiles.has(`${tx},${ty}`)) return false;
+      if (
+        tile !== TileType.EMPTY ||
+        enemyBlockedTiles.has(`${tx},${ty}`) ||
+        ((bot.floorLevel ?? 0) === 0 && blockedConnectorTiles.has(`${tx},${ty}`))
+      ) return false;
       const blockingBomb = this.bombs.some(
         (bomb) =>
           bomb.state !== 'CARRIED' &&
@@ -2831,6 +2892,7 @@ export class GameSimulation {
         other !== bot &&
         !other.isDead &&
         !other.isDowned &&
+        (other.floorLevel ?? 0) === (bot.floorLevel ?? 0) &&
         bot.team !== undefined &&
         bot.team !== 'none' &&
         other.team === bot.team
@@ -2957,7 +3019,13 @@ export class GameSimulation {
     // Each personality keeps its role, while decisions account for route length,
     // danger, health urgency and whether another allied bot is already closer.
     if (getGameModeDef(this.gameMode).usesDownedRevive) {
-      const downedAlly = this.players.find((other) => other !== bot && other.isDowned && !other.isDead);
+      const downedAlly = this.players.find(
+        (other) =>
+          other !== bot &&
+          other.isDowned &&
+          !other.isDead &&
+          (other.floorLevel ?? 0) === (bot.floorLevel ?? 0)
+      );
       if (downedAlly) {
         addTarget(
           Math.floor((downedAlly.x + downedAlly.width / 2) / TILE_SIZE),
@@ -2998,7 +3066,12 @@ export class GameSimulation {
     }
 
     for (const other of this.players) {
-      if (other === bot || other.isDead || other.isDowned) continue;
+      if (
+        other === bot ||
+        other.isDead ||
+        other.isDowned ||
+        (other.floorLevel ?? 0) !== (bot.floorLevel ?? 0)
+      ) continue;
       if (
         !shouldHarmTargetInMode({
           mode: this.gameMode,
@@ -3933,6 +4006,9 @@ export class GameSimulation {
       let dirtyTile = false;
       if (tile === TileType.BLOCK) {
         explosionTiles[cell.gy][cell.gx] = TileType.EMPTY;
+        if (floorLevel === 0 && cell.gx < (this.tiles[0]?.length ?? 0)) {
+          this.tiles[cell.gy][cell.gx] = TileType.EMPTY;
+        }
         this.blocksBroken += 1;
         dirtyTile = true;
         this.addScoreForPlayer(blockScorer, 20);
@@ -3945,7 +4021,14 @@ export class GameSimulation {
         );
         this.maybeSpawnDropFromBlock(cell.gx, cell.gy, floorLevel);
       }
-      if (floorLevel === 0 && tile !== undefined && tile !== TileType.WALL && this.dirtTiles[cell.gy] && !this.dirtTiles[cell.gy][cell.gx]) {
+      if (
+        floorLevel === 0 &&
+        cell.gx < (this.tiles[0]?.length ?? 0) &&
+        tile !== undefined &&
+        tile !== TileType.WALL &&
+        this.dirtTiles[cell.gy] &&
+        !this.dirtTiles[cell.gy][cell.gx]
+      ) {
         this.dirtTiles[cell.gy][cell.gx] = true;
         dirtyTile = true;
       }
@@ -3958,7 +4041,7 @@ export class GameSimulation {
       this.gridRevision += 1;
       if (changedTiles.length <= 12) {
         for (const pt of changedTiles) {
-          this.renderer.updateTerrainTile(pt.x, pt.y, explosionTiles, this.mapVisualSalt, floorLevel === 0 ? this.dirtTiles : undefined, this.wallTheme);
+          this.renderer.updateTerrainTile(pt.x, pt.y, this.tiles, this.mapVisualSalt, this.dirtTiles, this.wallTheme);
         }
       } else {
         this.renderer.invalidateTerrain();
@@ -4206,6 +4289,9 @@ export class GameSimulation {
 
   private updateEnemies(dtMs: number, dtSec: number): void {
     const minecartWalls = getMinecartObstacleTileKeys(this.minecarts);
+    for (const key of this.getPlatformConnectorBlockedKeys()) {
+      minecartWalls.add(key);
+    }
 
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
@@ -4274,7 +4360,7 @@ export class GameSimulation {
       let seenTarget: PlayerState | null = null;
       if (this.phase === 'playing') {
         for (const bp of this.players) {
-          if (bp.isDead || bp.isDowned || bp.isJumping) continue;
+          if (bp.isDead || bp.isDowned || bp.isJumping || (bp.floorLevel ?? 0) !== 0) continue;
           if (
             isRectVisibleInCone(
               this.tiles,
@@ -4340,7 +4426,10 @@ export class GameSimulation {
         if ((hasVisualLead && distPlayer <= 4) || nearHotBomb) {
           const vec = DIR_VECTOR[e.dir];
           const dest = findMountJumpLandingTile(this.tiles, this.bombs, egx, egy, vec.dx, vec.dy, 2);
-          if (dest.x !== egx || dest.y !== egy) {
+          if (
+            (dest.x !== egx || dest.y !== egy) &&
+            !minecartWalls.has(`${dest.x},${dest.y}`)
+          ) {
             e.isJumping = true;
             e.jumpProgress = 0;
             e.jumpDurationMs = 340;
@@ -5301,6 +5390,9 @@ export class GameSimulation {
         this.collapse.fallingBlocks.splice(i, 1);
         if (this.tiles[fb.gy]?.[fb.gx] !== undefined) {
           this.tiles[fb.gy][fb.gx] = TileType.WALL;
+          if (this.connectedGroundTiles?.[fb.gy]?.[fb.gx] !== undefined) {
+            this.connectedGroundTiles[fb.gy][fb.gx] = TileType.WALL;
+          }
           this.gridRevision += 1;
           this.renderer.updateTerrainTile(fb.gx, fb.gy, this.tiles, this.mapVisualSalt, this.dirtTiles, this.wallTheme);
 

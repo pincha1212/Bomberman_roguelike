@@ -122,9 +122,21 @@ export interface GridPoint {
 export interface PlatformAccessConnection {
   id: string;
   kind: PlatformAccessKind;
+  /** Last walkable landing row inside the main arena. */
   ground: GridPoint;
+  /** Two real openings through the main arena's outer wall. */
+  groundOpening: GridPoint[];
+  /** Six world-space cells: three columns by two rows. */
+  route: GridPoint[];
+  /** Two openings through the secondary board's west perimeter. */
   platform: GridPoint;
+  platformOpening: GridPoint[];
+  /** First two walkable cells immediately inside the secondary board. */
+  platformApproach: GridPoint[];
   direction: Direction;
+  width: number;
+  length: number;
+  risePx: number;
 }
 
 export interface RaisedPlatformLayer {
@@ -133,6 +145,8 @@ export interface RaisedPlatformLayer {
   connections: PlatformAccessConnection[];
   /** Tile-space offset that places this board beside the main arena. */
   worldOffset: GridPoint;
+  /** Visual deck elevation; the board remains horizontally adjacent, not overlaid. */
+  elevationPx: number;
 }
 
 export type CameraMode = 'tactical' | 'action';
@@ -206,6 +220,8 @@ export interface PlayerState {
   width: number;
   height: number;
   floorLevel?: FloorLevel;
+  /** Temporary visual rise while traversing the staircase (collision stays tile-based). */
+  accessVisualOffsetPx?: number;
   dir: Direction;
   isMoving: boolean;
   walkCycle: number;

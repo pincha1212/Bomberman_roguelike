@@ -2636,7 +2636,7 @@ export class GameSimulation {
       p.floorLevel = 1;
       p.x += (entryConnection.platform.x - entryConnection.ground.x) * TILE_SIZE;
       p.y += (entryConnection.platform.y - entryConnection.ground.y) * TILE_SIZE;
-      this.spawnFloater('PLATAFORMA ELEVADA', p.x + p.width / 2, p.y - 8, '#7dd3fc');
+      this.spawnFloater('PLATAFORMA ELEVADA', p.x + p.width / 2 + (this.platform?.worldOffset.x ?? 0) * TILE_SIZE, p.y - 8, '#7dd3fc');
     }
     p.isMoving = res.moved && Boolean(primaryDir);
     if (p.isMoving) {
@@ -3903,6 +3903,7 @@ export class GameSimulation {
 
     this.afterglows.push({
       id: `glow_${exp.id}`,
+      floorLevel: bomb.floorLevel ?? 0,
       x: bomb.px,
       y: bomb.py,
       radiusPx: Math.min(260, 155 + cells.length * 6),

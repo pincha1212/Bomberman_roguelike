@@ -10,6 +10,8 @@ export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 
 export type Direction = 'up' | 'down' | 'left' | 'right';
 
+export type BotPersonalityId = 'guardian' | 'hunter' | 'tactician' | 'opportunist';
+
 export type QualityLevel = 'low' | 'medium' | 'high';
 
 export type WallThemeId = 'stone' | 'ice' | 'volcanic' | 'moss' | 'coral';
@@ -153,6 +155,11 @@ export interface PlayerState {
   tempBuffs?: TempBuffState[];
   botCooldownMs?: number;
   botTurnCommitMs?: number;
+  botPersonality?: BotPersonalityId;
+  botRecentTiles?: string[];
+  botLastTileKey?: string;
+  botNoProgressMs?: number;
+  botLoopRecoveryMs?: number;
   x: number;
   y: number;
   width: number;

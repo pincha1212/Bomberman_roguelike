@@ -2636,7 +2636,7 @@ export class GameSimulation {
       p.floorLevel = 1;
       p.x += (entryConnection.platform.x - entryConnection.ground.x) * TILE_SIZE;
       p.y += (entryConnection.platform.y - entryConnection.ground.y) * TILE_SIZE;
-      this.spawnFloater('PLATAFORMA ELEVADA', p.x + p.width / 2 + (this.platform?.worldOffset.x ?? 0) * TILE_SIZE, p.y - 8, '#7dd3fc');
+      this.spawnFloater('PLATAFORMA ELEVADA', p.x + p.width / 2, p.y - 8, '#7dd3fc', 1);
     }
     p.isMoving = res.moved && Boolean(primaryDir);
     if (p.isMoving) {
@@ -5626,10 +5626,11 @@ export class GameSimulation {
     this.score += Math.max(0, Math.round(points));
   }
 
-  private spawnFloater(text: string, x: number, y: number, color: string): void {
+  private spawnFloater(text: string, x: number, y: number, color: string, floorLevel: FloorLevel = 0): void {
     this.floaters.push({
       id: this.nextIdCounter++,
       text,
+      floorLevel,
       x,
       y,
       color,

@@ -2385,7 +2385,7 @@ export class GameSimulation {
     const addTarget = (
       tx: number,
       ty: number,
-      kind: BotTarget['kind'],
+      kind: Exclude<BotTarget['kind'], 'support'>,
       bonus = 0,
       objective: { x: number; y: number } = { x: tx, y: ty }
     ): void => {

@@ -1424,11 +1424,13 @@ export class CanvasGameRenderer {
 
     // 11b. Cyan Pet Sonar Ping Rings & Brief Threat Markers through darkness
     if (isPlayingVision && sonarPings.length > 0) {
-      ctx.save();
-      ctx.translate(playerFloorOffsetX, 0);
-      ctx.translate(playerFloorOffsetX, playerFloorOffsetY);
-      drawSonarPings2D(ctx, sonarPings);
-      ctx.restore();
+      for (const ping of sonarPings) {
+        const pingFloor = (ping.floorLevel ?? 0) as 0 | 1;
+        ctx.save();
+        ctx.translate(floorOffsetXFor(pingFloor), floorOffsetYFor(pingFloor));
+        drawSonarPings2D(ctx, [ping]);
+        ctx.restore();
+      }
     }
     if (isPlayingVision && sonarRevealMs > 0) {
       const markerAlpha = Math.min(0.85, sonarRevealMs / 800);
@@ -1439,9 +1441,11 @@ export class CanvasGameRenderer {
       const pulseR = 16 + Math.sin(animTimeMs * 0.015) * 3;
       for (const enemy of enemies) {
         if (enemy.dying || (enemy.floorLevel ?? 0) !== playerFloorLevel) continue;
-        const enemyOffsetX = floorOffsetXFor((enemy.floorLevel ?? 0) as 0 | 1);
+        const enemyFloor = (enemy.floorLevel ?? 0) as 0 | 1;
+        const enemyOffsetX = floorOffsetXFor(enemyFloor);
+        const enemyOffsetY = floorOffsetYFor(enemyFloor);
         const ex = enemy.x + enemy.width / 2 + enemyOffsetX;
-        const ey = enemy.y + enemy.height / 2;
+        const ey = enemy.y + enemy.height / 2 + enemyOffsetY;
         if (Math.hypot(ex - px, ey - py) <= 6.2 * TILE_SIZE) {
           ctx.beginPath();
           ctx.arc(ex, ey, pulseR, 0, Math.PI * 2);

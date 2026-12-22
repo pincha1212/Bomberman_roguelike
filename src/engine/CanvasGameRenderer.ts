@@ -837,9 +837,6 @@ export class CanvasGameRenderer {
       floorLevel === 1 && platform ? platform.tiles : tiles;
     const floorOffsetFor = (floorLevel: 0 | 1): number =>
       floorLevel === 1 && platform ? -platform.elevationPx : 0;
-    const entityIsUnderDeck = (floorLevel: 0 | 1, gx: number, gy: number): boolean =>
-      floorLevel === 0 && isInsideRaisedDeck(gx, gy);
-
     // Raised platform is a real second deck, drawn above the base arena.
     if (platform) {
       const { x, y, width, height } = platform.bounds;
@@ -954,7 +951,6 @@ export class CanvasGameRenderer {
     // 4. Revealed Powerups & Spotted Beast Eggs (priority floor >= 0.50, never abruptly hidden)
     for (const item of items) {
       const itemFloor = (item.floorLevel ?? 0) as 0 | 1;
-      if (entityIsUnderDeck(itemFloor, item.gx, item.gy)) continue;
       const itemTiles = floorTilesFor(itemFloor);
       if (itemTiles[item.gy]?.[item.gx] === TileType.BLOCK) continue;
       const itemOffset = floorOffsetFor(itemFloor);
@@ -986,7 +982,6 @@ export class CanvasGameRenderer {
     const visibleBombsForDraw: Array<{ bomb: BombEntity; alpha: number; floorLevel: 0 | 1 }> = [];
     for (const bomb of bombs) {
       const bombFloor = (bomb.floorLevel ?? 0) as 0 | 1;
-      if (entityIsUnderDeck(bombFloor, bomb.gx, bomb.gy)) continue;
       if (bomb.state !== 'CARRIED' && bomb.state !== 'THROWN') {
         const bombOffset = floorOffsetFor(bombFloor);
         const targetAlpha = !isPlayingVision
@@ -1049,7 +1044,6 @@ export class CanvasGameRenderer {
     for (const exp of explosions) {
       const expFloor = (exp.floorLevel ?? 0) as 0 | 1;
       const firstCell = exp.cells[0];
-      if (firstCell && entityIsUnderDeck(expFloor, firstCell.gx, firstCell.gy)) continue;
       ctx.save();
       ctx.translate(0, floorOffsetFor(expFloor));
       drawExplosion2D(ctx, exp);
@@ -1063,7 +1057,6 @@ export class CanvasGameRenderer {
       const enemyFloor = (enemy.floorLevel ?? 0) as 0 | 1;
       const enemyGx = Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE);
       const enemyGy = Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE);
-      if (entityIsUnderDeck(enemyFloor, enemyGx, enemyGy)) continue;
       const enemyOffset = floorOffsetFor(enemyFloor);
       const targetAlpha = !isPlayingVision
         ? 1
@@ -1106,7 +1099,7 @@ export class CanvasGameRenderer {
       }
     }
 
-    if (boss && !entityIsUnderDeck(0, Math.floor((boss.x + boss.width / 2) / TILE_SIZE), Math.floor((boss.y + boss.height / 2) / TILE_SIZE))) {
+    if (boss) {
       const targetAlpha = !isPlayingVision
         ? 1
         : computeEntityPriorityAlpha({
@@ -1340,7 +1333,6 @@ export class CanvasGameRenderer {
         const bomberFloor = (bp.floorLevel ?? 0) as 0 | 1;
         const bomberGx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
         const bomberGy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
-        if (entityIsUnderDeck(bomberFloor, bomberGx, bomberGy)) continue;
         const bomberOffset = floorOffsetFor(bomberFloor);
 
         const isPrimaryOrAlly =

@@ -3,6 +3,7 @@ import { getBotRosterExcluding, getCharacterDef } from '../game/characters';
 import { ExplosionAfterglow } from '../game/lighting';
 import {
   computeMatchStandings,
+  getCornerSpawnPoints,
   getGameModeDef,
   getSharedTeamPowerupBonus,
   isCoopSquadDefeated,

@@ -76,6 +76,10 @@ test('platform footprint and upper-level solid/destructible tiles are explicit',
   assert.equal(platform.tiles[y + 5][x + 1], TileType.BLOCK);
   assert.equal(platform.tiles[y + 3][x + 3], TileType.EMPTY);
   assert.equal(platform.tiles[y + 4][x + 3], TileType.EMPTY);
+  for (const connection of platform.connections) {
+    assert.equal(platform.tiles[connection.ground.y][connection.ground.x], TileType.EMPTY);
+    assert.equal(platform.tiles[connection.platform.y][connection.platform.x], TileType.EMPTY);
+  }
 });
 
 test('boss stages, spawn safety zones and undersized maps do not generate a raised platform', () => {

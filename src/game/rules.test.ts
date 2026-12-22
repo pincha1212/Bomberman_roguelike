@@ -14,6 +14,7 @@ import {
   findSafeEntitySpawnTile,
   findBotPathDirection,
   getBotReachableDistanceMap,
+  findBotSearchTile,
   findBotSupportTile,
   getBotPersonalityForPlayerIndex,
   getBotTargetPriority,
@@ -542,4 +543,47 @@ test('bot escape routing can cross the blast radius to reach a distant safe tile
   );
   assert.ok(direction !== null);
   assert.notEqual(direction, 'up');
+});
+
+
+test('bot search selects a distant unexplored reachable tile and avoids reserved or dangerous tiles', () => {
+  const grid = makeOpenGrid(9);
+  const target = findBotSearchTile(
+    { x: 2, y: 2 },
+    9,
+    9,
+    (x, y) => grid[y]?.[x] === TileType.EMPTY,
+    {
+      visitedTiles: ['2,2', '3,2', '3,3', '4,3'],
+      reservedTiles: new Set(['7,7']),
+      blockedTiles: new Set(['7,6']),
+    }
+  );
+
+  assert.ok(target);
+  assert.notEqual(`${target!.x},${target!.y}`, '7,7');
+  assert.notEqual(`${target!.x},${target!.y}`, '7,6');
+  assert.ok(!['2,2', '3,2', '3,3', '4,3'].includes(`${target!.x},${target!.y}`));
+  const distances = getBotReachableDistanceMap(
+    { x: 2, y: 2 },
+    9,
+    9,
+    (x, y) => grid[y]?.[x] === TileType.EMPTY,
+    new Set(['7,6'])
+  );
+  assert.ok((distances.get(`${target!.x},${target!.y}`) ?? 0) >= 7);
+});
+
+test('bot search returns no destination when every reachable tile has already been explored', () => {
+  const grid = makeOpenGrid(5);
+  const visited = ['2,2', '1,1', '2,1', '3,1', '1,2', '3,2', '1,3', '2,3', '3,3'];
+  const target = findBotSearchTile(
+    { x: 2, y: 2 },
+    5,
+    5,
+    (x, y) => grid[y]?.[x] === TileType.EMPTY,
+    { visitedTiles: visited }
+  );
+
+  assert.equal(target, null);
 });

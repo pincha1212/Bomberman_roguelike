@@ -122,6 +122,55 @@ export function getBotReachableDistanceMap(
 }
 
 /**
+ * Selects a distant, reachable tile the bot has not visited yet.
+ * Search targets are waypoints: they make the bot sweep the traversable map
+ * instead of waiting beside its teammate when no hostile is currently reachable.
+ */
+export function findBotSearchTile(
+  start: GridPoint,
+  gridWidth: number,
+  gridHeight: number,
+  canStep: (x: number, y: number) => boolean,
+  options: {
+    blockedTiles?: ReadonlySet<string>;
+    reservedTiles?: ReadonlySet<string>;
+    visitedTiles?: readonly string[];
+  } = {}
+): GridPoint | null {
+  const distances = getBotReachableDistanceMap(
+    start,
+    gridWidth,
+    gridHeight,
+    canStep,
+    options.blockedTiles
+  );
+  const startKey = `${start.x},${start.y}`;
+  const visitedTiles = new Set(options.visitedTiles ?? []);
+  const reservedTiles = options.reservedTiles ?? new Set<string>();
+  let bestTile: GridPoint | null = null;
+  let bestDistance = -1;
+
+  for (const [key, distance] of distances) {
+    if (key === startKey || visitedTiles.has(key) || reservedTiles.has(key)) continue;
+    const [x, y] = key.split(',').map(Number);
+    if (!canStep(x, y)) continue;
+
+    // Prefer the farthest unexplored destination so the bot crosses the arena.
+    // Stable coordinate tie-breaking prevents frame-to-frame target oscillation.
+    if (
+      distance > bestDistance ||
+      (distance === bestDistance &&
+        (!bestTile || y < bestTile.y || (y === bestTile.y && x < bestTile.x)))
+    ) {
+      bestDistance = distance;
+      bestTile = { x, y };
+    }
+  }
+
+  return bestTile;
+}
+
+/**
  * Finds a reachable flank tile next to a human teammate.
  * Bots use this as a concrete support objective when no higher-priority task exists,
  * instead of wandering between arbitrary neighboring tiles.

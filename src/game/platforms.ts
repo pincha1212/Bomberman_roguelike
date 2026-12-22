@@ -174,8 +174,6 @@ export function validateRaisedPlatformLayer(layer: RaisedPlatformLayer): boolean
   const connectionKinds = new Set(layer.connections.map((connection) => connection.kind));
   if (!connectionKinds.has('stairs') || !connectionKinds.has('bridge')) return false;
 
-  const walkable = new Set<string>();
-  const queue: GridPoint[] = [];
   for (const connection of layer.connections) {
     const delta = VECTOR[connection.direction];
     if (
@@ -186,9 +184,14 @@ export function validateRaisedPlatformLayer(layer: RaisedPlatformLayer): boolean
     ) {
       return false;
     }
-    queue.push(connection.platform);
-    walkable.add(pointKey(connection.platform));
   }
+
+  // Flood-fill from one access point and require every other access to belong
+  // to that same walkable component; two separate landing pads are not enough.
+  const firstAccess = layer.connections[0]?.platform;
+  if (!firstAccess) return false;
+  const walkable = new Set<string>([pointKey(firstAccess)]);
+  const queue: GridPoint[] = [firstAccess];
 
   while (queue.length > 0) {
     const point = queue.shift()!;

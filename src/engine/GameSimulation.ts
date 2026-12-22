@@ -1272,6 +1272,26 @@ export class GameSimulation {
     return floorLevel === 1 && this.platform ? this.platform.tiles : this.tiles;
   }
 
+  /**
+   * Enemies and tactical bots still use single-floor navigation. Keep them
+   * outside connector doors until their path planners understand both boards.
+   * Human players continue to use these same cells as real walkable routes.
+   */
+  private getPlatformConnectorBlockedKeys(): Set<string> {
+    const blocked = new Set<string>();
+    if (!this.platform) return blocked;
+
+    for (const connection of this.platform.connections) {
+      for (const cell of [...connection.groundOpening, ...connection.route]) {
+        blocked.add(`${cell.x},${cell.y}`);
+      }
+      for (const cell of connection.platformOpening) {
+        blocked.add(`${cell.x + this.platform.worldOffset.x},${cell.y}`);
+      }
+    }
+    return blocked;
+  }
+
   private loadLevel(level: number, seed: string): void {
     const modeDef = getGameModeDef(this.gameMode);
     const isPvpMode = this.gameMode === 'ffa' || this.gameMode === 'teams2v2';
@@ -2803,9 +2823,14 @@ export class GameSimulation {
       markEnemyOccupiedTiles(this.boss.x, this.boss.y, this.boss.width, this.boss.height);
     }
 
+    const blockedConnectorTiles = this.getPlatformConnectorBlockedKeys();
     const canStep = (tx: number, ty: number): boolean => {
       const tile = this.tiles[ty]?.[tx];
-      if (tile !== TileType.EMPTY || enemyBlockedTiles.has(`${tx},${ty}`)) return false;
+      if (
+        tile !== TileType.EMPTY ||
+        enemyBlockedTiles.has(`${tx},${ty}`) ||
+        ((bot.floorLevel ?? 0) === 0 && blockedConnectorTiles.has(`${tx},${ty}`))
+      ) return false;
       const blockingBomb = this.bombs.some(
         (bomb) =>
           bomb.state !== 'CARRIED' &&
@@ -2848,6 +2873,7 @@ export class GameSimulation {
         other !== bot &&
         !other.isDead &&
         !other.isDowned &&
+        (other.floorLevel ?? 0) === (bot.floorLevel ?? 0) &&
         bot.team !== undefined &&
         bot.team !== 'none' &&
         other.team === bot.team
@@ -3015,7 +3041,12 @@ export class GameSimulation {
     }
 
     for (const other of this.players) {
-      if (other === bot || other.isDead || other.isDowned) continue;
+      if (
+        other === bot ||
+        other.isDead ||
+        other.isDowned ||
+        (other.floorLevel ?? 0) !== (bot.floorLevel ?? 0)
+      ) continue;
       if (
         !shouldHarmTargetInMode({
           mode: this.gameMode,
@@ -4223,6 +4254,9 @@ export class GameSimulation {
 
   private updateEnemies(dtMs: number, dtSec: number): void {
     const minecartWalls = getMinecartObstacleTileKeys(this.minecarts);
+    for (const key of this.getPlatformConnectorBlockedKeys()) {
+      minecartWalls.add(key);
+    }
 
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
@@ -4291,7 +4325,7 @@ export class GameSimulation {
       let seenTarget: PlayerState | null = null;
       if (this.phase === 'playing') {
         for (const bp of this.players) {
-          if (bp.isDead || bp.isDowned || bp.isJumping) continue;
+          if (bp.isDead || bp.isDowned || bp.isJumping || (bp.floorLevel ?? 0) !== 0) continue;
           if (
             isRectVisibleInCone(
               this.tiles,

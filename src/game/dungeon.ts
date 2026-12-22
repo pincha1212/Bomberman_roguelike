@@ -641,8 +641,7 @@ export function generateArcadeStage(params: {
     const { componentId, sizes } = getEmptyConnectedComponents(tiles);
     enemyCandidates = openCandidates.filter((pt) => {
       if (tiles[pt.y][pt.x] !== TileType.EMPTY) return false;
-      const dist = Math.abs(pt.x - playerSpawn.x) + Math.abs(pt.y - playerSpawn.y);
-      if (dist < 5) return false;
+      if (!isFarFromAllSpawns(pt)) return false;
       const cid = componentId[pt.y][pt.x];
       return cid >= 0 && sizes[cid] >= minEmptyComponentSize;
     });
@@ -654,9 +653,9 @@ export function generateArcadeStage(params: {
   const isMiniBoss = !isBoss && isMiniBossStage(level);
 
   if (isMiniBoss && pool.length > 0) {
-    // Spawn Death Echo Mini-Boss at Manhattan distance >= 6 from playerSpawn when available
-    let bestPoolIdx = pool.findIndex(
-      (pt) => Math.abs(pt.x - playerSpawn.x) + Math.abs(pt.y - playerSpawn.y) >= 6
+    // Prefer placing the mini-boss at least 6 tiles from every active player corner.
+    let bestPoolIdx = pool.findIndex((pt) =>
+      cornerSpawns.every((sp) => Math.abs(pt.x - sp.x) + Math.abs(pt.y - sp.y) >= 6)
     );
     if (bestPoolIdx < 0) {
       bestPoolIdx = rng.int(0, pool.length - 1);
@@ -757,8 +756,7 @@ export function generateArcadeStage(params: {
     if (isBoss && Math.abs(pt.x - bossCenterX) <= 1 && Math.abs(pt.y - bossCenterY) <= 1) {
       return false;
     }
-    const dist = Math.abs(pt.x - playerSpawn.x) + Math.abs(pt.y - playerSpawn.y);
-    return dist >= 3;
+    return cornerSpawns.every((sp) => Math.abs(pt.x - sp.x) + Math.abs(pt.y - sp.y) >= 3);
   });
 
   const trampolineCount = isBoss ? 2 : Math.min(4, Math.max(2, 2 + Math.floor(level * 0.3)));

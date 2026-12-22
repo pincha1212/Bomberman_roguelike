@@ -5,6 +5,8 @@ import { getWorldBiomeForLevel } from './powerups';
 import { generateRaisedPlatformLayer, getRaisedPlatformGroundAccessTiles } from './platforms';
 import { isBossStage, isMiniBossStage, isOutsidePlayerSpawnSafetyZones } from './rules';
 import {
+  ArenaSurfaceId,
+  CastleCourtyardLayout,
   EnemyTypeId,
   GeneratedMapData,
   GridPoint,
@@ -524,6 +526,131 @@ export function selectLevelWallTheme(_seed: string, level: number): WallThemeId 
   return getWorldBiomeForLevel(level).wallTheme;
 }
 
+
+function createCastleCourtyardLayout(level: number, width: number, height: number): CastleCourtyardLayout {
+  const surfaceTiles: ArenaSurfaceId[][] = Array.from({ length: height }, () =>
+    Array.from({ length: width }, () => 'grass' as ArenaSurfaceId)
+  );
+  const paintRect = (x: number, y: number, w: number, h: number, surface: ArenaSurfaceId): void => {
+    for (let gy = Math.max(0, y); gy < Math.min(height, y + h); gy++) {
+      for (let gx = Math.max(0, x); gx < Math.min(width, x + w); gx++) {
+        surfaceTiles[gy][gx] = surface;
+      }
+    }
+  };
+
+  paintRect(16, 1, 13, 10, 'slate');
+  paintRect(0, 17, 13, 8, 'grass');
+  paintRect(17, 17, 13, 8, 'slate');
+  paintRect(0, 11, width, 3, 'cobble');
+  paintRect(13, 0, 4, height, 'cobble');
+
+  for (let gx = 3; gx <= width - 5; gx++) {
+    surfaceTiles[3][gx] = 'cobble';
+    surfaceTiles[height - 5][gx] = 'cobble';
+  }
+  for (let gy = 3; gy <= height - 5; gy++) {
+    surfaceTiles[gy][3] = 'cobble';
+    surfaceTiles[gy][width - 5] = 'cobble';
+  }
+
+  const keepBounds = { x: 9, y: 8, width: 12, height: 10 };
+  paintRect(keepBounds.x, keepBounds.y, keepBounds.width, keepBounds.height, 'limestone');
+  if (level >= 2) paintRect(17, 10, 12, 7, 'slate');
+  if (level >= 3) paintRect(1, 17, 8, 8, 'cobble');
+  paintRect(keepBounds.x, keepBounds.y, keepBounds.width, keepBounds.height, 'limestone');
+
+  return {
+    variant: level,
+    surfaceTiles,
+    keepBounds,
+    staircases: [
+      { gx: 14, gy: 6, orientation: 'vertical', width: 2, length: 2 },
+      { gx: 14, gy: 18, orientation: 'vertical', width: 2, length: 2 },
+      { gx: 7, gy: 12, orientation: 'horizontal', width: 2, length: 2 },
+      { gx: 21, gy: 12, orientation: 'horizontal', width: 2, length: 2 },
+    ],
+    torchPositions: [
+      { x: 8, y: 7 }, { x: 21, y: 7 }, { x: 8, y: 18 }, { x: 21, y: 18 },
+      { x: 14, y: 5 }, { x: 15, y: 20 },
+    ],
+  };
+}
+
+function buildCastleCourtyardWalls(params: {
+  tiles: TileType[][];
+  layout: CastleCourtyardLayout;
+  reservedRailKeys: ReadonlySet<string>;
+  reservedOpenKeys: ReadonlySet<string>;
+  safeKeys: ReadonlySet<string>;
+}): void {
+  const { tiles, layout, reservedRailKeys, reservedOpenKeys, safeKeys } = params;
+  const { x, y, width, height } = layout.keepBounds;
+  const putWall = (gx: number, gy: number): void => {
+    const k = key(gx, gy);
+    if (gx <= 0 || gy <= 0 || gy >= tiles.length - 1 || gx >= (tiles[0]?.length ?? 0) - 1) return;
+    if (reservedRailKeys.has(k) || reservedOpenKeys.has(k) || safeKeys.has(k)) return;
+    tiles[gy][gx] = TileType.WALL;
+  };
+
+  const northDoors = new Set([key(x + 5, y), key(x + 6, y)]);
+  const southDoors = new Set([key(x + 5, y + height - 1), key(x + 6, y + height - 1)]);
+  const westDoors = new Set([key(x, y + 4), key(x, y + 5)]);
+  const eastDoors = new Set([key(x + width - 1, y + 4), key(x + width - 1, y + 5)]);
+
+  for (let gx = x; gx < x + width; gx++) {
+    if (!northDoors.has(key(gx, y))) putWall(gx, y);
+    if (!southDoors.has(key(gx, y + height - 1))) putWall(gx, y + height - 1);
+  }
+  for (let gy = y + 1; gy < y + height - 1; gy++) {
+    if (!westDoors.has(key(x, gy))) putWall(x, gy);
+    if (!eastDoors.has(key(x + width - 1, gy))) putWall(x + width - 1, gy);
+  }
+
+  for (const point of [
+    { x: x + 2, y: y + 2 },
+    { x: x + width - 3, y: y + 2 },
+    { x: x + 2, y: y + height - 3 },
+    { x: x + width - 3, y: y + height - 3 },
+  ]) putWall(point.x, point.y);
+
+  const outerPillars = [
+    { x: 6, y: 8 }, { x: 7, y: 10 }, { x: 22, y: 8 }, { x: 23, y: 10 },
+    { x: 6, y: 16 }, { x: 7, y: 17 }, { x: 22, y: 16 }, { x: 23, y: 17 },
+  ];
+  for (const point of outerPillars) putWall(point.x, point.y);
+
+  if (layout.variant >= 2) {
+    for (const point of [
+      { x: 5, y: 12 }, { x: 24, y: 13 }, { x: 11, y: 6 }, { x: 18, y: 20 },
+    ]) putWall(point.x, point.y);
+  }
+  if (layout.variant >= 3) {
+    for (const point of [
+      { x: 12, y: 10 }, { x: 17, y: 10 }, { x: 12, y: 15 },
+      { x: 17, y: 15 }, { x: 5, y: 18 }, { x: 24, y: 7 },
+    ]) putWall(point.x, point.y);
+  }
+}
+
+function reserveCastleStairs(layout: CastleCourtyardLayout, reservedOpenKeys: Set<string>): void {
+  for (const stair of layout.staircases) {
+    for (let dy = 0; dy < stair.length; dy++) {
+      for (let dx = 0; dx < stair.width; dx++) {
+        reservedOpenKeys.add(key(stair.gx + dx, stair.gy + dy));
+      }
+    }
+  }
+  const { x, y, width, height } = layout.keepBounds;
+  for (const point of [
+    { x: x + 5, y }, { x: x + 6, y },
+    { x: x + 5, y: y + height - 1 }, { x: x + 6, y: y + height - 1 },
+    { x, y: y + 4 }, { x, y: y + 5 },
+    { x: x + width - 1, y: y + 4 }, { x: x + width - 1, y: y + 5 },
+    ...layout.torchPositions,
+  ]) reservedOpenKeys.add(key(point.x, point.y));
+}
+
 export function generateArcadeStage(params: {
   seed: string;
   level: number;
@@ -542,6 +669,9 @@ export function generateArcadeStage(params: {
   const height = ARCADE_STAGE_HEIGHT;
   const cornerSpawns = getCornerSpawnPoints(width, height).slice(0, playerCount);
   const playerSpawn: GridPoint = cornerSpawns[0] ?? { x: 1, y: 1 };
+  const castleLayout = !isBoss && level >= 1 && level <= 3
+    ? createCastleCourtyardLayout(level, width, height)
+    : null;
 
   const safeKeys = new Set<string>();
   for (const sp of cornerSpawns) {
@@ -569,15 +699,25 @@ export function generateArcadeStage(params: {
   // Rail corridors and the single bridge access must stay open. Player safe
   // zones are reserved from random blocks below, not from the classic pillar lattice.
   const reservedOpenKeys = new Set([...reservedRailKeys, ...platformAccessKeys]);
+  if (castleLayout) reserveCastleStairs(castleLayout, reservedOpenKeys);
 
-  // Classic Bomberman pillar lattice + smart random wall unions (biconnected, zero dead-ends)
-  buildBombermanPillarUnions({
-    tiles,
-    playerSpawn,
-    rng,
-    isBoss,
-    reservedOpenKeys,
-  });
+  if (castleLayout) {
+    buildCastleCourtyardWalls({
+      tiles,
+      layout: castleLayout,
+      reservedRailKeys,
+      reservedOpenKeys,
+      safeKeys,
+    });
+  } else {
+    buildBombermanPillarUnions({
+      tiles,
+      playerSpawn,
+      rng,
+      isBoss,
+      reservedOpenKeys,
+    });
+  }
 
   if (playerCount > 1) {
     carveSafeSpawnCorners(tiles, playerCount);
@@ -610,7 +750,11 @@ export function generateArcadeStage(params: {
     }
   }
 
-  const baseDensity = isBoss ? 0.18 : Math.min(0.48, 0.34 + ((level - 1) % 4) * 0.03);
+  const baseDensity = isBoss
+    ? 0.18
+    : castleLayout
+      ? Math.min(0.28, 0.14 + (level - 1) * 0.045)
+      : Math.min(0.48, 0.34 + ((level - 1) % 4) * 0.03);
 
   for (const pt of openCandidates) {
     if (isBoss && Math.abs(pt.x - Math.floor(width / 2)) <= 2 && Math.abs(pt.y - Math.floor(height / 2)) <= 2) {
@@ -811,6 +955,7 @@ export function generateArcadeStage(params: {
     destructibleVariant,
     wallTheme,
     tiles,
+    castleLayout,
     platform,
     playerSpawn,
     enemySpawns,

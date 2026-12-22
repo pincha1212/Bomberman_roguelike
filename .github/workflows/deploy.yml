@@ -12,6 +12,8 @@ on:
       - feat/physical-platform-access
       - feat/single-bridge-30x26
       - fix/independent-secondary-board-interactions
+      - feat/castle-courtyard-first-levels
+    # Run the full build/test suite for the courtyard branch; deploy remains restricted to main.
   workflow_dispatch:
 
 permissions:

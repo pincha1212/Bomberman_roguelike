@@ -5,7 +5,7 @@ import tableroBlockMossUrl from '../assets/images/tablero_block_moss_17978748966
 import tableroBlockCoralUrl from '../assets/images/tablero_block_coral_1797874896007.jpg';
 import tableroJumpPadStripUrl from '../assets/images/tablero_jump_pad_strip_1797874897448.jpg';
 import { getWorldBiomeByTheme } from '../game/powerups';
-import { TILE_SIZE, TileType, TrampolinePhase, WallThemeId } from '../game/types';
+import { ArenaSurfaceId, CastleCourtyardLayout, TILE_SIZE, TileType, TrampolinePhase, WallThemeId } from '../game/types';
 
 const OUTLINE = '#0b1020';
 const TEX_RES = 96; // 2x TILE_SIZE (48px) internal bake resolution for razor-sharp action zoom
@@ -984,6 +984,137 @@ export function drawModernFloorTile2D(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(tileCanvas, 0, 0, TEX_RES, TEX_RES, Math.round(px), Math.round(py), TILE_SIZE, TILE_SIZE);
+  ctx.restore();
+}
+
+export function drawArenaSurfaceTile2D(
+  ctx: CanvasRenderingContext2D,
+  gx: number,
+  gy: number,
+  px: number,
+  py: number,
+  surface: ArenaSurfaceId
+): void {
+  const h = tileHash(gx, gy, 773);
+  ctx.save();
+
+  if (surface === 'grass') {
+    ctx.fillStyle = 'rgba(58, 100, 54, 0.38)';
+    ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+    ctx.fillStyle = 'rgba(145, 170, 100, 0.34)';
+    for (let i = 0; i < 5; i++) {
+      const sx = px + 5 + ((h >>> (i * 3)) % 37);
+      const sy = py + 6 + ((h >>> (i * 4 + 2)) % 34);
+      ctx.fillRect(sx, sy, 2 + (i % 2), 2);
+    }
+    ctx.fillStyle = 'rgba(30, 63, 38, 0.22)';
+    ctx.fillRect(px + (h % 31) + 7, py + ((h >>> 9) % 29) + 8, 3, 2);
+  } else if (surface === 'slate') {
+    ctx.fillStyle = 'rgba(36, 61, 82, 0.43)';
+    ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+    ctx.strokeStyle = 'rgba(13, 27, 39, 0.42)';
+    ctx.lineWidth = 1.5;
+    const seamX = px + 18 + (h % 9);
+    const seamY = py + 17 + ((h >>> 5) % 10);
+    ctx.beginPath();
+    ctx.moveTo(seamX, py + 3);
+    ctx.lineTo(seamX, py + TILE_SIZE - 3);
+    ctx.moveTo(px + 3, seamY);
+    ctx.lineTo(px + TILE_SIZE - 3, seamY);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(153, 174, 181, 0.2)';
+    ctx.fillRect(px + 5, py + 5, 8, 2);
+  } else if (surface === 'cobble') {
+    ctx.fillStyle = 'rgba(151, 125, 87, 0.36)';
+    ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+    ctx.strokeStyle = 'rgba(67, 55, 42, 0.34)';
+    ctx.lineWidth = 1.4;
+    const offset = h % 12;
+    ctx.beginPath();
+    ctx.moveTo(px + 4, py + 19 + offset);
+    ctx.lineTo(px + TILE_SIZE - 4, py + 19 + offset);
+    ctx.moveTo(px + 23 + (h % 7), py + 4);
+    ctx.lineTo(px + 23 + (h % 7), py + TILE_SIZE - 4);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(224, 201, 157, 0.22)';
+    ctx.fillRect(px + 7, py + 7, 10, 2);
+  } else {
+    ctx.fillStyle = 'rgba(208, 188, 145, 0.42)';
+    ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+    ctx.strokeStyle = 'rgba(89, 76, 57, 0.3)';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(px + 3, py + 25 + (h % 7));
+    ctx.lineTo(px + TILE_SIZE - 3, py + 25 + (h % 7));
+    ctx.moveTo(px + 26 + (h % 6), py + 3);
+    ctx.lineTo(px + 26 + (h % 6), py + TILE_SIZE - 3);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(246, 231, 193, 0.2)';
+    ctx.fillRect(px + 5, py + 5, 13, 2);
+  }
+
+  ctx.restore();
+}
+
+export function drawCastleCourtyardDecorations2D(
+  ctx: CanvasRenderingContext2D,
+  layout: CastleCourtyardLayout
+): void {
+  const keep = layout.keepBounds;
+  const x = keep.x * TILE_SIZE;
+  const y = keep.y * TILE_SIZE;
+  const w = keep.width * TILE_SIZE;
+  const h = keep.height * TILE_SIZE;
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(12, 18, 24, 0.42)';
+  ctx.fillRect(x + 5, y + h - 3, w - 10, 12);
+  ctx.fillRect(x + w - 3, y + 7, 10, h - 12);
+  ctx.strokeStyle = 'rgba(226, 211, 174, 0.66)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(x + 3, y + 3, w - 6, h - 6);
+
+  for (const stair of layout.staircases) {
+    const sx = stair.gx * TILE_SIZE;
+    const sy = stair.gy * TILE_SIZE;
+    const sw = stair.width * TILE_SIZE;
+    const sh = stair.length * TILE_SIZE;
+
+    ctx.fillStyle = 'rgba(31, 35, 36, 0.45)';
+    ctx.fillRect(sx + 2, sy + 4, sw - 4, sh - 5);
+    ctx.strokeStyle = '#b7a783';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    for (let i = 1; i <= 6; i++) {
+      if (stair.orientation === 'vertical') {
+        const lineY = sy + (sh * i) / 7;
+        ctx.moveTo(sx + 3, lineY);
+        ctx.lineTo(sx + sw - 3, lineY);
+      } else {
+        const lineX = sx + (sw * i) / 7;
+        ctx.moveTo(lineX, sy + 3);
+        ctx.lineTo(lineX, sy + sh - 3);
+      }
+    }
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(54, 48, 39, 0.7)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(sx + 2, sy + 3, sw - 4, sh - 6);
+  }
+
+  for (const torch of layout.torchPositions) {
+    const cx = (torch.x + 0.5) * TILE_SIZE;
+    const cy = (torch.y + 0.5) * TILE_SIZE;
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.16)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 13, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#b77932';
+    ctx.fillRect(cx - 2, cy - 5, 4, 10);
+    ctx.fillStyle = '#fbbf24';
+    ctx.fillRect(cx - 2, cy - 9, 4, 4);
+  }
+
   ctx.restore();
 }
 

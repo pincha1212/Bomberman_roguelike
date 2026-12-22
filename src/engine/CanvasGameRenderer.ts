@@ -1314,8 +1314,9 @@ export class CanvasGameRenderer {
       ctx.globalAlpha = markerAlpha;
       const pulseR = 16 + Math.sin(animTimeMs * 0.015) * 3;
       for (const enemy of enemies) {
-        if (enemy.dying) continue;
-        const ex = enemy.x + enemy.width / 2;
+        if (enemy.dying || (enemy.floorLevel ?? 0) !== playerFloorLevel) continue;
+        const enemyOffsetX = floorOffsetXFor((enemy.floorLevel ?? 0) as 0 | 1);
+        const ex = enemy.x + enemy.width / 2 + enemyOffsetX;
         const ey = enemy.y + enemy.height / 2;
         if (Math.hypot(ex - px, ey - py) <= 6.2 * TILE_SIZE) {
           ctx.beginPath();
@@ -1323,7 +1324,7 @@ export class CanvasGameRenderer {
           ctx.stroke();
         }
       }
-      if (boss && !boss.defeated) {
+      if (playerFloorLevel === 0 && boss && !boss.defeated) {
         const bx = boss.x + boss.width / 2;
         const by = boss.y + boss.height / 2;
         if (Math.hypot(bx - px, by - py) <= 6.8 * TILE_SIZE) {

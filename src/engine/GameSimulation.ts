@@ -341,7 +341,7 @@ export class GameSimulation {
       isDead: false,
       isDowned: false,
       reviveProgressMs: 0,
-          botCooldownMs: 320,
+      botCooldownMs: 320,
       tempBuffs: [],
     };
   }

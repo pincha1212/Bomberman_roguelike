@@ -1125,7 +1125,7 @@ export class GameSimulation {
 
         // Stun nearby enemies in front/close radius
         for (const e of this.enemies) {
-          if (floorLevel !== 0 || e.dying || (e.floorLevel ?? 0) !== floorLevel) continue;
+          if (!areOnSameFloor(e.floorLevel, floorLevel) || e.dying) continue;
           const eCx = e.x + e.width / 2;
           const eCy = e.y + e.height / 2;
           const distTiles = Math.hypot(eCx - pCx, eCy - pCy) / TILE_SIZE;
@@ -1162,7 +1162,7 @@ export class GameSimulation {
         }
 
         for (const e of this.enemies) {
-          if (floorLevel !== 0 || e.dying || (e.floorLevel ?? 0) !== floorLevel) continue;
+          if (!areOnSameFloor(e.floorLevel, floorLevel) || e.dying) continue;
           const ex = e.x + e.width / 2;
           const ey = e.y + e.height / 2;
           if (Math.hypot(ex - originX, ey - originY) <= radiusPx * 1.25) {
@@ -3851,7 +3851,13 @@ export class GameSimulation {
       geyserOnTile.sparkCooldownMs = 80;
       geyserOnTile.activeBombId = bomb.id;
       geyserOnTile.chargeTimerMs = 450;
-      this.renderer.spawnVentEmbersPx((geyserOnTile.gx + 0.5) * TILE_SIZE, (geyserOnTile.gy + 0.55) * TILE_SIZE, 6, false);
+      this.renderer.spawnVentEmbersPx(
+        (geyserOnTile.gx + 0.5) * TILE_SIZE,
+        (geyserOnTile.gy + 0.55) * TILE_SIZE,
+        6,
+        false,
+        floorLevel
+      );
     }
 
     this.emitHud(true);
@@ -3960,7 +3966,7 @@ export class GameSimulation {
         const blockedByBomb = this.bombs.some(
           (other) => other.id !== b.id && (other.floorLevel ?? 0) === bombFloorLevel && other.gx === leadGx && other.gy === leadGy
         );
-        const blockedByEnemy = bombFloorLevel === 0 && this.enemies.some(
+        const blockedByEnemy = this.enemies.some(
           (e) =>
             !e.dying &&
             (e.floorLevel ?? 0) === bombFloorLevel &&
@@ -4583,7 +4589,7 @@ export class GameSimulation {
         );
         e.behavior = nearHotBomb ? 'evasive' : hasVisualLead ? 'aggressive' : 'patroller';
 
-        if (hasVisualLead && (e.actionCooldownMs ?? 0) <= 0 && this.tiles[egy]?.[egx] === TileType.EMPTY) {
+        if (hasVisualLead && (e.actionCooldownMs ?? 0) <= 0 && enemyTiles[egy]?.[egx] === TileType.EMPTY) {
           const activeEnemyBombs = enemyBombs.filter((b) => b.owner === 'enemy').length;
           const distPlayer = Math.abs(egx - pgx) + Math.abs(egy - pgy);
           const tileFree = !enemyBombs.some((b) => b.state !== 'CARRIED' && b.state !== 'THROWN' && b.gx === egx && b.gy === egy);

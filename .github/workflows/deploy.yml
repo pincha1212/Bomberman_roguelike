@@ -12,6 +12,7 @@ on:
       - feat/physical-platform-access
       - feat/single-bridge-30x26
       - fix/independent-secondary-board-interactions
+      - feat/castle-courtyard-first-levels
   workflow_dispatch:
 
 permissions:

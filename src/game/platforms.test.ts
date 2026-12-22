@@ -11,10 +11,15 @@ import {
 } from './platforms';
 import { TILE_SIZE, TileType } from './types';
 
+const MAIN_WIDTH = 30;
+const MAIN_HEIGHT = 26;
+
 function makeGround(): TileType[][] {
-  return Array.from({ length: 15 }, (_, y) =>
-    Array.from({ length: 15 }, (_, x) =>
-      x === 0 || y === 0 || x === 14 || y === 14 ? TileType.WALL : TileType.EMPTY
+  return Array.from({ length: MAIN_HEIGHT }, (_, y) =>
+    Array.from({ length: MAIN_WIDTH }, (_, x) =>
+      x === 0 || y === 0 || x === MAIN_WIDTH - 1 || y === MAIN_HEIGHT - 1
+        ? TileType.WALL
+        : TileType.EMPTY
     )
   );
 }
@@ -24,101 +29,100 @@ function generate(seed: string, ground = makeGround()) {
   return generateRaisedPlatformLayer(ground, () => rng.next());
 }
 
-test('connector generation is deterministic and builds two 3x2 physical routes', () => {
+test('one bridge connects both 30x26 areas through exactly three horizontal cells and one vertical cell', () => {
   const firstGround = makeGround();
   const secondGround = makeGround();
-  const first = generate('platform-seed', firstGround);
-  const second = generate('platform-seed', secondGround);
+  const first = generate('single-bridge-seed', firstGround);
+  const second = generate('single-bridge-seed', secondGround);
 
   assert.ok(first);
   assert.ok(second);
   assert.deepEqual(first, second);
   assert.deepEqual(firstGround, secondGround);
   assert.equal(validateRaisedPlatformLayer(first), true);
-  assert.equal(first.connections.length, 2);
-  assert.deepEqual(
-    new Set(first.connections.map((connection) => connection.kind)),
-    new Set(['stairs', 'bridge'])
-  );
+  assert.equal(first.connections.length, 1);
 
-  for (const connection of first.connections) {
-    assert.equal(connection.width, 2);
-    assert.equal(connection.length, 3);
-    assert.equal(connection.groundOpening.length, 2);
-    assert.equal(connection.route.length, 6);
-    assert.equal(connection.platformOpening.length, 2);
-    assert.equal(connection.platformApproach.length, 2);
-    assert.equal(firstGround[connection.ground.y][connection.ground.x], TileType.EMPTY);
-    assert.equal(firstGround[connection.ground.y + 1][connection.ground.x], TileType.EMPTY);
+  const bridge = first.connections[0];
+  assert.equal(bridge.kind, 'bridge');
+  assert.equal(bridge.width, 1);
+  assert.equal(bridge.length, 3);
+  assert.equal(bridge.route.length, 3);
+  assert.equal(bridge.groundOpening.length, 1);
+  assert.equal(bridge.platformOpening.length, 1);
+  assert.equal(bridge.platformApproach.length, 1);
 
-    for (const opening of connection.groundOpening) {
-      assert.equal(firstGround[opening.y][opening.x], TileType.EMPTY);
-    }
-    for (const opening of connection.platformOpening) {
-      assert.equal(first.tiles[opening.y][opening.x], TileType.EMPTY);
-    }
-    for (const cell of connection.route) {
-      assert.ok(cell.x >= 15 && cell.x <= 17);
-      assert.equal(cell.y === connection.ground.y || cell.y === connection.ground.y + 1, true);
-    }
+  for (let index = 0; index < 3; index++) {
+    assert.deepEqual(bridge.route[index], { x: MAIN_WIDTH + index, y: Math.floor(MAIN_HEIGHT / 2) });
   }
+  assert.equal(bridge.ground.x, MAIN_WIDTH - 2);
+  assert.equal(bridge.groundOpening[0].x, MAIN_WIDTH - 1);
+  assert.equal(firstGround[bridge.ground.y][bridge.ground.x], TileType.EMPTY);
+  assert.equal(firstGround[bridge.groundOpening[0].y][bridge.groundOpening[0].x], TileType.EMPTY);
+  assert.equal(first.tiles[bridge.platformOpening[0].y][bridge.platformOpening[0].x], TileType.EMPTY);
+  assert.equal(first.tiles[bridge.platformOpening[0].y - 1][0], TileType.WALL);
+  assert.equal(first.tiles[bridge.platformOpening[0].y + 1][0], TileType.WALL);
 });
 
-test('entry and exit are triggered only at the real secondary-board opening', () => {
-  const platform = generate('platform-transition');
+test('the single bridge is bidirectional and cannot trigger from adjacent cells', () => {
+  const platform = generate('single-bridge-transition');
   assert.ok(platform);
-  const stairs = platform.connections.find((connection) => connection.kind === 'stairs')!;
-  const destinationWorldX = stairs.platform.x + platform.worldOffset.x;
+  const bridge = platform.connections[0];
+  const destinationWorldX = bridge.platform.x + platform.worldOffset.x;
 
   assert.equal(
-    getPlatformConnectionAt(platform, 0, stairs.ground.x, stairs.ground.y, 'right'),
+    getPlatformConnectionAt(platform, 0, bridge.ground.x, bridge.ground.y, 'right'),
     null,
-    'Approaching the connector must not teleport the player'
+    'The main arena landing tile must not switch floors prematurely'
   );
   assert.equal(
-    getPlatformConnectionAt(platform, 0, destinationWorldX, stairs.platform.y, 'right')?.id,
-    stairs.id
-  );
-  assert.equal(
-    getPlatformConnectionAt(platform, 1, stairs.platform.x, stairs.platform.y, 'right'),
+    getPlatformConnectionAt(platform, 0, destinationWorldX - 1, bridge.platform.y, 'right'),
     null,
-    'The player can only exit back through the west-facing door'
+    'The player must cross the three bridge cells before entering the secondary area'
   );
   assert.equal(
-    getPlatformConnectionAt(platform, 1, stairs.platform.x, stairs.platform.y, 'left')?.id,
-    stairs.id
+    getPlatformConnectionAt(platform, 0, destinationWorldX, bridge.platform.y, 'right')?.id,
+    bridge.id
+  );
+  assert.equal(
+    getPlatformConnectionAt(platform, 1, bridge.platform.x + 1, bridge.platform.y, 'left'),
+    null,
+    'Exit must only trigger at the real opening'
+  );
+  assert.equal(
+    getPlatformConnectionAt(platform, 1, bridge.platform.x, bridge.platform.y, 'right'),
+    null,
+    'The bridge is not a one-way entrance'
+  );
+  assert.equal(
+    getPlatformConnectionAt(platform, 1, bridge.platform.x, bridge.platform.y, 'left')?.id,
+    bridge.id
   );
 });
 
-test('bridge and staircase elevation increase toward the secondary board', () => {
-  const platform = generate('platform-rise-profile');
+test('bridge elevation transitions smoothly across its first tile and remains level afterward', () => {
+  const platform = generate('single-bridge-rise');
   assert.ok(platform);
-  const bridge = platform.connections.find((connection) => connection.kind === 'bridge')!;
-  const stairs = platform.connections.find((connection) => connection.kind === 'stairs')!;
-
+  const bridge = platform.connections[0];
   const bridgeStart = bridge.route[0].x * TILE_SIZE;
+
   assert.equal(getConnectionRiseProgress(bridge, bridgeStart), 0);
   assert.equal(getConnectionRiseProgress(bridge, bridgeStart + TILE_SIZE / 2), 0.5);
   assert.equal(getConnectionRiseProgress(bridge, bridgeStart + TILE_SIZE), 1);
-
-  const stairsStart = stairs.route[0].x * TILE_SIZE;
-  assert.equal(getConnectionRiseProgress(stairs, stairsStart), 0);
-  assert.equal(getConnectionRiseProgress(stairs, stairsStart + TILE_SIZE * 1.5), 0.5);
-  assert.equal(getConnectionRiseProgress(stairs, stairsStart + TILE_SIZE * 3), 1);
+  assert.equal(getConnectionRiseProgress(bridge, bridgeStart + TILE_SIZE * 2.5), 1);
 });
 
-test('procedural obstacles preserve partial horizontal symmetry without closing routes', () => {
+test('procedural secondary board preserves partial symmetry and at least two independent routes', () => {
   let mirroredObstacleCells = 0;
   let obstacleCells = 0;
 
-  for (let seedIndex = 0; seedIndex < 12; seedIndex++) {
-    const platform = generate(`platform-partial-symmetry-${seedIndex}`);
+  for (let seedIndex = 0; seedIndex < 8; seedIndex++) {
+    const platform = generate(`single-bridge-symmetry-${seedIndex}`);
     assert.ok(platform);
-    const { x, y, width, height } = platform.bounds;
-    const centerY = y + Math.floor(height / 2);
+    const { width, height } = platform.bounds;
+    const centerY = Math.floor(height / 2);
 
-    for (let gy = y + 1; gy < y + height - 1; gy++) {
-      for (let gx = x + 1; gx < x + width - 1; gx++) {
+    for (let gy = 1; gy < height - 1; gy++) {
+      for (let gx = 1; gx < width - 1; gx++) {
         const tile = platform.tiles[gy][gx];
         if (tile !== TileType.WALL && tile !== TileType.BLOCK) continue;
         obstacleCells += 1;
@@ -126,28 +130,34 @@ test('procedural obstacles preserve partial horizontal symmetry without closing 
         if (platform.tiles[mirrorY]?.[gx] === tile) mirroredObstacleCells += 1;
       }
     }
+
+    assert.equal(validateRaisedPlatformLayer(platform), true);
   }
 
   assert.ok(obstacleCells > 0);
   assert.ok(
     mirroredObstacleCells / obstacleCells >= 0.2,
-    'At least a portion of procedural obstacles should appear in mirrored pairs'
+    'A portion of procedural obstacles should appear in mirrored pairs'
   );
 });
 
-test('the secondary board has a 9x9 perimeter, two real doors and procedural obstacle types', () => {
-  const platform = generate('platform-walls');
+test('the secondary area is a complete 30x26 board with one entrance and procedural walls and blocks', () => {
+  const platform = generate('single-bridge-board-shape');
   assert.ok(platform);
-  const { x, y } = platform.bounds;
-  assert.equal(isInsideRaisedPlatform(platform, x + 2, y + 2), true);
-  assert.equal(isInsideRaisedPlatform(platform, 1, 1), false);
-  assert.deepEqual(platform.bounds, { x, y, width: 9, height: 9 });
+  assert.deepEqual(platform.bounds, { x: 0, y: 0, width: 30, height: 26 });
+  assert.equal(platform.tiles.length, 26);
+  assert.equal(platform.tiles[0].length, 30);
+  assert.equal(platform.worldOffset.x, 33);
+  assert.equal(platform.worldOffset.y, 0);
   assert.equal(platform.elevationPx, 18);
+  assert.equal(platform.connections.length, 1);
+  assert.equal(isInsideRaisedPlatform(platform, 1, 1), true);
+  assert.equal(isInsideRaisedPlatform(platform, -1, -1), false);
 
   let solidWalls = 0;
   let destructibleBlocks = 0;
-  for (let gy = y + 1; gy < y + 8; gy++) {
-    for (let gx = x + 1; gx < x + 8; gx++) {
+  for (let gy = 1; gy < 25; gy++) {
+    for (let gx = 1; gx < 29; gx++) {
       if (platform.tiles[gy][gx] === TileType.WALL) solidWalls += 1;
       if (platform.tiles[gy][gx] === TileType.BLOCK) destructibleBlocks += 1;
     }
@@ -155,63 +165,64 @@ test('the secondary board has a 9x9 perimeter, two real doors and procedural obs
   assert.ok(solidWalls > 0, 'Procedural generation must create solid walls');
   assert.ok(destructibleBlocks > 0, 'Procedural generation must create destructible blocks');
 
-  for (const connection of platform.connections) {
-    assert.ok(connection.platformOpening.every((cell) => platform.tiles[cell.y][cell.x] === TileType.EMPTY));
-    assert.ok(connection.platformApproach.every((cell) => platform.tiles[cell.y][cell.x] === TileType.EMPTY));
+  const opening = platform.connections[0].platformOpening[0];
+  assert.equal(opening.x, 0);
+  assert.equal(platform.tiles[opening.y][opening.x], TileType.EMPTY);
+  for (let y = 0; y < 26; y++) {
+    if (y !== opening.y) assert.equal(platform.tiles[y][0], TileType.WALL);
+    assert.equal(platform.tiles[y][29], TileType.WALL);
   }
 });
 
-test('the movement grid contains the same open connector cells used by rendering', () => {
+test('movement grid contains the main opening and all three bridge cells, not the secondary area interior', () => {
   const ground = makeGround();
-  const platform = generate('platform-collision', ground);
+  const platform = generate('single-bridge-collision', ground);
   assert.ok(platform);
   const connected = createConnectedGroundLayer(ground, platform);
+  const bridge = platform.connections[0];
 
-  assert.equal(connected.length, ground.length);
-  assert.equal(connected[0].length, 19);
-  for (const connection of platform.connections) {
-    for (const opening of connection.groundOpening) {
-      assert.equal(connected[opening.y][opening.x], TileType.EMPTY);
-    }
-    for (const cell of connection.route) {
-      assert.equal(connected[cell.y][cell.x], TileType.EMPTY);
-    }
-    for (const opening of connection.platformOpening) {
-      assert.equal(
-        connected[opening.y][opening.x + platform.worldOffset.x],
-        TileType.EMPTY
-      );
-    }
-    assert.equal(connected[connection.ground.y - 1][15], TileType.WALL);
-    assert.equal(connected[connection.ground.y][14], TileType.EMPTY);
+  assert.equal(connected.length, MAIN_HEIGHT);
+  assert.equal(connected[0].length, 34);
+  assert.equal(connected[bridge.groundOpening[0].y][bridge.groundOpening[0].x], TileType.EMPTY);
+  for (const cell of bridge.route) {
+    assert.equal(connected[cell.y][cell.x], TileType.EMPTY);
   }
+  const worldOpeningX = bridge.platformOpening[0].x + platform.worldOffset.x;
+  assert.equal(connected[bridge.platformOpening[0].y][worldOpeningX], TileType.EMPTY);
+
+  assert.equal(connected[bridge.ground.y - 1][MAIN_WIDTH], TileType.WALL);
+  assert.equal(connected[bridge.ground.y + 1][MAIN_WIDTH], TileType.WALL);
+  assert.equal(connected[bridge.ground.y][MAIN_WIDTH - 2], TileType.EMPTY);
+  assert.equal(connected[bridge.ground.y][MAIN_WIDTH - 1], TileType.EMPTY);
 });
 
-test('boss stages, spawn safety zones and undersized maps do not generate a raised platform', () => {
-  const bossRng = createRng('platform-disabled');
+test('boss stages, protected spawn areas and undersized arenas do not generate a secondary board', () => {
+  const bossRng = createRng('single-bridge-disabled');
   assert.equal(
     generateRaisedPlatformLayer(makeGround(), () => bossRng.next(), { isBoss: true }),
     null
   );
-  const smallRng = createRng('platform-small');
+
+  const smallRng = createRng('single-bridge-small');
   assert.equal(
     generateRaisedPlatformLayer([[TileType.EMPTY, TileType.EMPTY]], () => smallRng.next()),
     null
   );
-  const safeRng = createRng('platform-spawn-safe');
+
+  const safeRng = createRng('single-bridge-spawn-safe');
   assert.equal(
     generateRaisedPlatformLayer(makeGround(), () => safeRng.next(), {
-      spawnZones: [{ x: 13, y: 5 }, { x: 13, y: 9 }],
+      spawnZones: [{ x: 28, y: 13 }, { x: 1, y: 1 }],
     }),
     null
   );
 });
 
-test('every normal generated stage has a connected procedural board and two clear entries', () => {
+test('every normal generated stage uses 30x26 for both areas and has exactly one clear bridge', () => {
   const stages = Array.from({ length: 48 }, (_, index) => {
     const level = index + 1;
     return generateArcadeStage({
-      seed: `physical-platform-stage-${level}`,
+      seed: `single-bridge-stage-${level}`,
       level,
       playerCount: level % 2 === 0 ? 4 : 1,
       isBoss: level % 4 === 0,
@@ -220,35 +231,40 @@ test('every normal generated stage has a connected procedural board and two clea
 
   for (const [index, stage] of stages.entries()) {
     const level = index + 1;
+    assert.equal(stage.width, 30);
+    assert.equal(stage.height, 26);
+    assert.equal(stage.tiles.length, 26);
+    assert.equal(stage.tiles[0].length, 30);
+
     if (level % 4 === 0) {
       assert.equal(stage.platform, null, `Boss level ${level} must not receive a secondary board`);
       continue;
     }
 
     assert.ok(stage.platform, `Normal level ${level} must always receive a secondary board`);
-    assert.equal(stage.tiles.length, 15, 'The main arena height must remain unchanged');
-    assert.equal(stage.tiles[0].length, 15, 'The main arena width must remain unchanged');
     const platform = stage.platform!;
     assert.equal(validateRaisedPlatformLayer(platform), true);
-    assert.equal(platform.bounds.width, 9);
-    assert.equal(platform.bounds.height, 9);
-    assert.equal(platform.worldOffset.x + platform.bounds.x, stage.width + 3);
+    assert.equal(platform.bounds.width, 30);
+    assert.equal(platform.bounds.height, 26);
+    assert.equal(platform.worldOffset.x + platform.bounds.width, 63);
+    assert.equal(platform.connections.length, 1);
 
-    for (const connection of platform.connections) {
-      assert.equal(connection.ground.x, stage.width - 2);
-      assert.equal(stage.tiles[connection.ground.y][connection.ground.x], TileType.EMPTY);
-      assert.equal(stage.tiles[connection.ground.y + 1][connection.ground.x], TileType.EMPTY);
-      assert.ok(connection.groundOpening.every((cell) => stage.tiles[cell.y][cell.x] === TileType.EMPTY));
-      assert.ok(connection.platformOpening.every((cell) => platform.tiles[cell.y][cell.x] === TileType.EMPTY));
+    const bridge = platform.connections[0];
+    assert.equal(bridge.width, 1);
+    assert.equal(bridge.length, 3);
+    assert.equal(stage.tiles[bridge.ground.y][bridge.ground.x], TileType.EMPTY);
+    assert.ok(bridge.groundOpening.every((cell) => stage.tiles[cell.y][cell.x] === TileType.EMPTY));
+    assert.ok(bridge.platformOpening.every((cell) => platform.tiles[cell.y][cell.x] === TileType.EMPTY));
 
-      for (const landing of [
-        connection.ground,
-        { x: connection.ground.x, y: connection.ground.y + 1 },
-      ]) {
-        assert.equal(stage.enemySpawns.some((spawn) => spawn.gx === landing.x && spawn.gy === landing.y), false);
-        assert.equal(stage.itemSpawns.some((spawn) => spawn.gx === landing.x && spawn.gy === landing.y), false);
-        assert.equal(stage.trampolines.some((spawn) => spawn.gx === landing.x && spawn.gy === landing.y), false);
-      }
+    const reservedMainTiles = [
+      bridge.ground,
+      { x: bridge.ground.x - 1, y: bridge.ground.y },
+      ...bridge.groundOpening,
+    ];
+    for (const reserved of reservedMainTiles) {
+      assert.equal(stage.enemySpawns.some((spawn) => spawn.gx === reserved.x && spawn.gy === reserved.y), false);
+      assert.equal(stage.itemSpawns.some((spawn) => spawn.gx === reserved.x && spawn.gy === reserved.y), false);
+      assert.equal(stage.trampolines.some((spawn) => spawn.gx === reserved.x && spawn.gy === reserved.y), false);
     }
   }
 });

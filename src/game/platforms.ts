@@ -237,23 +237,54 @@ export function generateRaisedPlatformLayer(
   }
 
   const shuffled = shuffle(candidates, nextRandom);
+  const candidateKeys = new Set(candidates.map(pointKey));
+  const visitedCandidates = new Set<string>();
   const routeStart = connections[0].platformApproach[0];
   const routeEnd = connections[1].platformApproach[0];
   const targetWalls = Math.max(3, Math.round(candidates.length * 0.12));
   const targetBlocks = Math.max(6, Math.round(candidates.length * 0.25));
+  const boardCenterY = y + Math.floor(PLATFORM_SIZE / 2);
   let placedWalls = 0;
   let placedBlocks = 0;
 
   for (const point of shuffled) {
     if (placedWalls >= targetWalls && placedBlocks >= targetBlocks) break;
+    const key = pointKey(point);
+    if (visitedCandidates.has(key)) continue;
+
+    // About two thirds of placements are attempted as a pair mirrored across
+    // the board's horizontal centerline; remaining placements stay asymmetric.
+    const mirrored = { x: point.x, y: boardCenterY * 2 - point.y };
+    const mirrorKey = pointKey(mirrored);
+    const useMirror =
+      mirrored.y !== point.y &&
+      candidateKeys.has(mirrorKey) &&
+      !visitedCandidates.has(mirrorKey) &&
+      nextRandom() < 0.65;
+    const placement = useMirror ? [point, mirrored] : [point];
+    for (const cell of placement) visitedCandidates.add(pointKey(cell));
+
     const preferWall = placedWalls < targetWalls && (placedBlocks >= targetBlocks || nextRandom() < 0.34);
     const type = preferWall ? TileType.WALL : TileType.BLOCK;
-    platformTiles[point.y][point.x] = type;
+    for (const cell of placement) platformTiles[cell.y][cell.x] = type;
+
     if (hasAlternativeAccessRoutes(platformTiles, routeStart, routeEnd)) {
-      if (preferWall) placedWalls += 1;
-      else placedBlocks += 1;
-    } else {
-      platformTiles[point.y][point.x] = TileType.EMPTY;
+      if (preferWall) placedWalls += placement.length;
+      else placedBlocks += placement.length;
+      continue;
+    }
+
+    // Keep connectivity ahead of symmetry: roll back the pair, then try its
+    // first cell alone before rejecting the obstacle entirely.
+    for (const cell of placement) platformTiles[cell.y][cell.x] = TileType.EMPTY;
+    if (placement.length === 2) {
+      platformTiles[point.y][point.x] = type;
+      if (hasAlternativeAccessRoutes(platformTiles, routeStart, routeEnd)) {
+        if (preferWall) placedWalls += 1;
+        else placedBlocks += 1;
+      } else {
+        platformTiles[point.y][point.x] = TileType.EMPTY;
+      }
     }
   }
 

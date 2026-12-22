@@ -91,6 +91,8 @@ export function generateRaisedPlatformLayer(
   for (let py = y + 1; py <= y + 5; py++) {
     for (let px = x + 1; px <= x + 5; px++) platformTiles[py][px] = TileType.EMPTY;
   }
+  platformTiles[westGround.y][westGround.x] = TileType.EMPTY;
+  platformTiles[eastGround.y][eastGround.x] = TileType.EMPTY;
   platformTiles[westPlatform.y][westPlatform.x] = TileType.EMPTY;
   platformTiles[eastPlatform.y][eastPlatform.x] = TileType.EMPTY;
 

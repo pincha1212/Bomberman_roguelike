@@ -582,7 +582,7 @@ export interface HudSnapshot {
   capabilities: CapabilityId[];
   isBossStage: boolean;
   isMiniBossStage: boolean;
-  /** @deprecated Reserved for legacy HUD snapshots; current builds do not expose collapse. */
+  // Collapse HUD indicators are intentionally absent while the future mechanic is disabled.
   boss: {
     bossType: BossTypeId;
     name: string;

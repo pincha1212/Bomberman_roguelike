@@ -2655,11 +2655,12 @@ export class GameSimulation {
   private getDangerousTileSet(): Set<string> {
     const danger = new Set<string>();
     for (const b of this.bombs) {
-      if (b.state === 'CARRIED') continue;
+      if ((b.floorLevel ?? 0) !== 0 || b.state === 'CARRIED') continue;
       const cells = computeBombExplosionCells(this.tiles, b.gx, b.gy, b.range, b.variant ?? 'classic');
       for (const c of cells) danger.add(`${c.gx},${c.gy}`);
     }
     for (const exp of this.explosions) {
+      if ((exp.floorLevel ?? 0) !== 0) continue;
       for (const c of exp.cells) danger.add(`${c.gx},${c.gy}`);
     }
     return danger;
@@ -5293,7 +5294,7 @@ export class GameSimulation {
           this.renderer.updateTerrainTile(fb.gx, fb.gy, this.tiles, this.mapVisualSalt, this.dirtTiles, this.wallTheme);
 
           for (const bp of this.players) {
-            if (bp.isDead || bp.isDowned || bp.isJumping) continue;
+            if (bp.isDead || bp.isDowned || bp.isJumping || (bp.floorLevel ?? 0) !== 0) continue;
             const pgx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
             const pgy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
             if (pgx !== fb.gx || pgy !== fb.gy) continue;

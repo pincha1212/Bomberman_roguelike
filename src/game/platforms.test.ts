@@ -71,9 +71,9 @@ test('platform footprint and upper-level solid/destructible tiles are explicit',
   assert.equal(isInsideRaisedPlatform(platform, x + 2, y + 2), true);
   assert.equal(isInsideRaisedPlatform(platform, 1, 1), false);
   assert.deepEqual(platform.bounds, { x, y, width: 7, height: 7 });
-  assert.equal(platform.tiles[y + 1][x + 1], TileType.WALL);
+  assert.equal(platform.tiles[y + 2][x + 2], TileType.WALL);
   assert.equal(platform.tiles[y + 1][x + 5], TileType.BLOCK);
-  assert.equal(platform.tiles[y + 5][x + 1], TileType.BLOCK);
+  assert.equal(platform.tiles[y + 4][x + 2], TileType.BLOCK);
   assert.equal(platform.tiles[y + 3][x + 3], TileType.EMPTY);
   assert.equal(platform.tiles[y + 4][x + 3], TileType.EMPTY);
   for (const connection of platform.connections) {
@@ -96,7 +96,7 @@ test('boss stages, spawn safety zones and undersized maps do not generate a rais
   const safeRng = createRng('platform-spawn-safe');
   assert.equal(
     generateRaisedPlatformLayer(makeGround(), () => safeRng.next(), {
-      spawnZones: [{ x: 13, y: 6 }, { x: 13, y: 8 }],
+      spawnZones: [{ x: 13, y: 5 }, { x: 13, y: 9 }],
     }),
     null
   );

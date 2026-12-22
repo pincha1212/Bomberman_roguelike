@@ -135,6 +135,7 @@ test('every normal generated stage has a visible raised board and two protected 
       assert.equal(connection.ground.x, stage.width - 2);
       assert.equal(connection.ground.y, connection.platform.y);
       assert.equal(stage.tiles[connection.ground.y][connection.ground.x], TileType.EMPTY);
+      assert.equal(stage.tiles[connection.ground.y][connection.ground.x - 1], TileType.EMPTY);
       assert.equal(platform.tiles[connection.platform.y][connection.platform.x], TileType.EMPTY);
       assert.equal(
         stage.enemySpawns.some((spawn) => spawn.gx === connection.ground.x && spawn.gy === connection.ground.y),

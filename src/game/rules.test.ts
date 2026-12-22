@@ -445,6 +445,19 @@ test('bot support routing selects a reachable flank beside the human teammate', 
   assert.deepEqual(target, { x: 3, y: 4 });
 });
 
+test('bot already on a valid support flank keeps that position instead of circling the teammate', () => {
+  const grid = makeOpenGrid(9);
+  const target = findBotSupportTile(
+    { x: 3, y: 4 },
+    { x: 4, y: 4 },
+    9,
+    9,
+    (x, y) => grid[y]?.[x] === TileType.EMPTY
+  );
+
+  assert.deepEqual(target, { x: 3, y: 4 });
+});
+
 test('bot support routing avoids occupied, dangerous, and repeatedly visited flank tiles', () => {
   const grid = makeOpenGrid(9);
   const target = findBotSupportTile(

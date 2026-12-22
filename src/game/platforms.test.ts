@@ -8,6 +8,7 @@ import {
   getPlatformConnectionAt,
   getPlatformEntryConnectionAt,
   getPlatformExitConnectionAt,
+  areOnSameFloor,
   isInsideRaisedPlatform,
   validateRaisedPlatformLayer,
 } from './platforms';
@@ -31,6 +32,14 @@ function generate(seed: string, ground = makeGround()) {
   const rng = createRng(seed);
   return generateRaisedPlatformLayer(ground, () => rng.next());
 }
+
+test('missing floor identifiers consistently refer to the main board', () => {
+  assert.equal(areOnSameFloor(undefined, 0), true);
+  assert.equal(areOnSameFloor(0, undefined), true);
+  assert.equal(areOnSameFloor(1, 1), true);
+  assert.equal(areOnSameFloor(0, 1), false);
+  assert.equal(areOnSameFloor(1, 0), false);
+});
 
 test('one bridge connects both 30x26 areas through exactly three horizontal cells and one vertical cell', () => {
   const firstGround = makeGround();
@@ -207,9 +216,11 @@ test('bridge elevation transitions smoothly across its first tile and remains le
   const bridgeStart = bridge.route[0].x * TILE_SIZE;
 
   assert.equal(getConnectionRiseProgress(bridge, bridgeStart), 0);
-  assert.equal(getConnectionRiseProgress(bridge, bridgeStart + TILE_SIZE / 2), 0.5);
-  assert.equal(getConnectionRiseProgress(bridge, bridgeStart + TILE_SIZE), 1);
-  assert.equal(getConnectionRiseProgress(bridge, bridgeStart + TILE_SIZE * 2.5), 1);
+  assert.equal(getConnectionRiseProgress(bridge, bridgeStart + TILE_SIZE / 2), 1 / 6);
+  assert.equal(getConnectionRiseProgress(bridge, bridgeStart + TILE_SIZE), 1 / 3);
+  assert.equal(getConnectionRiseProgress(bridge, bridgeStart + TILE_SIZE * 1.5), 0.5);
+  assert.equal(getConnectionRiseProgress(bridge, bridgeStart + TILE_SIZE * 2.5), 5 / 6);
+  assert.equal(getConnectionRiseProgress(bridge, bridgeStart + TILE_SIZE * 3), 1);
 });
 
 test('procedural secondary board preserves partial symmetry and at least two independent routes', () => {

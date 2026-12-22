@@ -155,7 +155,7 @@ export function generateRaisedPlatformLayer(
 
   // The secondary board is a full-size 30x26 board with a closed perimeter
   // and exactly one one-cell opening on its western edge.
-  const platformTiles = Array.from({ length: PLATFORM_HEIGHT }, (_, y) =>
+  const platformTiles: TileType[][] = Array.from({ length: PLATFORM_HEIGHT }, (_, y) =>
     Array.from({ length: PLATFORM_WIDTH }, (_, x) =>
       x === 0 || y === 0 || x === PLATFORM_WIDTH - 1 || y === PLATFORM_HEIGHT - 1
         ? TileType.WALL

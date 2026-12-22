@@ -214,11 +214,19 @@ test('classic Bomberman pillar lattice includes sensible random wall unions with
     const cx = Math.floor(map.width / 2);
     const cy = Math.floor(map.height / 2);
 
-    // 1. Walkable graph is 100% biconnected (zero dead-ends, zero chokepoint traps)
+    // 1. The main arena remains biconnected. The single bridge door is
+    // intentionally a one-connection boundary, so close that door only in
+    // this internal-maze check; its real opening is validated separately.
+    const mainArenaForConnectivity = map.tiles.map((row) => [...row]);
+    for (const connection of map.platform?.connections ?? []) {
+      for (const opening of connection.groundOpening) {
+        mainArenaForConnectivity[opening.y][opening.x] = TileType.WALL;
+      }
+    }
     assert.equal(
-      hasWalkableArticulationPoint(map.tiles, map.playerSpawn),
+      hasWalkableArticulationPoint(mainArenaForConnectivity, map.playerSpawn),
       false,
-      `Stage ${i} (level ${level}) must be biconnected with zero dead-end pockets`
+      `Stage ${i} (level ${level}) main arena must be biconnected internally`
     );
 
     let unionCount = 0;

@@ -33,6 +33,7 @@ import {
   PlayerState,
   PressureTrap,
   QualityLevel,
+  RaisedPlatformLayer,
   RailSegment,
   SonarPing,
   TILE_SIZE,
@@ -77,6 +78,7 @@ export interface RenderFrameInput {
   gameMode?: GameModeId;
   cameraMode: CameraMode;
   tiles: TileType[][];
+  platform?: RaisedPlatformLayer | null;
   dirtTiles?: boolean[][];
   gridRevision: number;
   mapSalt?: number;
@@ -705,6 +707,7 @@ export class CanvasGameRenderer {
       gameMode = 'roguelike',
       cameraMode,
       tiles,
+      platform = null,
       dirtTiles,
       gridRevision,
       mapSalt = 0,
@@ -823,6 +826,75 @@ export class CanvasGameRenderer {
     }
     for (const t of trampolines) {
       drawTrampoline2D(ctx, t.gx * TILE_SIZE, t.gy * TILE_SIZE, t.phase, animTimeMs);
+    }
+
+    const isInsideRaisedDeck = (gx: number, gy: number): boolean => {
+      if (!platform) return false;
+      const bounds = platform.bounds;
+      return gx >= bounds.x && gy >= bounds.y && gx < bounds.x + bounds.width && gy < bounds.y + bounds.height;
+    };
+    const floorTilesFor = (floorLevel: 0 | 1): TileType[][] =>
+      floorLevel === 1 && platform ? platform.tiles : tiles;
+    const floorOffsetFor = (floorLevel: 0 | 1): number =>
+      floorLevel === 1 && platform ? -platform.elevationPx : 0;
+    const entityIsUnderDeck = (floorLevel: 0 | 1, gx: number, gy: number): boolean =>
+      floorLevel === 0 && isInsideRaisedDeck(gx, gy);
+
+    // Raised platform is a real second deck, drawn above the base arena.
+    if (platform) {
+      const { x, y, width, height } = platform.bounds;
+      const elevation = platform.elevationPx;
+      ctx.save();
+      ctx.fillStyle = 'rgba(4, 10, 22, 0.38)';
+      ctx.fillRect(x * TILE_SIZE + 3, (y + height) * TILE_SIZE - elevation + 4, width * TILE_SIZE - 6, elevation + 8);
+
+      for (let gy = y; gy < y + height; gy++) {
+        for (let gx = x; gx < x + width; gx++) {
+          const tile = platform.tiles[gy]?.[gx] ?? TileType.WALL;
+          const px = gx * TILE_SIZE;
+          const py = gy * TILE_SIZE - elevation;
+          if (tile === TileType.EMPTY) {
+            drawFloorTile2D(ctx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
+          } else if (tile === TileType.WALL) {
+            drawFloorTile2D(ctx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
+            drawWallTile2D(ctx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, platform.tiles, wallTheme);
+          } else if (tile === TileType.BLOCK) {
+            drawFloorTile2D(ctx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
+            drawBlockTile2D(ctx, px, py, CLASSIC_ARENA_PALETTE, gx, gy, mapSalt, wallTheme);
+          }
+        }
+      }
+
+      // Exposed south edge gives the deck a visible vertical face.
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+      ctx.fillRect(x * TILE_SIZE + 2, (y + height) * TILE_SIZE - elevation, width * TILE_SIZE - 4, elevation - 2);
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x * TILE_SIZE + 3, (y + height) * TILE_SIZE - elevation);
+      ctx.lineTo((x + width) * TILE_SIZE - 3, (y + height) * TILE_SIZE - elevation);
+      ctx.stroke();
+
+      for (const connection of platform.connections) {
+        const gx = (connection.ground.x + 0.5) * TILE_SIZE;
+        const gy = (connection.ground.y + 0.5) * TILE_SIZE;
+        const px = (connection.platform.x + 0.5) * TILE_SIZE;
+        const py = (connection.platform.y + 0.5) * TILE_SIZE - elevation;
+        ctx.strokeStyle = connection.kind === 'stairs' ? '#60a5fa' : '#cbd5e1';
+        ctx.lineWidth = connection.kind === 'stairs' ? 7 : 9;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(gx, gy);
+        ctx.lineTo(px, py);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.68)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(gx, gy + 3);
+        ctx.lineTo(px, py + 3);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     const allPlayers = players && players.length > 0 ? players : [player];

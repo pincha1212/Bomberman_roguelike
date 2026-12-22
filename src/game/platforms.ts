@@ -55,9 +55,9 @@ export function getRaisedPlatformGroundAccessTiles(width: number, height: number
 }
 
 function getConnectionCells(
+  kind: 'bridge' | 'stairs',
   width: number,
   anchorY: number,
-  boardOffsetX: number,
   platformLeftX: number
 ): PlatformAccessConnection {
   const groundX = width - 2;
@@ -71,8 +71,8 @@ function getConnectionCells(
   }
 
   return {
-    id: anchorY < Math.floor(15 / 2) ? 'platform-bridge' : 'platform-stairs',
-    kind: anchorY < Math.floor(15 / 2) ? 'bridge' : 'stairs',
+    id: kind === 'bridge' ? 'platform-bridge' : 'platform-stairs',
+    kind,
     ground: { x: groundX, y: anchorY },
     groundOpening: Array.from({ length: ACCESS_WIDTH }, (_, row) => ({ x: wallX, y: anchorY + row })),
     route: routeCells,
@@ -82,7 +82,7 @@ function getConnectionCells(
     direction: 'right',
     width: ACCESS_WIDTH,
     length: ACCESS_LENGTH,
-    risePx: anchorY < Math.floor(15 / 2) ? 0 : PLATFORM_ELEVATION_PX,
+    risePx: kind === 'bridge' ? 0 : PLATFORM_ELEVATION_PX,
   };
 }
 
@@ -178,8 +178,8 @@ export function generateRaisedPlatformLayer(
   const bridgeY = centerY - 2;
   const stairsY = centerY + 1;
   const connections = [
-    getConnectionCells(width, bridgeY, worldOffset.x, x),
-    getConnectionCells(width, stairsY, worldOffset.x, x),
+    getConnectionCells('bridge', width, bridgeY, x),
+    getConnectionCells('stairs', width, stairsY, x),
   ];
 
   const groundLandingCells = connections.flatMap((connection) => [
@@ -333,7 +333,7 @@ export function validateRaisedPlatformLayer(layer: RaisedPlatformLayer): boolean
     if (connection.platformApproach.length !== ACCESS_WIDTH) return false;
 
     for (const cell of connection.groundOpening) {
-      if (cell.x !== width - 1 || layer.tiles[cell.y]?.[cell.x] === TileType.EMPTY) return false;
+      if (cell.x !== width - 1 || cell.y < 1 || cell.y >= height - 1) return false;
     }
     for (const cell of connection.route) {
       if (cell.x < width || cell.x >= width + ACCESS_LENGTH) return false;

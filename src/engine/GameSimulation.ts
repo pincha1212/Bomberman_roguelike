@@ -9,7 +9,6 @@ import {
   isCoopSquadDefeated,
   isPlayerStillInMatch,
   isSquadDefeated,
-  getSquadSpawnPoints,
   getSurvivalWaveConfig,
   pickSurvivalWaveBuff,
   shouldHarmTargetInMode,
@@ -1133,13 +1132,9 @@ export class GameSimulation {
     this.wallTheme = generated.wallTheme;
     this.renderer.invalidateTerrain();
 
-    // Place all active players at their spawns:
-    // For squad modes (coop, roguelike, survival), spawn together in the starting zone inside the initial visor.
-    // For competitive modes (ffa, teams2v2), spawn at designated arena corners.
-    const isSquadMode = this.gameMode === 'coop' || this.gameMode === 'roguelike' || this.gameMode === 'survival';
-    const corners = getCornerSpawnPoints(generated.width, generated.height);
-    const squadSpawns = getSquadSpawnPoints(generated.playerSpawn, generated.width, generated.height);
-    const spawns = isSquadMode ? squadSpawns : corners;
+    // Every bomber starts at a dedicated arena corner in every game mode.
+    // The corner order is stable: J1 top-left, J2 top-right, J3 bottom-left, J4 bottom-right.
+    const spawns = getCornerSpawnPoints(generated.width, generated.height);
 
     if (this.players.length === 0) {
       this.players = [this.player];
@@ -2004,11 +1999,8 @@ export class GameSimulation {
   private respawnBomberAtCorner(bp: PlayerState): void {
     const gridH = this.tiles.length;
     const gridW = this.tiles[0]?.length ?? 15;
-    const isSquadMode = this.gameMode === 'coop' || this.gameMode === 'roguelike' || this.gameMode === 'survival';
     const corners = getCornerSpawnPoints(gridW, gridH);
-    const squadSpawns = getSquadSpawnPoints({ x: 1, y: 1 }, gridW, gridH);
-    const spawns = isSquadMode ? squadSpawns : corners;
-    const preferred = spawns[(bp.spawnCornerIndex ?? 0) % spawns.length] ?? { x: 1, y: 1 };
+    const preferred = corners[(bp.spawnCornerIndex ?? 0) % corners.length] ?? { x: 1, y: 1 };
     const blockedTiles = this.getOccupiedEntitySpawnTiles(bp);
     for (const key of this.getDangerousTileSet()) blockedTiles.add(key);
     const safeSpawn = findSafeEntitySpawnTile(

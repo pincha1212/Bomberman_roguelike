@@ -64,9 +64,11 @@ export function generateMinecartTrackNetwork(params: {
 
   const worldIndex = Math.floor((Math.max(1, level) - 1) / 4) % 7;
   const minX = 3;
-  const maxX = width - 4; // 11 on 15x15
+  // Keep the perimeter on odd tile coordinates so even-sized arenas never
+  // reserve a classic (even, even) Bomberman pillar as a railway cell.
+  const maxX = width - 4 - (width % 2 === 0 ? 1 : 0);
   const minY = 3;
-  const maxY = height - 4; // 11 on 15x15
+  const maxY = height - 4 - (height % 2 === 0 ? 1 : 0);
 
   const upperBridgeY = minY + 2; // 5
   const lowerBridgeY = maxY - 2; // 9
@@ -168,15 +170,17 @@ export function getReservedRailCorridorKeys(
   }
   // Keep direct entry tiles from each player spawn corner to the perimeter loop clear
   if (width >= 15 && height >= 15) {
+    const maxX = width - 4 - (width % 2 === 0 ? 1 : 0);
+    const maxY = height - 4 - (height % 2 === 0 ? 1 : 0);
     const entries: GridPoint[] = [
       { x: 3, y: 2 },
       { x: 2, y: 3 },
-      { x: width - 4, y: 2 },
-      { x: width - 3, y: 3 },
-      { x: 3, y: height - 3 },
-      { x: 2, y: height - 4 },
-      { x: width - 4, y: height - 3 },
-      { x: width - 3, y: height - 4 },
+      { x: maxX, y: 2 },
+      { x: maxX + 1, y: 3 },
+      { x: 3, y: maxY + 1 },
+      { x: 2, y: maxY },
+      { x: maxX, y: maxY + 1 },
+      { x: maxX + 1, y: maxY },
     ];
     for (const pt of entries) {
       keys.add(railKey(pt.x, pt.y));

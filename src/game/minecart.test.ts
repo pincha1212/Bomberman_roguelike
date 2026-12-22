@@ -40,6 +40,11 @@ test('Minecart track network is 100% connected with zero blocked tiles across ge
       for (const k of reserved) {
         const [gx, gy] = k.split(',').map(Number);
         assert.equal(
+          gx % 2 === 0 && gy % 2 === 0,
+          false,
+          `Even-sized perimeter routes must not reserve classic pillar tile (${gx},${gy})`
+        );
+        assert.equal(
           stage.tiles[gy][gx],
           TileType.EMPTY,
           `Reserved rail/gap tile (${gx},${gy}) on level ${level} must be EMPTY`

@@ -15,6 +15,8 @@ import {
 
 const UINT32_MAX_PLUS_ONE = 4294967296;
 export const DESTRUCTIBLE_VARIANT_COUNT = 57;
+export const ARCADE_STAGE_WIDTH = 30;
+export const ARCADE_STAGE_HEIGHT = 26;
 export const WALL_THEMES: readonly WallThemeId[] = [
   'stone',
   'ice',
@@ -318,9 +320,9 @@ export function buildBombermanPillarUnions(params: {
     isBoss && Math.abs(x - cx) <= 3 && Math.abs(y - cy) <= 3;
 
   // 1. Place the classic Bomberman (even, even) stone pillar lattice
-  for (let y = 2; y < height - 1; y += 2) {
-    for (let x = 2; x < width - 1; x += 2) {
-      if (isBossArenaCell(x, y)) continue;
+  for (let y = 2; y < height - 2; y += 2) {
+    for (let x = 2; x < width - 2; x += 2) {
+      if (isBossArenaCell(x, y) || reservedOpenKeys?.has(key(x, y))) continue;
       tiles[y][x] = TileType.WALL;
     }
   }
@@ -328,8 +330,8 @@ export function buildBombermanPillarUnions(params: {
   // Disjoint Set over pillar grid coordinates so wall components stay an acyclic forest
   const parent = new Map<string, string>();
   const compSize = new Map<string, number>();
-  for (let y = 2; y < height - 1; y += 2) {
-    for (let x = 2; x < width - 1; x += 2) {
+  for (let y = 2; y < height - 2; y += 2) {
+    for (let x = 2; x < width - 2; x += 2) {
       if (tiles[y][x] !== TileType.WALL) continue;
       const k = key(x, y);
       parent.set(k, k);
@@ -433,15 +435,15 @@ export function buildBombermanPillarUnions(params: {
 
   // 3. Collect all candidate horizontal & vertical bridges between adjacent pillars
   const candidates: PillarBridgeCandidate[] = [];
-  for (let y = 2; y < height - 1; y += 2) {
-    for (let x = 2; x < width - 3; x += 2) {
+  for (let y = 2; y < height - 2; y += 2) {
+    for (let x = 2; x < width - 4; x += 2) {
       if (tiles[y][x] === TileType.WALL && tiles[y][x + 2] === TileType.WALL) {
         candidates.push({ bx: x + 1, by: y, ax: x, ay: y, cx: x + 2, cy: y, horiz: true });
       }
     }
   }
-  for (let y = 2; y < height - 3; y += 2) {
-    for (let x = 2; x < width - 1; x += 2) {
+  for (let y = 2; y < height - 4; y += 2) {
+    for (let x = 2; x < width - 2; x += 2) {
       if (tiles[y][x] === TileType.WALL && tiles[y + 2][x] === TileType.WALL) {
         candidates.push({ bx: x, by: y + 1, ax: x, ay: y, cx: x, cy: y + 2, horiz: false });
       }
@@ -536,8 +538,8 @@ export function generateArcadeStage(params: {
   const destructibleVariant = selectLevelDestructibleVariant(seed, level);
   const wallTheme = biome.wallTheme;
 
-  const width = 15;
-  const height = 15;
+  const width = ARCADE_STAGE_WIDTH;
+  const height = ARCADE_STAGE_HEIGHT;
   const cornerSpawns = getCornerSpawnPoints(width, height).slice(0, playerCount);
   const playerSpawn: GridPoint = cornerSpawns[0] ?? { x: 1, y: 1 };
 
@@ -562,10 +564,10 @@ export function generateArcadeStage(params: {
   const reservedRailKeys = getReservedRailCorridorKeys(width, height, isBoss);
   const platformAccessKeys = (isBoss ? [] : getRaisedPlatformGroundAccessTiles(width, height)).flatMap((point) => [
     key(point.x, point.y),
-    key(point.x, point.y + 1),
-    key(point.x + 1, point.y),
-    key(point.x + 1, point.y + 1),
+    key(point.x - 1, point.y),
   ]);
+  // Rail corridors and the single bridge access must stay open. Player safe
+  // zones are reserved from random blocks below, not from the classic pillar lattice.
   const reservedOpenKeys = new Set([...reservedRailKeys, ...platformAccessKeys]);
 
   // Classic Bomberman pillar lattice + smart random wall unions (biconnected, zero dead-ends)

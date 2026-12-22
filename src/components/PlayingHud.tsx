@@ -4,7 +4,7 @@ import { BOMB_VARIANT_ORDER, BOMB_VARIANTS, getBombAmmoCount } from '../game/bom
 import { getCharacterDef } from '../game/characters';
 import { PET_VARIANTS } from '../game/pets';
 import { getWorldBiomeForLevel } from '../game/powerups';
-import { getGameModeDef, getSuddenDeathSecondsLeft, getTeamDisplayMeta } from '../game/modes';
+import { getGameModeDef, getTeamDisplayMeta } from '../game/modes';
 import { BombVariantId, HudSnapshot } from '../game/types';
 import {
   BoltIcon,
@@ -91,7 +91,6 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
     };
   }, [onHeaderBottomChange]);
 
-  const timerUrgent = hud.collapseActive || hud.collapseSecondsLeft <= 15;
   const pet = hud.pet;
   const petHealthy = Boolean(pet && pet.status === 'healthy');
   const bossHpPct = hud.boss ? Math.max(0, Math.min(100, (hud.boss.hp / hud.boss.maxHp) * 100)) : 0;
@@ -189,35 +188,13 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
             </div>
           )}
 
-          {(() => {
-            const suddenDeathSec = getSuddenDeathSecondsLeft(hud.gameMode, hud.matchTimeLeftMs);
-            if (hud.gameMode === 'survival') {
-              const nextSec = Math.ceil(hud.waveCountdownMs / 1000);
-              return (
-                <div className="font-pixel text-[10px] mt-1 leading-none text-purple-300">
-                  {nextSec > 0 ? `Siguiente oleada: ${nextSec}s` : 'Sin colapso · Oleada activa'}
-                </div>
-              );
-            }
-            if (suddenDeathSec !== null) {
-              const urgent = hud.collapseActive || suddenDeathSec <= 10;
-              return (
-                <div className={`font-pixel text-[10px] mt-1 leading-none ${urgent ? 'text-rose-400' : 'text-slate-300'}`}>
-                  {hud.collapseActive || suddenDeathSec <= 0 ? 'MUERTE SÚBITA' : `Muerte súbita: ${suddenDeathSec}s`}
-                </div>
-              );
-            }
-            return (
-              <div
-                className={`font-pixel text-[10.5px] mt-1 leading-none ${
-                  timerUrgent ? 'text-rose-400' : 'text-slate-300'
-                }`}
-                title="Tiempo hasta colapso"
-              >
-                {hud.collapseActive ? 'COLAPSO ACTIVO' : `Colapso: ${Math.round(hud.collapseSecondsLeft)}s`}
-              </div>
-            );
-          })()}
+          {hud.gameMode === 'survival' && (
+            <div className="font-pixel text-[10px] mt-1 leading-none text-purple-300">
+              {Math.ceil(hud.waveCountdownMs / 1000) > 0
+                ? `Siguiente oleada: ${Math.ceil(hud.waveCountdownMs / 1000)}s`
+                : 'Oleada activa'}
+            </div>
+          )}
         </div>
 
         {/* Right: Loadout Stats + Mount Badge + Camera/Utility Controls */}

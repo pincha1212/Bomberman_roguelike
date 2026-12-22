@@ -46,14 +46,12 @@ import {
   BOSS_CONFIG,
   ENEMY_BASE_STATS,
   ENEMY_BEHAVIOR_PARAMS,
-  buildCollapseRingTiles,
   canOccupyRect,
   canOccupyTile,
   chooseEnemyDirection,
   computeExplosionCells,
   findGeyserBombRandomLandingTile,
   findMountJumpLandingTile,
-  findSafeCenterTile,
   findSafeEntitySpawnTile,
   findBotPathDirection,
   findBotSearchTile,
@@ -70,7 +68,6 @@ import {
   getEnemyBiomeProfile,
   getPlayerSpawnSafetyZoneBlockedTiles,
   isOutsidePlayerSpawnSafetyZones,
-  initMapCollapse,
   isBossStage,
   isMiniBossStage,
   movePlayerWithCornerAssist,
@@ -122,7 +119,6 @@ import {
   GridPoint,
   HudSnapshot,
   ItemPickup,
-  MapCollapseState,
   MinecartEntity,
   MountId,
   PetStatus,
@@ -144,7 +140,8 @@ import {
 } from '../game/types';
 import {
   createConnectedGroundLayer,
-  getPlatformConnectionAt,
+  getPlatformEntryConnectionAt,
+  getPlatformExitConnectionAt,
   getConnectionRiseProgress,
 } from '../game/platforms';
 import {
@@ -275,7 +272,7 @@ export class GameSimulation {
   private currentIsBoss = false;
   private currentIsMiniBoss = false;
 
-  /** Original arena grid used by map layout, spawns, enemies and collapse. */
+  /** Original arena grid used by map layout, spawns, enemies and stage rules. */
   private tiles: TileType[][] = [];
   /** Extended collision grid used only by players and their bombs on the main floor. */
   private connectedGroundTiles: TileType[][] | null = null;
@@ -285,7 +282,14 @@ export class GameSimulation {
   private mapVisualSalt = 0;
   private wallTheme: WallThemeId = 'stone';
   private lastAnnouncedWorldIndex = 0;
-  private collapse: MapCollapseState = initMapCollapse(false);
+  /*
+   * FUTURE MECHANIC — MAP COLLAPSE (DISABLED)
+   * This system is intentionally inactive on the enlarged 30x26 areas.
+   * To adapt it for a future mode, restore the state and level reset below,
+   * then call the retained updateCollapse routine only from that mode.
+   *
+   * private collapse: MapCollapseState = initMapCollapse(false);
+   */
 
   private player: PlayerState;
   private players: PlayerState[] = [];
@@ -1286,7 +1290,7 @@ export class GameSimulation {
     if (!this.platform) return blocked;
 
     for (const connection of this.platform.connections) {
-      for (const cell of [...connection.groundOpening, ...connection.route]) {
+      for (const cell of [connection.ground, ...connection.groundOpening, ...connection.route]) {
         blocked.add(`${cell.x},${cell.y}`);
       }
       for (const cell of connection.platformOpening) {
@@ -1386,7 +1390,7 @@ export class GameSimulation {
     this.afterglows = [];
     this.floaters = [];
     this.renderer.clearParticles();
-    this.collapse = initMapCollapse(this.currentIsBoss);
+    // Map collapse intentionally remains disabled; see the retained future-mechanic block below.
     this.enemies = [];
     this.boss = null;
     this.survivalWaveSpawnPending = false;
@@ -1410,7 +1414,7 @@ export class GameSimulation {
     const connectorLandingReservations = this.platform
       ? this.platform.connections.flatMap((connection) => [
           connection.ground,
-          { x: connection.ground.x, y: connection.ground.y + 1 },
+          { x: connection.ground.x - 1, y: connection.ground.y },
           ...connection.groundOpening,
         ])
       : [];
@@ -1858,10 +1862,6 @@ export class GameSimulation {
     const modeDef = getGameModeDef(this.gameMode);
     if (modeDef.matchDurationMs > 0) {
       this.matchTimeLeftMs = Math.max(0, this.matchTimeLeftMs - dtMs);
-      // Sudden-death arena collapse begins during the configured final window
-      if (modeDef.suddenDeathMs > 0 && this.matchTimeLeftMs <= modeDef.suddenDeathMs && !this.collapse.active) {
-        this.collapse.elapsedMs = Math.max(this.collapse.elapsedMs, this.collapse.timeToCollapseMs - 100);
-      }
       if (this.matchTimeLeftMs <= 0) {
         this.finishTimedMatch();
         return;
@@ -1885,9 +1885,7 @@ export class GameSimulation {
     this.updateExplosions(dtMs);
     this.updateEnemies(dtMs, dtSec);
     this.updateBoss(dtMs, dtSec);
-    if (this.gameMode !== 'survival') {
-      this.updateCollapse(dtMs);
-    }
+    // The collapse loop is disabled for all game modes; its implementation is retained below for future reuse.
     if (this.gameMode === 'survival') {
       this.updateSurvivalWaveState(dtMs);
     } else if (this.gameMode === 'roguelike' || this.gameMode === 'coop') {
@@ -2409,9 +2407,6 @@ export class GameSimulation {
       const gy = Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE);
       blocked.add(`${gx},${gy}`);
     }
-    for (const block of this.collapse.fallingBlocks) {
-      blocked.add(`${block.gx},${block.gy}`);
-    }
     if (this.boss && !this.boss.defeated) {
       const gx = Math.floor((this.boss.x + this.boss.width / 2) / TILE_SIZE);
       const gy = Math.floor((this.boss.y + this.boss.height / 2) / TILE_SIZE);
@@ -2598,11 +2593,10 @@ export class GameSimulation {
     }
 
     const transitionDir = primaryDir ?? fallbackDir;
-    const startGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
     const startGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
     const exitConnection =
       currentFloorLevel === 1 && transitionDir
-        ? getPlatformConnectionAt(this.platform, 1, startGx, startGy, transitionDir)
+        ? getPlatformExitConnectionAt(this.platform, p.x, p.width, startGy, transitionDir)
         : null;
     if (exitConnection) {
       p.floorLevel = 0;
@@ -2666,15 +2660,15 @@ export class GameSimulation {
 
     p.x = res.x;
     p.y = res.y;
-    const endGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
     const endGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
     const entryConnection =
-      activeFloorLevel === 0 ? getPlatformConnectionAt(this.platform, 0, endGx, endGy, p.dir) : null;
+      activeFloorLevel === 0
+        ? getPlatformEntryConnectionAt(this.platform, p.x, endGy, p.dir)
+        : null;
     if (entryConnection) {
       p.floorLevel = 1;
       p.x -= (this.platform?.worldOffset.x ?? 0) * TILE_SIZE;
       p.accessVisualOffsetPx = 0;
-      this.spawnFloater('SEGUNDO TABLERO', p.x + p.width / 2, p.y - 8, '#7dd3fc', 1);
     } else if (activeFloorLevel === 0 && this.platform) {
       const centerX = p.x + p.width / 2;
       const centerY = Math.floor((p.y + p.height / 2) / TILE_SIZE);
@@ -5341,84 +5335,93 @@ export class GameSimulation {
     this.emitHud(true);
   }
 
-  private updateCollapse(dtMs: number): void {
-    this.collapse.elapsedMs += dtMs;
-    const remainingMs = this.collapse.timeToCollapseMs - this.collapse.elapsedMs;
-
-    if (!this.collapse.announcedWarning && remainingMs <= 15000 && remainingMs > 0) {
-      this.collapse.announcedWarning = true;
-      this.callbacks.onToast({
-        icon: '⏱',
-        name: 'COLAPSO INMINENTE',
-        desc: 'Movete hacia el centro de la arena.',
-        color: '#f87171',
-      });
-    }
-
-    if (remainingMs <= 0) {
-      if (!this.collapse.active) {
-        this.collapse.active = true;
-        this.collapse.pendingQueue = buildCollapseRingTiles(this.tiles, this.collapse.ringIndex);
-        this.collapse.ringTimerMs = this.collapse.ringIntervalMs;
-        this.collapse.stepTimerMs = 0;
-      }
-
-      this.collapse.ringTimerMs -= dtMs;
-      if (this.collapse.ringTimerMs <= 0) {
-        this.collapse.ringTimerMs = this.collapse.ringIntervalMs;
-        this.collapse.ringIndex += 1;
-        const nextRing = buildCollapseRingTiles(this.tiles, this.collapse.ringIndex);
-        this.collapse.pendingQueue.push(...nextRing);
-      }
-
-      if (this.collapse.pendingQueue.length > 0) {
-        this.collapse.stepTimerMs -= dtMs;
-        if (this.collapse.stepTimerMs <= 0) {
-          this.collapse.stepTimerMs = 170;
-          const pt = this.collapse.pendingQueue.shift()!;
-          if (this.tiles[pt.y]?.[pt.x] !== TileType.WALL) {
-            this.collapse.fallingBlocks.push({ gx: pt.x, gy: pt.y, progress: 0 });
-          }
-        }
-      }
-    }
-
-    for (let i = this.collapse.fallingBlocks.length - 1; i >= 0; i--) {
-      const fb = this.collapse.fallingBlocks[i];
-      fb.progress += dtMs / 460;
-      if (fb.progress >= 1) {
-        this.collapse.fallingBlocks.splice(i, 1);
-        if (this.tiles[fb.gy]?.[fb.gx] !== undefined) {
-          this.tiles[fb.gy][fb.gx] = TileType.WALL;
-          if (this.connectedGroundTiles?.[fb.gy]?.[fb.gx] !== undefined) {
-            this.connectedGroundTiles[fb.gy][fb.gx] = TileType.WALL;
-          }
-          this.gridRevision += 1;
-          this.renderer.updateTerrainTile(fb.gx, fb.gy, this.tiles, this.mapVisualSalt, this.dirtTiles, this.wallTheme);
-
-          for (const bp of this.players) {
-            if (bp.isDead || bp.isDowned || bp.isJumping || (bp.floorLevel ?? 0) !== 0) continue;
-            const pgx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
-            const pgy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
-            if (pgx !== fb.gx || pgy !== fb.gy) continue;
-
-            const safe = findSafeCenterTile(this.tiles, this.collapse.fallingBlocks);
-            bp.x = safe.x * TILE_SIZE + (TILE_SIZE - bp.width) / 2;
-            bp.y = safe.y * TILE_SIZE + (TILE_SIZE - bp.height) / 2;
-            this.damageBomber(bp, 'Aplastado por el colapso');
-          }
-
-          this.enemies = this.enemies.filter((e) => {
-            const egx = Math.floor((e.x + e.width / 2) / TILE_SIZE);
-            const egy = Math.floor((e.y + e.height / 2) / TILE_SIZE);
-            return !(egx === fb.gx && egy === fb.gy);
-          });
-          this.bombs = this.bombs.filter((b) => !(b.gx === fb.gx && b.gy === fb.gy));
-          this.trampolines = this.trampolines.filter((t) => !(t.gx === fb.gx && t.gy === fb.gy));
-        }
-      }
-    }
-  }
+  /*
+   * FUTURE MECHANIC — MAP COLLAPSE (DISABLED)
+   *
+   * Not used on the enlarged 30x26 main and secondary areas. It should not be
+   * re-enabled globally: a future mode can adapt the ring source to its own
+   * arena and explicitly call this update routine when appropriate.
+   *
+   * Retained implementation:
+   *   private updateCollapse(dtMs: number): void {
+   *     this.collapse.elapsedMs += dtMs;
+   *     const remainingMs = this.collapse.timeToCollapseMs - this.collapse.elapsedMs;
+   * 
+   *     if (!this.collapse.announcedWarning && remainingMs <= 15000 && remainingMs > 0) {
+   *       this.collapse.announcedWarning = true;
+   *       this.callbacks.onToast({
+   *         icon: '⏱',
+   *         name: 'COLAPSO INMINENTE',
+   *         desc: 'Movete hacia el centro de la arena.',
+   *         color: '#f87171',
+   *       });
+   *     }
+   * 
+   *     if (remainingMs <= 0) {
+   *       if (!this.collapse.active) {
+   *         this.collapse.active = true;
+   *         this.collapse.pendingQueue = buildCollapseRingTiles(this.tiles, this.collapse.ringIndex);
+   *         this.collapse.ringTimerMs = this.collapse.ringIntervalMs;
+   *         this.collapse.stepTimerMs = 0;
+   *       }
+   * 
+   *       this.collapse.ringTimerMs -= dtMs;
+   *       if (this.collapse.ringTimerMs <= 0) {
+   *         this.collapse.ringTimerMs = this.collapse.ringIntervalMs;
+   *         this.collapse.ringIndex += 1;
+   *         const nextRing = buildCollapseRingTiles(this.tiles, this.collapse.ringIndex);
+   *         this.collapse.pendingQueue.push(...nextRing);
+   *       }
+   * 
+   *       if (this.collapse.pendingQueue.length > 0) {
+   *         this.collapse.stepTimerMs -= dtMs;
+   *         if (this.collapse.stepTimerMs <= 0) {
+   *           this.collapse.stepTimerMs = 170;
+   *           const pt = this.collapse.pendingQueue.shift()!;
+   *           if (this.tiles[pt.y]?.[pt.x] !== TileType.WALL) {
+   *             this.collapse.fallingBlocks.push({ gx: pt.x, gy: pt.y, progress: 0 });
+   *           }
+   *         }
+   *       }
+   *     }
+   * 
+   *     for (let i = this.collapse.fallingBlocks.length - 1; i >= 0; i--) {
+   *       const fb = this.collapse.fallingBlocks[i];
+   *       fb.progress += dtMs / 460;
+   *       if (fb.progress >= 1) {
+   *         this.collapse.fallingBlocks.splice(i, 1);
+   *         if (this.tiles[fb.gy]?.[fb.gx] !== undefined) {
+   *           this.tiles[fb.gy][fb.gx] = TileType.WALL;
+   *           if (this.connectedGroundTiles?.[fb.gy]?.[fb.gx] !== undefined) {
+   *             this.connectedGroundTiles[fb.gy][fb.gx] = TileType.WALL;
+   *           }
+   *           this.gridRevision += 1;
+   *           this.renderer.updateTerrainTile(fb.gx, fb.gy, this.tiles, this.mapVisualSalt, this.dirtTiles, this.wallTheme);
+   * 
+   *           for (const bp of this.players) {
+   *             if (bp.isDead || bp.isDowned || bp.isJumping || (bp.floorLevel ?? 0) !== 0) continue;
+   *             const pgx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
+   *             const pgy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
+   *             if (pgx !== fb.gx || pgy !== fb.gy) continue;
+   * 
+   *             const safe = findSafeCenterTile(this.tiles, this.collapse.fallingBlocks);
+   *             bp.x = safe.x * TILE_SIZE + (TILE_SIZE - bp.width) / 2;
+   *             bp.y = safe.y * TILE_SIZE + (TILE_SIZE - bp.height) / 2;
+   *             this.damageBomber(bp, 'Aplastado por el colapso');
+   *           }
+   * 
+   *           this.enemies = this.enemies.filter((e) => {
+   *             const egx = Math.floor((e.x + e.width / 2) / TILE_SIZE);
+   *             const egy = Math.floor((e.y + e.height / 2) / TILE_SIZE);
+   *             return !(egx === fb.gx && egy === fb.gy);
+   *           });
+   *           this.bombs = this.bombs.filter((b) => !(b.gx === fb.gx && b.gy === fb.gy));
+   *           this.trampolines = this.trampolines.filter((t) => !(t.gx === fb.gx && t.gy === fb.gy));
+   *         }
+   *       }
+   *     }
+   *   }
+   */
 
   private checkStageClear(): void {
     if (this.stageClearTimerMs > 0) return;
@@ -5769,7 +5772,7 @@ export class GameSimulation {
       boss: this.boss,
       player: this.player,
       players: this.players,
-      fallingBlocks: this.collapse.fallingBlocks,
+      fallingBlocks: [],
       floaters: this.floaters,
       trampolines: this.trampolines,
       conveyors: this.conveyors,
@@ -5907,7 +5910,7 @@ export class GameSimulation {
       this.tiles,
       this.bombs,
       this.trampolines,
-      this.collapse.fallingBlocks,
+      [],
       geyser.gx,
       geyser.gy
     );
@@ -6117,7 +6120,6 @@ export class GameSimulation {
       this.bombs,
       p1Id
     );
-    const remainingCollapseSec = Math.max(0, Math.ceil((this.collapse.timeToCollapseMs - this.collapse.elapsedMs) / 1000));
     const effective = getEffectivePlayerStats(this.player);
     const biome = getWorldBiomeForLevel(this.level);
     const activeMiniBoss = this.enemies.find((e) => e.isMiniBoss && !e.dying);
@@ -6184,8 +6186,6 @@ export class GameSimulation {
       capabilities: [...this.player.capabilities],
       isBossStage: this.currentIsBoss,
       isMiniBossStage: this.currentIsMiniBoss,
-      collapseSecondsLeft: remainingCollapseSec,
-      collapseActive: this.collapse.active,
       boss:
         this.boss && !this.boss.defeated
           ? {
@@ -6270,7 +6270,7 @@ export class GameSimulation {
       ? `${snap.minecart.speedKmh}:${snap.minecart.hp}:${snap.minecart.isAirborne ? 1 : 0}:${snap.minecart.isBraking ? 1 : 0}:${snap.minecart.elevation}`
       : 'none';
     const matchSec = Math.ceil(snap.matchTimeLeftMs / 1000);
-    const hash = `${snap.phase}|${snap.gameMode}|${snap.level}|${snap.worldIndex}|${snap.score}|${snap.health}|${snap.hasShield}|${Math.floor(snap.dashEnergy / 10)}|${snap.bombsAvailable}/${snap.maxBombs}|${snap.bombRange}|${snap.speed}|${stockHash}|${petHash}|${cartHash}|${snap.capabilities.join(',')}|${snap.collapseSecondsLeft}|${snap.boss?.hp ?? -1}|${snap.miniBoss?.hp ?? -1}|${snap.godMode}|${snap.carryingBomb}|${snap.cameraMode}|${snap.visionLevel}|${snap.characterId}|${snap.skinId ?? 'original'}|${snap.wave}|${snap.bestSurvivalWave ?? 0}|${matchSec}|${snap.teamScores.alpha}-${snap.teamScores.beta}|${playersHash}|${buffsHash}`;
+    const hash = `${snap.phase}|${snap.gameMode}|${snap.level}|${snap.worldIndex}|${snap.score}|${snap.health}|${snap.hasShield}|${Math.floor(snap.dashEnergy / 10)}|${snap.bombsAvailable}/${snap.maxBombs}|${snap.bombRange}|${snap.speed}|${stockHash}|${petHash}|${cartHash}|${snap.capabilities.join(',')}|${snap.boss?.hp ?? -1}|${snap.miniBoss?.hp ?? -1}|${snap.godMode}|${snap.carryingBomb}|${snap.cameraMode}|${snap.visionLevel}|${snap.characterId}|${snap.skinId ?? 'original'}|${snap.wave}|${snap.bestSurvivalWave ?? 0}|${matchSec}|${snap.teamScores.alpha}-${snap.teamScores.beta}|${playersHash}|${buffsHash}`;
     if (!force && hash === this.lastHudHash) return;
     this.lastHudHash = hash;
     this.callbacks.onHudChange(snap);

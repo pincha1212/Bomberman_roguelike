@@ -87,12 +87,12 @@ export function generateRaisedPlatformLayer(
     Array.from({ length: width }, () => TileType.WALL)
   );
 
-  // A spacious 5x5 walkable deck; the central north/south route stays open.
+  // A spacious 5x5 walkable deck; the central west/east route stays open.
   for (let py = y + 1; py <= y + 5; py++) {
     for (let px = x + 1; px <= x + 5; px++) platformTiles[py][px] = TileType.EMPTY;
   }
-  platformTiles[upperPlatform.y][upperPlatform.x] = TileType.EMPTY;
-  platformTiles[lowerPlatform.y][lowerPlatform.x] = TileType.EMPTY;
+  platformTiles[westPlatform.y][westPlatform.x] = TileType.EMPTY;
+  platformTiles[eastPlatform.y][eastPlatform.x] = TileType.EMPTY;
 
   // Solid and destructible obstacles sit beside, never across, the central route.
   platformTiles[y + 1][x + 1] = TileType.WALL;

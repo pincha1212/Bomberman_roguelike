@@ -225,7 +225,7 @@ test('levels 1-3 use the castle courtyard with four open stairways and distinct 
     }
 
     const surfaces = new Set(layout.surfaceTiles.flat());
-    for (const surface of ['grass', 'cobble', 'slate', 'limestone']) {
+    for (const surface of ['grass', 'cobble', 'slate', 'limestone'] as const) {
       assert.equal(surfaces.has(surface), true, `Level ${level} should include ${surface}`);
     }
     assert.equal(hasWalkableArticulationPoint(stage.tiles, stage.playerSpawn), false,

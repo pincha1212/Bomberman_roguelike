@@ -89,7 +89,7 @@ test('circular player vision sees all around within radius, hides beyond radius 
       originY,
       facingRight,
       base.halfAngleRad,
-      base.ambientRadiusPx,
+      base.rangePx,
       base.ambientRadiusPx,
       7.5 * TILE_SIZE,
       6.5 * TILE_SIZE
@@ -105,7 +105,7 @@ test('circular player vision sees all around within radius, hides beyond radius 
       originY,
       facingRight,
       base.halfAngleRad,
-      base.ambientRadiusPx,
+      base.rangePx,
       base.ambientRadiusPx,
       2.5 * TILE_SIZE,
       6.5 * TILE_SIZE
@@ -122,7 +122,7 @@ test('circular player vision sees all around within radius, hides beyond radius 
       originY,
       facingRight,
       base.halfAngleRad,
-      base.ambientRadiusPx,
+      base.rangePx,
       base.ambientRadiusPx,
       2.5 * TILE_SIZE,
       6.5 * TILE_SIZE
@@ -130,7 +130,7 @@ test('circular player vision sees all around within radius, hides beyond radius 
     false
   );
 
-  // Target at 4.5 tiles ahead: hidden at base circular radius (~3.4 tiles LOS), visible at upgraded Lv2 (~5.0 tiles LOS)
+  // Target at 4.5 tiles ahead: visible at base circular range (4.8 tiles) and at upgraded Lv2.
   const upgraded = getPlayerVisionProfile(2);
   assert.equal(
     isPointInVisionCone(
@@ -139,12 +139,12 @@ test('circular player vision sees all around within radius, hides beyond radius 
       originY,
       facingRight,
       base.halfAngleRad,
-      base.ambientRadiusPx,
+      base.rangePx,
       base.ambientRadiusPx,
       originX + 4.5 * TILE_SIZE,
       originY
     ),
-    false
+    true
   );
   assert.equal(
     isPointInVisionCone(
@@ -153,7 +153,7 @@ test('circular player vision sees all around within radius, hides beyond radius 
       originY,
       facingRight,
       upgraded.halfAngleRad,
-      upgraded.ambientRadiusPx,
+      upgraded.rangePx,
       upgraded.ambientRadiusPx,
       originX + 4.5 * TILE_SIZE,
       originY
@@ -282,7 +282,7 @@ test('pickups and bombs stay hidden outside circular visor or behind walls and b
       py,
       pAngle,
       base.halfAngleRad,
-      base.ambientRadiusPx,
+      base.rangePx,
       base.ambientRadiusPx,
       4 * TILE_SIZE + 8,
       6 * TILE_SIZE + 8,
@@ -300,7 +300,7 @@ test('pickups and bombs stay hidden outside circular visor or behind walls and b
       py,
       pAngle,
       base.halfAngleRad,
-      base.ambientRadiusPx,
+      base.rangePx,
       base.ambientRadiusPx,
       8.5 * TILE_SIZE - 14,
       6.5 * TILE_SIZE - 14,
@@ -319,7 +319,7 @@ test('pickups and bombs stay hidden outside circular visor or behind walls and b
       py,
       pAngle,
       base.halfAngleRad,
-      base.ambientRadiusPx,
+      base.rangePx,
       base.ambientRadiusPx,
       4 * TILE_SIZE + 8,
       6 * TILE_SIZE + 8,
@@ -335,7 +335,7 @@ test('pickups and bombs stay hidden outside circular visor or behind walls and b
       py,
       pAngle,
       base.halfAngleRad,
-      base.ambientRadiusPx,
+      base.rangePx,
       base.ambientRadiusPx,
       4.5 * TILE_SIZE - 14,
       6.5 * TILE_SIZE - 14,
@@ -351,8 +351,8 @@ test('circular sight alpha and temporal fade ease entities out over extra steps'
   const px = 2.5 * TILE_SIZE;
   const py = 7.5 * TILE_SIZE;
   const base = getPlayerVisionProfile(0);
-  const fullR = base.ambientRadiusPx; // 212 px (~4.42 tiles)
-  const fadeR = base.softCircleRadiusPx + 64; // 332 px (~6.92 tiles)
+  const fullR = base.rangePx; // Full circular vision radius from the player profile (4.8 tiles at base level)
+  const fadeR = base.softCircleRadiusPx + 72; // Gradual fade beyond the core visor radius
 
   // Inside full radius (2 tiles away) -> alpha = 1
   assert.equal(
@@ -393,11 +393,46 @@ test('circular sight alpha and temporal fade ease entities out over extra steps'
   assert.equal(afterLongStep, 0, 'Entity should finish fading out after ~0.8s out of sight');
 });
 
+test('opposing Bomberman remain fully visible around the full 360-degree core and fade only outside it', () => {
+  const grid = makeOpenGrid(19);
+  const profile = getPlayerVisionProfile(0);
+  const originX = 9.5 * TILE_SIZE;
+  const originY = 9.5 * TILE_SIZE;
+  const observers = [
+    { x: originX, y: originY, fullRadiusPx: profile.rangePx, fadeRadiusPx: profile.softCircleRadiusPx + 72 },
+  ];
+
+  // Behind the observer, but still inside the circular 4.8-tile core.
+  const behindCenterX = originX - 4.5 * TILE_SIZE;
+  const behindAlpha = computePlayerVisibilityAlpha({
+    tiles: grid,
+    observers,
+    rx: behindCenterX - 16,
+    ry: originY - 16,
+    rw: 32,
+    rh: 32,
+  });
+  assert.equal(behindAlpha, 1, 'A character inside the 360-degree core must remain fully visible behind the observer');
+
+  // Outside the core, but inside the soft outer radius: fade instead of abruptly disappearing.
+  const outerCenterX = originX + 6 * TILE_SIZE;
+  const outerAlpha = computePlayerVisibilityAlpha({
+    tiles: grid,
+    observers,
+    rx: outerCenterX - 16,
+    ry: originY - 16,
+    rw: 32,
+    rh: 32,
+  });
+  assert.ok(outerAlpha > 0 && outerAlpha < 1, `Expected gradual outer fade, got ${outerAlpha}`);
+});
+
 test('Bomberman sprites are visible only inside observer sight and never through walls', () => {
   const grid = makeOpenGrid(15);
   grid[7][5] = TileType.WALL;
+  const base = getPlayerVisionProfile(0);
   const observers = [
-    { x: 2.5 * TILE_SIZE, y: 7.5 * TILE_SIZE, fullRadiusPx: 212, fadeRadiusPx: 332 },
+    { x: 2.5 * TILE_SIZE, y: 7.5 * TILE_SIZE, fullRadiusPx: base.rangePx, fadeRadiusPx: base.softCircleRadiusPx + 72 },
   ];
 
   const visibleBomberAlpha = computePlayerVisibilityAlpha({
@@ -435,8 +470,9 @@ test('priority visibility keeps bombs, enemies, and revealed items visible behin
   const grid = makeOpenGrid(15);
   grid[7][5] = TileType.WALL; // Pillar directly between observer and far side
 
+  const base = getPlayerVisionProfile(0);
   const observers = [
-    { x: 2.5 * TILE_SIZE, y: 7.5 * TILE_SIZE, fullRadiusPx: 212, fadeRadiusPx: 332 },
+    { x: 2.5 * TILE_SIZE, y: 7.5 * TILE_SIZE, fullRadiusPx: base.rangePx, fadeRadiusPx: base.softCircleRadiusPx + 72 },
   ];
 
   // Bomb far away behind a wall never drops below critical floor (0.76)

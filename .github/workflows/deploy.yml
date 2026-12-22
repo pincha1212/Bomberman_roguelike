@@ -10,6 +10,7 @@ on:
       - fix/visible-raised-platform-board
       - fix/separate-platform-board
       - feat/physical-platform-access
+      - feat/single-bridge-30x26
   workflow_dispatch:
 
 permissions:

@@ -163,61 +163,75 @@ function keyMagentaRegion(
   return out;
 }
 
-const bakedVehicleSprites: Partial<Record<Direction, HTMLCanvasElement>> = {};
-const bakedTrackSprites: Partial<Record<'straight' | 'curve' | 'ramp' | 'aerial', HTMLCanvasElement>> = {};
+const newRailSprites: Record<string, HTMLCanvasElement> = {};
 
 if (typeof Image !== 'undefined') {
-  const vImg = new Image();
-  const bakeVehicles = () => {
+  const rImg = new Image();
+  const bakeRailSheet = () => {
     try {
-      const W = vImg.naturalWidth;
-      const H = vImg.naturalHeight;
+      const W = rImg.naturalWidth;
+      const H = rImg.naturalHeight;
       if (!W || !H) return;
-      const cellMap: Array<{ dir: Direction; col: number; row: number }> = [
-        { dir: 'down', col: 0, row: 0 },
-        { dir: 'up', col: 1, row: 0 },
-        { dir: 'left', col: 0, row: 1 },
-        { dir: 'right', col: 1, row: 1 },
-      ];
-      for (const cell of cellMap) {
-        const rect = computeInsetQuadRect(W, H, cell.col, cell.row, 0.028);
-        const keyed = keyMagentaRegion(vImg, rect.x, rect.y, rect.w, rect.h, true);
-        if (keyed) bakedVehicleSprites[cell.dir] = keyed;
-      }
-      minecartSpriteVersion += 1;
-    } catch {
-      // Ignore asset decode errors
-    }
-  };
-  vImg.onload = bakeVehicles;
-  vImg.src = minecartVehicleUrl;
-  if (vImg.complete && vImg.naturalWidth > 0) bakeVehicles();
+      const cols = 4;
+      const rows = 5;
+      const cw = W / cols;
+      const ch = H / rows;
 
-  const tImg = new Image();
-  const bakeTracks = () => {
-    try {
-      const W = tImg.naturalWidth;
-      const H = tImg.naturalHeight;
-      if (!W || !H) return;
-      const cellMap: Array<{ kind: 'straight' | 'curve' | 'ramp' | 'aerial'; col: number; row: number }> = [
-        { kind: 'straight', col: 0, row: 0 },
-        { kind: 'curve', col: 1, row: 0 },
-        { kind: 'ramp', col: 0, row: 1 },
-        { kind: 'aerial', col: 1, row: 1 },
+      const cells: Array<{ key: string; col: number; row: number }> = [
+        { key: 'horiz', col: 0, row: 0 },
+        { key: 'vert', col: 1, row: 0 },
+        { key: 'curveTL', col: 2, row: 0 },
+        { key: 'curveTR', col: 3, row: 0 },
+        { key: 'curveBL', col: 0, row: 1 },
+        { key: 'curveBR', col: 1, row: 1 },
+        { key: 'tLeft', col: 2, row: 1 },
+        { key: 'tRight', col: 3, row: 1 },
+        { key: 'tUp', col: 0, row: 2 },
+        { key: 'tDown', col: 1, row: 2 },
+        { key: 'cross', col: 2, row: 2 },
+        { key: 'endN', col: 3, row: 2 },
+        { key: 'endS', col: 0, row: 3 },
+        { key: 'endW', col: 1, row: 3 },
+        { key: 'endE', col: 2, row: 3 },
+        { key: 'minecartH', col: 3, row: 3 },
+        { key: 'minecartV', col: 0, row: 4 },
+        { key: 'cartBomb', col: 1, row: 4 },
+        { key: 'switch', col: 2, row: 4 },
       ];
-      for (const cell of cellMap) {
-        const rect = computeInsetQuadRect(W, H, cell.col, cell.row, 0.028);
-        const keyed = keyMagentaRegion(tImg, rect.x, rect.y, rect.w, rect.h, false);
-        if (keyed) bakedTrackSprites[cell.kind] = keyed;
+
+      for (const c of cells) {
+        const sx = Math.round(c.col * cw);
+        const sy = Math.round(c.row * ch);
+        const sw = Math.round(cw);
+        const sh = Math.round(ch);
+        const oc = document.createElement('canvas');
+        oc.width = sw;
+        oc.height = sh;
+        const octx = oc.getContext('2d', { willReadFrequently: true });
+        if (octx) {
+          octx.drawImage(rImg, sx, sy, sw, sh, 0, 0, sw, sh);
+          const imgData = octx.getImageData(0, 0, sw, sh);
+          const d = imgData.data;
+          for (let i = 0; i < d.length; i += 4) {
+            const r = d[i];
+            const g = d[i + 1];
+            const b = d[i + 2];
+            if (r >= 40 && r <= 68 && g >= 52 && g <= 80 && b >= 72 && b <= 102) {
+              d[i + 3] = 0;
+            }
+          }
+          octx.putImageData(imgData, 0, 0);
+          newRailSprites[c.key] = oc;
+        }
       }
       minecartSpriteVersion += 1;
     } catch {
-      // Ignore asset decode errors
+      // Ignore
     }
   };
-  tImg.onload = bakeTracks;
-  tImg.src = minecartTrackUrl;
-  if (tImg.complete && tImg.naturalWidth > 0) bakeTracks();
+  rImg.onload = bakeRailSheet;
+  rImg.src = '/assets/aistudio/image_1f71caf3-bb9b-4d45-a176-4e85940d7c04_7d412edd.jpg';
+  if (rImg.complete && rImg.naturalWidth > 0) bakeRailSheet();
 }
 
 function drawStraightRailVector(
@@ -227,19 +241,19 @@ function drawStraightRailVector(
   horiz: boolean
 ): void {
   const s = TILE_SIZE;
-  ctx.save();
-  ctx.translate(px + s / 2, py + s / 2);
-  if (horiz) ctx.rotate(Math.PI / 2);
-
-  const sprite = bakedTrackSprites.straight;
+  const sprite = horiz ? newRailSprites['horiz'] : newRailSprites['vert'];
   if (sprite) {
+    ctx.save();
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(sprite, 0, 0, sprite.width, sprite.height, -s / 2, -s / 2, s, s);
+    ctx.drawImage(sprite, 0, 0, sprite.width, sprite.height, px, py, s, s);
     ctx.restore();
     return;
   }
 
   // Fallback high-contrast pixel rail
+  ctx.save();
+  ctx.translate(px + s / 2, py + s / 2);
+  if (horiz) ctx.rotate(Math.PI / 2);
   for (let ty = -18; ty <= 18; ty += 10) {
     ctx.fillStyle = OUTLINE;
     ctx.fillRect(-16, ty - 3, 32, 6);
@@ -267,18 +281,32 @@ function drawCurveRailVector(
   const hasLeft = connections.includes('left');
   const hasRight = connections.includes('right');
 
-  // Crisp twin curved steel track rails + diagonal wood sleepers so corners match all 4 orientations
+  let curveKey = 'curveBL';
+  if (hasLeft && hasUp) curveKey = 'curveTL';
+  else if (hasRight && hasUp) curveKey = 'curveTR';
+  else if (hasLeft && hasDown) curveKey = 'curveBL';
+  else if (hasRight && hasDown) curveKey = 'curveBR';
+
+  const sprite = newRailSprites[curveKey];
+  if (sprite) {
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(sprite, 0, 0, sprite.width, sprite.height, px, py, s, s);
+    ctx.restore();
+    return;
+  }
+
+  // Crisp twin curved steel track rails + diagonal wood sleepers
   ctx.save();
   ctx.translate(px + s / 2, py + s / 2);
 
   let rot = 0;
-  if (hasRight && hasDown) rot = 0; // connects (+x, +y)
-  else if (hasLeft && hasDown) rot = Math.PI / 2; // connects (-x, +y)
-  else if (hasLeft && hasUp) rot = Math.PI; // connects (-x, -y)
-  else if (hasRight && hasUp) rot = -Math.PI / 2; // connects (+x, -y)
+  if (hasRight && hasDown) rot = 0;
+  else if (hasLeft && hasDown) rot = Math.PI / 2;
+  else if (hasLeft && hasUp) rot = Math.PI;
+  else if (hasRight && hasUp) rot = -Math.PI / 2;
   ctx.rotate(rot);
 
-  // Wooden sleepers along arc from bottom (0, +24) to right (+24, 0)
   const angles = [0.22, 0.78, 1.32];
   for (const ang of angles) {
     ctx.save();
@@ -293,7 +321,6 @@ function drawCurveRailVector(
     ctx.restore();
   }
 
-  // Outer and inner steel arcs centered at (+24, +24)
   const drawRailArc = (radius: number) => {
     ctx.strokeStyle = OUTLINE;
     ctx.lineWidth = 7;
@@ -336,7 +363,7 @@ function drawRampSegment(
   ctx.fillStyle = 'rgba(4, 7, 15, 0.36)';
   ctx.fillRect(px + 2, py + s - 7, s - 4, 6);
 
-  const sprite = bakedTrackSprites.ramp;
+  const sprite = newRailSprites['horiz'];
   if (sprite) {
     ctx.save();
     ctx.translate(cx, py + s / 2);
@@ -446,9 +473,26 @@ export function drawGroundRailPass2D(
       continue;
     }
 
-    if (rail.kind === 'straight') {
+    if (rail.kind === 'straight' || rail.kind === 'boost') {
       const horiz = rail.connections.includes('left') || rail.connections.includes('right');
       drawStraightRailVector(ctx, px, py, horiz);
+      if (rail.kind === 'boost') {
+        ctx.save();
+        const cx = px + TILE_SIZE / 2;
+        const cy = py + TILE_SIZE / 2;
+        const pulse = 0.6 + 0.4 * Math.sin(animTimeMs * 0.025);
+        ctx.fillStyle = `rgba(251, 191, 36, ${0.45 + 0.25 * pulse})`;
+        if (horiz) {
+          ctx.fillRect(px + 10, py + 16, TILE_SIZE - 20, 16);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(cx - 8, cy - 3, 16, 6);
+        } else {
+          ctx.fillRect(px + 16, py + 10, 16, TILE_SIZE - 20);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(cx - 3, cy - 8, 6, 16);
+        }
+        ctx.restore();
+      }
       continue;
     }
 
@@ -457,10 +501,55 @@ export function drawGroundRailPass2D(
       continue;
     }
 
-    if (rail.kind === 'fork') {
-      // Base vertical trunk + horizontal branch + brass switch frog plate
-      drawStraightRailVector(ctx, px, py, false);
+    if (rail.kind === 'fork' || rail.connections.length === 4 || rail.connections.length === 1) {
+      if (rail.connections.length === 4) {
+        const crossSprite = newRailSprites['cross'];
+        if (crossSprite) {
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(crossSprite, 0, 0, crossSprite.width, crossSprite.height, px, py, TILE_SIZE, TILE_SIZE);
+          ctx.restore();
+          continue;
+        }
+      }
+      if (rail.connections.length === 1) {
+        const conn = rail.connections[0];
+        let endKey = 'endN';
+        if (conn === 'up') endKey = 'endS';
+        else if (conn === 'down') endKey = 'endN';
+        else if (conn === 'left') endKey = 'endE';
+        else if (conn === 'right') endKey = 'endW';
+        const endSprite = newRailSprites[endKey];
+        if (endSprite) {
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(endSprite, 0, 0, endSprite.width, endSprite.height, px, py, TILE_SIZE, TILE_SIZE);
+          ctx.restore();
+          continue;
+        }
+      }
       const branchRight = rail.connections.includes('right');
+      const branchLeft = rail.connections.includes('left');
+      const branchUp = rail.connections.includes('up');
+      const branchDown = rail.connections.includes('down');
+
+      let forkKey = 'switch';
+      if (branchRight && !branchLeft) forkKey = 'tRight';
+      else if (branchLeft && !branchRight) forkKey = 'tLeft';
+      else if (branchUp && !branchDown) forkKey = 'tUp';
+      else if (branchDown && !branchUp) forkKey = 'tDown';
+
+      const sprite = newRailSprites[forkKey] || newRailSprites['switch'];
+      if (sprite) {
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(sprite, 0, 0, sprite.width, sprite.height, px, py, TILE_SIZE, TILE_SIZE);
+        ctx.restore();
+        continue;
+      }
+
+      // Fallback fork vector
+      drawStraightRailVector(ctx, px, py, false);
       ctx.save();
       ctx.fillStyle = '#78350f';
       const bx0 = branchRight ? px + 22 : px;
@@ -471,7 +560,6 @@ export function drawGroundRailPass2D(
       ctx.fillStyle = '#e2e8f0';
       ctx.fillRect(bx0, py + 13, 26, 1.5);
       ctx.fillRect(bx0, py + 32, 26, 1.5);
-      // Golden switch indicator diamond
       ctx.fillStyle = OUTLINE;
       ctx.beginPath();
       ctx.arc(px + 24, py + 24, 5.5, 0, Math.PI * 2);
@@ -589,7 +677,7 @@ export function drawOverheadViaduct2D(
     }
 
     // 2. Unified steel truss bridge girder & elevated track deck
-    const aerialSprite = bakedTrackSprites.aerial;
+    const aerialSprite = newRailSprites['horiz'];
     if (aerialSprite) {
       ctx.imageSmoothingEnabled = false;
       for (const tile of span.tiles) {
@@ -753,15 +841,12 @@ export function drawMinecart2D(
     drawCartRiderBust(ctx, rider, 0, -5, cart.dir);
   }
 
-  const sprite = bakedVehicleSprites[cart.dir];
-  const destSize = 44;
-  if (sprite) {
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    const scale = Math.min(destSize / sprite.width, destSize / sprite.height);
-    const dw = Math.round(sprite.width * scale);
-    const dh = Math.round(sprite.height * scale);
-    ctx.drawImage(sprite, 0, 0, sprite.width, sprite.height, -dw / 2, -dh / 2 + 1, dw, dh);
+  const cartSpriteKey = (cart.dir === 'left' || cart.dir === 'right') ? 'minecartH' : 'minecartV';
+  const cartSprite = newRailSprites[cartSpriteKey];
+  const destSize = 42;
+  if (cartSprite) {
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(cartSprite, 0, 0, cartSprite.width, cartSprite.height, -destSize / 2, -destSize / 2 + 2, destSize, destSize);
   } else {
     ctx.fillStyle = OUTLINE;
     ctx.fillRect(-16, -12, 32, 22);

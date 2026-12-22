@@ -57,11 +57,12 @@ export function generateMinecartTrackNetwork(params: {
   gapTiles: GridPoint[];
   spawnRails: RailSegment[];
 } {
-  const { width, height, isBoss } = params;
+  const { width, height, isBoss, level = 1 } = params;
   if (width < 13 || height < 13) {
     return { rails: [], gapTiles: [], spawnRails: [] };
   }
 
+  const worldIndex = Math.floor((Math.max(1, level) - 1) / 4) % 7;
   const minX = 3;
   const maxX = width - 4; // 11 on 15x15
   const minY = 3;
@@ -96,17 +97,19 @@ export function generateMinecartTrackNetwork(params: {
   setRail(minX, maxY, 'curve', ['right', 'up']);
   setRail(maxX, maxY, 'curve', ['left', 'up']);
 
-  // 2. Top and Bottom horizontal rails
+  // 2. Top and Bottom horizontal rails (with biome-specific boost pads)
   for (let x = minX + 1; x < maxX; x++) {
-    setRail(x, minY, 'straight', ['left', 'right']);
-    setRail(x, maxY, 'straight', ['left', 'right']);
+    const isBoostTop = (worldIndex === 2 || worldIndex === 5 || worldIndex === 2) && (x === 6 || x === 8);
+    const isBoostBot = (worldIndex === 2 || worldIndex === 5) && (x === 6 || x === 8);
+    setRail(x, minY, isBoostTop ? 'boost' : 'straight', ['left', 'right']);
+    setRail(x, maxY, isBoostBot ? 'boost' : 'straight', ['left', 'right']);
   }
 
   // 3. Left and Right vertical rails
   for (let y = minY + 1; y < maxY; y++) {
     if (includeBridges && (y === upperBridgeY || y === lowerBridgeY)) {
-      setRail(minX, y, 'fork', ['up', 'down', 'right']);
-      setRail(maxX, y, 'fork', ['up', 'down', 'left']);
+      setRail(minX, y, worldIndex === 3 ? 'boost' : 'fork', ['up', 'down', 'right']);
+      setRail(maxX, y, worldIndex === 3 ? 'boost' : 'fork', ['up', 'down', 'left']);
     } else {
       setRail(minX, y, 'straight', ['up', 'down']);
       setRail(maxX, y, 'straight', ['up', 'down']);
@@ -117,20 +120,20 @@ export function generateMinecartTrackNetwork(params: {
 
   // 4. Symmetrical interior sky-bridges with launch ramps, jump gaps, and pass-under viaducts
   if (includeBridges) {
-    // Upper sky-bridge (y = 5): ramp at (5,5)->right jumps over gap (6,5) onto aerial (7,5)-(8,5), then ramp (9,5)
+    // Upper sky-bridge (y = 5)
     setRail(4, upperBridgeY, 'straight', ['left', 'right'], 0);
     setRail(5, upperBridgeY, 'ramp', ['left', 'right'], 0, 'right');
     gapTiles.push({ x: 6, y: upperBridgeY });
-    setRail(7, upperBridgeY, 'aerial', ['left', 'right'], 1);
+    setRail(7, upperBridgeY, worldIndex === 1 ? 'boost' : 'aerial', ['left', 'right'], 1);
     setRail(8, upperBridgeY, 'aerial', ['left', 'right'], 1);
     setRail(9, upperBridgeY, 'ramp', ['left', 'right'], 0, 'left');
     setRail(10, upperBridgeY, 'straight', ['left', 'right'], 0);
 
-    // Lower sky-bridge (y = 9): ramp at (9,9)->left jumps over gap (8,9) onto aerial (7,9)-(6,9), then ramp (5,9)
+    // Lower sky-bridge (y = 9)
     setRail(4, lowerBridgeY, 'straight', ['left', 'right'], 0);
     setRail(5, lowerBridgeY, 'ramp', ['left', 'right'], 0, 'right');
     setRail(6, lowerBridgeY, 'aerial', ['left', 'right'], 1);
-    setRail(7, lowerBridgeY, 'aerial', ['left', 'right'], 1);
+    setRail(7, lowerBridgeY, worldIndex === 4 ? 'boost' : 'aerial', ['left', 'right'], 1);
     gapTiles.push({ x: 8, y: lowerBridgeY });
     setRail(9, lowerBridgeY, 'ramp', ['left', 'right'], 0, 'left');
     setRail(10, lowerBridgeY, 'straight', ['left', 'right'], 0);
@@ -532,6 +535,11 @@ export function stepMinecartMovement(params: {
         cart.speedPxPerSec = Math.max(cart.speedPxPerSec, MINECART_MAX_SPEED_PX * 0.92);
         result.launched = true;
         break;
+      }
+
+      if (rail.kind === 'boost' && willCrossCenter) {
+        cart.speedPxPerSec = Math.min(cart.maxSpeedPxPerSec * 1.35, cart.speedPxPerSec + 130);
+        result.emittedRollSpark = true;
       }
 
       if (choice.nextDir !== cart.dir) {

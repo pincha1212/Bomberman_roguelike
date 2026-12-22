@@ -432,7 +432,7 @@ export interface PressureTrap {
   hitEntityIds?: Set<string>;
 }
 
-export type RailKind = 'straight' | 'curve' | 'fork' | 'ramp' | 'aerial';
+export type RailKind = 'straight' | 'curve' | 'fork' | 'ramp' | 'aerial' | 'boost';
 
 export interface RailSegment {
   gx: number;

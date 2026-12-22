@@ -799,7 +799,20 @@ export class GameSimulation {
 
     if (p.ridingMinecartId) {
       const cart = this.minecarts.find((c) => c.id === p.ridingMinecartId);
-      if (cart && (cart.isAirborne || cart.elevation > 0)) {
+      if (cart) {
+        const bgx = cart.gx;
+        const bgy = cart.gy;
+        const effective = getEffectivePlayerStats(p);
+        this.placeBomb(
+          bgx,
+          bgy,
+          'player',
+          effective.bombRange,
+          undefined,
+          ownerTag,
+          p.activeBombVariant ?? 'classic',
+          p
+        );
         return;
       }
     }

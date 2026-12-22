@@ -11,6 +11,7 @@ on:
       - fix/separate-platform-board
       - feat/physical-platform-access
       - feat/single-bridge-30x26
+      - fix/independent-secondary-board-interactions
   workflow_dispatch:
 
 permissions:

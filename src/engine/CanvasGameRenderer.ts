@@ -116,6 +116,7 @@ type ParticleKind = 'square' | 'ember' | 'shard' | 'smoke';
 interface Particle2D {
   active: boolean;
   kind: ParticleKind;
+  floorLevel: 0 | 1;
   x: number;
   y: number;
   vx: number;
@@ -165,6 +166,7 @@ export class CanvasGameRenderer {
   private particlePool: Particle2D[] = Array.from({ length: MAX_PARTICLES }, () => ({
     active: false,
     kind: 'square',
+    floorLevel: 0,
     x: 0,
     y: 0,
     vx: 0,
@@ -406,12 +408,14 @@ export class CanvasGameRenderer {
     drag: number,
     size: number,
     color: string,
-    maxLife: number
+    maxLife: number,
+    floorLevel: 0 | 1 = 0
   ): void {
     const slot = this.particlePool[this.particleCursor];
     this.particleCursor = (this.particleCursor + 1) % MAX_PARTICLES;
     slot.active = true;
     slot.kind = kind;
+    slot.floorLevel = floorLevel;
     slot.x = x;
     slot.y = y;
     slot.vx = vx;
@@ -424,7 +428,14 @@ export class CanvasGameRenderer {
     slot.maxLife = maxLife;
   }
 
-  public spawnBurstPx(px: number, py: number, colorHex: string, count: number, speedScale = 1): void {
+  public spawnBurstPx(
+    px: number,
+    py: number,
+    colorHex: string,
+    count: number,
+    speedScale = 1,
+    floorLevel: 0 | 1 = 0
+  ): void {
     for (let i = 0; i < count; i++) {
       const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
       const speed = (65 + Math.random() * 135) * speedScale;
@@ -439,12 +450,19 @@ export class CanvasGameRenderer {
         4.5,
         2.5 + Math.random() * 3.5,
         colorHex,
-        maxLife
+        maxLife,
+        floorLevel
       );
     }
   }
 
-  public spawnBombExplosionFx(px: number, py: number, variant: BombVariantId = 'classic', isBoss = false): void {
+  public spawnBombExplosionFx(
+    px: number,
+    py: number,
+    variant: BombVariantId = 'classic',
+    isBoss = false,
+    floorLevel: 0 | 1 = 0
+  ): void {
     const spec = BOMB_VARIANTS[variant] ?? BOMB_VARIANTS.classic;
     const count = isBoss ? 24 : 18;
     const emberKind: ParticleKind = variant === 'cryo' ? 'shard' : 'ember';
@@ -462,7 +480,8 @@ export class CanvasGameRenderer {
         3.2,
         2.8 + Math.random() * 3.4,
         color,
-        0.28 + Math.random() * 0.26
+        0.28 + Math.random() * 0.26,
+        floorLevel
       );
     }
     // Soft smoke plumes
@@ -479,12 +498,13 @@ export class CanvasGameRenderer {
         2.4,
         8 + Math.random() * 6,
         variant === 'cryo' ? '#bae6fd' : '#475569',
-        0.42 + Math.random() * 0.25
+        0.42 + Math.random() * 0.25,
+        floorLevel
       );
     }
   }
 
-  public spawnVentEmbersPx(px: number, py: number, count: number, intense = false): void {
+  public spawnVentEmbersPx(px: number, py: number, count: number, intense = false, floorLevel: 0 | 1 = 0): void {
     const palette = ['#fb923c', '#facc15', '#f97316', '#ffedd5'];
     for (let i = 0; i < count; i++) {
       const spreadX = (Math.random() - 0.5) * (intense ? 26 : 18);
@@ -501,7 +521,8 @@ export class CanvasGameRenderer {
         3.8,
         intense ? 2 + Math.random() * 2 : 1.6 + Math.random() * 1.4,
         palette[Math.floor(Math.random() * palette.length)],
-        maxLife
+        maxLife,
+        floorLevel
       );
     }
   }
@@ -830,20 +851,7 @@ export class CanvasGameRenderer {
     // 3a. Animated glowing sconces on the 4 corner bastions
     drawCornerBeaconGlows2D(ctx, gridW, gridH, wallTheme, animTimeMs);
 
-    // 3b. Ground rails, pass-under lanes, conveyor belts, pressure traps, and Trampolines
-    if (rails.length > 0) {
-      drawGroundRailPass2D(ctx, rails, animTimeMs);
-    }
-    for (const belt of conveyors) {
-      drawConveyorBelt2D(ctx, belt, animTimeMs);
-    }
-    for (const trap of traps) {
-      drawPressureTrap2D(ctx, trap, animTimeMs);
-    }
-    for (const t of trampolines) {
-      drawTrampoline2D(ctx, t.gx * TILE_SIZE, t.gy * TILE_SIZE, t.phase, animTimeMs);
-    }
-
+    // Floor-local entity transforms are shared by mechanisms and all dynamic entities.
     const floorTilesFor = (floorLevel: 0 | 1): TileType[][] =>
       floorLevel === 1 && platform ? platform.tiles : tiles;
     const floorOffsetXFor = (floorLevel: 0 | 1): number =>
@@ -861,6 +869,32 @@ export class CanvasGameRenderer {
       );
       return connection ? -connection.risePx * getConnectionRiseProgress(connection, worldX) : 0;
     };
+
+    // 3b. Ground rails, pass-under lanes, conveyor belts, pressure traps, and Trampolines
+    if (rails.length > 0) {
+      drawGroundRailPass2D(ctx, rails, animTimeMs);
+    }
+    for (const belt of conveyors) {
+      const floorLevel = (belt.floorLevel ?? 0) as 0 | 1;
+      ctx.save();
+      ctx.translate(floorOffsetXFor(floorLevel), floorOffsetYFor(floorLevel));
+      drawConveyorBelt2D(ctx, belt, animTimeMs);
+      ctx.restore();
+    }
+    for (const trap of traps) {
+      const floorLevel = (trap.floorLevel ?? 0) as 0 | 1;
+      ctx.save();
+      ctx.translate(floorOffsetXFor(floorLevel), floorOffsetYFor(floorLevel));
+      drawPressureTrap2D(ctx, trap, animTimeMs);
+      ctx.restore();
+    }
+    for (const t of trampolines) {
+      const floorLevel = (t.floorLevel ?? 0) as 0 | 1;
+      ctx.save();
+      ctx.translate(floorOffsetXFor(floorLevel), floorOffsetYFor(floorLevel));
+      drawTrampoline2D(ctx, t.gx * TILE_SIZE, t.gy * TILE_SIZE, t.phase, animTimeMs);
+      ctx.restore();
+    }
 
     // The secondary board is a full-size 30x26 area in the same level, beside the main arena.
     // Its sprite passes reuse the existing floor, AO, wall and destructible art.
@@ -1040,8 +1074,9 @@ export class CanvasGameRenderer {
     const observers: VisionObserver[] = [];
     for (const p of allPlayers) {
       if (p.isDead && !p.isDowned) continue;
+      const isSameBoard = (p.floorLevel ?? 0) === playerFloorLevel;
       const isPrimary = p === player || p.id === player.id;
-      const sharesVision = isPrimary || shouldShareVisionWith(gameMode, player, p);
+      const sharesVision = isSameBoard && (isPrimary || shouldShareVisionWith(gameMode, player, p));
       if (!sharesVision) continue;
 
       const pPet = getPetEffectiveBonuses(p.pet);
@@ -1331,6 +1366,8 @@ export class CanvasGameRenderer {
     for (let i = 0; i < MAX_PARTICLES; i++) {
       const pt = this.particlePool[i];
       if (!pt.active) continue;
+      ctx.save();
+      ctx.translate(floorOffsetXFor(pt.floorLevel), floorOffsetYFor(pt.floorLevel));
       const ratio = Math.max(0, pt.life / pt.maxLife);
       ctx.fillStyle = pt.color;
       if (pt.kind === 'smoke') {
@@ -1357,6 +1394,7 @@ export class CanvasGameRenderer {
         ctx.globalAlpha = ratio;
         ctx.fillRect(pt.x - pt.size / 2, pt.y - pt.size / 2, pt.size, pt.size);
       }
+      ctx.restore();
     }
     ctx.restore();
 
@@ -1387,11 +1425,13 @@ export class CanvasGameRenderer {
 
     // 11b. Cyan Pet Sonar Ping Rings & Brief Threat Markers through darkness
     if (isPlayingVision && sonarPings.length > 0) {
-      ctx.save();
-      ctx.translate(playerFloorOffsetX, 0);
-      ctx.translate(playerFloorOffsetX, playerFloorOffsetY);
-      drawSonarPings2D(ctx, sonarPings);
-      ctx.restore();
+      for (const ping of sonarPings) {
+        const pingFloor = (ping.floorLevel ?? 0) as 0 | 1;
+        ctx.save();
+        ctx.translate(floorOffsetXFor(pingFloor), floorOffsetYFor(pingFloor));
+        drawSonarPings2D(ctx, [ping]);
+        ctx.restore();
+      }
     }
     if (isPlayingVision && sonarRevealMs > 0) {
       const markerAlpha = Math.min(0.85, sonarRevealMs / 800);
@@ -1402,9 +1442,11 @@ export class CanvasGameRenderer {
       const pulseR = 16 + Math.sin(animTimeMs * 0.015) * 3;
       for (const enemy of enemies) {
         if (enemy.dying || (enemy.floorLevel ?? 0) !== playerFloorLevel) continue;
-        const enemyOffsetX = floorOffsetXFor((enemy.floorLevel ?? 0) as 0 | 1);
+        const enemyFloor = (enemy.floorLevel ?? 0) as 0 | 1;
+        const enemyOffsetX = floorOffsetXFor(enemyFloor);
+        const enemyOffsetY = floorOffsetYFor(enemyFloor);
         const ex = enemy.x + enemy.width / 2 + enemyOffsetX;
-        const ey = enemy.y + enemy.height / 2;
+        const ey = enemy.y + enemy.height / 2 + enemyOffsetY;
         if (Math.hypot(ex - px, ey - py) <= 6.2 * TILE_SIZE) {
           ctx.beginPath();
           ctx.arc(ex, ey, pulseR, 0, Math.PI * 2);
@@ -1432,36 +1474,38 @@ export class CanvasGameRenderer {
           shouldShareVisionWith(gameMode, player, rider);
         if (isPrimaryOrAlly) return 1;
       }
+      const cartFloor = (cart.floorLevel ?? 0) as 0 | 1;
+      const cartOffsetX = floorOffsetXFor(cartFloor);
+      const cartOffsetY = floorOffsetYFor(cartFloor);
       const targetAlpha = computeEntityPriorityAlpha({
-        tiles,
+        tiles: floorTilesFor(cartFloor),
         observers,
         lights: dynamicLights,
         priority: rider ? 'high' : 'normal',
-        rx: cart.x,
-        ry: cart.y,
+        rx: cart.x + cartOffsetX,
+        ry: cart.y + cartOffsetY,
         rw: cart.width,
         rh: cart.height,
       });
       return this.resolveSmoothedAlpha(`cart:${cart.id}`, targetAlpha, dtSec, seenVisKeys);
     };
 
-    // 12. Ground Minecarts + Companion Pets + Active Bombers sorted by Y
-    const groundCarts = minecarts.filter((c) => c.hp > 0 && c.elevation === 0 && !c.isAirborne);
-    for (const cart of groundCarts) {
+    // 12. Minecarts stay in the coordinate space of their own board.
+    const drawCartOnItsBoard = (cart: MinecartEntity): void => {
       const rider = cart.riderPlayerId
         ? (allPlayers.find((p) => p.id === cart.riderPlayerId && !p.isDead && !p.isDowned) ?? null)
         : null;
       const cAlpha = resolveCartDrawAlpha(cart, rider);
-      if (cAlpha <= 0.02) continue;
-      if (cAlpha < 0.995) {
-        ctx.save();
-        ctx.globalAlpha = cAlpha;
-        drawMinecart2D(ctx, cart, rider, animTimeMs);
-        ctx.restore();
-      } else {
-        drawMinecart2D(ctx, cart, rider, animTimeMs);
-      }
-    }
+      if (cAlpha <= 0.02) return;
+      const cartFloor = (cart.floorLevel ?? 0) as 0 | 1;
+      ctx.save();
+      ctx.translate(floorOffsetXFor(cartFloor), floorOffsetYFor(cartFloor));
+      ctx.globalAlpha = cAlpha;
+      drawMinecart2D(ctx, cart, rider, animTimeMs);
+      ctx.restore();
+    };
+    const groundCarts = minecarts.filter((cart) => cart.hp > 0 && cart.elevation === 0 && !cart.isAirborne);
+    for (const cart of groundCarts) drawCartOnItsBoard(cart);
 
     if (phase !== 'title') {
       const sortedPlayers = allPlayers.length > 1
@@ -1479,14 +1523,13 @@ export class CanvasGameRenderer {
           : -(bp.accessVisualOffsetPx ?? 0);
 
         const isPrimaryOrAlly =
-          bp === player ||
-          bp.id === player.id ||
-          shouldShareVisionWith(gameMode, player, bp);
+          bomberFloor === playerFloorLevel &&
+          (bp === player || bp.id === player.id || shouldShareVisionWith(gameMode, player, bp));
 
         let pAlpha = 1;
         if (isPlayingVision && !isPrimaryOrAlly) {
           const targetAlpha = computePlayerVisibilityAlpha({
-            tiles,
+            tiles: floorTilesFor(bomberFloor),
             observers,
             rx: bp.x + bomberOffsetX,
             ry: bp.y + bomberOffsetY,
@@ -1548,22 +1591,8 @@ export class CanvasGameRenderer {
         bombs,
       });
     }
-    const elevatedCarts = minecarts.filter((c) => c.hp > 0 && (c.elevation > 0 || c.isAirborne));
-    for (const cart of elevatedCarts) {
-      const rider = cart.riderPlayerId
-        ? (allPlayers.find((p) => p.id === cart.riderPlayerId && !p.isDead && !p.isDowned) ?? null)
-        : null;
-      const cAlpha = resolveCartDrawAlpha(cart, rider);
-      if (cAlpha <= 0.02) continue;
-      if (cAlpha < 0.995) {
-        ctx.save();
-        ctx.globalAlpha = cAlpha;
-        drawMinecart2D(ctx, cart, rider, animTimeMs);
-        ctx.restore();
-      } else {
-        drawMinecart2D(ctx, cart, rider, animTimeMs);
-      }
-    }
+    const elevatedCarts = minecarts.filter((cart) => cart.hp > 0 && (cart.elevation > 0 || cart.isAirborne));
+    for (const cart of elevatedCarts) drawCartOnItsBoard(cart);
 
     if (isPlayingVision) {
       for (const existingKey of this.entityVisibilityAlpha.keys()) {

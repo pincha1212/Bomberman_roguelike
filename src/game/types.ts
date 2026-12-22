@@ -48,6 +48,7 @@ export interface PetState {
 }
 
 export interface SonarPing {
+  floorLevel?: FloorLevel;
   x: number;
   y: number;
   radiusPx: number;

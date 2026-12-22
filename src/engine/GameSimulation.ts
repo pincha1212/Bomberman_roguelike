@@ -3,7 +3,6 @@ import { getBotRosterExcluding, getCharacterDef } from '../game/characters';
 import { ExplosionAfterglow } from '../game/lighting';
 import {
   computeMatchStandings,
-  getCornerSpawnPoints,
   getGameModeDef,
   getSharedTeamPowerupBonus,
   isCoopSquadDefeated,
@@ -342,8 +341,7 @@ export class GameSimulation {
       isDead: false,
       isDowned: false,
       reviveProgressMs: 0,
-      respawnTimerMs: 0,
-      botCooldownMs: 320,
+          botCooldownMs: 320,
       tempBuffs: [],
     };
   }
@@ -2005,74 +2003,6 @@ export class GameSimulation {
     return blocked;
   }
 
-  private respawnBomberAtCorner(bp: PlayerState): void {
-    const gridH = this.tiles.length;
-    const gridW = this.tiles[0]?.length ?? 15;
-    const corners = getCornerSpawnPoints(gridW, gridH);
-    const preferred = corners[(bp.spawnCornerIndex ?? 0) % corners.length] ?? { x: 1, y: 1 };
-    const blockedTiles = this.getOccupiedEntitySpawnTiles(bp);
-    for (const key of this.getDangerousTileSet()) blockedTiles.add(key);
-    const safeSpawn = findSafeEntitySpawnTile(
-      this.tiles,
-      preferred,
-      bp.width,
-      bp.height,
-      { bombs: this.bombs, blockedTiles }
-    );
-
-    if (!safeSpawn) {
-      bp.respawnTimerMs = 350;
-      return;
-    }
-
-    if (bp.carryingBombId) {
-      this.bombs = this.bombs.filter((bomb) => bomb.id !== bp.carryingBombId);
-      bp.carryingBombId = null;
-    }
-
-    bp.x = safeSpawn.x * TILE_SIZE + (TILE_SIZE - bp.width) / 2;
-    bp.y = safeSpawn.y * TILE_SIZE + (TILE_SIZE - bp.height) / 2;
-    bp.isDead = false;
-    bp.isDowned = false;
-    bp.reviveProgressMs = 0;
-    bp.respawnTimerMs = 0;
-    bp.health = bp.maxHealth;
-    bp.isMoving = false;
-    bp.isDashing = false;
-    bp.dashTimerMs = 0;
-    bp.isJumping = false;
-    bp.jumpProgress = 0;
-    bp.jumpStartPx = bp.x;
-    bp.jumpStartPy = bp.y;
-    bp.jumpTargetPx = bp.x;
-    bp.jumpTargetPy = bp.y;
-    bp.isInvincible = true;
-    bp.invincibleTimerMs = 2000;
-    bp.hitFlashMs = 0;
-    bp.carryingBombId = null;
-    bp.dashGhostTrails = [];
-    bp.botCooldownMs = 320;
-    bp.botTurnCommitMs = 0;
-    bp.botRecentTiles = [];
-    bp.botLastTileKey = `${Math.floor((bp.x + bp.width / 2) / TILE_SIZE)},${Math.floor((bp.y + bp.height / 2) / TILE_SIZE)}`;
-    bp.botNoProgressMs = 0;
-    bp.botLoopRecoveryMs = 0;
-    bp.dir = safeSpawn.y > gridH / 2 ? 'up' : 'down';
-    bp.visionAngle = directionToAngle(bp.dir);
-    bp.squashX = 0.82;
-    bp.squashY = 1.2;
-
-    if (bp.pet) {
-      bp.pet.x = bp.x;
-      bp.pet.y = bp.y;
-      bp.pet.dir = bp.dir;
-      bp.pet.isMoving = false;
-    }
-
-    this.renderer.spawnBurstPx(bp.x + bp.width / 2, bp.y + bp.height / 2, getCharacterDef(bp.characterId).palette.glow, 16, 1.0);
-    this.spawnFloater('¡REAPARECE!', bp.x + bp.width / 2, bp.y - 8, getCharacterDef(bp.characterId).palette.accent);
-  }
-
   private updateAllPlayers(dtMs: number, dtSec: number): void {
     for (const bp of this.players) {
       if (bp.tempBuffs && bp.tempBuffs.length > 0) {
@@ -2084,15 +2014,7 @@ export class GameSimulation {
         }
       }
 
-      if (bp.isDead) {
-        if ((bp.respawnTimerMs ?? 0) > 0) {
-          bp.respawnTimerMs = Math.max(0, (bp.respawnTimerMs ?? 0) - dtMs);
-          if (bp.respawnTimerMs <= 0) {
-            this.respawnBomberAtCorner(bp);
-          }
-        }
-        continue;
-      }
+      if (bp.isDead) continue;
 
       if (bp.isDowned) {
         // Co-op Revive Mechanic: standing within 1.15 tiles for 1.5s revives a downed ally
@@ -4401,11 +4323,13 @@ export class GameSimulation {
           this.addScoreForPlayer(p, -25);
         }
 
-        p.isDead = true;
-        p.respawnTimerMs =
-          (p.livesLeft ?? 0) > 0 ? getGameModeDef(this.gameMode).respawnDelayMs : 0;
+        p.isDead = (p.livesLeft ?? 0) <= 0;
+        if (!p.isDead) {
+          // A lost life does not remove or relocate the bomber: restore health in place.
+          p.health = p.maxHealth;
+        }
         this.spawnFloater(
-          p.livesLeft && p.livesLeft > 0 ? '¡ELIMINADO!' : '¡FUERA!',
+          p.isDead ? '¡FUERA!' : '¡VIDA -1!',
           p.x + p.width / 2,
           p.y,
           '#f87171'

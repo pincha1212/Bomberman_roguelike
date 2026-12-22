@@ -159,9 +159,9 @@ export function isCoopSquadDefeated(
 export function getCornerSpawnPoints(width: number, height: number): GridPoint[] {
   return [
     { x: 1, y: 1 },
-    { x: width - 2, y: height - 2 },
     { x: width - 2, y: 1 },
     { x: 1, y: height - 2 },
+    { x: width - 2, y: height - 2 },
   ];
 }
 

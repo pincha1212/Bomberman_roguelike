@@ -1,9 +1,10 @@
 import { BOMB_VARIANTS } from './bombs';
-import { BombEntity, BombVariantId, ExplosionEntity, QualityLevel, TILE_SIZE } from './types';
+import { BombEntity, BombVariantId, ExplosionEntity, FloorLevel, QualityLevel, TILE_SIZE } from './types';
 
 export interface DynamicLight2D {
   id: string;
   kind: 'bomb' | 'explosion' | 'afterglow';
+  floorLevel?: FloorLevel;
   x: number;
   y: number;
   radiusPx: number;
@@ -15,6 +16,7 @@ export interface DynamicLight2D {
 
 export interface ExplosionAfterglow {
   id: string;
+  floorLevel?: FloorLevel;
   x: number;
   y: number;
   radiusPx: number;
@@ -50,6 +52,7 @@ export function computeBombLocalLight(bomb: BombEntity, animTimeMs: number): Dyn
   return {
     id: `light_bomb_${bomb.id}`,
     kind: 'bomb',
+    floorLevel: bomb.floorLevel ?? 0,
     x: bomb.px,
     y: bomb.py,
     radiusPx,
@@ -79,6 +82,7 @@ export function computeExplosionDynamicLights(exp: ExplosionEntity): DynamicLigh
     {
       id: `light_exp_core_${exp.id}`,
       kind: 'explosion',
+      floorLevel: exp.floorLevel ?? 0,
       x: originX,
       y: originY,
       radiusPx: spreadRadius,
@@ -99,6 +103,7 @@ export function computeExplosionDynamicLights(exp: ExplosionEntity): DynamicLigh
     lights.push({
       id: `light_exp_tip_${exp.id}_${i}`,
       kind: 'explosion',
+      floorLevel: exp.floorLevel ?? 0,
       x: cx,
       y: cy,
       radiusPx: 122 * (0.85 + 0.2 * t),
@@ -143,6 +148,7 @@ export function collectPrioritizedDynamicLights(
     all.push({
       id: ag.id,
       kind: 'afterglow',
+      floorLevel: ag.floorLevel ?? 0,
       x: ag.x,
       y: ag.y,
       radiusPx: ag.radiusPx * (0.8 + 0.2 * ratio),

@@ -131,7 +131,8 @@ export interface RaisedPlatformLayer {
   tiles: TileType[][];
   bounds: { x: number; y: number; width: number; height: number };
   connections: PlatformAccessConnection[];
-  elevationPx: number;
+  /** Tile-space offset that places this board beside the main arena. */
+  worldOffset: GridPoint;
 }
 
 export type CameraMode = 'tactical' | 'action';
@@ -413,6 +414,7 @@ export interface MapCollapseState {
 export interface FloatingText {
   id: number;
   text: string;
+  floorLevel?: FloorLevel;
   x: number;
   y: number;
   color: string;

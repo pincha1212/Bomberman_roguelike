@@ -626,6 +626,7 @@ export class CanvasGameRenderer {
     players: PlayerState[] | undefined,
     worldW: number,
     worldH: number,
+    platform: RaisedPlatformLayer | null,
     dtSec: number,
     hasBossHud: boolean
   ): { topInset: number } {
@@ -640,6 +641,7 @@ export class CanvasGameRenderer {
     const availW = Math.max(200, this.viewportW - sidePad * 2);
     const availH = Math.max(200, this.viewportH - topHudMargin - bottomPad);
     const fitZoom = Math.min(availW / worldW, availH / worldH);
+    const platformOffsetX = platform ? platform.worldOffset.x * TILE_SIZE : 0;
     const clampedDt = Math.min(0.05, Math.max(0.001, dtSec));
     const expLerp = (rate: number) => 1 - Math.exp(-rate * clampedDt);
 
@@ -662,7 +664,8 @@ export class CanvasGameRenderer {
       let minY = Infinity;
       let maxY = -Infinity;
       for (const fp of focusPlayers) {
-        const fx = fp.x + fp.width / 2;
+        const floorOffsetX = (fp.floorLevel ?? 0) === 1 ? platformOffsetX : 0;
+        const fx = fp.x + fp.width / 2 + floorOffsetX;
         const fy = fp.y + fp.height / 2;
         sumX += fx;
         sumY += fy;
@@ -739,7 +742,11 @@ export class CanvasGameRenderer {
     const gridW = tiles[0]?.length ?? 0;
     if (gridW === 0 || gridH === 0) return;
 
-    const worldW = gridW * TILE_SIZE;
+    const groundWorldW = gridW * TILE_SIZE;
+    const platformWorldRight = platform
+      ? (platform.worldOffset.x + platform.bounds.x + platform.bounds.width) * TILE_SIZE
+      : groundWorldW;
+    const worldW = Math.max(groundWorldW, platformWorldRight);
     const worldH = gridH * TILE_SIZE;
 
     this.ensureTerrainCache(tiles, gridRevision, mapSalt, dirtTiles, wallTheme);
@@ -751,6 +758,7 @@ export class CanvasGameRenderer {
       players,
       worldW,
       worldH,
+      platform,
       dtSec,
       Boolean(boss && !boss.defeated)
     );
@@ -830,68 +838,76 @@ export class CanvasGameRenderer {
 
     const floorTilesFor = (floorLevel: 0 | 1): TileType[][] =>
       floorLevel === 1 && platform ? platform.tiles : tiles;
-    const floorOffsetFor = (floorLevel: 0 | 1): number =>
-      floorLevel === 1 && platform ? -platform.elevationPx : 0;
-    // Raised platform is a real second deck, drawn above the base arena.
+    const floorOffsetXFor = (floorLevel: 0 | 1): number =>
+      floorLevel === 1 && platform ? platform.worldOffset.x * TILE_SIZE : 0;
+
+    // A separate board occupies its own world-space area to the right.
+    // It reuses the main board's exact floor, wall, block and AO sprite routines.
     if (platform) {
       const { x, y, width, height } = platform.bounds;
-      const elevation = platform.elevationPx;
-      ctx.save();
-      ctx.fillStyle = 'rgba(4, 10, 22, 0.38)';
-      ctx.fillRect(x * TILE_SIZE + 3, (y + height) * TILE_SIZE - elevation + 4, width * TILE_SIZE - 6, elevation + 8);
+      const boardOffsetX = platform.worldOffset.x * TILE_SIZE;
+      const boardX = x * TILE_SIZE + boardOffsetX;
+      const boardY = y * TILE_SIZE;
 
+      ctx.save();
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+      ctx.fillRect(boardX + 5, boardY + 5, width * TILE_SIZE - 10, height * TILE_SIZE - 10);
+
+      // Pass 1: biome floor sprites, identical to ensureTerrainCache().
+      for (let gy = y; gy < y + height; gy++) {
+        for (let gx = x; gx < x + width; gx++) {
+          drawFloorTile2D(
+            ctx, gx, gy, gx * TILE_SIZE + boardOffsetX, gy * TILE_SIZE,
+            CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH
+          );
+        }
+      }
+
+      // Pass 2: same contact shadows and ambient occlusion as the main board.
+      for (let gy = y; gy < y + height; gy++) {
+        for (let gx = x; gx < x + width; gx++) {
+          drawFloorContactOcclusion2D(
+            ctx, gx, gy, gx * TILE_SIZE + boardOffsetX, gy * TILE_SIZE, platform.tiles
+          );
+        }
+      }
+
+      // Pass 3: same 2.5D wall and destructible-block sprites, theme and salt.
       for (let gy = y; gy < y + height; gy++) {
         for (let gx = x; gx < x + width; gx++) {
           const tile = platform.tiles[gy]?.[gx] ?? TileType.WALL;
-          const px = gx * TILE_SIZE;
-          const py = gy * TILE_SIZE - elevation;
-          if (tile === TileType.EMPTY) {
-            drawFloorTile2D(ctx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
-          } else if (tile === TileType.WALL) {
-            drawFloorTile2D(ctx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
+          const px = gx * TILE_SIZE + boardOffsetX;
+          const py = gy * TILE_SIZE;
+          if (tile === TileType.WALL) {
             drawWallTile2D(ctx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, platform.tiles, wallTheme);
           } else if (tile === TileType.BLOCK) {
-            drawFloorTile2D(ctx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
             drawBlockTile2D(ctx, px, py, CLASSIC_ARENA_PALETTE, gx, gy, mapSalt, wallTheme);
           }
         }
       }
 
-      // Visible 3D side face and bright outline make this read as a separate board.
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.96)';
-      ctx.fillRect(x * TILE_SIZE + 2, (y + height) * TILE_SIZE - elevation, width * TILE_SIZE - 4, elevation - 2);
-      ctx.fillStyle = 'rgba(30, 41, 59, 0.94)';
-      ctx.fillRect(x * TILE_SIZE + 2, y * TILE_SIZE - elevation + 2, 9, height * TILE_SIZE - 4);
-      ctx.strokeStyle = 'rgba(125, 211, 252, 0.85)';
-      ctx.lineWidth = 3;
-      ctx.strokeRect(
-        x * TILE_SIZE + 2,
-        y * TILE_SIZE - elevation + 2,
-        width * TILE_SIZE - 4,
-        height * TILE_SIZE - 4
-      );
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.72)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(x * TILE_SIZE + 3, (y + height) * TILE_SIZE - elevation);
-      ctx.lineTo((x + width) * TILE_SIZE - 3, (y + height) * TILE_SIZE - elevation);
-      ctx.stroke();
+      // The frame identifies the second board without replacing its artwork.
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.95)';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(boardX + 2, boardY + 2, width * TILE_SIZE - 4, height * TILE_SIZE - 4);
+      ctx.strokeStyle = 'rgba(30, 64, 90, 0.95)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(boardX + 7, boardY + 7, width * TILE_SIZE - 14, height * TILE_SIZE - 14);
 
-      ctx.save();
-      ctx.fillStyle = 'rgba(191, 219, 254, 0.9)';
-      ctx.font = 'bold 10px sans-serif';
+      ctx.fillStyle = 'rgba(191, 219, 254, 0.96)';
+      ctx.font = 'bold 11px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('NIVEL ELEVADO', (x + width / 2) * TILE_SIZE, (y + 1) * TILE_SIZE - elevation + 12);
-      ctx.restore();
+      ctx.fillText('SEGUNDO TABLERO', boardX + (width * TILE_SIZE) / 2, boardY - 8);
 
+      // The stairs and bridge cross the visible gap between both independent boards.
       for (const connection of platform.connections) {
         const gx = (connection.ground.x + 0.5) * TILE_SIZE;
         const gy = (connection.ground.y + 0.5) * TILE_SIZE;
-        const px = (connection.platform.x + 0.5) * TILE_SIZE;
-        const py = (connection.platform.y + 0.5) * TILE_SIZE - elevation;
+        const px = (connection.platform.x + platform.worldOffset.x + 0.5) * TILE_SIZE;
+        const py = (connection.platform.y + 0.5) * TILE_SIZE;
 
-        ctx.strokeStyle = 'rgba(15, 23, 42, 0.95)';
-        ctx.lineWidth = 22;
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.98)';
+        ctx.lineWidth = 24;
         ctx.lineCap = 'square';
         ctx.beginPath();
         ctx.moveTo(gx, gy);
@@ -899,8 +915,7 @@ export class CanvasGameRenderer {
         ctx.stroke();
 
         ctx.strokeStyle = connection.kind === 'stairs' ? '#60a5fa' : '#cbd5e1';
-        ctx.lineWidth = 15;
-        ctx.lineCap = 'square';
+        ctx.lineWidth = 16;
         ctx.beginPath();
         ctx.moveTo(gx, gy);
         ctx.lineTo(px, py);
@@ -909,22 +924,21 @@ export class CanvasGameRenderer {
         if (connection.kind === 'stairs') {
           ctx.strokeStyle = '#dbeafe';
           ctx.lineWidth = 3;
-          for (let step = 1; step <= 3; step++) {
-            const t = step / 4;
+          for (let step = 1; step <= 4; step++) {
+            const t = step / 5;
             const cx = gx + (px - gx) * t;
-            const cy = gy + (py - gy) * t;
             ctx.beginPath();
-            ctx.moveTo(cx - 15, cy);
-            ctx.lineTo(cx + 15, cy);
+            ctx.moveTo(cx, gy - 13);
+            ctx.lineTo(cx, gy + 13);
             ctx.stroke();
           }
         } else {
-          ctx.strokeStyle = 'rgba(71, 85, 105, 0.95)';
+          ctx.strokeStyle = 'rgba(71, 85, 105, 0.98)';
           ctx.lineWidth = 2;
           for (const side of [-1, 1]) {
             ctx.beginPath();
-            ctx.moveTo(gx + side * 12, gy);
-            ctx.lineTo(px + side * 12, py);
+            ctx.moveTo(gx, gy + side * 12);
+            ctx.lineTo(px, py + side * 12);
             ctx.stroke();
           }
         }
@@ -935,9 +949,9 @@ export class CanvasGameRenderer {
     const allPlayers = players && players.length > 0 ? players : [player];
     const isMultiMode = gameMode === 'ffa' || gameMode === 'teams2v2' || gameMode === 'coop' || allPlayers.length > 1;
     const playerFloorLevel = (player.floorLevel ?? 0) as 0 | 1;
-    const playerFloorOffset = floorOffsetFor(playerFloorLevel);
-    const px = player.x + player.width / 2;
-    const py = player.y + player.height / 2 + playerFloorOffset;
+    const playerFloorOffsetX = floorOffsetXFor(playerFloorLevel);
+    const px = player.x + player.width / 2 + playerFloorOffsetX;
+    const py = player.y + player.height / 2;
     const petBonuses = getPetEffectiveBonuses(player.pet);
     const tempVisorBonus = (player.tempBuffs ?? []).some((b) => b.id === 'full_visor' && b.remainingMs > 0) ? 2.6 : 0;
     const playerVis = getPlayerVisionProfile(player.visionLevel ?? 0, petBonuses.visionTilesBonus + tempVisorBonus);
@@ -958,8 +972,8 @@ export class CanvasGameRenderer {
       const pVis = getPlayerVisionProfile(p.visionLevel ?? 0, pPet.visionTilesBonus + pBuffBonus);
       const softR = isPrimary ? this.smoothedVisorRadius : pVis.softCircleRadiusPx;
       observers.push({
-        x: p.x + p.width / 2,
-        y: p.y + p.height / 2 + floorOffsetFor((p.floorLevel ?? 0) as 0 | 1),
+        x: p.x + p.width / 2 + floorOffsetXFor((p.floorLevel ?? 0) as 0 | 1),
+        y: p.y + p.height / 2,
         fullRadiusPx: pVis.rangePx,
         fadeRadiusPx: softR + 72,
       });
@@ -974,7 +988,10 @@ export class CanvasGameRenderer {
     }
 
     const dynamicLights = isPlayingVision
-      ? collectPrioritizedDynamicLights(bombs, explosions, afterglows, animTimeMs, quality)
+      ? collectPrioritizedDynamicLights(bombs, explosions, afterglows, animTimeMs, quality).map((light) => ({
+          ...light,
+          x: light.x + floorOffsetXFor((light.floorLevel ?? 0) as 0 | 1),
+        }))
       : [];
     const lightBudget = QUALITY_LIGHT_BUDGET[quality] ?? QUALITY_LIGHT_BUDGET.medium;
     const seenVisKeys = new Set<string>();
@@ -991,7 +1008,7 @@ export class CanvasGameRenderer {
       const itemFloor = (item.floorLevel ?? 0) as 0 | 1;
       const itemTiles = floorTilesFor(itemFloor);
       if (itemTiles[item.gy]?.[item.gx] === TileType.BLOCK) continue;
-      const itemOffset = floorOffsetFor(itemFloor);
+      const itemOffsetX = floorOffsetXFor(itemFloor);
       const targetAlpha = !isPlayingVision
         ? 1
         : computeEntityPriorityAlpha({
@@ -999,8 +1016,8 @@ export class CanvasGameRenderer {
             observers,
             lights: dynamicLights,
             priority: 'normal',
-            rx: item.gx * TILE_SIZE + 8,
-            ry: item.gy * TILE_SIZE + 8 + itemOffset,
+            rx: item.gx * TILE_SIZE + 8 + itemOffsetX,
+            ry: item.gy * TILE_SIZE + 8,
             rw: TILE_SIZE - 16,
             rh: TILE_SIZE - 16,
           });
@@ -1010,7 +1027,7 @@ export class CanvasGameRenderer {
       if (alpha <= 0.02) continue;
       visiblePickupCount += 1;
       ctx.save();
-      if (itemOffset !== 0) ctx.translate(0, itemOffset);
+      if (itemOffsetX !== 0) ctx.translate(itemOffsetX, 0);
       ctx.globalAlpha = alpha;
       drawPickup2D(ctx, item, animTimeMs);
       ctx.restore();
@@ -1021,7 +1038,7 @@ export class CanvasGameRenderer {
     for (const bomb of bombs) {
       const bombFloor = (bomb.floorLevel ?? 0) as 0 | 1;
       if (bomb.state !== 'CARRIED' && bomb.state !== 'THROWN') {
-        const bombOffset = floorOffsetFor(bombFloor);
+        const bombOffsetX = floorOffsetXFor(bombFloor);
         const targetAlpha = !isPlayingVision
           ? 1
           : computeEntityPriorityAlpha({
@@ -1029,8 +1046,8 @@ export class CanvasGameRenderer {
               observers,
               lights: dynamicLights,
               priority: 'critical',
-              rx: bomb.px - 14,
-              ry: bomb.py - 14 + bombOffset,
+              rx: bomb.px - 14 + bombOffsetX,
+              ry: bomb.py - 14,
               rw: 28,
               rh: 28,
             });
@@ -1051,12 +1068,12 @@ export class CanvasGameRenderer {
       if (entry.alpha < 0.995) {
         ctx.save();
         ctx.globalAlpha = entry.alpha;
-        ctx.translate(0, floorOffsetFor(entry.floorLevel));
+        ctx.translate(floorOffsetXFor(entry.floorLevel), 0);
         drawBombTelegraph2D(ctx, entry.bomb, floorTilesFor(entry.floorLevel), animTimeMs);
         ctx.restore();
       } else {
         ctx.save();
-        ctx.translate(0, floorOffsetFor(entry.floorLevel));
+        ctx.translate(floorOffsetXFor(entry.floorLevel), 0);
         drawBombTelegraph2D(ctx, entry.bomb, floorTilesFor(entry.floorLevel), animTimeMs);
         ctx.restore();
       }
@@ -1067,12 +1084,12 @@ export class CanvasGameRenderer {
       if (entry.alpha < 0.995) {
         ctx.save();
         ctx.globalAlpha = entry.alpha;
-        ctx.translate(0, floorOffsetFor(entry.floorLevel));
+        ctx.translate(floorOffsetXFor(entry.floorLevel), 0);
         drawBomb2D(ctx, entry.bomb, player, animTimeMs);
         ctx.restore();
       } else {
         ctx.save();
-        ctx.translate(0, floorOffsetFor(entry.floorLevel));
+        ctx.translate(floorOffsetXFor(entry.floorLevel), 0);
         drawBomb2D(ctx, entry.bomb, player, animTimeMs);
         ctx.restore();
       }
@@ -1082,7 +1099,7 @@ export class CanvasGameRenderer {
     for (const exp of explosions) {
       const expFloor = (exp.floorLevel ?? 0) as 0 | 1;
       ctx.save();
-      ctx.translate(0, floorOffsetFor(expFloor));
+      ctx.translate(floorOffsetXFor(expFloor), 0);
       drawExplosion2D(ctx, exp);
       ctx.restore();
     }
@@ -1092,7 +1109,7 @@ export class CanvasGameRenderer {
     // 7. Enemies & Boss (high priority: smooth silhouette floor outside visor, full brightness near bomb light or visor)
     for (const enemy of enemies) {
       const enemyFloor = (enemy.floorLevel ?? 0) as 0 | 1;
-      const enemyOffset = floorOffsetFor(enemyFloor);
+      const enemyOffsetX = floorOffsetXFor(enemyFloor);
       const targetAlpha = !isPlayingVision
         ? 1
         : computeEntityPriorityAlpha({
@@ -1100,8 +1117,8 @@ export class CanvasGameRenderer {
             observers,
             lights: dynamicLights,
             priority: 'high',
-            rx: enemy.x,
-            ry: enemy.y + enemyOffset,
+            rx: enemy.x + enemyOffsetX,
+            ry: enemy.y,
             rw: enemy.width,
             rh: enemy.height,
           });
@@ -1112,13 +1129,13 @@ export class CanvasGameRenderer {
       visibleEnemyCount += 1;
 
       ctx.save();
-      ctx.translate(0, enemyOffset);
+      ctx.translate(enemyOffsetX, 0);
       ctx.globalAlpha = alpha;
       drawEnemy2D(ctx, enemy, animTimeMs);
       ctx.restore();
 
       if (lightBudget.enableRimTint && dynamicLights.length > 0) {
-        const ex = enemy.x + enemy.width * 0.5;
+        const ex = enemy.x + enemy.width * 0.5 + enemyOffsetX;
         const ey = enemy.y + enemy.height * 0.5;
         const { illumination, dominantColor } = computeLightIlluminationAt(ex, ey, dynamicLights);
         if (illumination > 0.16 && dominantColor) {
@@ -1167,7 +1184,7 @@ export class CanvasGameRenderer {
     for (const bomb of bombs) {
       if (bomb.state === 'CARRIED' || bomb.state === 'THROWN') {
         const bombFloor = (bomb.floorLevel ?? 0) as 0 | 1;
-        const bombOffset = floorOffsetFor(bombFloor);
+        const bombOffsetX = floorOffsetXFor(bombFloor);
         const targetAlpha =
           !isPlayingVision || bomb.state === 'CARRIED'
             ? 1
@@ -1176,8 +1193,8 @@ export class CanvasGameRenderer {
                 observers,
                 lights: dynamicLights,
                 priority: 'critical',
-                rx: bomb.px - 14,
-                ry: bomb.py - 14 + bombOffset,
+                rx: bomb.px - 14 + bombOffsetX,
+                ry: bomb.py - 14,
                 rw: 28,
                 rh: 28,
               });
@@ -1189,12 +1206,12 @@ export class CanvasGameRenderer {
           if (alpha < 0.995) {
             ctx.save();
             ctx.globalAlpha = alpha;
-            ctx.translate(0, bombOffset);
+            ctx.translate(bombOffsetX, 0);
             drawBomb2D(ctx, bomb, player, animTimeMs);
             ctx.restore();
           } else {
             ctx.save();
-            ctx.translate(0, bombOffset);
+            ctx.translate(bombOffsetX, 0);
             drawBomb2D(ctx, bomb, player, animTimeMs);
             ctx.restore();
           }
@@ -1284,7 +1301,10 @@ export class CanvasGameRenderer {
 
     // 11b. Cyan Pet Sonar Ping Rings & Brief Threat Markers through darkness
     if (isPlayingVision && sonarPings.length > 0) {
+      ctx.save();
+      ctx.translate(playerFloorOffsetX, 0);
       drawSonarPings2D(ctx, sonarPings);
+      ctx.restore();
     }
     if (isPlayingVision && sonarRevealMs > 0) {
       const markerAlpha = Math.min(0.85, sonarRevealMs / 800);
@@ -1294,8 +1314,9 @@ export class CanvasGameRenderer {
       ctx.globalAlpha = markerAlpha;
       const pulseR = 16 + Math.sin(animTimeMs * 0.015) * 3;
       for (const enemy of enemies) {
-        if (enemy.dying) continue;
-        const ex = enemy.x + enemy.width / 2;
+        if (enemy.dying || (enemy.floorLevel ?? 0) !== playerFloorLevel) continue;
+        const enemyOffsetX = floorOffsetXFor((enemy.floorLevel ?? 0) as 0 | 1);
+        const ex = enemy.x + enemy.width / 2 + enemyOffsetX;
         const ey = enemy.y + enemy.height / 2;
         if (Math.hypot(ex - px, ey - py) <= 6.2 * TILE_SIZE) {
           ctx.beginPath();
@@ -1303,7 +1324,7 @@ export class CanvasGameRenderer {
           ctx.stroke();
         }
       }
-      if (boss && !boss.defeated) {
+      if (playerFloorLevel === 0 && boss && !boss.defeated) {
         const bx = boss.x + boss.width / 2;
         const by = boss.y + boss.height / 2;
         if (Math.hypot(bx - px, by - py) <= 6.8 * TILE_SIZE) {
@@ -1365,7 +1386,7 @@ export class CanvasGameRenderer {
         const bomberFloor = (bp.floorLevel ?? 0) as 0 | 1;
         const bomberGx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
         const bomberGy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
-        const bomberOffset = floorOffsetFor(bomberFloor);
+        const bomberOffsetX = floorOffsetXFor(bomberFloor);
 
         const isPrimaryOrAlly =
           bp === player ||
@@ -1377,8 +1398,8 @@ export class CanvasGameRenderer {
           const targetAlpha = computePlayerVisibilityAlpha({
             tiles,
             observers,
-            rx: bp.x,
-            ry: bp.y + bomberOffset,
+            rx: bp.x + bomberOffsetX,
+            ry: bp.y,
             rw: bp.width,
             rh: bp.height,
           });
@@ -1394,7 +1415,7 @@ export class CanvasGameRenderer {
 
         if (!bp.ridingMinecartId) {
           ctx.save();
-          ctx.translate(0, bomberOffset);
+          ctx.translate(bomberOffsetX, 0);
           ctx.globalAlpha = pAlpha;
 
           const showLoosePet = Boolean(bp.pet && (!bp.pet.mounted || bp.pet.status === 'injured'));
@@ -1412,8 +1433,8 @@ export class CanvasGameRenderer {
         }
 
         if (lightBudget.enableRimTint && dynamicLights.length > 0) {
-          const bcx = bp.x + bp.width * 0.5;
-          const bcy = bp.y + bp.height * 0.5 + bomberOffset;
+          const bcx = bp.x + bp.width * 0.5 + bomberOffsetX;
+          const bcy = bp.y + bp.height * 0.5;
           const { illumination, dominantColor } = computeLightIlluminationAt(bcx, bcy, dynamicLights);
           if (illumination > 0.22 && dominantColor) {
             ctx.save();
@@ -1463,15 +1484,19 @@ export class CanvasGameRenderer {
     }
 
     // 13. Floating combat/pickup text (visible near any observer or active light)
+    const worldFloaters = floaters.map((fl) => ({
+      ...fl,
+      x: fl.x + floorOffsetXFor((fl.floorLevel ?? 0) as 0 | 1),
+    }));
     const visibleFloaters = isPlayingVision
-      ? floaters.filter((fl) => {
+      ? worldFloaters.filter((fl) => {
           for (const obs of observers) {
             if (Math.hypot(fl.x - obs.x, fl.y - obs.y) <= obs.fadeRadiusPx + 36) return true;
           }
           const { illumination } = computeLightIlluminationAt(fl.x, fl.y, dynamicLights);
           return illumination > 0.2;
         })
-      : floaters;
+      : worldFloaters;
     drawFloaters2D(ctx, visibleFloaters);
 
     ctx.restore();

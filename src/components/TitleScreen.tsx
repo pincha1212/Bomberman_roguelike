@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { User as FirebaseUser } from 'firebase/auth';
-import { CharacterId, GameModeId, QualityLevel } from '../game/types';
+import { CharacterId, CharacterSkinId, GameModeId, QualityLevel } from '../game/types';
 import { CHARACTER_ORDER, CHARACTER_ROSTER, getCharacterDef } from '../game/characters';
+import { CHARACTER_SKINS, CHARACTER_SKIN_ORDER, getSkinDef } from '../game/skins';
 import { GAME_MODE_DEFS, GAME_MODE_ORDER } from '../game/modes';
 import { AuthBar } from './AuthBar';
 import { CharacterAvatar, FullscreenIcon, TitleEmblem, TrophyIcon } from './GameIcons';
@@ -14,11 +15,13 @@ interface TitleScreenProps {
   isFullscreen: boolean;
   selectedMode: GameModeId;
   selectedCharacter: CharacterId;
+  selectedSkin: CharacterSkinId;
   localP2Enabled: boolean;
   localP2Character: CharacterId;
   onSelectQuality: (q: QualityLevel) => void;
   onSelectMode: (mode: GameModeId) => void;
   onSelectCharacter: (charId: CharacterId) => void;
+  onSelectSkin: (skinId: CharacterSkinId) => void;
   onToggleLocalP2: (val: boolean) => void;
   onSelectP2Character: (charId: CharacterId) => void;
   onStartGame: () => void;
@@ -39,11 +42,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   isFullscreen,
   selectedMode,
   selectedCharacter,
+  selectedSkin,
   localP2Enabled,
   localP2Character,
   onSelectQuality,
   onSelectMode,
   onSelectCharacter,
+  onSelectSkin,
   onToggleLocalP2,
   onSelectP2Character,
   onStartGame,
@@ -53,6 +58,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [activeTab, setActiveTab] = useState<'play' | 'leaderboard'>('play');
   const activeModeDef = GAME_MODE_DEFS[selectedMode];
   const charDef = getCharacterDef(selectedCharacter);
+  const skinDef = getSkinDef(selectedSkin);
   const p2CharDef = getCharacterDef(localP2Character);
 
   return (
@@ -71,7 +77,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 BOMBERMAN
               </h1>
               <div className="font-mono-tabular text-[10px] tracking-widest text-slate-400">
-                MONTURA UPDATE v10.20.0
+                ARENA &amp; SKINS EXPANSION v10.21.0
               </div>
             </div>
           </div>
@@ -208,6 +214,46 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   );
                 })}
               </div>
+
+              {/* Alternate Palette / Skin Selector */}
+              <div className="flex flex-col gap-1 pt-1">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="font-semibold tracking-wider text-slate-400 uppercase">Paleta / Skin</span>
+                  <span className="font-mono-tabular" style={{ color: skinDef.accent }}>
+                    {skinDef.label}
+                  </span>
+                </div>
+                <div className="grid grid-cols-5 gap-1.5" role="radiogroup" aria-label="Paleta del personaje">
+                  {CHARACTER_SKIN_ORDER.map((sid) => {
+                    const sk = CHARACTER_SKINS[sid];
+                    const selected = selectedSkin === sid;
+                    return (
+                      <button
+                        key={sid}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        aria-label={`Skin ${sk.label}`}
+                        onClick={() => onSelectSkin(sid)}
+                        className={`px-1 py-1.5 rounded-lg border flex flex-col items-center gap-1 transition cursor-pointer ${
+                          selected
+                            ? 'bg-slate-900 text-slate-100 shadow-sm'
+                            : 'bg-[#0b101d] border-[#243150] text-slate-400 hover:border-slate-600'
+                        }`}
+                        style={selected ? { borderColor: sk.accent } : undefined}
+                      >
+                        <span
+                          className="w-4 h-4 rounded-full border border-white/25"
+                          style={{
+                            background: `linear-gradient(135deg, ${sk.swatch} 55%, ${sk.accent} 100%)`,
+                          }}
+                        />
+                        <span className="text-[9px] font-bold tracking-tight truncate">{sk.shortLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             {/* Local 2P Toggle & P2 Character Selector (driven by mode metadata) */}
@@ -317,6 +363,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           <button
             type="button"
             data-start="true"
+            data-title-start="true"
             onClick={(e) => {
               e.currentTarget.blur();
               onStartGame();
@@ -338,7 +385,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           <span><strong className="text-slate-200">Q</strong> Tipo</span>
           <span><strong className="text-slate-200">R</strong> Detonar</span>
           <span><strong className="text-slate-200">SHIFT</strong> Habilidad</span>
-          <span><strong className="text-slate-200">E</strong> Mascota</span>
+          <span><strong className="text-slate-200">E</strong> Montura</span>
           <span><strong className="text-slate-200">C</strong> Cámara</span>
         </div>
       </div>

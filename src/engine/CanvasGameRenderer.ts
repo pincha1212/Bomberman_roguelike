@@ -22,14 +22,18 @@ import {
   BossEntity,
   CameraMode,
   CollapseBlock,
+  ConveyorBelt,
   EnemyEntity,
   ExplosionEntity,
   FloatingText,
   GameModeId,
   GamePhase,
   ItemPickup,
+  MinecartEntity,
   PlayerState,
+  PressureTrap,
   QualityLevel,
+  RailSegment,
   SonarPing,
   TILE_SIZE,
   TileType,
@@ -42,6 +46,7 @@ import {
   drawBombTelegraph2D,
   drawBoss2D,
   drawCompanionPet2D,
+  drawConveyorBelt2D,
   drawDirtTile2D,
   drawEnemy2D,
   drawExplosion2D,
@@ -49,6 +54,7 @@ import {
   drawFloorTile2D,
   drawPickup2D,
   drawPlayer2D,
+  drawPressureTrap2D,
   drawRoundedRect,
   drawSonarPings2D,
   drawTrampoline2D,
@@ -60,6 +66,11 @@ import {
   drawCornerBeaconGlows2D,
   drawFloorContactOcclusion2D,
 } from './boardSprites';
+import {
+  drawGroundRailPass2D,
+  drawMinecart2D,
+  drawOverheadViaduct2D,
+} from './minecartSprites';
 
 export interface RenderFrameInput {
   phase: GamePhase;
@@ -81,6 +92,10 @@ export interface RenderFrameInput {
   fallingBlocks: CollapseBlock[];
   floaters: FloatingText[];
   trampolines: TrampolineEntity[];
+  conveyors?: ConveyorBelt[];
+  traps?: PressureTrap[];
+  rails?: RailSegment[];
+  minecarts?: MinecartEntity[];
   sonarPings?: SonarPing[];
   sonarRevealMs?: number;
   shakeTrauma: number;
@@ -243,23 +258,20 @@ export class CanvasGameRenderer {
   }
 
   private timerId: number | null = null;
-  private lastLoopMs = 0;
 
-  public scheduleNextFrame(cb: (nowMs: number) => void): void {
-    const now = performance.now();
-    const elapsed = now - this.lastLoopMs;
-    this.lastLoopMs = now;
-    if (elapsed < 14) {
+  public scheduleNextFrame(cb: (nowMs: number) => void, workMs = 0, isTitle = false): void {
+    if (isTitle) {
+      // Title backdrop is dimmed behind menus; ~25-30fps keeps CPU/compositor snappy for UI interaction
       this.timerId = window.setTimeout(() => {
         this.timerId = null;
         this.rafId = window.requestAnimationFrame(cb);
-      }, 16);
-    } else if (elapsed > 28) {
-      // Under heavy CPU/software rasterization, yield 2ms so compositor & input remain responsive
+      }, 28);
+    } else if (workMs > 4 || navigator.webdriver) {
+      // Under heavy CPU/software rasterization (or automated browser), yield briefly so compositor & input stay responsive
       this.timerId = window.setTimeout(() => {
         this.timerId = null;
         this.rafId = window.requestAnimationFrame(cb);
-      }, 2);
+      }, 12);
     } else {
       this.rafId = window.requestAnimationFrame(cb);
     }
@@ -708,6 +720,10 @@ export class CanvasGameRenderer {
       fallingBlocks,
       floaters,
       trampolines,
+      conveyors = [],
+      traps = [],
+      rails = [],
+      minecarts = [],
       sonarPings = [],
       sonarRevealMs = 0,
       shakeTrauma,
@@ -795,7 +811,16 @@ export class CanvasGameRenderer {
     // 3a. Animated glowing sconces on the 4 corner bastions
     drawCornerBeaconGlows2D(ctx, gridW, gridH, wallTheme, animTimeMs);
 
-    // 3b. Trampolines (Jump Pads / Arcane Vents)
+    // 3b. Ground rails, pass-under lanes, conveyor belts, pressure traps, and Trampolines
+    if (rails.length > 0) {
+      drawGroundRailPass2D(ctx, rails, animTimeMs);
+    }
+    for (const belt of conveyors) {
+      drawConveyorBelt2D(ctx, belt, animTimeMs);
+    }
+    for (const trap of traps) {
+      drawPressureTrap2D(ctx, trap, animTimeMs);
+    }
     for (const t of trampolines) {
       drawTrampoline2D(ctx, t.gx * TILE_SIZE, t.gy * TILE_SIZE, t.phase, animTimeMs);
     }
@@ -1162,7 +1187,46 @@ export class CanvasGameRenderer {
       ctx.restore();
     }
 
-    // 12. Autonomous / Injured Companion Pets + All Active Bombers sorted by Y
+    const resolveCartDrawAlpha = (cart: MinecartEntity, rider: PlayerState | null): number => {
+      if (!isPlayingVision) return 1;
+      if (rider) {
+        const isPrimaryOrAlly =
+          rider === player ||
+          rider.id === player.id ||
+          shouldShareVisionWith(gameMode, player, rider);
+        if (isPrimaryOrAlly) return 1;
+      }
+      const targetAlpha = computeEntityPriorityAlpha({
+        tiles,
+        observers,
+        lights: dynamicLights,
+        priority: rider ? 'high' : 'normal',
+        rx: cart.x,
+        ry: cart.y,
+        rw: cart.width,
+        rh: cart.height,
+      });
+      return this.resolveSmoothedAlpha(`cart:${cart.id}`, targetAlpha, dtSec, seenVisKeys);
+    };
+
+    // 12. Ground Minecarts + Companion Pets + Active Bombers sorted by Y
+    const groundCarts = minecarts.filter((c) => c.hp > 0 && c.elevation === 0 && !c.isAirborne);
+    for (const cart of groundCarts) {
+      const rider = cart.riderPlayerId
+        ? (allPlayers.find((p) => p.id === cart.riderPlayerId && !p.isDead && !p.isDowned) ?? null)
+        : null;
+      const cAlpha = resolveCartDrawAlpha(cart, rider);
+      if (cAlpha <= 0.02) continue;
+      if (cAlpha < 0.995) {
+        ctx.save();
+        ctx.globalAlpha = cAlpha;
+        drawMinecart2D(ctx, cart, rider, animTimeMs);
+        ctx.restore();
+      } else {
+        drawMinecart2D(ctx, cart, rider, animTimeMs);
+      }
+    }
+
     if (phase !== 'title') {
       const sortedPlayers = allPlayers.length > 1
         ? [...allPlayers].sort((a, b) => a.y - b.y)
@@ -1196,24 +1260,26 @@ export class CanvasGameRenderer {
 
         if (pAlpha <= 0.02) continue;
 
-        if (pAlpha < 0.995) {
-          ctx.save();
-          ctx.globalAlpha = pAlpha;
-        }
-
-        const showLoosePet = Boolean(bp.pet && (!bp.pet.mounted || bp.pet.status === 'injured'));
-        if (showLoosePet && bp.pet && bp.pet.y < bp.y) {
-          drawCompanionPet2D(ctx, bp.pet, animTimeMs);
-          drawPlayer2D(ctx, bp, animTimeMs, isMultiMode);
-        } else {
-          drawPlayer2D(ctx, bp, animTimeMs, isMultiMode);
-          if (showLoosePet && bp.pet) {
-            drawCompanionPet2D(ctx, bp.pet, animTimeMs);
+        if (!bp.ridingMinecartId) {
+          if (pAlpha < 0.995) {
+            ctx.save();
+            ctx.globalAlpha = pAlpha;
           }
-        }
 
-        if (pAlpha < 0.995) {
-          ctx.restore();
+          const showLoosePet = Boolean(bp.pet && (!bp.pet.mounted || bp.pet.status === 'injured'));
+          if (showLoosePet && bp.pet && bp.pet.y < bp.y) {
+            drawCompanionPet2D(ctx, bp.pet, animTimeMs);
+            drawPlayer2D(ctx, bp, animTimeMs, isMultiMode);
+          } else {
+            drawPlayer2D(ctx, bp, animTimeMs, isMultiMode);
+            if (showLoosePet && bp.pet) {
+              drawCompanionPet2D(ctx, bp.pet, animTimeMs);
+            }
+          }
+
+          if (pAlpha < 0.995) {
+            ctx.restore();
+          }
         }
 
         if (lightBudget.enableRimTint && dynamicLights.length > 0) {
@@ -1231,6 +1297,31 @@ export class CanvasGameRenderer {
             ctx.restore();
           }
         }
+      }
+    }
+
+    // 12b. Elevated pass-under viaduct bridge spans + elevated/airborne Minecarts
+    if (rails.length > 0) {
+      drawOverheadViaduct2D(ctx, rails, {
+        players: phase === 'title' ? [] : allPlayers,
+        enemies,
+        bombs,
+      });
+    }
+    const elevatedCarts = minecarts.filter((c) => c.hp > 0 && (c.elevation > 0 || c.isAirborne));
+    for (const cart of elevatedCarts) {
+      const rider = cart.riderPlayerId
+        ? (allPlayers.find((p) => p.id === cart.riderPlayerId && !p.isDead && !p.isDowned) ?? null)
+        : null;
+      const cAlpha = resolveCartDrawAlpha(cart, rider);
+      if (cAlpha <= 0.02) continue;
+      if (cAlpha < 0.995) {
+        ctx.save();
+        ctx.globalAlpha = cAlpha;
+        drawMinecart2D(ctx, cart, rider, animTimeMs);
+        ctx.restore();
+      } else {
+        drawMinecart2D(ctx, cart, rider, animTimeMs);
       }
     }
 

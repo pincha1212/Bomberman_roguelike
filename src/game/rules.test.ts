@@ -291,7 +291,7 @@ test('findGeyserBombRandomLandingTile launches bomb strictly onto open grass/dir
 });
 
 test('world biomes cycle in progressive 4-level order with distinct bosses and enemy archetypes', () => {
-  assert.equal(WORLD_BIOMES.length, 5);
+  assert.equal(WORLD_BIOMES.length, 7);
   assert.equal(getWorldBiomeForLevel(1).wallTheme, 'stone');
   assert.equal(getWorldBiomeForLevel(4).bossType, 'BOSS_ARANA');
   assert.equal(getWorldBiomeForLevel(5).wallTheme, 'ice');
@@ -302,13 +302,19 @@ test('world biomes cycle in progressive 4-level order with distinct bosses and e
   assert.equal(getWorldBiomeForLevel(16).bossType, 'BOSS_MUSGO');
   assert.equal(getWorldBiomeForLevel(17).wallTheme, 'coral');
   assert.equal(getWorldBiomeForLevel(20).bossType, 'BOSS_CORAL');
-  assert.equal(getWorldBiomeForLevel(21).wallTheme, 'stone');
+  assert.equal(getWorldBiomeForLevel(21).wallTheme, 'obsidian');
+  assert.equal(getWorldBiomeForLevel(24).bossType, 'BOSS_OBSIDIANA');
+  assert.equal(getWorldBiomeForLevel(25).wallTheme, 'sandstone');
+  assert.equal(getWorldBiomeForLevel(28).bossType, 'BOSS_ARENA');
+  assert.equal(getWorldBiomeForLevel(29).wallTheme, 'stone');
 
   assert.equal(ENEMY_BASE_STATS.VOLADOR.canFly, true);
   assert.equal(ENEMY_BASE_STATS.ESCARABAJO.hp, 2);
   assert.equal(ENEMY_BASE_STATS.DEATH_ECHO.hp, 4);
   assert.equal(getEnemyBiomeProfile('ESCARABAJO', 'coral').name, 'Cangrejo Coralino');
   assert.equal(getEnemyBiomeProfile('VOLADOR', 'moss').name, 'Espora Alada');
+  assert.equal(getEnemyBiomeProfile('VOLADOR', 'obsidian').name, 'Espectro Sombrío');
+  assert.equal(getEnemyBiomeProfile('ARANA', 'sandstone').name, 'Escorpión de Duna');
 });
 
 

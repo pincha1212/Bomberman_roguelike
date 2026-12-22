@@ -268,14 +268,14 @@ test('classic Bomberman pillar lattice includes sensible random wall unions with
   }
 });
 
-test('each level selects its progressive world biome theme in fixed 4-stage order across levels 1-24', () => {
+test('each level selects its progressive world biome theme in fixed 4-stage order across levels 1-28', () => {
   const seenThemes = new Set<string>();
   const expectedByLevelRange = (level: number) => {
-    const idx = Math.floor((level - 1) / 4) % 5;
+    const idx = Math.floor((level - 1) / 4) % WALL_THEMES.length;
     return WALL_THEMES[idx];
   };
 
-  for (let level = 1; level <= 24; level++) {
+  for (let level = 1; level <= 28; level++) {
     const seed = `world-progression-${level}`;
     const mapA = generateArcadeStage({ seed, level });
     const mapB = generateArcadeStage({ seed, level });

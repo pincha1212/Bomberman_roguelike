@@ -147,7 +147,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
         )}
         <p className="text-xs text-slate-300 mt-0.5">
           {summary.gameMode === 'survival'
-            ? `Oleada alcanzada: ${summary.wave ?? 1}`
+            ? `Oleada alcanzada: ${summary.wave ?? 1}${(summary.bestSurvivalWave ?? 0) > 0 ? ` · Récord: O${summary.bestSurvivalWave}` : ''}`
             : summary.winnerLabel
               ? summary.causeOfDeath
               : `Causa: ${summary.causeOfDeath}`}

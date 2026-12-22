@@ -124,12 +124,53 @@ export const WORLD_BIOMES: readonly WorldBiomeConfig[] = [
     bossDesc: 'Desata cargas abisales y ráfagas dobles en la arena central.',
     bossHpBase: 14,
   },
+  {
+    worldIndex: 6,
+    wallTheme: 'obsidian',
+    name: 'Ciudadela de Obsidiana',
+    shortLabel: 'OBSIDIANA',
+    accentColor: '#c084fc',
+    backdropColor: '#120a1f',
+    backdropGlow: 'rgba(192, 132, 252, 0.16)',
+    floorTintCss: '#3b0764',
+    floorTintAlpha: 0.34,
+    destructiblePool: [17, 18, 21, 22, 27, 29, 41, 42, 43, 50],
+    enemyRoster: ['ESCARABAJO', 'VOLADOR'],
+    bossType: 'BOSS_OBSIDIANA',
+    bossName: 'Soberano de Obsidiana',
+    bossTitle: 'SOBERANO DE OBSIDIANA',
+    bossDesc: 'Teleporta sombras en fase y arroja bombas sombrías sobre la arena.',
+    bossHpBase: 16,
+  },
+  {
+    worldIndex: 7,
+    wallTheme: 'sandstone',
+    name: 'Templo de Arena',
+    shortLabel: 'ARENA',
+    accentColor: '#facc15',
+    backdropColor: '#21180b',
+    backdropGlow: 'rgba(250, 204, 21, 0.14)',
+    floorTintCss: '#b45309',
+    floorTintAlpha: 0.28,
+    destructiblePool: [0, 4, 6, 11, 14, 19, 23, 28, 32, 35, 39],
+    enemyRoster: ['ARANA', 'ESCARABAJO'],
+    bossType: 'BOSS_ARENA',
+    bossName: 'Coloso de Arena',
+    bossTitle: 'COLOSO DE ARENA',
+    bossDesc: 'Invoca escarabajos del desierto y lanza embestidas radiales.',
+    bossHpBase: 18,
+  },
 ] as const;
 
 export function getWorldBiomeForLevel(level: number): WorldBiomeConfig {
   const safeLevel = Math.max(1, Math.floor(level));
   const worldIdx = Math.floor((safeLevel - 1) / BOSS_STAGE_INTERVAL) % WORLD_BIOMES.length;
   return WORLD_BIOMES[worldIdx];
+}
+
+export function getStartingLevelForBiome(worldIndex: number): number {
+  const clampedIdx = Math.max(1, Math.min(WORLD_BIOMES.length, Math.floor(worldIndex)));
+  return (clampedIdx - 1) * BOSS_STAGE_INTERVAL + 1;
 }
 
 export function getWorldBiomeByTheme(theme: WallThemeId): WorldBiomeConfig {

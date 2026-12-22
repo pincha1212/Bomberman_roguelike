@@ -20,14 +20,28 @@ import {
   shouldSharePowerupWith,
 } from '../game/modes';
 import {
+  CONVEYOR_ENTITY_SPEED_MULT,
+  TRAP_FROST_BOMB_EXTEND_MS,
+  TRAP_FROST_STUN_MS,
+  TRAP_SPIKE_BOMB_FUSE_MS,
+  directionToVector,
+  findConveyorAtTile,
+  generateArenaMechanics,
+  stepConveyorPushBomb,
+  stepPressureTrap,
+} from '../game/arenaMechanics';
+import {
+  BOSS_STAGE_INTERVAL,
   CLASSIC_ARENA_PALETTE,
   MOUNT_DEFS,
   PLAYER_CAPS,
   POWERUP_META,
+  WORLD_BIOMES,
   applyPowerupToPlayer,
   getEffectivePlayerStats,
   getWorldBiomeForLevel,
 } from '../game/powerups';
+import { getSavedSkinForCharacter, isValidSkinId, saveSkinForCharacter } from '../game/skins';
 import {
   BOSS_CONFIG,
   ENEMY_BASE_STATS,
@@ -95,6 +109,8 @@ import {
   CameraMode,
   CapabilityId,
   CharacterId,
+  CharacterSkinId,
+  ConveyorBelt,
   Direction,
   EnemyEntity,
   ExplosionEntity,
@@ -106,13 +122,16 @@ import {
   HudSnapshot,
   ItemPickup,
   MapCollapseState,
+  MinecartEntity,
   MountId,
   PetStatus,
   PetVariantId,
   PlayerControlSlot,
   PlayerState,
   PowerupId,
+  PressureTrap,
   QualityLevel,
+  RailSegment,
   SonarPing,
   TILE_SIZE,
   TeamId,
@@ -121,6 +140,18 @@ import {
   TrampolineEntity,
   WallThemeId,
 } from '../game/types';
+import {
+  applyDamageToMinecart,
+  buildRailMap,
+  createMinecartEntity,
+  findNearbyBoardableMinecart,
+  generateMinecartTrackNetwork,
+  getBotMinecartInput,
+  getMinecartObstacleTileKeys,
+  railKey,
+  resolveMinecartEnemyImpact,
+  stepMinecartMovement,
+} from '../game/minecart';
 import { audioController } from './audioController';
 import { CanvasGameRenderer } from './CanvasGameRenderer';
 import { getDestructibleParticleColor } from './sprites2d';
@@ -136,6 +167,7 @@ import {
 
 const STORAGE_BEST_LEVEL = 'bombermanBestLevelV10';
 const STORAGE_BEST_SCORE = 'bombermanBestScoreV10';
+const STORAGE_BEST_SURVIVAL_WAVE = 'bombermanBestSurvivalWaveV10';
 const STORAGE_SAVED_GAME = 'bombermanArcadeSaveV10';
 const STORAGE_QUALITY = 'bombermanQualityV63';
 
@@ -213,6 +245,7 @@ export class GameSimulation {
   private phase: GamePhase = 'title';
   private gameMode: GameModeId = 'roguelike';
   private selectedCharacterId: CharacterId = 'classic';
+  private selectedSkinId: CharacterSkinId = 'original';
   private localP2Enabled = false;
   private localP2CharacterId: CharacterId = 'ignis';
   private quality: QualityLevel = 'medium';
@@ -221,6 +254,7 @@ export class GameSimulation {
   private score = 0;
   private bestScore = 0;
   private bestLevel = 0;
+  private bestSurvivalWave = 0;
   private kills = 0;
   private blocksBroken = 0;
   private elapsedMs = 0;
@@ -255,6 +289,13 @@ export class GameSimulation {
   private boss: BossEntity | null = null;
   private floaters: FloatingText[] = [];
   private trampolines: TrampolineEntity[] = [];
+  private conveyors: ConveyorBelt[] = [];
+  private traps: PressureTrap[] = [];
+  private rails: RailSegment[] = [];
+  private railMap: Map<string, RailSegment> = new Map();
+  private minecarts: MinecartEntity[] = [];
+  private playerMinecartDesiredDir = new Map<string, Direction | null>();
+  private cartRamCooldownMs = new Map<string, number>();
   private sonarPings: SonarPing[] = [];
   private sonarRevealMs = 0;
   private petOwnerTiles = new Map<string, { cur: GridPoint; prev: GridPoint }>();
@@ -315,6 +356,7 @@ export class GameSimulation {
       id,
       name: displayName ?? charDef.name,
       characterId,
+      skinId: controlSlot === 'local1' ? this.selectedSkinId : 'original',
       controlSlot,
       team,
       x: TILE_SIZE + 8,
@@ -357,6 +399,7 @@ export class GameSimulation {
       visionAngle: directionToAngle('down'),
       activeBombVariant,
       bombStock: stock,
+      ridingMinecartId: null,
       score: 0,
       kills: 0,
       deaths: 0,
@@ -373,6 +416,8 @@ export class GameSimulation {
     try {
       this.bestLevel = Math.max(0, Number(localStorage.getItem(STORAGE_BEST_LEVEL) || 0));
       this.bestScore = Math.max(0, Number(localStorage.getItem(STORAGE_BEST_SCORE) || 0));
+      this.bestSurvivalWave = Math.max(0, Number(localStorage.getItem(STORAGE_BEST_SURVIVAL_WAVE) || 0));
+      this.selectedSkinId = getSavedSkinForCharacter(this.selectedCharacterId);
       const savedQuality = localStorage.getItem(STORAGE_QUALITY) as QualityLevel | null;
       if (savedQuality === 'low' || savedQuality === 'medium' || savedQuality === 'high') {
         this.quality = savedQuality;
@@ -423,12 +468,14 @@ export class GameSimulation {
   public getMatchConfig(): {
     gameMode: GameModeId;
     characterId: CharacterId;
+    skinId: CharacterSkinId;
     localP2: boolean;
     localP2CharacterId: CharacterId;
   } {
     return {
       gameMode: this.gameMode,
       characterId: this.selectedCharacterId,
+      skinId: this.selectedSkinId,
       localP2: this.localP2Enabled,
       localP2CharacterId: this.localP2CharacterId,
     };
@@ -437,16 +484,25 @@ export class GameSimulation {
   public setMatchConfig(cfg: {
     gameMode?: GameModeId;
     characterId?: CharacterId;
+    skinId?: CharacterSkinId;
     localP2?: boolean;
     localP2CharacterId?: CharacterId;
   }): void {
     let characterChanged = false;
+    let skinChanged = false;
     if (cfg.gameMode) {
       this.gameMode = cfg.gameMode;
     }
     if (cfg.characterId && cfg.characterId !== this.selectedCharacterId) {
       this.selectedCharacterId = cfg.characterId;
+      this.selectedSkinId = getSavedSkinForCharacter(cfg.characterId);
       characterChanged = true;
+      skinChanged = true;
+    }
+    if (cfg.skinId && isValidSkinId(cfg.skinId) && cfg.skinId !== this.selectedSkinId) {
+      this.selectedSkinId = cfg.skinId;
+      saveSkinForCharacter(this.selectedCharacterId, cfg.skinId);
+      skinChanged = true;
     }
     if (typeof cfg.localP2 === 'boolean') {
       this.localP2Enabled = cfg.localP2;
@@ -454,8 +510,9 @@ export class GameSimulation {
     if (cfg.localP2CharacterId) {
       this.localP2CharacterId = cfg.localP2CharacterId;
     }
-    if (this.phase === 'title' && characterChanged) {
+    if (this.phase === 'title' && (characterChanged || skinChanged)) {
       this.player.characterId = this.selectedCharacterId;
+      this.player.skinId = this.selectedSkinId;
       this.player.name = getCharacterDef(this.selectedCharacterId).name;
     }
     this.emitHud(true);
@@ -706,9 +763,46 @@ export class GameSimulation {
     this.triggerActionForPlayer(this.player);
   }
 
+  private dismountMinecart(p: PlayerState, emitFx = true): boolean {
+    if (!p.ridingMinecartId) return false;
+    const cart = this.minecarts.find((c) => c.id === p.ridingMinecartId);
+    if (cart && (cart.isAirborne || cart.elevation > 0)) {
+      if (emitFx && p.controlSlot !== 'ai') {
+        this.spawnFloater('EN PUENTE', p.x + p.width / 2, p.y - 10, '#facc15');
+      }
+      return false;
+    }
+
+    p.ridingMinecartId = null;
+    this.playerMinecartDesiredDir.delete(p.id || 'p1');
+    if (cart) {
+      cart.riderPlayerId = null;
+      cart.dismountLockMs = 720;
+      cart.speedPxPerSec = Math.min(cart.speedPxPerSec, 70);
+      p.x = cart.gx * TILE_SIZE + (TILE_SIZE - p.width) / 2;
+      p.y = cart.gy * TILE_SIZE + (TILE_SIZE - p.height) / 2;
+      p.isInvincible = true;
+      p.invincibleTimerMs = Math.max(p.invincibleTimerMs, 260);
+    }
+
+    if (emitFx && p.controlSlot !== 'ai') {
+      audioController.playSfx('click');
+      this.spawnFloater('DESMONTADO', p.x + p.width / 2, p.y - 8, '#cbd5e1');
+      this.emitHud(true);
+    }
+    return true;
+  }
+
   private triggerActionForPlayer(p: PlayerState): void {
     if (this.phase !== 'playing' || this.deathCooldownMs > 0 || p.isJumping || p.isDead || p.isDowned) return;
     const ownerTag = p.id || 'p1';
+
+    if (p.ridingMinecartId) {
+      const cart = this.minecarts.find((c) => c.id === p.ridingMinecartId);
+      if (cart && (cart.isAirborne || cart.elevation > 0)) {
+        return;
+      }
+    }
 
     // 1. Throw carried bomb if carrying one
     if (p.carryingBombId) {
@@ -870,6 +964,21 @@ export class GameSimulation {
   private triggerDashForPlayer(p: PlayerState): void {
     if (this.phase !== 'playing' || this.deathCooldownMs > 0 || p.isDead || p.isDowned) return;
     if (p.dashEnergy < p.maxDashEnergy || p.isDashing || p.isJumping) return;
+
+    if (p.ridingMinecartId) {
+      const cart = this.minecarts.find((c) => c.id === p.ridingMinecartId && c.hp > 0);
+      if (cart) {
+        p.dashEnergy = 0;
+        cart.speedPxPerSec = cart.maxSpeedPxPerSec * 1.15;
+        if (p.controlSlot !== 'ai') {
+          audioController.playSfx('dash');
+        }
+        this.renderer.spawnBurstPx(cart.x + cart.width / 2, cart.y + cart.height / 2, '#facc15', 14, 1.0);
+        this.spawnFloater('¡TURBO!', cart.x + cart.width / 2, cart.y - 10, '#fde047');
+        this.emitHud(true);
+        return;
+      }
+    }
 
     const pet = p.pet;
     const curGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
@@ -1180,6 +1289,7 @@ export class GameSimulation {
       bp.jumpProgress = 0;
       bp.dashEnergy = bp.maxDashEnergy;
       bp.carryingBombId = null;
+      bp.ridingMinecartId = null;
       bp.actionAnim = null;
       bp.dashGhostTrails = [];
       bp.isDowned = false;
@@ -1232,6 +1342,37 @@ export class GameSimulation {
       phase: 'normal',
       phaseTimerMs: 0,
     }));
+
+    const mechanics = generateArenaMechanics({
+      seed,
+      level,
+      width: generated.width,
+      height: generated.height,
+      tiles: this.tiles,
+      trampolines: this.trampolines.map((t) => ({ x: t.gx, y: t.gy })),
+      spawnPoints: this.levelPlayerSpawnZones,
+      isBoss: this.currentIsBoss,
+    });
+    this.conveyors = mechanics.conveyors;
+    this.traps = mechanics.traps;
+
+    this.playerMinecartDesiredDir.clear();
+    this.cartRamCooldownMs.clear();
+    const trackNet = generateMinecartTrackNetwork({
+      width: generated.width,
+      height: generated.height,
+      isBoss: this.currentIsBoss,
+      level,
+    });
+    this.rails = trackNet.rails;
+    this.railMap = buildRailMap(this.rails);
+    this.minecarts = trackNet.spawnRails.map((spawnRail, idx) =>
+      createMinecartEntity(
+        `cart_${level}_${idx}_${this.nextIdCounter++}`,
+        spawnRail,
+        idx % 2 === 0 ? 'right' : 'left'
+      )
+    );
 
     if (isPvpMode) {
       // PvP Modes (FFA & 2v2): Bomber vs Bomber only, zero PvE enemies
@@ -1315,7 +1456,8 @@ export class GameSimulation {
 
       // Spawn Biome Boss every 4th level
       if (this.currentIsBoss) {
-        const cycleBonus = Math.max(0, Math.floor((level - 1) / 20)) * 4;
+        const cycleSpan = WORLD_BIOMES.length * BOSS_STAGE_INTERVAL;
+        const cycleBonus = Math.max(0, Math.floor((level - 1) / cycleSpan)) * 4;
         const hp = Math.round((biome.bossHpBase + cycleBonus) * coopMult);
         const centerPx = Math.floor(generated.width / 2) * TILE_SIZE;
         const centerPy = Math.floor(generated.height / 2) * TILE_SIZE;
@@ -1483,7 +1625,7 @@ export class GameSimulation {
       target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA');
 
     if (this.phase === 'title') {
-      if ((code === 'Enter' || code === 'Space') && !isInputTarget) {
+      if ((code === 'Enter' || code === 'Space') && !isInputTarget && !document.querySelector('[data-biome-pizza="true"]')) {
         const active = document.activeElement as HTMLElement | null;
         if (!active || active === document.body || active.dataset.start === 'true') {
           e.preventDefault();
@@ -1564,7 +1706,11 @@ export class GameSimulation {
       } else if (code === 'Digit5' && !isInputTarget) {
         this.selectBombVariant('remote');
       } else if (code === 'KeyE' && !isInputTarget) {
-        this.togglePetStance();
+        if (this.player.ridingMinecartId) {
+          this.dismountMinecart(this.player, true);
+        } else {
+          this.togglePetStance();
+        }
       } else if (code === 'KeyC' && !isInputTarget) {
         this.toggleCameraMode();
       }
@@ -1584,6 +1730,7 @@ export class GameSimulation {
   }
 
   private loop = (nowMs: number): void => {
+    const workStartMs = performance.now();
     const rawDtSec = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
     this.lastFrameMs = nowMs;
     const dtMs = rawDtSec * 1000;
@@ -1596,7 +1743,8 @@ export class GameSimulation {
     }
 
     this.renderFrame(rawDtSec);
-    this.renderer.scheduleNextFrame(this.loop);
+    const workMs = performance.now() - workStartMs;
+    this.renderer.scheduleNextFrame(this.loop, workMs, this.phase === 'title');
   };
 
   private updateTitleShowcase(dtMs: number, dtSec: number): void {
@@ -1657,8 +1805,10 @@ export class GameSimulation {
     }
 
     this.updateAllPlayers(dtMs, dtSec);
+    this.updateMinecarts(dtMs);
     this.updateAllPets(dtMs, dtSec);
     this.updateTrampolines(dtMs);
+    this.updateArenaMechanics(dtMs, dtSec);
     this.updateBombs(dtMs, dtSec);
     this.updateExplosions(dtMs);
     this.updateEnemies(dtMs, dtSec);
@@ -1714,7 +1864,8 @@ export class GameSimulation {
 
   private updateSurvivalWaveState(dtMs: number): void {
     const aliveEnemies = this.enemies.filter((e) => !e.dying).length;
-    if (aliveEnemies > 0) return;
+    const bossAlive = Boolean(this.boss && !this.boss.defeated);
+    if (aliveEnemies > 0 || bossAlive) return;
 
     // A wave with no legal spawn tiles is pending, not cleared. Retry without
     // advancing the wave counter or granting its clear bonus.
@@ -1734,6 +1885,14 @@ export class GameSimulation {
 
     if (this.waveBreatherMs <= 0) {
       const prevWave = this.survivalWave;
+      if (prevWave > this.bestSurvivalWave) {
+        this.bestSurvivalWave = prevWave;
+        try {
+          localStorage.setItem(STORAGE_BEST_SURVIVAL_WAVE, String(this.bestSurvivalWave));
+        } catch {
+          // ignore
+        }
+      }
       const buff = pickSurvivalWaveBuff(prevWave);
       const nextWave = prevWave + 1;
       const nextCfg = getSurvivalWaveConfig(nextWave);
@@ -1749,6 +1908,7 @@ export class GameSimulation {
         remainingMs: buff.durationMs,
         durationMs: buff.durationMs,
       });
+      this.dropSurvivalSupplyCrate(prevWave);
       audioController.playSfx('reward');
       this.spawnFloater(`¡OLEADA ${prevWave} SUPERADA!`, this.player.x + 16, this.player.y - 12, '#c084fc');
       this.callbacks.onToast({
@@ -1771,6 +1931,34 @@ export class GameSimulation {
         this.waveBreatherMs = 1000;
       }
       this.emitHud(true);
+    }
+  }
+
+  private dropSurvivalSupplyCrate(wave: number): void {
+    const supplyPool: PowerupId[] = [
+      'HEALTH_UP',
+      'BOMB_PACK_PIERCE',
+      'BOMB_PACK_CRYO',
+      'BOMB_PACK_CLUSTER',
+      'BOMB_PACK_REMOTE',
+    ];
+    const powerupId = supplyPool[wave % supplyPool.length];
+    const gridH = this.tiles.length;
+    const gridW = this.tiles[0]?.length ?? 15;
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const gx = 1 + Math.floor(Math.random() * Math.max(1, gridW - 2));
+      const gy = 1 + Math.floor(Math.random() * Math.max(1, gridH - 2));
+      if (this.tiles[gy]?.[gx] !== TileType.EMPTY) continue;
+      if (this.items.some((it) => it.gx === gx && it.gy === gy)) continue;
+      this.items.push({
+        id: `supply_${wave}_${this.nextIdCounter++}`,
+        gx,
+        gy,
+        powerupId,
+        bobPhase: Math.random() * Math.PI * 2,
+      });
+      this.renderer.spawnBurstPx((gx + 0.5) * TILE_SIZE, (gy + 0.5) * TILE_SIZE, '#34d399', 10, 0.85);
+      return;
     }
   }
 
@@ -1865,6 +2053,66 @@ export class GameSimulation {
       spawnedCount += 1;
     }
 
+    // Rotate biome visuals and spawn a real Biome Boss every 5th Endless Survival wave
+    if (wave >= 5 && wave % 5 === 0) {
+      const bossBiome = WORLD_BIOMES[(Math.floor(wave / 5) - 1) % WORLD_BIOMES.length];
+      if (this.wallTheme !== bossBiome.wallTheme) {
+        this.wallTheme = bossBiome.wallTheme;
+        this.gridRevision += 1;
+      }
+      const centerPx = Math.floor(gridW / 2) * TILE_SIZE;
+      const centerPy = Math.floor(gridH / 2) * TILE_SIZE;
+      const bossHp = Math.round(bossBiome.bossHpBase + Math.floor(wave / 5) * 3);
+      this.boss = {
+        id: `surv_boss_${wave}_${this.nextIdCounter++}`,
+        bossType: bossBiome.bossType,
+        name: `${bossBiome.bossName} · Oleada ${wave}`,
+        x: centerPx - 4,
+        y: centerPy - 4,
+        width: 56,
+        height: 56,
+        hp: bossHp,
+        maxHp: bossHp,
+        trailingHp: bossHp,
+        phase: 1,
+        dir: 'down',
+        speed: 1.55 + Math.min(0.75, wave * 0.025),
+        hitFlashMs: 0,
+        defeated: false,
+        koTimerMs: 0,
+        aiState: 'stalk',
+        aiStateTimerMs: 1700,
+        abilityCooldownMs: 3200,
+        summonCount: 0,
+        pendingFrostMs: 0,
+        walkCycle: 0,
+        stridePhase: 0,
+        isMoving: false,
+        stepDustCooldownMs: 0,
+        lungeDirX: 0,
+        lungeDirY: 1,
+        twitchTimerMs: 360,
+        twitchAngle: 0,
+        squashX: 1,
+        squashY: 1,
+        patrolTarget: null,
+        visionAngle: directionToAngle('down'),
+        canSeePlayer: false,
+        alertTimerMs: 0,
+        lastKnownPlayerTile: null,
+      };
+      this.currentIsBoss = true;
+      audioController.playSfx('bossRoar');
+      this.callbacks.onToast({
+        icon: '♛',
+        name: `JEFE OLEADA ${wave}`,
+        desc: bossBiome.bossTitle,
+        color: bossBiome.accentColor,
+      });
+      return spawnedCount + 1;
+    }
+
+    this.currentIsBoss = false;
     if (!isInitial && spawnedCount > 0) {
       audioController.playSfx('bossRoar');
       this.callbacks.onToast({
@@ -2239,6 +2487,20 @@ export class GameSimulation {
       }
     }
 
+    if (p.ridingMinecartId) {
+      const cart = this.minecarts.find((c) => c.id === p.ridingMinecartId && c.hp > 0);
+      if (!cart) {
+        p.ridingMinecartId = null;
+      } else {
+        this.playerMinecartDesiredDir.set(ownerTag, primaryDir);
+        p.visionAngle = stepAngleToward(p.visionAngle, directionToAngle(cart.dir), dtSec * 20);
+        if (cart.elevation === 0 && !cart.isAirborne) {
+          this.checkBomberItemPickup(p);
+        }
+        return;
+      }
+    }
+
     if (primaryDir) p.dir = primaryDir;
     p.visionAngle = stepAngleToward(p.visionAngle, directionToAngle(p.dir), dtSec * 20);
 
@@ -2369,6 +2631,52 @@ export class GameSimulation {
     if (inDanger) {
       bot.botObjective = undefined;
       bot.botState = 'retreating';
+    }
+
+    if (bot.ridingMinecartId) {
+      const cart = this.minecarts.find((c) => c.id === bot.ridingMinecartId && c.hp > 0);
+      if (!cart) {
+        bot.ridingMinecartId = null;
+      } else {
+        let minecartTarget: GridPoint | null = bot.botObjective
+          ? { x: bot.botObjective.objectiveGx, y: bot.botObjective.objectiveGy }
+          : null;
+        if (!minecartTarget) {
+          for (const enemy of this.enemies) {
+            if (!enemy.dying && enemy.hp > 0) {
+              minecartTarget = {
+                x: Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE),
+                y: Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE),
+              };
+              break;
+            }
+          }
+        }
+        if (!minecartTarget) {
+          for (const other of this.players) {
+            if (other === bot || other.isDead || other.isDowned) continue;
+            if (shouldHarmTargetInMode({ mode: this.gameMode, attackerPlayerId: bot.id, attackerTeam: bot.team, targetPlayer: other })) {
+              minecartTarget = {
+                x: Math.floor((other.x + other.width / 2) / TILE_SIZE),
+                y: Math.floor((other.y + other.height / 2) / TILE_SIZE),
+              };
+              break;
+            }
+          }
+        }
+        const mcDecision = getBotMinecartInput({
+          cart,
+          railMap: this.railMap,
+          targetTile: minecartTarget,
+          dangerTiles: dangerSet,
+        });
+        if (mcDecision.shouldDismount && this.dismountMinecart(bot, false)) {
+          this.updateBomberMovement(bot, mcDecision.desiredDir, null, dtMs, dtSec);
+          return;
+        }
+        this.updateBomberMovement(bot, mcDecision.desiredDir, null, dtMs, dtSec);
+        return;
+      }
     }
 
     // Record tile changes. A repeated A-B-A-B pattern triggers a temporary anti-loop response.
@@ -2610,6 +2918,21 @@ export class GameSimulation {
         ? 18 + (1 - healthRatio) * 42
         : 0;
       addTarget(item.gx, item.gy, 'item', healingBonus);
+    }
+
+    // Bots also seek nearby parked Minecarts when distant targets exist to traverse fast & ram enemies
+    if (shouldPlanObjectives && !bot.ridingMinecartId && this.minecarts.length > 0) {
+      for (const cart of this.minecarts) {
+        if (cart.hp <= 0 || cart.riderPlayerId !== null || cart.isAirborne || cart.elevation > 0 || cart.dismountLockMs > 0) {
+          continue;
+        }
+        const cartKey = railKey(cart.gx, cart.gy);
+        if (dangerSet.has(cartKey)) continue;
+        const dist = routeDistance(cart.gx, cart.gy);
+        if (Number.isFinite(dist) && dist <= 5) {
+          addTarget(cart.gx, cart.gy, 'item', 14);
+        }
+      }
     }
 
     for (const other of this.players) {
@@ -2993,6 +3316,166 @@ export class GameSimulation {
     this.updateBomberMovement(bot, chosenDir, null, dtMs, dtSec);
   }
 
+  private updateMinecarts(dtMs: number): void {
+    if (this.minecarts.length === 0) return;
+
+    for (const [cid, cd] of this.cartRamCooldownMs) {
+      if (cd <= dtMs) this.cartRamCooldownMs.delete(cid);
+      else this.cartRamCooldownMs.set(cid, cd - dtMs);
+    }
+
+    const dangerSet = this.getDangerousTileSet();
+
+    for (const cart of this.minecarts) {
+      if (cart.hp <= 0) continue;
+
+      let rider: PlayerState | null = cart.riderPlayerId
+        ? (this.players.find((p) => p.id === cart.riderPlayerId && !p.isDead && !p.isDowned) ?? null)
+        : null;
+      if (cart.riderPlayerId && !rider) {
+        cart.riderPlayerId = null;
+      }
+
+      // 1. Try auto-boarding if parked/free at ground level
+      if (!rider && !cart.isAirborne && cart.elevation === 0 && cart.dismountLockMs <= 0) {
+        for (const candidate of this.players) {
+          if (candidate.isDead || candidate.isDowned || candidate.isJumping || candidate.ridingMinecartId) continue;
+          if (candidate.controlSlot === 'ai' && dangerSet.has(railKey(cart.gx, cart.gy))) continue;
+          const match = findNearbyBoardableMinecart({
+            playerX: candidate.x,
+            playerY: candidate.y,
+            playerWidth: candidate.width,
+            playerHeight: candidate.height,
+            minecarts: [cart],
+          });
+          if (match) {
+            cart.riderPlayerId = candidate.id || 'p1';
+            candidate.ridingMinecartId = cart.id;
+            candidate.isDashing = false;
+            cart.speedPxPerSec = Math.max(cart.speedPxPerSec, 115);
+            rider = candidate;
+            if (candidate.controlSlot !== 'ai') {
+              audioController.playSfx('click');
+              this.spawnFloater('¡EN VAGÓN!', cart.x + cart.width / 2, cart.y - 10, '#fbbf24');
+              this.emitHud(true);
+            }
+            break;
+          }
+        }
+      }
+
+      const riderTag = rider ? (rider.id || 'p1') : null;
+      const desiredDir = riderTag ? (this.playerMinecartDesiredDir.get(riderTag) ?? null) : null;
+      const stepRes = stepMinecartMovement({
+        cart,
+        railMap: this.railMap,
+        desiredDir,
+        hasRider: Boolean(rider),
+        dtMs,
+      });
+
+      const ccx = cart.x + cart.width / 2;
+      const ccy = cart.y + cart.height / 2;
+
+      if (stepRes.launched) {
+        audioController.playSfx('minecartJump');
+        this.renderer.spawnBurstPx(ccx, ccy + 8, '#fbbf24', 12, 1.05);
+        if (rider && rider.controlSlot !== 'ai') {
+          this.spawnFloater('¡SALTO!', ccx, ccy - 18, '#fde047');
+        }
+      }
+      if (stepRes.landed) {
+        audioController.playSfx('minecartLand');
+        this.renderer.spawnBurstPx(ccx, ccy + 10, '#94a3b8', 12, 0.95);
+        this.shakeTrauma = Math.max(this.shakeTrauma, 0.2);
+      }
+      if (stepRes.emittedBrakeSpark) {
+        audioController.playSfx('minecartBrake');
+        this.renderer.spawnBurstPx(ccx, ccy + 10, '#fde047', 6, 0.8);
+      }
+      if (stepRes.emittedRollSpark) {
+        this.renderer.spawnBurstPx(ccx, ccy + 8, '#cbd5e1', 5, 0.65);
+      }
+
+      if (rider) {
+        rider.x = cart.x + (cart.width - rider.width) / 2;
+        rider.y = cart.y + (cart.height - rider.height) / 2;
+        rider.dir = cart.dir;
+        rider.isMoving = cart.speedPxPerSec > 5;
+        this.playerMinecartDesiredDir.set(riderTag!, null);
+      }
+
+      // 2. High-speed Minecart ramming collisions on ground rails (2-HP enemy K.O. rule)
+      if (
+        rider &&
+        !cart.isAirborne &&
+        cart.elevation === 0 &&
+        cart.speedPxPerSec >= 35 &&
+        !this.cartRamCooldownMs.has(cart.id)
+      ) {
+        for (const e of this.enemies) {
+          if (e.dying || e.isJumping || e.hp <= 0) continue;
+          if (
+            this.rectsOverlap(
+              cart.x + 2,
+              cart.y + 2,
+              cart.width - 4,
+              cart.height - 4,
+              e.x + 2,
+              e.y + 2,
+              e.width - 4,
+              e.height - 4
+            )
+          ) {
+            const impact = resolveMinecartEnemyImpact(e.hp, Boolean(e.isMiniBoss));
+            this.damageEnemy(e, impact.enemyDamage, rider.id);
+            audioController.playSfx('minecartClang');
+            this.renderer.spawnBurstPx(ccx, ccy, '#facc15', 14, 1.05);
+            this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.3);
+
+            if (impact.shouldRecoil) {
+              this.cartRamCooldownMs.set(cart.id, 380);
+              cart.speedPxPerSec = 0;
+              cart.dir = OPPOSITE_DIR[cart.dir];
+              e.stunTimerMs = Math.max(e.stunTimerMs, 650);
+            }
+            if (impact.riderDamage > 0) {
+              this.damageBomber(rider, `Choque blindado con ${e.name}`);
+              this.spawnFloater(impact.enemyKilled ? '¡K.O. BLINDADO!' : '¡IMPACTO!', ccx, ccy - 14, '#fb7185');
+            } else {
+              this.spawnFloater('¡ATROPELLO!', ccx, ccy - 14, '#fde047');
+            }
+            break;
+          }
+        }
+
+        if (
+          this.boss &&
+          !this.boss.defeated &&
+          !this.cartRamCooldownMs.has(cart.id) &&
+          this.rectsOverlap(
+            cart.x + 2,
+            cart.y + 2,
+            cart.width - 4,
+            cart.height - 4,
+            this.boss.x + 4,
+            this.boss.y + 4,
+            this.boss.width - 8,
+            this.boss.height - 8
+          )
+        ) {
+          this.cartRamCooldownMs.set(cart.id, 460);
+          this.damageBoss(2, rider.id);
+          audioController.playSfx('minecartClang');
+          this.renderer.spawnBurstPx(ccx, ccy, '#fb923c', 16, 1.15);
+          cart.speedPxPerSec = 0;
+          cart.dir = OPPOSITE_DIR[cart.dir];
+          this.damageBomber(rider, `Choque con ${this.boss.name}`);
+        }
+      }
+    }
+  }
+
   private checkBomberItemPickup(p: PlayerState): void {
     const curGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
     const curGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
@@ -3272,6 +3755,24 @@ export class GameSimulation {
           b.py = nextPy;
           b.gx = Math.floor(b.px / TILE_SIZE);
           b.gy = Math.floor(b.py / TILE_SIZE);
+        }
+      } else if (b.state === 'IDLE' && this.conveyors.length > 0) {
+        const pushRes = stepConveyorPushBomb({
+          bomb: b,
+          conveyors: this.conveyors,
+          tiles: this.tiles,
+          otherBombs: this.bombs,
+          dtSec,
+        });
+        if (pushRes.moved) {
+          b.px = pushRes.px;
+          b.py = pushRes.py;
+          b.gx = pushRes.gx;
+          b.gy = pushRes.gy;
+          const beltGeyser = this.trampolines.find((t) => t.gx === b.gx && t.gy === b.gy);
+          if (beltGeyser && this.launchBombFromGeyser(b, beltGeyser)) {
+            continue;
+          }
         }
       }
 
@@ -3561,6 +4062,38 @@ export class GameSimulation {
         }
       }
     }
+
+    // Ground-level destructible Minecart damage
+    for (const cart of this.minecarts) {
+      if (cart.hp <= 0 || cart.isAirborne || cart.elevation > 0) continue;
+      const cartHitKey = `minecart:${cart.id}`;
+      if (hits.has(cartHitKey)) continue;
+      if (this.isRectTouchingCells(cart.x + 3, cart.y + 3, cart.width - 6, cart.height - 6, cellKeys)) {
+        hits.add(cartHitKey);
+        const dmgRes = applyDamageToMinecart(cart, 1);
+        if (dmgRes.hit) {
+          const cx = cart.x + cart.width / 2;
+          const cy = cart.y + cart.height / 2;
+          audioController.playSfx('minecartClang');
+          this.renderer.spawnBurstPx(cx, cy, '#94a3b8', 16, 1.05);
+          if (dmgRes.destroyed) {
+            this.spawnFloater('¡VAGÓN DESTRUIDO!', cx, cy - 12, '#fb7185');
+            if (dmgRes.prevRiderId) {
+              const prevRider = this.players.find((p) => p.id === dmgRes.prevRiderId);
+              if (prevRider) {
+                prevRider.ridingMinecartId = null;
+                this.playerMinecartDesiredDir.delete(prevRider.id || 'p1');
+                prevRider.isInvincible = true;
+                prevRider.invincibleTimerMs = Math.max(prevRider.invincibleTimerMs, 750);
+              }
+            }
+          } else {
+            this.spawnFloater(`VAGÓN ♥${cart.hp}/${cart.maxHp}`, cx, cy - 12, '#38bdf8');
+          }
+          this.emitHud(true);
+        }
+      }
+    }
   }
 
   private isRectTouchingCells(x: number, y: number, w: number, h: number, cellKeys: Set<string>): boolean {
@@ -3591,6 +4124,8 @@ export class GameSimulation {
   }
 
   private updateEnemies(dtMs: number, dtSec: number): void {
+    const minecartWalls = getMinecartObstacleTileKeys(this.minecarts);
+
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
       e.hitFlashMs = Math.max(0, e.hitFlashMs - dtMs);
@@ -3806,10 +4341,13 @@ export class GameSimulation {
         canFly: e.canFly,
         bombs: this.bombs,
         ignoreBombIds,
+        blockedTileKeys: minecartWalls,
       });
 
       if (!canContinue || (nearTileCenter && e.turnCommitMs <= 0)) {
-        const nextDir = chooseEnemyDirection(e, this.tiles, this.bombs, targetTile);
+        const nextDir = chooseEnemyDirection(e, this.tiles, this.bombs, targetTile, Math.random, {
+          blockedTileKeys: minecartWalls,
+        });
         if (nextDir !== e.dir) {
           e.dir = nextDir;
           e.turnCommitMs = ENEMY_BEHAVIOR_PARAMS[e.behavior].turnCommitMs;
@@ -3828,7 +4366,14 @@ export class GameSimulation {
       const my = e.y + moveVec.dy * stepPx;
       const prevEx = e.x;
       const prevEy = e.y;
-      if (canOccupyRect(this.tiles, mx, my, e.width, e.height, { canFly: e.canFly, bombs: this.bombs, ignoreBombIds })) {
+      if (
+        canOccupyRect(this.tiles, mx, my, e.width, e.height, {
+          canFly: e.canFly,
+          bombs: this.bombs,
+          ignoreBombIds,
+          blockedTileKeys: minecartWalls,
+        })
+      ) {
         e.x = mx;
         e.y = my;
       } else {
@@ -3850,7 +4395,7 @@ export class GameSimulation {
 
       if (this.phase === 'playing') {
         for (const bp of this.players) {
-          if (bp.isDead || bp.isDowned || bp.isJumping) continue;
+          if (bp.isDead || bp.isDowned || bp.isJumping || bp.ridingMinecartId) continue;
           if (
             this.rectsOverlap(
               bp.x + 3,
@@ -4063,6 +4608,78 @@ export class GameSimulation {
         this.renderer.spawnBurstPx(bcx, bcy, '#4ade80', 16, 1.05);
         this.spawnFloater('¡ESPORAS!', bcx, boss.y - 10, '#4ade80');
       }
+      return;
+    }
+
+    if (boss.bossType === 'BOSS_OBSIDIANA') {
+      boss.abilityCooldownMs = boss.phase === 3 ? 3300 : 4500;
+      boss.squashX = 0.8;
+      boss.squashY = 1.24;
+      // Drop a shadow bomb near target and briefly surge forward
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const ox = Math.floor(Math.random() * 5) - 2;
+        const oy = Math.floor(Math.random() * 5) - 2;
+        if (ox === 0 && oy === 0) continue;
+        const gx = pgx + ox;
+        const gy = pgy + oy;
+        if (gx <= 0 || gy <= 0 || gx >= gridW - 1 || gy >= gridH - 1) continue;
+        if (this.tiles[gy]?.[gx] !== TileType.EMPTY) continue;
+        if (this.bombs.some((b) => b.state !== 'CARRIED' && b.gx === gx && b.gy === gy)) continue;
+        this.bombs.push({
+          id: `bomb_obsidian_${this.nextIdCounter++}`,
+          owner: 'boss',
+          variant: 'pierce',
+          gx,
+          gy,
+          px: bcx,
+          py: bcy,
+          range: 3,
+          timerMs: 2100,
+          fuseTotalMs: 2100,
+          state: 'THROWN',
+          vx: 0,
+          vy: 0,
+          startPx: bcx,
+          startPy: bcy,
+          targetGx: gx,
+          targetGy: gy,
+          arcProgress: 0,
+          arcDurationMs: 500,
+          maxArcHeight: 74,
+          passThroughOwners: [],
+        });
+        break;
+      }
+      audioController.playSfx('dash');
+      this.renderer.spawnBurstPx(bcx, bcy, '#c084fc', 18, 1.15);
+      this.spawnFloater('¡SOMBRA ABISAL!', bcx, boss.y - 10, '#c084fc');
+      return;
+    }
+
+    if (boss.bossType === 'BOSS_ARENA') {
+      const aliveMinions = this.enemies.filter((e) => !e.dying).length;
+      boss.abilityCooldownMs = boss.phase === 3 ? 4200 : 5800;
+      if (aliveMinions < 3) {
+        const spawned = this.summonBossMinions(boss.phase === 3 ? 2 : 1, pgx, pgy);
+        if (spawned > 0) {
+          audioController.playSfx('bossRoar');
+          this.renderer.spawnBurstPx(bcx, bcy, '#facc15', 16, 1.1);
+          this.spawnFloater('¡ESCARABAJOS!', bcx, boss.y - 10, '#facc15');
+          return;
+        }
+      }
+      // Fallback: radial sand lunge burst
+      const dx = (pgx + 0.5) * TILE_SIZE - bcx;
+      const dy = (pgy + 0.5) * TILE_SIZE - bcy;
+      const len = Math.hypot(dx, dy) || 1;
+      boss.lungeDirX = dx / len;
+      boss.lungeDirY = dy / len;
+      boss.aiState = 'lunge';
+      boss.aiStateTimerMs = BOSS_CONFIG.lungeDurationMs;
+      audioController.playSfx('bossLunge');
+      this.renderer.spawnBurstPx(bcx, bcy, '#facc15', 16, 1.15);
+      this.spawnFloater('¡TORMENTA DE ARENA!', bcx, boss.y - 10, '#facc15');
+      return;
     }
   }
 
@@ -4496,7 +5113,7 @@ export class GameSimulation {
     }
 
     for (const bp of this.players) {
-      if (bp.isDead || bp.isDowned || bp.isJumping) continue;
+      if (bp.isDead || bp.isDowned || bp.isJumping || bp.ridingMinecartId) continue;
       if (
         this.rectsOverlap(
           bp.x + 3,
@@ -4836,6 +5453,14 @@ export class GameSimulation {
         // ignore
       }
     }
+    if (this.gameMode === 'survival' && this.survivalWave > this.bestSurvivalWave) {
+      this.bestSurvivalWave = this.survivalWave;
+      try {
+        localStorage.setItem(STORAGE_BEST_SURVIVAL_WAVE, String(this.bestSurvivalWave));
+      } catch {
+        // ignore
+      }
+    }
 
     this.clearSavedGame();
     this.emitHud(true);
@@ -4855,7 +5480,9 @@ export class GameSimulation {
       victory,
       gameMode: this.gameMode,
       characterId: this.player.characterId ?? 'classic',
+      skinId: this.selectedSkinId,
       wave: this.survivalWave,
+      bestSurvivalWave: this.bestSurvivalWave,
       winnerLabel,
       standings: this.players.length > 1 ? standings : undefined,
     });
@@ -4970,6 +5597,10 @@ export class GameSimulation {
       fallingBlocks: this.collapse.fallingBlocks,
       floaters: this.floaters,
       trampolines: this.trampolines,
+      conveyors: this.conveyors,
+      traps: this.traps,
+      rails: this.rails,
+      minecarts: this.minecarts,
       sonarPings: this.sonarPings,
       sonarRevealMs: this.sonarRevealMs,
       shakeTrauma: this.shakeTrauma,
@@ -4977,6 +5608,119 @@ export class GameSimulation {
       dtSec,
       quality: this.quality,
     });
+  }
+
+  private updateArenaMechanics(dtMs: number, dtSec: number): void {
+    // 1. Gently push standing players and grounded enemies along conveyor belts
+    if (this.conveyors.length > 0 && this.phase === 'playing') {
+      for (const p of this.players) {
+        if (p.isDead || p.isDowned || p.isJumping || p.ridingMinecartId) continue;
+        const gx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
+        const gy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+        const belt = findConveyorAtTile(this.conveyors, gx, gy);
+        if (!belt) continue;
+        const { dx, dy } = directionToVector(belt.dir);
+        const step = belt.speedPxPerSec * CONVEYOR_ENTITY_SPEED_MULT * dtSec;
+        const nx = p.x + dx * step;
+        const ny = p.y + dy * step;
+        if (canOccupyRect(this.tiles, nx, ny, p.width, p.height, { insetPx: 2 })) {
+          p.x = nx;
+          p.y = ny;
+        }
+      }
+      for (const e of this.enemies) {
+        if (e.dying || e.canFly || e.isJumping) continue;
+        const gx = Math.floor((e.x + e.width / 2) / TILE_SIZE);
+        const gy = Math.floor((e.y + e.height / 2) / TILE_SIZE);
+        const belt = findConveyorAtTile(this.conveyors, gx, gy);
+        if (!belt) continue;
+        const { dx, dy } = directionToVector(belt.dir);
+        const step = belt.speedPxPerSec * CONVEYOR_ENTITY_SPEED_MULT * 0.8 * dtSec;
+        const nx = e.x + dx * step;
+        const ny = e.y + dy * step;
+        if (canOccupyRect(this.tiles, nx, ny, e.width, e.height, { insetPx: 2 })) {
+          e.x = nx;
+          e.y = ny;
+        }
+      }
+    }
+
+    // 2. Telegraphed spike & frost pressure traps
+    for (const trap of this.traps) {
+      const playersOn = this.players.filter(
+        (p) =>
+          !p.isDead &&
+          !p.isDowned &&
+          !p.isJumping &&
+          !p.ridingMinecartId &&
+          Math.floor((p.x + p.width / 2) / TILE_SIZE) === trap.gx &&
+          Math.floor((p.y + p.height / 2) / TILE_SIZE) === trap.gy
+      );
+      const enemiesOn = this.enemies.filter(
+        (e) =>
+          !e.dying &&
+          !e.canFly &&
+          !e.isJumping &&
+          Math.floor((e.x + e.width / 2) / TILE_SIZE) === trap.gx &&
+          Math.floor((e.y + e.height / 2) / TILE_SIZE) === trap.gy
+      );
+      const bombsOn = this.bombs.filter(
+        (b) => b.state === 'IDLE' && b.gx === trap.gx && b.gy === trap.gy
+      );
+      const hasWeight = playersOn.length > 0 || enemiesOn.length > 0 || bombsOn.length > 0;
+      const ev = stepPressureTrap(trap, hasWeight, dtMs);
+      if (ev.enteredWarning) {
+        audioController.playSfx('click');
+      }
+      if (ev.triggeredNow) {
+        const cx = (trap.gx + 0.5) * TILE_SIZE;
+        const cy = (trap.gy + 0.5) * TILE_SIZE;
+        audioController.playSfx(trap.kind === 'frost' ? 'dash' : 'hurt');
+        this.renderer.spawnBurstPx(
+          cx,
+          cy,
+          trap.kind === 'frost' ? '#38bdf8' : '#fb7185',
+          12,
+          0.95
+        );
+        this.spawnFloater(
+          trap.kind === 'frost' ? '¡ESCARCHA!' : '¡PINCHOS!',
+          cx,
+          cy - 14,
+          trap.kind === 'frost' ? '#7dd3fc' : '#fb7185'
+        );
+        for (const b of bombsOn) {
+          if (trap.kind === 'spikes' && !b.manualTrigger) {
+            b.timerMs = Math.min(b.timerMs, TRAP_SPIKE_BOMB_FUSE_MS);
+          } else if (trap.kind === 'frost') {
+            b.timerMs += TRAP_FROST_BOMB_EXTEND_MS;
+            b.fuseTotalMs += TRAP_FROST_BOMB_EXTEND_MS;
+          }
+        }
+      }
+      if (trap.phase === 'triggered') {
+        const hitSet = (trap.hitEntityIds ??= new Set<string>());
+        if (trap.kind === 'spikes') {
+          for (const p of playersOn) {
+            const key = p.id ?? 'p1';
+            if (hitSet.has(key)) continue;
+            hitSet.add(key);
+            this.damageBomber(p, 'Trampa de pinchos');
+          }
+          for (const e of enemiesOn) {
+            if (hitSet.has(e.id)) continue;
+            hitSet.add(e.id);
+            this.damageEnemy(e, 1);
+          }
+        } else {
+          for (const e of enemiesOn) {
+            if (hitSet.has(e.id)) continue;
+            hitSet.add(e.id);
+            e.stunTimerMs = Math.max(e.stunTimerMs, TRAP_FROST_STUN_MS);
+          }
+        }
+      }
+    }
   }
 
   private launchBombFromGeyser(bomb: BombEntity, geyser: TrampolineEntity): boolean {
@@ -5047,7 +5791,7 @@ export class GameSimulation {
       );
 
       const playersOnVent = this.players.filter((bp) => {
-        if (bp.isDead || bp.isDowned || bp.isJumping) return false;
+        if (bp.isDead || bp.isDowned || bp.isJumping || bp.ridingMinecartId) return false;
         const gx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
         const gy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
         return gx === t.gx && gy === t.gy;
@@ -5123,7 +5867,7 @@ export class GameSimulation {
           this.renderer.spawnVentEmbersPx(ventCx, ventCy, 14, true);
 
           for (const bp of this.players) {
-            if (bp.isDead || bp.isDowned || bp.isJumping) continue;
+            if (bp.isDead || bp.isDowned || bp.isJumping || bp.ridingMinecartId) continue;
             const playerGx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
             const playerGy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
             if (playerGx !== t.gx || playerGy !== t.gy) continue;
@@ -5297,7 +6041,9 @@ export class GameSimulation {
       visionAngleDeg: Math.round(vis.halfAngleDeg * 2),
       gameMode: this.gameMode,
       characterId: this.player.characterId ?? 'classic',
+      skinId: this.selectedSkinId,
       wave: this.survivalWave,
+      bestSurvivalWave: this.bestSurvivalWave,
       waveCountdownMs: Math.max(0, Math.round(this.waveBreatherMs)),
       matchTimeLeftMs: Math.round(this.matchTimeLeftMs),
       teamScores: { ...this.teamScores },
@@ -5318,6 +6064,20 @@ export class GameSimulation {
         eliminated: Boolean(bp.isDead),
         isBot: bp.controlSlot === 'ai',
       })),
+      minecart: (() => {
+        const activeCart = this.player.ridingMinecartId
+          ? this.minecarts.find((c) => c.id === this.player.ridingMinecartId && c.hp > 0)
+          : null;
+        if (!activeCart) return null;
+        return {
+          speedKmh: Math.round(activeCart.speedPxPerSec * 0.28),
+          hp: activeCart.hp,
+          maxHp: activeCart.maxHp,
+          isAirborne: activeCart.isAirborne,
+          isBraking: activeCart.isBraking,
+          elevation: activeCart.elevation,
+        };
+      })(),
     };
   }
 
@@ -5331,8 +6091,11 @@ export class GameSimulation {
       .map((mp) => `${mp.id}:${mp.score}:${mp.lives}:${mp.health}:${mp.downed ? 1 : 0}:${mp.eliminated ? 1 : 0}`)
       .join(';');
     const buffsHash = snap.tempBuffs.map((tb) => `${tb.id}:${Math.ceil(tb.remainingMs / 1000)}`).join(',');
+    const cartHash = snap.minecart
+      ? `${snap.minecart.speedKmh}:${snap.minecart.hp}:${snap.minecart.isAirborne ? 1 : 0}:${snap.minecart.isBraking ? 1 : 0}:${snap.minecart.elevation}`
+      : 'none';
     const matchSec = Math.ceil(snap.matchTimeLeftMs / 1000);
-    const hash = `${snap.phase}|${snap.gameMode}|${snap.level}|${snap.worldIndex}|${snap.score}|${snap.health}|${snap.hasShield}|${Math.floor(snap.dashEnergy / 10)}|${snap.bombsAvailable}/${snap.maxBombs}|${snap.bombRange}|${snap.speed}|${stockHash}|${petHash}|${snap.capabilities.join(',')}|${snap.collapseSecondsLeft}|${snap.boss?.hp ?? -1}|${snap.miniBoss?.hp ?? -1}|${snap.godMode}|${snap.carryingBomb}|${snap.cameraMode}|${snap.visionLevel}|${snap.wave}|${matchSec}|${snap.teamScores.alpha}-${snap.teamScores.beta}|${playersHash}|${buffsHash}`;
+    const hash = `${snap.phase}|${snap.gameMode}|${snap.level}|${snap.worldIndex}|${snap.score}|${snap.health}|${snap.hasShield}|${Math.floor(snap.dashEnergy / 10)}|${snap.bombsAvailable}/${snap.maxBombs}|${snap.bombRange}|${snap.speed}|${stockHash}|${petHash}|${cartHash}|${snap.capabilities.join(',')}|${snap.collapseSecondsLeft}|${snap.boss?.hp ?? -1}|${snap.miniBoss?.hp ?? -1}|${snap.godMode}|${snap.carryingBomb}|${snap.cameraMode}|${snap.visionLevel}|${snap.characterId}|${snap.skinId ?? 'original'}|${snap.wave}|${snap.bestSurvivalWave ?? 0}|${matchSec}|${snap.teamScores.alpha}-${snap.teamScores.beta}|${playersHash}|${buffsHash}`;
     if (!force && hash === this.lastHudHash) return;
     this.lastHudHash = hash;
     this.callbacks.onHudChange(snap);

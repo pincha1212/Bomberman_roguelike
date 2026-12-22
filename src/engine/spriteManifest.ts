@@ -205,6 +205,8 @@ export const BOSS_SPRITE_MAP: Record<BossTypeId, string> = {
   BOSS_VOLCAN: 'assets/sprites/boss_magma_lord_1797548147462.jpg',
   BOSS_MUSGO: 'assets/sprites/boss_moss_guardian_1797548148789.jpg',
   BOSS_CORAL: 'assets/sprites/boss_coral_leviathan_1797548148985.jpg',
+  BOSS_OBSIDIANA: 'assets/sprites/boss_magma_lord_1797548147462.jpg',
+  BOSS_ARENA: 'assets/sprites/boss_coral_leviathan_1797548148985.jpg',
 };
 
 /**

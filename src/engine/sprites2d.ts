@@ -43,12 +43,14 @@ import {
   POWERUP_META,
   getWorldBiomeByTheme,
 } from '../game/powerups';
+import { getEffectiveHeroColors } from '../game/skins';
 import {
   BombEntity,
   BombVariantId,
   BossEntity,
   BossTypeId,
   CharacterId,
+  ConveyorBelt,
   Direction,
   EnemyEntity,
   EnemyTypeId,
@@ -59,6 +61,7 @@ import {
   PetVariantId,
   PlayerState,
   PowerupId,
+  PressureTrap,
   SonarPing,
   TILE_SIZE,
   TileType,
@@ -499,6 +502,32 @@ const WALL_THEME_STYLES: Record<WallThemeId, WallThemeStyle> = {
     cornerShadowDeep: 'rgba(22, 26, 48, 0.50)',
     fallbackFill: '#5c6852',
   },
+  obsidian: {
+    outline: '#12081c',
+    northHighlightA: 'rgba(168, 85, 247, 0.50)',
+    northHighlightB: 'rgba(216, 180, 254, 0.36)',
+    southShadow: 'rgba(12, 6, 20, 0.58)',
+    westHighlight: 'rgba(126, 34, 206, 0.36)',
+    eastShadow: 'rgba(12, 6, 20, 0.46)',
+    cornerHighlight: 'rgba(192, 132, 252, 0.44)',
+    cornerHighlightSoft: 'rgba(147, 51, 234, 0.32)',
+    cornerShadow: 'rgba(12, 6, 20, 0.48)',
+    cornerShadowDeep: 'rgba(8, 3, 14, 0.58)',
+    fallbackFill: '#2f1c45',
+  },
+  sandstone: {
+    outline: '#2b1e0a',
+    northHighlightA: 'rgba(250, 204, 21, 0.48)',
+    northHighlightB: 'rgba(254, 240, 138, 0.38)',
+    southShadow: 'rgba(42, 28, 10, 0.50)',
+    westHighlight: 'rgba(217, 155, 58, 0.36)',
+    eastShadow: 'rgba(42, 28, 10, 0.40)',
+    cornerHighlight: 'rgba(253, 224, 71, 0.42)',
+    cornerHighlightSoft: 'rgba(234, 179, 8, 0.32)',
+    cornerShadow: 'rgba(42, 28, 10, 0.44)',
+    cornerShadowDeep: 'rgba(28, 18, 6, 0.52)',
+    fallbackFill: '#8c692e',
+  },
 };
 
 interface WallSpriteAtlas {
@@ -893,12 +922,43 @@ function buildWallAtlasFromImage(rawImage: HTMLImageElement): WallSpriteAtlas | 
   };
 }
 
+function tintCanvasWithFilter(source: HTMLCanvasElement, filter: string): HTMLCanvasElement {
+  const out = document.createElement('canvas');
+  out.width = source.width;
+  out.height = source.height;
+  const ctx = out.getContext('2d');
+  if (ctx) {
+    ctx.filter = filter;
+    ctx.drawImage(source, 0, 0);
+    ctx.filter = 'none';
+  }
+  return out;
+}
+
+function buildTintedWallAtlas(base: WallSpriteAtlas, filter: string): WallSpriteAtlas {
+  return {
+    connectedVariants: base.connectedVariants.map((c) => tintCanvasWithFilter(c, filter)),
+    soloVariants: base.soloVariants.map((c) => tintCanvasWithFilter(c, filter)),
+  };
+}
+
 function processWallSpriteImage(theme: WallThemeId, rawImage: HTMLImageElement | null): void {
   if (!rawImage) return;
   try {
     const atlas = buildWallAtlasFromImage(rawImage);
     if (!atlas) return;
     wallAtlases[theme] = atlas;
+    if (theme === 'volcanic') {
+      wallAtlases.obsidian = buildTintedWallAtlas(
+        atlas,
+        'hue-rotate(248deg) saturate(1.45) brightness(0.86) contrast(1.2)'
+      );
+    } else if (theme === 'stone') {
+      wallAtlases.sandstone = buildTintedWallAtlas(
+        atlas,
+        'sepia(0.85) saturate(1.65) hue-rotate(-6deg) brightness(1.08)'
+      );
+    }
   } catch {
     // Ignored if canvas cross-origin or security restriction
   }
@@ -2048,6 +2108,17 @@ if (typeof Image !== 'undefined') {
         const atlas = buildNormalizedBoss4x2Atlas(entry.bossType, img);
         if (atlas) {
           biomeBossCanvases[entry.bossType] = atlas;
+          if (entry.bossType === 'BOSS_VOLCAN') {
+            biomeBossCanvases.BOSS_OBSIDIANA = tintCanvasWithFilter(
+              atlas,
+              'hue-rotate(252deg) saturate(1.55) brightness(0.92) contrast(1.18)'
+            );
+          } else if (entry.bossType === 'BOSS_CORAL') {
+            biomeBossCanvases.BOSS_ARENA = tintCanvasWithFilter(
+              atlas,
+              'sepia(0.75) saturate(1.75) hue-rotate(-24deg) brightness(1.06)'
+            );
+          }
         }
       } catch {
         // Ignore cross-origin or decode error
@@ -4694,7 +4765,8 @@ export function drawPlayer2D(
   }
 
   const charId: CharacterId = player.characterId ?? 'classic';
-  const charDef = getCharacterDef(charId);
+  const skinColors = getEffectiveHeroColors(charId, player.skinId);
+  const skinFilter = skinColors.canvasFilter;
   const activeMountedPet = player.pet && player.pet.status === 'healthy' && player.pet.mounted ? player.pet : null;
   const isMounted = Boolean(activeMountedPet || player.mount);
   const petVariant: PetVariantId = activeMountedPet ? activeMountedPet.variant : 'amber';
@@ -4720,6 +4792,10 @@ export function drawPlayer2D(
         carryingBomb: false,
         actionAnim: null,
       });
+      if (skinFilter !== 'none') {
+        ctx.save();
+        ctx.filter = skinFilter;
+      }
       drawPlayerActionOrWalkSprite(
         ctx,
         gCx + gLayout.riderOffsetX,
@@ -4734,7 +4810,14 @@ export function drawPlayer2D(
         gLayout.riderScale,
         gLayout.gallopLeanRad
       );
+      if (skinFilter !== 'none') {
+        ctx.restore();
+      }
     } else {
+      if (skinFilter !== 'none') {
+        ctx.save();
+        ctx.filter = skinFilter;
+      }
       drawAuthenticPlayerSprite(
         ctx,
         gCx,
@@ -4746,6 +4829,9 @@ export function drawPlayer2D(
         false,
         charId
       );
+      if (skinFilter !== 'none') {
+        ctx.restore();
+      }
     }
   }
 
@@ -4765,17 +4851,18 @@ export function drawPlayer2D(
   ctx.ellipse(cx, player.y + player.height + 5, (isMounted ? 22 : 17) * shadowScale, 6 * shadowScale, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Distinct character/team ring on floor in multiplayer or non-classic characters
-  if (showMultiBadge || charId !== 'classic') {
+  // Distinct character/skin/team ring on floor in multiplayer, non-classic heroes, or alternate skins
+  const hasCustomSkin = Boolean(player.skinId && player.skinId !== 'original');
+  if (showMultiBadge || charId !== 'classic' || hasCustomSkin) {
     const ringColor =
       player.team === 'alpha'
         ? '#38bdf8'
         : player.team === 'beta'
           ? '#fb7185'
-          : charDef.palette.ring;
+          : skinColors.ring;
     ctx.strokeStyle = ringColor;
-    ctx.lineWidth = showMultiBadge ? 2.2 : 1.5;
-    ctx.globalAlpha = showMultiBadge ? 0.78 : 0.42;
+    ctx.lineWidth = showMultiBadge ? 2.2 : hasCustomSkin ? 2 : 1.5;
+    ctx.globalAlpha = showMultiBadge ? 0.78 : hasCustomSkin ? 0.62 : 0.42;
     ctx.beginPath();
     ctx.ellipse(cx, player.y + player.height + 4, isMounted ? 23 : 18, 7, 0, 0, Math.PI * 2);
     ctx.stroke();
@@ -4849,6 +4936,10 @@ export function drawPlayer2D(
     );
     drawBeastSaddleOverlay(ctx, cx, effectiveCy, player.dir, petDef.accentColor, layout, hopBob);
 
+    if (skinFilter !== 'none') {
+      ctx.save();
+      ctx.filter = skinFilter;
+    }
     drawPlayerActionOrWalkSprite(
       ctx,
       riderX,
@@ -4864,6 +4955,9 @@ export function drawPlayer2D(
       layout.gallopLeanRad
     );
     drawCharacterCrestOverlay(ctx, charId, riderX, riderFeetY - 40, player.dir, timeMs);
+    if (skinFilter !== 'none') {
+      ctx.restore();
+    }
 
     if (activePose.mode === 'kick' || activePose.mode === 'throwRelease' || activePose.mode === 'grab') {
       drawActionMotionFx2D(
@@ -4873,7 +4967,7 @@ export function drawPlayer2D(
         riderFeetY - 12,
         activePose.actionDir,
         activePose.progress,
-        charDef.palette.glow
+        skinColors.glow
       );
     }
 
@@ -4884,6 +4978,10 @@ export function drawPlayer2D(
       drawPetDangerAlertBadge(ctx, cx + 16, effectiveCy - 26, timeMs);
     }
   } else {
+    if (skinFilter !== 'none') {
+      ctx.save();
+      ctx.filter = skinFilter;
+    }
     drawPlayerActionOrWalkSprite(
       ctx,
       cx,
@@ -4899,6 +4997,9 @@ export function drawPlayer2D(
       0
     );
     drawCharacterCrestOverlay(ctx, charId, cx, effectiveCy - 24, player.dir, timeMs);
+    if (skinFilter !== 'none') {
+      ctx.restore();
+    }
 
     if (activePose.mode === 'kick' || activePose.mode === 'throwRelease' || activePose.mode === 'grab') {
       drawActionMotionFx2D(
@@ -4908,7 +5009,7 @@ export function drawPlayer2D(
         effectiveCy + 4,
         activePose.actionDir,
         activePose.progress,
-        charDef.palette.glow
+        skinColors.glow
       );
     }
   }
@@ -4921,7 +5022,7 @@ export function drawPlayer2D(
         ? '#7dd3fc'
         : player.team === 'beta'
           ? '#fda4af'
-          : charDef.palette.glow;
+          : skinColors.glow;
     ctx.font = 'bold 10px monospace';
     ctx.textAlign = 'center';
     ctx.lineWidth = 3;
@@ -5468,6 +5569,8 @@ const BOSS_AURA_COLORS: Record<BossTypeId, [number, number, number]> = {
   BOSS_VOLCAN: [249, 115, 22],
   BOSS_MUSGO: [74, 222, 128],
   BOSS_CORAL: [45, 212, 191],
+  BOSS_OBSIDIANA: [192, 132, 252],
+  BOSS_ARENA: [250, 204, 21],
 };
 
 export function drawBoss2D(ctx: CanvasRenderingContext2D, boss: BossEntity, timeMs: number): void {
@@ -5653,4 +5756,140 @@ export function drawTrampoline2D(
   animTimeMs: number
 ): void {
   drawModernTrampoline2D(ctx, px, py, phase, animTimeMs);
+}
+
+export function drawConveyorBelt2D(
+  ctx: CanvasRenderingContext2D,
+  belt: ConveyorBelt,
+  animTimeMs: number
+): void {
+  const px = belt.gx * TILE_SIZE;
+  const py = belt.gy * TILE_SIZE;
+  const cx = px + TILE_SIZE / 2;
+  const cy = py + TILE_SIZE / 2;
+  const angle =
+    belt.dir === 'right'
+      ? 0
+      : belt.dir === 'down'
+        ? Math.PI / 2
+        : belt.dir === 'left'
+          ? Math.PI
+          : -Math.PI / 2;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(angle);
+
+  // Steel belt bed
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(-23, -20, 46, 40);
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(-23, -15, 46, 30);
+
+  // Metallic guard rails
+  ctx.fillStyle = '#64748b';
+  ctx.fillRect(-23, -20, 46, 4);
+  ctx.fillRect(-23, 16, 46, 4);
+  ctx.fillStyle = '#fbbf24';
+  ctx.fillRect(-20, -19, 6, 2);
+  ctx.fillRect(14, -19, 6, 2);
+  ctx.fillRect(-20, 17, 6, 2);
+  ctx.fillRect(14, 17, 6, 2);
+
+  // Animated scrolling chevrons
+  ctx.beginPath();
+  ctx.rect(-21, -14, 42, 28);
+  ctx.clip();
+  const scroll = ((animTimeMs * (belt.speedPxPerSec / 1000)) % 16) - 16;
+  ctx.strokeStyle = '#fbbf24';
+  ctx.lineWidth = 2.6;
+  ctx.lineCap = 'square';
+  for (let x = scroll; x <= 28; x += 16) {
+    ctx.globalAlpha = 0.85;
+    ctx.beginPath();
+    ctx.moveTo(x - 5, -9);
+    ctx.lineTo(x + 4, 0);
+    ctx.lineTo(x - 5, 9);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+}
+
+export function drawPressureTrap2D(
+  ctx: CanvasRenderingContext2D,
+  trap: PressureTrap,
+  animTimeMs: number
+): void {
+  const px = trap.gx * TILE_SIZE;
+  const py = trap.gy * TILE_SIZE;
+  const cx = px + TILE_SIZE / 2;
+  const cy = py + TILE_SIZE / 2;
+  const isFrost = trap.kind === 'frost';
+  const accent = isFrost ? '#38bdf8' : '#fb7185';
+  const pulse = 0.5 + 0.5 * Math.sin(animTimeMs * 0.025);
+
+  ctx.save();
+  // Recessed stone/metal pressure plate
+  ctx.fillStyle = trap.phase === 'cooldown' ? '#1e293b' : '#27272a';
+  ctx.fillRect(px + 5, py + 5, TILE_SIZE - 10, TILE_SIZE - 10);
+  ctx.strokeStyle =
+    trap.phase === 'warning'
+      ? accent
+      : trap.phase === 'triggered'
+        ? '#fef08a'
+        : trap.phase === 'cooldown'
+          ? '#334155'
+          : isFrost
+            ? 'rgba(56, 189, 248, 0.55)'
+            : 'rgba(251, 113, 133, 0.5)';
+  ctx.lineWidth = trap.phase === 'warning' || trap.phase === 'triggered' ? 2.6 : 1.5;
+  ctx.strokeRect(px + 6, py + 6, TILE_SIZE - 12, TILE_SIZE - 12);
+
+  // Warning glow telegraph
+  if (trap.phase === 'warning') {
+    ctx.fillStyle = isFrost
+      ? `rgba(56, 189, 248, ${0.22 + pulse * 0.25})`
+      : `rgba(244, 63, 94, ${0.22 + pulse * 0.28})`;
+    ctx.fillRect(px + 7, py + 7, TILE_SIZE - 14, TILE_SIZE - 14);
+  }
+
+  // Triggered effect or armed socket holes
+  const offsets: Array<[number, number]> = [
+    [-9, -9],
+    [9, -9],
+    [0, 0],
+    [-9, 9],
+    [9, 9],
+  ];
+
+  if (trap.phase === 'triggered') {
+    if (isFrost) {
+      ctx.fillStyle = 'rgba(125, 211, 252, 0.5)';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 18, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (const [ox, oy] of offsets) {
+      ctx.fillStyle = isFrost ? '#e0f2fe' : '#e2e8f0';
+      ctx.beginPath();
+      ctx.moveTo(cx + ox, cy + oy - 12);
+      ctx.lineTo(cx + ox - 5, cy + oy + 3);
+      ctx.lineTo(cx + ox + 5, cy + oy + 3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    }
+  } else {
+    for (const [ox, oy] of offsets) {
+      ctx.fillStyle = trap.phase === 'warning' ? accent : '#09090b';
+      ctx.beginPath();
+      ctx.arc(cx + ox, cy + oy, trap.phase === 'warning' ? 3.2 : 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  ctx.restore();
 }

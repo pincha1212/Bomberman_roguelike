@@ -17,7 +17,11 @@ export type SfxKind =
   | 'bossRoar'
   | 'bossLunge'
   | 'death'
-  | 'reward';
+  | 'reward'
+  | 'minecartJump'
+  | 'minecartLand'
+  | 'minecartClang'
+  | 'minecartBrake';
 
 class RetroAudioEngine {
   private ctx: AudioContext | null = null;
@@ -451,6 +455,10 @@ class RetroAudioEngine {
       bossLunge: [145, 0.16, 'sawtooth', 0.065],
       death: [70, 0.5, 'sawtooth', 0.09],
       reward: [620, 0.18, 'triangle', 0.07],
+      minecartJump: [340, 0.16, 'triangle', 0.065],
+      minecartLand: [130, 0.14, 'square', 0.065],
+      minecartClang: [520, 0.11, 'square', 0.07],
+      minecartBrake: [740, 0.09, 'sawtooth', 0.04],
     };
 
     const [baseFreq, dur, wave, amp] = presets[kind] || presets.click;

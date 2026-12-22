@@ -419,6 +419,16 @@ const BIOME_ENEMY_META: Partial<Record<WallThemeId, Partial<Record<EnemyTypeId, 
     VOLADOR: { name: 'Manta Abisal', burstColor: '#5eead4' },
     ESCARABAJO: { name: 'Cangrejo Coralino', burstColor: '#fb7185' },
   },
+  obsidian: {
+    VOLADOR: { name: 'Espectro Sombrío', burstColor: '#c084fc' },
+    ESCARABAJO: { name: 'Escarabajo de Obsidiana', burstColor: '#a855f7' },
+    DEATH_ECHO: { name: 'Death Echo Abisal', burstColor: '#e879f9' },
+  },
+  sandstone: {
+    ARANA: { name: 'Escorpión de Duna', burstColor: '#facc15' },
+    ESCARABAJO: { name: 'Escarabajo Dorado', burstColor: '#f59e0b' },
+    DEATH_ECHO: { name: 'Death Echo Faraónico', burstColor: '#fde047' },
+  },
 };
 
 export function getEnemyBiomeProfile(type: EnemyTypeId, theme: WallThemeId): { name: string; burstColor: string } {
@@ -521,7 +531,12 @@ export function canOccupyTile(
   tiles: TileType[][],
   gx: number,
   gy: number,
-  options: { canFly?: boolean; bombs?: BombEntity[]; ignoreBombIds?: Set<string> } = {}
+  options: {
+    canFly?: boolean;
+    bombs?: BombEntity[];
+    ignoreBombIds?: Set<string>;
+    blockedTileKeys?: ReadonlySet<string>;
+  } = {}
 ): boolean {
   const height = tiles.length;
   const width = tiles[0]?.length ?? 0;
@@ -529,6 +544,7 @@ export function canOccupyTile(
   const tile = tiles[gy][gx];
   if (tile === TileType.WALL) return false;
   if (!options.canFly && tile === TileType.BLOCK) return false;
+  if (options.blockedTileKeys?.has(`${gx},${gy}`)) return false;
   if (!options.canFly && options.bombs) {
     const blockingBomb = options.bombs.find(
       (b) =>
@@ -549,7 +565,13 @@ export function canOccupyRect(
   y: number,
   width: number,
   height: number,
-  options: { canFly?: boolean; bombs?: BombEntity[]; ignoreBombIds?: Set<string>; insetPx?: number } = {}
+  options: {
+    canFly?: boolean;
+    bombs?: BombEntity[];
+    ignoreBombIds?: Set<string>;
+    insetPx?: number;
+    blockedTileKeys?: ReadonlySet<string>;
+  } = {}
 ): boolean {
   const inset = options.insetPx ?? 2;
   const corners = [
@@ -1090,7 +1112,8 @@ export function chooseEnemyDirection(
   tiles: TileType[][],
   bombs: BombEntity[],
   targetTile: GridPoint | null,
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  options: { blockedTileKeys?: ReadonlySet<string> } = {}
 ): Direction {
   const gx = Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE);
   const gy = Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE);
@@ -1109,7 +1132,13 @@ export function chooseEnemyDirection(
     right: 'left',
   };
 
-  const valid = dirs.filter((d) => canOccupyTile(tiles, gx + d.dx, gy + d.dy, { canFly: enemy.canFly, bombs }));
+  const valid = dirs.filter((d) =>
+    canOccupyTile(tiles, gx + d.dx, gy + d.dy, {
+      canFly: enemy.canFly,
+      bombs,
+      blockedTileKeys: options.blockedTileKeys,
+    })
+  );
   if (valid.length === 0) return enemy.dir;
   if (valid.length === 1) return valid[0].dir;
 

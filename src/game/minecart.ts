@@ -1,0 +1,653 @@
+import {
+  Direction,
+  GridPoint,
+  MinecartEntity,
+  RailKind,
+  RailSegment,
+  TILE_SIZE,
+} from './types';
+
+export const MINECART_SIZE = 34;
+export const MINECART_MAX_HP = 3;
+export const MINECART_MAX_SPEED_PX = 276;
+export const MINECART_ACCEL_PX_S2 = 420;
+export const MINECART_BRAKE_DECEL_PX_S2 = 640;
+export const MINECART_IDLE_FRICTION_PX_S2 = 240;
+
+const DIR_VECTORS: Record<Direction, { dx: number; dy: number }> = {
+  up: { dx: 0, dy: -1 },
+  down: { dx: 0, dy: 1 },
+  left: { dx: -1, dy: 0 },
+  right: { dx: 1, dy: 0 },
+};
+
+export const OPPOSITE_DIR: Record<Direction, Direction> = {
+  up: 'down',
+  down: 'up',
+  left: 'right',
+  right: 'left',
+};
+
+export function railKey(gx: number, gy: number): string {
+  return `${gx},${gy}`;
+}
+
+export function buildRailMap(rails: readonly RailSegment[]): Map<string, RailSegment> {
+  const map = new Map<string, RailSegment>();
+  for (const r of rails) {
+    map.set(railKey(r.gx, r.gy), r);
+  }
+  return map;
+}
+
+/**
+ * Generates an orderly, 100% connected, corridor-aligned Bomberman railway network.
+ * - Outer perimeter loop always runs along odd corridors (x ∈ {3, 11}, y ∈ {3, 11})
+ *   so it NEVER intersects the (even, even) Bomberman stone pillar lattice.
+ * - Normal stages add two symmetrical elevated sky-bridges (y = 5 L→R, y = 9 R→L)
+ *   featuring T-forks, launch ramps, open jump gaps, and pass-under viaduct decks.
+ */
+export function generateMinecartTrackNetwork(params: {
+  width: number;
+  height: number;
+  isBoss: boolean;
+  level?: number;
+}): {
+  rails: RailSegment[];
+  gapTiles: GridPoint[];
+  spawnRails: RailSegment[];
+} {
+  const { width, height, isBoss } = params;
+  if (width < 13 || height < 13) {
+    return { rails: [], gapTiles: [], spawnRails: [] };
+  }
+
+  const minX = 3;
+  const maxX = width - 4; // 11 on 15x15
+  const minY = 3;
+  const maxY = height - 4; // 11 on 15x15
+
+  const upperBridgeY = minY + 2; // 5
+  const lowerBridgeY = maxY - 2; // 9
+  const includeBridges = !isBoss && width >= 15 && height >= 15;
+
+  const railMap = new Map<string, RailSegment>();
+  const setRail = (
+    gx: number,
+    gy: number,
+    kind: RailKind,
+    connections: readonly Direction[],
+    elevation: 0 | 1 = 0,
+    rampDir?: Direction
+  ): void => {
+    railMap.set(railKey(gx, gy), {
+      gx,
+      gy,
+      kind,
+      connections,
+      elevation,
+      rampDir,
+    });
+  };
+
+  // 1. Corners
+  setRail(minX, minY, 'curve', ['right', 'down']);
+  setRail(maxX, minY, 'curve', ['left', 'down']);
+  setRail(minX, maxY, 'curve', ['right', 'up']);
+  setRail(maxX, maxY, 'curve', ['left', 'up']);
+
+  // 2. Top and Bottom horizontal rails
+  for (let x = minX + 1; x < maxX; x++) {
+    setRail(x, minY, 'straight', ['left', 'right']);
+    setRail(x, maxY, 'straight', ['left', 'right']);
+  }
+
+  // 3. Left and Right vertical rails
+  for (let y = minY + 1; y < maxY; y++) {
+    if (includeBridges && (y === upperBridgeY || y === lowerBridgeY)) {
+      setRail(minX, y, 'fork', ['up', 'down', 'right']);
+      setRail(maxX, y, 'fork', ['up', 'down', 'left']);
+    } else {
+      setRail(minX, y, 'straight', ['up', 'down']);
+      setRail(maxX, y, 'straight', ['up', 'down']);
+    }
+  }
+
+  const gapTiles: GridPoint[] = [];
+
+  // 4. Symmetrical interior sky-bridges with launch ramps, jump gaps, and pass-under viaducts
+  if (includeBridges) {
+    // Upper sky-bridge (y = 5): ramp at (5,5)->right jumps over gap (6,5) onto aerial (7,5)-(8,5), then ramp (9,5)
+    setRail(4, upperBridgeY, 'straight', ['left', 'right'], 0);
+    setRail(5, upperBridgeY, 'ramp', ['left', 'right'], 0, 'right');
+    gapTiles.push({ x: 6, y: upperBridgeY });
+    setRail(7, upperBridgeY, 'aerial', ['left', 'right'], 1);
+    setRail(8, upperBridgeY, 'aerial', ['left', 'right'], 1);
+    setRail(9, upperBridgeY, 'ramp', ['left', 'right'], 0, 'left');
+    setRail(10, upperBridgeY, 'straight', ['left', 'right'], 0);
+
+    // Lower sky-bridge (y = 9): ramp at (9,9)->left jumps over gap (8,9) onto aerial (7,9)-(6,9), then ramp (5,9)
+    setRail(4, lowerBridgeY, 'straight', ['left', 'right'], 0);
+    setRail(5, lowerBridgeY, 'ramp', ['left', 'right'], 0, 'right');
+    setRail(6, lowerBridgeY, 'aerial', ['left', 'right'], 1);
+    setRail(7, lowerBridgeY, 'aerial', ['left', 'right'], 1);
+    gapTiles.push({ x: 8, y: lowerBridgeY });
+    setRail(9, lowerBridgeY, 'ramp', ['left', 'right'], 0, 'left');
+    setRail(10, lowerBridgeY, 'straight', ['left', 'right'], 0);
+  }
+
+  const rails = Array.from(railMap.values());
+  const spawnRails: RailSegment[] = [];
+  const topLeftEntry = railMap.get(railKey(4, minY));
+  if (topLeftEntry) spawnRails.push(topLeftEntry);
+  const bottomRightEntry = railMap.get(railKey(maxX - 1, maxY));
+  if (bottomRightEntry) spawnRails.push(bottomRightEntry);
+
+  return { rails, gapTiles, spawnRails };
+}
+
+/**
+ * Returns every grid key that MUST remain free of interior walls, destructible blocks,
+ * and trampolines so the track network and player corner access corridors stay 100% open.
+ */
+export function getReservedRailCorridorKeys(
+  width: number,
+  height: number,
+  isBoss = false
+): Set<string> {
+  const { rails, gapTiles } = generateMinecartTrackNetwork({ width, height, isBoss });
+  const keys = new Set<string>();
+  for (const r of rails) {
+    keys.add(railKey(r.gx, r.gy));
+  }
+  for (const g of gapTiles) {
+    keys.add(railKey(g.x, g.y));
+  }
+  // Keep direct entry tiles from each player spawn corner to the perimeter loop clear
+  if (width >= 15 && height >= 15) {
+    const entries: GridPoint[] = [
+      { x: 3, y: 2 },
+      { x: 2, y: 3 },
+      { x: width - 4, y: 2 },
+      { x: width - 3, y: 3 },
+      { x: 3, y: height - 3 },
+      { x: 2, y: height - 4 },
+      { x: width - 4, y: height - 3 },
+      { x: width - 3, y: height - 4 },
+    ];
+    for (const pt of entries) {
+      keys.add(railKey(pt.x, pt.y));
+    }
+  }
+  return keys;
+}
+
+export function createMinecartEntity(
+  id: string,
+  rail: RailSegment,
+  initialDir?: Direction,
+  maxHp = MINECART_MAX_HP
+): MinecartEntity {
+  const x = rail.gx * TILE_SIZE + (TILE_SIZE - MINECART_SIZE) / 2;
+  const y = rail.gy * TILE_SIZE + (TILE_SIZE - MINECART_SIZE) / 2;
+  const dir = initialDir && rail.connections.includes(initialDir)
+    ? initialDir
+    : (rail.connections[0] ?? 'right');
+
+  return {
+    id,
+    x,
+    y,
+    gx: rail.gx,
+    gy: rail.gy,
+    width: MINECART_SIZE,
+    height: MINECART_SIZE,
+    dir,
+    speedPxPerSec: 0,
+    maxSpeedPxPerSec: MINECART_MAX_SPEED_PX,
+    elevation: rail.elevation,
+    isAirborne: false,
+    airProgress: 0,
+    airDurationMs: 0,
+    airStartPx: x,
+    airStartPy: y,
+    airTargetPx: x,
+    airTargetPy: y,
+    maxArcHeight: 34,
+    pitchRad: 0,
+    wheelSpin: 0,
+    riderPlayerId: null,
+    ridingLockedDir: null,
+    isBraking: false,
+    brakeCooldownMs: 0,
+    dismountLockMs: 0,
+    hitFlashMs: 0,
+    sparkCooldownMs: 0,
+    hp: maxHp,
+    maxHp,
+  };
+}
+
+/**
+ * Returns the set of tile keys currently occupied by intact ground-level minecarts.
+ * Enemies treat these ground carts as solid walls.
+ */
+export function getMinecartObstacleTileKeys(
+  minecarts: readonly MinecartEntity[]
+): Set<string> {
+  const keys = new Set<string>();
+  for (const cart of minecarts) {
+    if (cart.hp <= 0) continue;
+    if (cart.isAirborne || cart.elevation > 0) continue;
+    const gx = Math.floor((cart.x + cart.width / 2) / TILE_SIZE);
+    const gy = Math.floor((cart.y + cart.height / 2) / TILE_SIZE);
+    keys.add(railKey(gx, gy));
+  }
+  return keys;
+}
+
+export function applyDamageToMinecart(
+  cart: MinecartEntity,
+  damage = 1
+): { hit: boolean; destroyed: boolean; prevRiderId: string | null } {
+  if (cart.hp <= 0 || damage <= 0) {
+    return { hit: false, destroyed: cart.hp <= 0, prevRiderId: cart.riderPlayerId };
+  }
+  const prevRiderId = cart.riderPlayerId;
+  cart.hp = Math.max(0, cart.hp - damage);
+  cart.hitFlashMs = 260;
+  const destroyed = cart.hp <= 0;
+  if (destroyed) {
+    cart.speedPxPerSec = 0;
+    cart.riderPlayerId = null;
+  }
+  return { hit: true, destroyed, prevRiderId };
+}
+
+/**
+ * Resolves enemy impact when ridden inside a Minecart:
+ * - Standard 1 HP enemies (Araña / Volador): instant K.O., 0 rider damage, keeps rolling.
+ * - 2 HP armored enemies (Escarabajo): K.O.s the enemy AND removes 1 life from rider + recoil stop.
+ * - > 2 HP / Mini-boss: heavy 2-dmg impact + 1 rider damage + recoil stop.
+ */
+export function resolveMinecartEnemyImpact(
+  enemyHp: number,
+  isMiniBoss = false
+): {
+  enemyDamage: number;
+  enemyKilled: boolean;
+  riderDamage: number;
+  shouldRecoil: boolean;
+} {
+  if (!isMiniBoss && enemyHp <= 1) {
+    return {
+      enemyDamage: 1,
+      enemyKilled: true,
+      riderDamage: 0,
+      shouldRecoil: false,
+    };
+  }
+  if (!isMiniBoss && enemyHp <= 2) {
+    return {
+      enemyDamage: enemyHp,
+      enemyKilled: true,
+      riderDamage: 1,
+      shouldRecoil: true,
+    };
+  }
+  return {
+    enemyDamage: 2,
+    enemyKilled: enemyHp <= 2,
+    riderDamage: 1,
+    shouldRecoil: true,
+  };
+}
+
+export interface RailChoiceResult {
+  nextDir: Direction;
+  shouldLaunch: boolean;
+  targetGx: number;
+  targetGy: number;
+}
+
+export function chooseNextRailDir(params: {
+  rail: RailSegment;
+  currentDir: Direction;
+  desiredDir: Direction | null;
+  railMap: ReadonlyMap<string, RailSegment>;
+}): RailChoiceResult {
+  const { rail, currentDir, desiredDir, railMap } = params;
+  const vec = DIR_VECTORS[currentDir];
+
+  // Check if moving forward hits a jump gap across 1 empty tile onto a landing rail (ramp <-> aerial)
+  const frontExists = railMap.has(railKey(rail.gx + vec.dx, rail.gy + vec.dy));
+  const landingRail = railMap.get(railKey(rail.gx + vec.dx * 2, rail.gy + vec.dy * 2));
+  const isJumpLaunch =
+    !frontExists &&
+    Boolean(landingRail) &&
+    ((rail.kind === 'ramp' && rail.rampDir === currentDir) || rail.kind === 'aerial');
+
+  if (isJumpLaunch && landingRail) {
+    return {
+      nextDir: currentDir,
+      shouldLaunch: true,
+      targetGx: landingRail.gx,
+      targetGy: landingRail.gy,
+    };
+  }
+
+  // Filter connections that actually exist on the track
+  const validOutgoing = rail.connections.filter((d) => {
+    const v = DIR_VECTORS[d];
+    const adj = railMap.has(railKey(rail.gx + v.dx, rail.gy + v.dy));
+    const jump = !adj && railMap.has(railKey(rail.gx + v.dx * 2, rail.gy + v.dy * 2)) && (rail.kind === 'ramp' || rail.kind === 'aerial');
+    return adj || jump;
+  });
+
+  if (validOutgoing.length === 0) {
+    return { nextDir: OPPOSITE_DIR[currentDir], shouldLaunch: false, targetGx: rail.gx, targetGy: rail.gy };
+  }
+
+  const incomingOpposite = OPPOSITE_DIR[currentDir];
+
+  // 1. Fork: prioritize non-reverse desiredDir if connected
+  if (desiredDir && validOutgoing.includes(desiredDir) && desiredDir !== incomingOpposite) {
+    return { nextDir: desiredDir, shouldLaunch: false, targetGx: rail.gx, targetGy: rail.gy };
+  }
+
+  // 2. Continue straight if valid
+  if (validOutgoing.includes(currentDir)) {
+    return { nextDir: currentDir, shouldLaunch: false, targetGx: rail.gx, targetGy: rail.gy };
+  }
+
+  // 3. Turn cleanly around a curve or fork (exclude incoming opposite if another turn exists)
+  const nonReverse = validOutgoing.filter((d) => d !== incomingOpposite);
+  if (nonReverse.length > 0) {
+    if (desiredDir && nonReverse.includes(desiredDir)) {
+      return { nextDir: desiredDir, shouldLaunch: false, targetGx: rail.gx, targetGy: rail.gy };
+    }
+    return { nextDir: nonReverse[0], shouldLaunch: false, targetGx: rail.gx, targetGy: rail.gy };
+  }
+
+  return { nextDir: validOutgoing[0], shouldLaunch: false, targetGx: rail.gx, targetGy: rail.gy };
+}
+
+export interface MinecartStepResult {
+  launched: boolean;
+  landed: boolean;
+  emittedBrakeSpark: boolean;
+  emittedRollSpark: boolean;
+}
+
+export function stepMinecartMovement(params: {
+  cart: MinecartEntity;
+  railMap: ReadonlyMap<string, RailSegment>;
+  desiredDir: Direction | null;
+  hasRider: boolean;
+  dtMs: number;
+}): MinecartStepResult {
+  const { cart, railMap, desiredDir, hasRider, dtMs } = params;
+  const result: MinecartStepResult = {
+    launched: false,
+    landed: false,
+    emittedBrakeSpark: false,
+    emittedRollSpark: false,
+  };
+
+  if (cart.hp <= 0 || dtMs <= 0) return result;
+  const dtSec = dtMs / 1000;
+  cart.hitFlashMs = Math.max(0, cart.hitFlashMs - dtMs);
+  cart.dismountLockMs = Math.max(0, cart.dismountLockMs - dtMs);
+  cart.brakeCooldownMs = Math.max(0, cart.brakeCooldownMs - dtMs);
+  cart.sparkCooldownMs = Math.max(0, cart.sparkCooldownMs - dtMs);
+
+  // 1. Airborne parabolic arc across ramp gaps
+  if (cart.isAirborne) {
+    cart.isBraking = false;
+    const dur = Math.max(120, cart.airDurationMs);
+    cart.airProgress = Math.min(1, cart.airProgress + dtMs / dur);
+    const t = cart.airProgress;
+    cart.x = cart.airStartPx + (cart.airTargetPx - cart.airStartPx) * t;
+    cart.y = cart.airStartPy + (cart.airTargetPy - cart.airStartPy) * t;
+    const arcDerivative = (1 - 2 * t) * 0.44;
+    const sign = cart.dir === 'left' ? -1 : 1;
+    cart.pitchRad = -arcDerivative * sign;
+    cart.wheelSpin += cart.speedPxPerSec * dtSec * 0.08;
+
+    if (t >= 1) {
+      cart.isAirborne = false;
+      cart.airProgress = 0;
+      cart.pitchRad = 0;
+      cart.x = cart.airTargetPx;
+      cart.y = cart.airTargetPy;
+      const landGx = Math.floor((cart.x + cart.width / 2) / TILE_SIZE);
+      const landGy = Math.floor((cart.y + cart.height / 2) / TILE_SIZE);
+      cart.gx = landGx;
+      cart.gy = landGy;
+      const landedRail = railMap.get(railKey(landGx, landGy));
+      if (landedRail) {
+        cart.elevation = landedRail.elevation;
+      }
+      result.landed = true;
+    }
+    return result;
+  }
+
+  // 2. Determine acceleration, braking, and steering on rail
+  const currentTileCx = Math.floor((cart.x + cart.width / 2) / TILE_SIZE);
+  const currentTileCy = Math.floor((cart.y + cart.height / 2) / TILE_SIZE);
+  const currentRail = railMap.get(railKey(currentTileCx, currentTileCy));
+
+  let wantsReverse = false;
+  if (hasRider && desiredDir) {
+    if (desiredDir === OPPOSITE_DIR[cart.dir]) {
+      wantsReverse = true;
+    } else if (cart.speedPxPerSec < 22 && currentRail && currentRail.connections.includes(desiredDir)) {
+      cart.dir = desiredDir;
+    }
+  }
+
+  if (wantsReverse && cart.speedPxPerSec > 18) {
+    cart.isBraking = true;
+    cart.speedPxPerSec = Math.max(0, cart.speedPxPerSec - MINECART_BRAKE_DECEL_PX_S2 * dtSec);
+    if (cart.sparkCooldownMs <= 0) {
+      cart.sparkCooldownMs = 70;
+      result.emittedBrakeSpark = true;
+    }
+  } else {
+    cart.isBraking = false;
+    if (wantsReverse && cart.speedPxPerSec <= 18 && currentRail?.connections.includes(desiredDir!)) {
+      cart.dir = desiredDir!;
+      cart.speedPxPerSec = 55;
+    } else if (hasRider) {
+      cart.speedPxPerSec = Math.min(
+        cart.maxSpeedPxPerSec,
+        cart.speedPxPerSec + MINECART_ACCEL_PX_S2 * dtSec
+      );
+    } else {
+      cart.speedPxPerSec = Math.max(0, cart.speedPxPerSec - MINECART_IDLE_FRICTION_PX_S2 * dtSec);
+    }
+  }
+
+  const totalDist = cart.speedPxPerSec * dtSec;
+  if (totalDist <= 0.001) {
+    cart.pitchRad = 0;
+    return result;
+  }
+
+  const subSteps = Math.max(1, Math.ceil(totalDist / 5));
+  const stepDist = totalDist / subSteps;
+
+  for (let s = 0; s < subSteps; s++) {
+    const cx = cart.x + cart.width / 2;
+    const cy = cart.y + cart.height / 2;
+    const gx = Math.floor(cx / TILE_SIZE);
+    const gy = Math.floor(cy / TILE_SIZE);
+    const rail = railMap.get(railKey(gx, gy));
+    if (!rail) {
+      cart.speedPxPerSec = 0;
+      break;
+    }
+
+    cart.gx = gx;
+    cart.gy = gy;
+    cart.elevation = rail.elevation;
+
+    const tileCenterX = (gx + 0.5) * TILE_SIZE;
+    const tileCenterY = (gy + 0.5) * TILE_SIZE;
+    const vec = DIR_VECTORS[cart.dir];
+
+    // Axis-center stabilization perpendicular to travel direction
+    if (vec.dx !== 0) {
+      const diffY = tileCenterY - cy;
+      cart.y += Math.sign(diffY) * Math.min(Math.abs(diffY), stepDist * 1.25);
+    } else {
+      const diffX = tileCenterX - cx;
+      cart.x += Math.sign(diffX) * Math.min(Math.abs(diffX), stepDist * 1.25);
+    }
+
+    // Distance toward tile center along travel axis: > 0 means before center, <= 0 means passed center
+    const signedToCenter = (tileCenterX - cx) * vec.dx + (tileCenterY - cy) * vec.dy;
+    const willCrossCenter = signedToCenter >= 0 && signedToCenter <= stepDist + 0.5;
+
+    if (willCrossCenter) {
+      // Snap neatly onto rail tile center when transitioning direction or launching off a ramp
+      const choice = chooseNextRailDir({
+        rail,
+        currentDir: cart.dir,
+        desiredDir: hasRider ? desiredDir : null,
+        railMap,
+      });
+
+      if (choice.shouldLaunch) {
+        cart.x = tileCenterX - cart.width / 2;
+        cart.y = tileCenterY - cart.height / 2;
+        cart.isAirborne = true;
+        cart.airProgress = 0;
+        cart.airDurationMs = 360;
+        cart.airStartPx = cart.x;
+        cart.airStartPy = cart.y;
+        cart.airTargetPx = choice.targetGx * TILE_SIZE + (TILE_SIZE - cart.width) / 2;
+        cart.airTargetPy = choice.targetGy * TILE_SIZE + (TILE_SIZE - cart.height) / 2;
+        cart.speedPxPerSec = Math.max(cart.speedPxPerSec, MINECART_MAX_SPEED_PX * 0.92);
+        result.launched = true;
+        break;
+      }
+
+      if (choice.nextDir !== cart.dir) {
+        cart.x = tileCenterX - cart.width / 2;
+        cart.y = tileCenterY - cart.height / 2;
+        cart.dir = choice.nextDir;
+        if (cart.sparkCooldownMs <= 0) {
+          cart.sparkCooldownMs = 110;
+          result.emittedRollSpark = true;
+        }
+      }
+    }
+
+    const activeVec = DIR_VECTORS[cart.dir];
+    cart.x += activeVec.dx * stepDist;
+    cart.y += activeVec.dy * stepDist;
+    cart.wheelSpin += stepDist * 0.14;
+
+    // Gentle incline pitch when riding ramps
+    if (rail.kind === 'ramp' && rail.rampDir) {
+      cart.pitchRad = rail.rampDir === 'right' ? -0.22 : 0.22;
+    } else {
+      cart.pitchRad = 0;
+    }
+  }
+
+  return result;
+}
+
+export function findNearbyBoardableMinecart(params: {
+  playerX: number;
+  playerY: number;
+  playerWidth: number;
+  playerHeight: number;
+  minecarts: readonly MinecartEntity[];
+  maxDistPx?: number;
+}): MinecartEntity | null {
+  const { playerX, playerY, playerWidth, playerHeight, minecarts } = params;
+  const maxDist = params.maxDistPx ?? 26;
+  const pcx = playerX + playerWidth / 2;
+  const pcy = playerY + playerHeight / 2;
+
+  let best: MinecartEntity | null = null;
+  let bestDist = maxDist;
+  for (const cart of minecarts) {
+    if (cart.hp <= 0 || cart.riderPlayerId !== null || cart.isAirborne || cart.elevation > 0) continue;
+    if (cart.dismountLockMs > 0) continue;
+    const ccx = cart.x + cart.width / 2;
+    const ccy = cart.y + cart.height / 2;
+    const dist = Math.hypot(ccx - pcx, ccy - pcy);
+    if (dist <= bestDist) {
+      bestDist = dist;
+      best = cart;
+    }
+  }
+  return best;
+}
+
+export function getBotMinecartInput(params: {
+  cart: MinecartEntity;
+  railMap: ReadonlyMap<string, RailSegment>;
+  targetTile: GridPoint | null;
+  dangerTiles: ReadonlySet<string>;
+}): { desiredDir: Direction | null; shouldDismount: boolean } {
+  const { cart, railMap, targetTile, dangerTiles } = params;
+  if (cart.isAirborne) {
+    return { desiredDir: cart.dir, shouldDismount: false };
+  }
+
+  const gx = Math.floor((cart.x + cart.width / 2) / TILE_SIZE);
+  const gy = Math.floor((cart.y + cart.height / 2) / TILE_SIZE);
+  const rail = railMap.get(railKey(gx, gy));
+  if (!rail) {
+    return { desiredDir: null, shouldDismount: true };
+  }
+
+  // Only consider dismounting on ground level when not above a viaduct
+  const vec = DIR_VECTORS[cart.dir];
+  const nextGx = gx + vec.dx;
+  const nextGy = gy + vec.dy;
+  const curKey = railKey(gx, gy);
+  const nextKey = railKey(nextGx, nextGy);
+
+  if (cart.elevation === 0 && targetTile) {
+    const distToTarget = Math.abs(gx - targetTile.x) + Math.abs(gy - targetTile.y);
+    // Dismount when arrived adjacent to target if current tile is safe
+    if (distToTarget <= 1 && !dangerTiles.has(curKey)) {
+      return { desiredDir: null, shouldDismount: true };
+    }
+    // Dismount to dodge imminent danger ahead if standing on safe ground tile
+    if (dangerTiles.has(nextKey) && !dangerTiles.has(curKey) && cart.speedPxPerSec < 120) {
+      return { desiredDir: OPPOSITE_DIR[cart.dir], shouldDismount: true };
+    }
+  }
+
+  if (!targetTile) {
+    return { desiredDir: cart.dir, shouldDismount: false };
+  }
+
+  // Pick valid rail connection that reduces distance toward targetTile without heading straight into danger
+  let bestDir: Direction = cart.dir;
+  let bestScore = Infinity;
+  for (const conn of rail.connections) {
+    const cv = DIR_VECTORS[conn];
+    const cx = gx + cv.dx;
+    const cy = gy + cv.dy;
+    const cKey = railKey(cx, cy);
+    const manhattan = Math.abs(cx - targetTile.x) + Math.abs(cy - targetTile.y);
+    const dangerPenalty = dangerTiles.has(cKey) && cart.elevation === 0 ? 18 : 0;
+    const reversePenalty = conn === OPPOSITE_DIR[cart.dir] ? 1.5 : 0;
+    const score = manhattan + dangerPenalty + reversePenalty;
+    if (score < bestScore) {
+      bestScore = score;
+      bestDir = conn;
+    }
+  }
+
+  return { desiredDir: bestDir, shouldDismount: false };
+}

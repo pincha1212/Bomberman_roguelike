@@ -170,6 +170,9 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
           ) : hud.gameMode === 'survival' ? (
             <div className="text-[10px] font-bold tracking-wider uppercase text-purple-300 leading-none">
               OLEADA {hud.wave} · <span className="text-amber-300">MULT x{(1 + (hud.wave - 1) * 0.25).toFixed(2)}</span>
+              {(hud.bestSurvivalWave ?? 0) > 0 && (
+                <span className="text-emerald-300"> · RÉC O{hud.bestSurvivalWave}</span>
+              )}
             </div>
           ) : hud.gameMode === 'ffa' ? (
             <div className="text-[10.5px] font-bold tracking-wider uppercase text-slate-300 leading-none">
@@ -516,9 +519,25 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
         />
       </div>
 
-      {/* Compact Active Capabilities & Pet Action Strip */}
-      {(activeSkills.length > 0 || hud.carryingBomb || pet) && (
-        <div className="fixed bottom-14 sm:bottom-3 left-3 z-20 pointer-events-none flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#11182c]/92 border border-[#2b3b64] font-mono-tabular text-[10px] font-bold text-sky-300 shadow-lg">
+      {/* Compact Active Capabilities, Minecart Mount & Pet Action Strip */}
+      {(activeSkills.length > 0 || hud.carryingBomb || pet || hud.minecart) && (
+        <div className="fixed bottom-14 sm:bottom-3 left-3 z-20 pointer-events-none flex flex-wrap items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#11182c]/92 border border-[#2b3b64] font-mono-tabular text-[10px] font-bold text-sky-300 shadow-lg">
+          {hud.minecart && (
+            <span
+              data-minecart-hud="true"
+              className="inline-flex items-center gap-1.5 text-amber-300 border-r border-slate-700 pr-2"
+            >
+              <span>VAGÓN · {hud.minecart.speedKmh} km/h</span>
+              <span className={hud.minecart.hp <= 1 ? 'text-rose-400' : 'text-sky-300'}>
+                ♥{hud.minecart.hp}/{hud.minecart.maxHp}
+              </span>
+              {hud.minecart.isAirborne && <span className="text-yellow-300">SALTO</span>}
+              {hud.minecart.isBraking && <span className="text-orange-300">FRENO</span>}
+              {!hud.minecart.isAirborne && hud.minecart.elevation === 0 && (
+                <span className="text-slate-300">[E] BAJAR</span>
+              )}
+            </span>
+          )}
           {hud.carryingBomb && (
             <span className="text-amber-300 inline-flex items-center gap-1">
               <ThrowIcon className="w-4 h-4 shrink-0" />
@@ -777,7 +796,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
               <span><strong className="text-slate-200">Q / 1-5</strong> Tipo</span>
               <span><strong className="text-slate-200">R</strong> Detonar</span>
               <span><strong className="text-slate-200">SHIFT/X</strong> Dash/Hab.</span>
-              <span><strong className="text-slate-200">E</strong> Mascota</span>
+              <span><strong className="text-slate-200">E</strong> Mascota / Vagón</span>
               <span><strong className="text-slate-200">C</strong> Cámara</span>
               <span><strong className="text-slate-200">I / M / P</strong> Info/Son/Pau</span>
             </div>

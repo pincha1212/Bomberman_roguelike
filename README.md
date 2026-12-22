@@ -1,4 +1,4 @@
-# Bomberman Roguelike — v10.20.0 (Montura Update)
+# Bomberman Roguelike — v10.21.0 (Arena & Skins Expansion)
 
 Un roguelike de acción con laberintos procedurales, reliquias, bombas elementales y jefes. Esta edición remasterizada renueva la interfaz, mejora la lectura en pantallas pequeñas y separa las herramientas de desarrollo de la versión pública.
 
@@ -12,6 +12,21 @@ npm run dev
 Controles: movete con WASD o las flechas, colocá bombas con Espacio y usá Dash con Shift o X. En pantallas táctiles, deslizá para moverte, tocá para colocar bombas y hacé doble toque para el Dash.
 
 ---
+
+## Versión 10.21.0 — Arena & Skins Expansion
+
+- **2 nuevos biomas de campaña y jefes (`src/game/powerups.ts`, `src/game/dungeon.ts`, `src/game/rules.ts`, `src/engine/boardSprites.ts`, `src/engine/spriteManifest.ts`, `src/engine/sprites2d.ts`)**:
+  - **Mundo 6 — Ciudadela de Obsidiana** (`obsidian`) con el jefe **Soberano de Obsidiana** (`BOSS_OBSIDIANA`), que lanza bombas sombrías perforantes y nuevos enemigos (`Espectro Sombrío`, `Escarabajo de Obsidiana`, `Death Echo Abisal`).
+  - **Mundo 7 — Templo de Arena** (`sandstone`) con el jefe **Coloso de Arena** (`BOSS_ARENA`), que invoca escarabajos del desierto o desata embestidas de tormenta de arena (`Escorpión de Duna`, `Escarabajo Dorado`, `Death Echo Faraónico`).
+  - Ambos biomas usan atlas de muros y jefes recolorados en caché sobre las hojas pixel-art reales existentes y ajustan el escalado de ciclo de jefes a 28 niveles (`WORLD_BIOMES.length * BOSS_STAGE_INTERVAL`).
+- **Física avanzada de bombas: cintas transportadoras y trampas de presión (`src/game/arenaMechanics.ts`, `src/game/arenaMechanics.test.ts`, `src/engine/CanvasGameRenderer.ts`, `src/engine/GameSimulation.ts`)**:
+  - Módulo puro determinista `src/game/arenaMechanics.ts` que genera cintas direccionales y trampas de pinchos/escarcha únicamente sobre suelo libre fuera de las esquinas de inicio y géiseres.
+  - Las cintas empujan bombas en estado `IDLE` (respetando muros, bloques y otras bombas) y **se encadenan directamente con los géiseres** para lanzar bombas por el aire; también impulsan sutilmente a jugadores y enemigos terrestres.
+  - Las trampas de presión (`armed -> warning -> triggered -> cooldown`) telegrafían su activación: **pinchos** dañan entidades y aceleran la mecha de las bombas; **escarcha** aturde enemigos y extiende la mecha (`+1200ms`).
+- **Personalización de skins y paletas alternativas (`src/game/skins.ts`, `src/game/skins.test.ts`, `src/components/TitleScreen.tsx`, `src/App.tsx`)**:
+  - 5 paletas seleccionables por personaje (**Original**, **Solar**, **Neón**, **Sombra**, **Esmeralda**) guardadas en `localStorage` y aplicadas con filtros en `drawPlayer2D` tanto a pie como montado y en estelas de dash, además del anillo/brillo del héroe.
+- **Supervivencia Arcade infinita mejorada (`src/engine/GameSimulation.ts`, `src/components/PlayingHud.tsx`, `src/components/Modals.tsx`)**:
+  - Cada **5 oleadas** rota el bioma visual e invoca un **Jefe de Bioma real** (la oleada no avanza hasta derrotarlo), cada oleada superada entrega una **caja de suministros** (`HEALTH_UP` o `BOMB_PACK_*`) y se guarda el **récord de oleadas** (`bestSurvivalWave`) en el HUD y en la pantalla de fin de partida.
 
 ## Versión 10.20.0 — Montura Update
 

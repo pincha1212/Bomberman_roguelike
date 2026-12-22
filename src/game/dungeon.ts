@@ -1,4 +1,5 @@
 import { carveSafeSpawnCorners, getCornerSpawnPoints } from './modes';
+import { getReservedRailCorridorKeys } from './minecart';
 import { petVariantToPowerupId, pickPetEggVariantForLevel } from './pets';
 import { getWorldBiomeForLevel } from './powerups';
 import { isBossStage, isMiniBossStage, isOutsidePlayerSpawnSafetyZones } from './rules';
@@ -13,7 +14,15 @@ import {
 
 const UINT32_MAX_PLUS_ONE = 4294967296;
 export const DESTRUCTIBLE_VARIANT_COUNT = 57;
-export const WALL_THEMES: readonly WallThemeId[] = ['stone', 'ice', 'volcanic', 'moss', 'coral'] as const;
+export const WALL_THEMES: readonly WallThemeId[] = [
+  'stone',
+  'ice',
+  'volcanic',
+  'moss',
+  'coral',
+  'obsidian',
+  'sandstone',
+] as const;
 
 export interface SeededRng {
   next(): number;
@@ -296,8 +305,9 @@ export function buildBombermanPillarUnions(params: {
   playerSpawn: GridPoint;
   rng: SeededRng;
   isBoss: boolean;
+  reservedOpenKeys?: ReadonlySet<string>;
 }): void {
-  const { tiles, playerSpawn, rng, isBoss } = params;
+  const { tiles, playerSpawn, rng, isBoss, reservedOpenKeys } = params;
   const height = tiles.length;
   const width = tiles[0]?.length ?? 0;
   const cx = Math.floor(width / 2);
@@ -346,6 +356,7 @@ export function buildBombermanPillarUnions(params: {
   const tryPlaceBridge = (bridge: PillarBridgeCandidate): boolean => {
     const { bx, by, ax, ay, cx: px2, cy: py2, horiz } = bridge;
     if (bx <= 1 || by <= 1 || bx >= width - 2 || by >= height - 2) return false;
+    if (reservedOpenKeys?.has(key(bx, by))) return false;
     if (tiles[by][bx] !== TileType.EMPTY) return false;
     if (tiles[ay][ax] !== TileType.WALL || tiles[py2][px2] !== TileType.WALL) return false;
 
@@ -547,12 +558,15 @@ export function generateArcadeStage(params: {
     )
   );
 
+  const reservedRailKeys = getReservedRailCorridorKeys(width, height, isBoss);
+
   // Classic Bomberman pillar lattice + smart random wall unions (biconnected, zero dead-ends)
   buildBombermanPillarUnions({
     tiles,
     playerSpawn,
     rng,
     isBoss,
+    reservedOpenKeys: reservedRailKeys,
   });
 
   if (playerCount > 1) {
@@ -566,6 +580,7 @@ export function generateArcadeStage(params: {
       if (tiles[y][x] !== TileType.EMPTY) continue;
       if (!reachable.has(key(x, y))) continue;
       if (safeKeys.has(key(x, y))) continue;
+      if (reservedRailKeys.has(key(x, y))) continue;
       openCandidates.push({ x, y });
     }
   }

@@ -14,7 +14,7 @@ export type BotPersonalityId = 'guardian' | 'hunter' | 'tactician' | 'opportunis
 
 export type QualityLevel = 'low' | 'medium' | 'high';
 
-export type WallThemeId = 'stone' | 'ice' | 'volcanic' | 'moss' | 'coral';
+export type WallThemeId = 'stone' | 'ice' | 'volcanic' | 'moss' | 'coral' | 'obsidian' | 'sandstone';
 
 export type MountId = 'beast';
 
@@ -62,10 +62,12 @@ export type BossTypeId =
   | 'BOSS_HIELO'
   | 'BOSS_VOLCAN'
   | 'BOSS_MUSGO'
-  | 'BOSS_CORAL';
+  | 'BOSS_CORAL'
+  | 'BOSS_OBSIDIANA'
+  | 'BOSS_ARENA';
 
 export interface WorldBiomeConfig {
-  worldIndex: 1 | 2 | 3 | 4 | 5;
+  worldIndex: 1 | 2 | 3 | 4 | 5 | 6 | 7;
   wallTheme: WallThemeId;
   name: string;
   shortLabel: string;
@@ -118,6 +120,8 @@ export type CameraMode = 'tactical' | 'action';
 
 export type CharacterId = 'classic' | 'ignis' | 'volt' | 'titan';
 
+export type CharacterSkinId = 'original' | 'solar' | 'neon' | 'shadow' | 'emerald';
+
 export type GameModeId = 'roguelike' | 'ffa' | 'teams2v2' | 'coop' | 'survival';
 
 export type TeamId = 'alpha' | 'beta' | 'none';
@@ -149,6 +153,7 @@ export interface PlayerState {
   id?: string;
   name?: string;
   characterId?: CharacterId;
+  skinId?: CharacterSkinId;
   team?: TeamId;
   controlSlot?: PlayerControlSlot;
   isBot?: boolean;
@@ -217,6 +222,7 @@ export interface PlayerState {
   visionAngle: number;
   activeBombVariant?: BombVariantId;
   bombStock?: BombStockMap;
+  ridingMinecartId?: string | null;
 }
 
 export interface BombEntity {
@@ -404,6 +410,72 @@ export interface TrampolineEntity {
   chargeTimerMs?: number;
 }
 
+export interface ConveyorBelt {
+  id: string;
+  gx: number;
+  gy: number;
+  dir: Direction;
+  speedPxPerSec: number;
+}
+
+export type PressureTrapKind = 'spikes' | 'frost';
+
+export type PressureTrapPhase = 'armed' | 'warning' | 'triggered' | 'cooldown';
+
+export interface PressureTrap {
+  id: string;
+  gx: number;
+  gy: number;
+  kind: PressureTrapKind;
+  phase: PressureTrapPhase;
+  timerMs: number;
+  hitEntityIds?: Set<string>;
+}
+
+export type RailKind = 'straight' | 'curve' | 'fork' | 'ramp' | 'aerial';
+
+export interface RailSegment {
+  gx: number;
+  gy: number;
+  kind: RailKind;
+  connections: readonly Direction[];
+  elevation: 0 | 1;
+  rampDir?: Direction;
+}
+
+export interface MinecartEntity {
+  id: string;
+  x: number;
+  y: number;
+  gx: number;
+  gy: number;
+  width: number;
+  height: number;
+  dir: Direction;
+  speedPxPerSec: number;
+  maxSpeedPxPerSec: number;
+  elevation: 0 | 1;
+  isAirborne: boolean;
+  airProgress: number;
+  airDurationMs: number;
+  airStartPx: number;
+  airStartPy: number;
+  airTargetPx: number;
+  airTargetPy: number;
+  maxArcHeight: number;
+  pitchRad: number;
+  wheelSpin: number;
+  riderPlayerId: string | null;
+  ridingLockedDir?: Direction | null;
+  isBraking: boolean;
+  brakeCooldownMs: number;
+  dismountLockMs: number;
+  hitFlashMs: number;
+  sparkCooldownMs: number;
+  hp: number;
+  maxHp: number;
+}
+
 export interface GeneratedMapData {
   width: number;
   height: number;
@@ -497,7 +569,9 @@ export interface HudSnapshot {
   activeRemoteCount: number;
   gameMode: GameModeId;
   characterId: CharacterId;
+  skinId?: CharacterSkinId;
   wave: number;
+  bestSurvivalWave?: number;
   waveCountdownMs: number;
   matchTimeLeftMs: number;
   teamScores: { alpha: number; beta: number };
@@ -518,6 +592,14 @@ export interface HudSnapshot {
     eliminated: boolean;
     isBot: boolean;
   }>;
+  minecart?: {
+    speedKmh: number;
+    hp: number;
+    maxHp: number;
+    isAirborne: boolean;
+    isBraking: boolean;
+    elevation: 0 | 1;
+  } | null;
 }
 
 export interface MatchStanding {
@@ -543,7 +625,9 @@ export interface GameSummary {
   victory: boolean;
   gameMode?: GameModeId;
   characterId?: CharacterId;
+  skinId?: CharacterSkinId;
   wave?: number;
+  bestSurvivalWave?: number;
   winnerLabel?: string;
   standings?: MatchStanding[];
 }

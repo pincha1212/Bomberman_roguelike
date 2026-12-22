@@ -4,10 +4,12 @@ import { GameSimulation, ToastNotice } from './engine/GameSimulation';
 import { audioController } from './engine/audioController';
 import { loginWithGoogle, subscribeToAuth } from './firebase/authService';
 import { RunSubmissionPayload, submitRunToLeaderboard } from './firebase/leaderboardService';
-import { CharacterId, GameModeId, GameSummary, HudSnapshot, QualityLevel } from './game/types';
+import { CharacterId, CharacterSkinId, GameModeId, GameSummary, HudSnapshot, QualityLevel } from './game/types';
+import { getSavedSkinForCharacter } from './game/skins';
 import { GameOverModal, PauseModal } from './components/Modals';
 import { ArcadeScoreboardBar, PlayingHud } from './components/PlayingHud';
 import { TitleScreen } from './components/TitleScreen';
+import { BiomePizzaSelector } from './components/BiomePizzaSelector';
 
 function readInitialQuality(): QualityLevel {
   try {
@@ -37,8 +39,13 @@ export const App: React.FC = () => {
 
   const [selectedMode, setSelectedMode] = useState<GameModeId>('roguelike');
   const [selectedCharacter, setSelectedCharacter] = useState<CharacterId>('classic');
+  const [selectedSkin, setSelectedSkin] = useState<CharacterSkinId>(() =>
+    getSavedSkinForCharacter('classic')
+  );
   const [localP2Enabled, setLocalP2Enabled] = useState(false);
   const [localP2Character, setLocalP2Character] = useState<CharacterId>('ignis');
+  const [showBiomeSelector, setShowBiomeSelector] = useState(false);
+  const [selectedStartLevel, setSelectedStartLevel] = useState(1);
 
   const [gameSummary, setGameSummary] = useState<GameSummary | null>(null);
   const [lastFinishedPayload, setLastFinishedPayload] = useState<RunSubmissionPayload | null>(null);
@@ -233,7 +240,7 @@ export const App: React.FC = () => {
         </>
       )}
 
-      {phase === 'title' && (
+      {phase === 'title' && !showBiomeSelector && (
         <TitleScreen
           currentUser={currentUser}
           quality={hud?.quality ?? initialQuality}
@@ -241,6 +248,7 @@ export const App: React.FC = () => {
           isFullscreen={isFullscreen}
           selectedMode={selectedMode}
           selectedCharacter={selectedCharacter}
+          selectedSkin={selectedSkin}
           localP2Enabled={localP2Enabled}
           localP2Character={localP2Character}
           onSelectQuality={(q: QualityLevel) => simRef.current?.setQuality(q)}
@@ -250,7 +258,12 @@ export const App: React.FC = () => {
           }}
           onSelectCharacter={(cid) => {
             setSelectedCharacter(cid);
+            setSelectedSkin(getSavedSkinForCharacter(cid));
             simRef.current?.setMatchConfig({ characterId: cid });
+          }}
+          onSelectSkin={(skinId) => {
+            setSelectedSkin(skinId);
+            simRef.current?.setMatchConfig({ skinId });
           }}
           onToggleLocalP2={(on) => {
             setLocalP2Enabled(on);
@@ -261,7 +274,12 @@ export const App: React.FC = () => {
             simRef.current?.setMatchConfig({ localP2CharacterId: cid });
           }}
           onStartGame={() => {
+            if (selectedMode === 'roguelike' || selectedMode === 'coop') {
+              setShowBiomeSelector(true);
+              return;
+            }
             setGameSummary(null);
+            setSelectedStartLevel(1);
             simRef.current?.startNewGame({
               initialLevel: 1,
               gameMode: selectedMode,
@@ -271,10 +289,32 @@ export const App: React.FC = () => {
             });
           }}
           onResumeSavedGame={() => {
+            setShowBiomeSelector(false);
             setGameSummary(null);
             simRef.current?.resumeSavedGame();
           }}
           onToggleFullscreen={toggleFullscreen}
+        />
+      )}
+
+      {phase === 'title' && showBiomeSelector && (
+        <BiomePizzaSelector
+          selectedMode={selectedMode}
+          initialWorldIndex={Math.max(1, Math.floor((selectedStartLevel - 1) / 4) + 1)}
+          onBack={() => setShowBiomeSelector(false)}
+          onConfirmWorld={(worldIndex) => {
+            const startLv = (worldIndex - 1) * 4 + 1;
+            setShowBiomeSelector(false);
+            setGameSummary(null);
+            setSelectedStartLevel(startLv);
+            simRef.current?.startNewGame({
+              initialLevel: startLv,
+              gameMode: selectedMode,
+              characterId: selectedCharacter,
+              localP2: localP2Enabled,
+              localP2CharacterId: localP2Character,
+            });
+          }}
         />
       )}
 
@@ -313,7 +353,7 @@ export const App: React.FC = () => {
           onRestart={() => {
             setGameSummary(null);
             simRef.current?.startNewGame({
-              initialLevel: 1,
+              initialLevel: selectedStartLevel,
               gameMode: selectedMode,
               characterId: selectedCharacter,
               localP2: localP2Enabled,

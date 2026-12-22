@@ -57,7 +57,15 @@ const ALL_POWERUPS: readonly PowerupId[] = [
 const ALL_CHARACTERS: readonly CharacterId[] = ['classic', 'ignis', 'volt', 'titan'];
 const ALL_PETS: readonly PetVariantId[] = ['amber', 'crimson', 'cyan', 'emerald'];
 const ALL_ENEMIES: readonly EnemyTypeId[] = ['ARANA', 'ESCARABAJO', 'VOLADOR', 'DEATH_ECHO'];
-const ALL_BOSSES: readonly BossTypeId[] = ['BOSS_ARANA', 'BOSS_HIELO', 'BOSS_VOLCAN', 'BOSS_MUSGO', 'BOSS_CORAL'];
+const ALL_BOSSES: readonly BossTypeId[] = [
+  'BOSS_ARANA',
+  'BOSS_HIELO',
+  'BOSS_VOLCAN',
+  'BOSS_MUSGO',
+  'BOSS_CORAL',
+  'BOSS_OBSIDIANA',
+  'BOSS_ARENA',
+];
 
 describe('spriteManifest coverage', () => {
   it('maps every bomb variant, powerup, character, pet, enemy, boss, and explosion role', () => {
@@ -108,7 +116,7 @@ describe('spriteManifest coverage', () => {
     assert.equal(summary.characters, 4);
     assert.equal(summary.pets, 4);
     assert.equal(summary.enemies, 4);
-    assert.equal(summary.bosses, 5);
+    assert.equal(summary.bosses, 7);
     assert.equal(summary.explosions, 4);
     assert.equal(summary.actionAtlases, 4);
   });

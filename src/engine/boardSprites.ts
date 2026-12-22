@@ -230,6 +230,8 @@ const DESTRUCTIBLE_HERO_URLS: Record<WallThemeId, string> = {
   volcanic: tableroBlockVolcanicUrl,
   moss: tableroBlockMossUrl,
   coral: tableroBlockCoralUrl,
+  obsidian: tableroBlockVolcanicUrl,
+  sandstone: tableroBlockStoneUrl,
 };
 
 const bakedDestructibleVariants: Partial<Record<WallThemeId, HTMLCanvasElement[]>> = {};
@@ -655,6 +657,62 @@ export const BIOME_BOARD_THEMES: Record<WallThemeId, BiomeBoardTheme> = {
     scorchInner: 'rgba(24, 20, 16, 0.82)',
     scorchSpeck: '#5eead4',
     debrisColors: ['#2dd4bf', '#fb7185', '#eab308'],
+  },
+  obsidian: {
+    floorLightA: '#2b1e3b',
+    floorLightB: '#251a33',
+    floorDarkA: '#1f162c',
+    floorDarkB: '#1a1226',
+    floorSeam: '#120b1b',
+    floorHighlight: '#5b3b82',
+    floorAccentA: '#a855f7',
+    floorAccentB: '#e879f9',
+    voidBase: '#120a1f',
+    voidTile: '#180e29',
+    voidLine: '#0b0614',
+    wallTopA: '#4c3266',
+    wallTopB: '#3b2452',
+    wallTopBevel: '#c084fc',
+    wallTopMortar: '#231433',
+    wallFrontA: '#2b193d',
+    wallFrontB: '#1e102c',
+    wallFrontMortar: '#12091c',
+    wallLipHighlight: '#d8b4fe',
+    wallAccent: '#c084fc',
+    wallBeaconGlow: 'rgba(192, 132, 252, 0.5)',
+    wallBeaconCore: '#f3e8ff',
+    scorchOuter: 'rgba(20, 10, 32, 0.78)',
+    scorchInner: 'rgba(10, 4, 18, 0.92)',
+    scorchSpeck: '#a855f7',
+    debrisColors: ['#c084fc', '#7e22ce', '#e879f9'],
+  },
+  sandstone: {
+    floorLightA: '#d4a65a',
+    floorLightB: '#c89b50',
+    floorDarkA: '#ba8e44',
+    floorDarkB: '#ad823c',
+    floorSeam: '#7c5c26',
+    floorHighlight: '#f5d999',
+    floorAccentA: '#fde047',
+    floorAccentB: '#b45309',
+    voidBase: '#21180b',
+    voidTile: '#2a1f0f',
+    voidLine: '#140e06',
+    wallTopA: '#e0b86b',
+    wallTopB: '#cca354',
+    wallTopBevel: '#fef08a',
+    wallTopMortar: '#85652c',
+    wallFrontA: '#997434',
+    wallFrontB: '#7a5a24',
+    wallFrontMortar: '#4d3815',
+    wallLipHighlight: '#fde047',
+    wallAccent: '#facc15',
+    wallBeaconGlow: 'rgba(250, 204, 21, 0.46)',
+    wallBeaconCore: '#fef9c3',
+    scorchOuter: 'rgba(54, 34, 16, 0.72)',
+    scorchInner: 'rgba(28, 18, 8, 0.86)',
+    scorchSpeck: '#f59e0b',
+    debrisColors: ['#facc15', '#d97706', '#92400e'],
   },
 };
 
@@ -1531,4 +1589,65 @@ export function drawModernTrampoline2D(
   ctx.ellipse(cx, cy - 1, 9, 5.5, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
+}
+
+const biomePreviewUrlCache = new Map<WallThemeId, { version: number; dataUrl: string }>();
+
+/**
+ * Generates an authentic 96x96 miniature diorama sprite (wall + floor + destructible crate)
+ * directly from the active biome board sprite pipeline for use inside the Pizza Biome Selector.
+ */
+export function getBiomeSpritePreviewDataUrl(theme: WallThemeId): string | null {
+  if (typeof document === 'undefined') return null;
+  const cached = biomePreviewUrlCache.get(theme);
+  if (cached && cached.version === boardSpriteVersion) {
+    return cached.dataUrl;
+  }
+
+  try {
+    const oc = document.createElement('canvas');
+    oc.width = TILE_SIZE * 2;
+    oc.height = TILE_SIZE * 2;
+    const ctx = oc.getContext('2d');
+    if (!ctx) return null;
+
+    const miniTiles: TileType[][] = [
+      [TileType.WALL, TileType.EMPTY],
+      [TileType.BLOCK, TileType.EMPTY],
+    ];
+
+    // Base floor across all 4 quadrants
+    for (let y = 0; y < 2; y++) {
+      for (let x = 0; x < 2; x++) {
+        drawModernFloorTile2D(ctx, x + 2, y + 2, x * TILE_SIZE, y * TILE_SIZE, theme, 15, 15);
+      }
+    }
+
+    // Wall pillar top-left + destructible hero crate bottom-left + ambient occlusion
+    drawModernWallTile2D(ctx, 0, 0, 0, 0, miniTiles, theme);
+    drawFloorContactOcclusion2D(ctx, 1, 0, TILE_SIZE, 0, miniTiles);
+    drawModernBlockTile2D(ctx, 0, TILE_SIZE, 2, 3, 7, theme);
+
+    // Mini steel minecart rail segment bottom-right to match the Minecarts Update theme
+    const rx = TILE_SIZE;
+    const ry = TILE_SIZE;
+    for (let ty = 6; ty <= 38; ty += 10) {
+      ctx.fillStyle = OUTLINE;
+      ctx.fillRect(rx + 8, ry + ty - 2, 32, 5);
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(rx + 9, ry + ty - 1, 30, 3);
+    }
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(rx + 12, ry, 5, TILE_SIZE);
+    ctx.fillRect(rx + 31, ry, 5, TILE_SIZE);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(rx + 13, ry, 2, TILE_SIZE);
+    ctx.fillRect(rx + 32, ry, 2, TILE_SIZE);
+
+    const dataUrl = oc.toDataURL('image/png');
+    biomePreviewUrlCache.set(theme, { version: boardSpriteVersion, dataUrl });
+    return dataUrl;
+  } catch {
+    return null;
+  }
 }

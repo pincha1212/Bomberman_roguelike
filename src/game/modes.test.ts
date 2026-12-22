@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getCornerSpawnPoints, isCoopSquadDefeated, isPlayerStillInMatch, isSquadDefeated } from './modes';
 
-test('a dead player with lives remaining is still in the match while waiting to respawn', () => {
-  assert.equal(isPlayerStillInMatch({ isDead: true, livesLeft: 2 }), true);
+test('remaining lives do not revive a dead player or trigger a respawn', () => {
+  assert.equal(isPlayerStillInMatch({ isDead: true, livesLeft: 2 }), false);
+  assert.equal(isPlayerStillInMatch({ isDead: true, livesLeft: 1 }), false);
   assert.equal(isPlayerStillInMatch({ isDead: false, livesLeft: 0 }), true);
 });
 
@@ -12,7 +13,7 @@ test('one permanently eliminated squad member does not defeat the surviving alli
     isSquadDefeated([
       { isDead: true, livesLeft: 0 },
       { isDead: false, livesLeft: 2 },
-      { isDead: true, livesLeft: 1 },
+      { isDead: false, livesLeft: 1 },
     ]),
     false
   );

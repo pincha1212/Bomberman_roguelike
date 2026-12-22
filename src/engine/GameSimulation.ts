@@ -1286,7 +1286,7 @@ export class GameSimulation {
     if (!this.platform) return blocked;
 
     for (const connection of this.platform.connections) {
-      for (const cell of [...connection.groundOpening, ...connection.route]) {
+      for (const cell of [connection.ground, ...connection.groundOpening, ...connection.route]) {
         blocked.add(`${cell.x},${cell.y}`);
       }
       for (const cell of connection.platformOpening) {
@@ -1410,7 +1410,7 @@ export class GameSimulation {
     const connectorLandingReservations = this.platform
       ? this.platform.connections.flatMap((connection) => [
           connection.ground,
-          { x: connection.ground.x, y: connection.ground.y + 1 },
+          { x: connection.ground.x - 1, y: connection.ground.y },
           ...connection.groundOpening,
         ])
       : [];
@@ -2674,7 +2674,6 @@ export class GameSimulation {
       p.floorLevel = 1;
       p.x -= (this.platform?.worldOffset.x ?? 0) * TILE_SIZE;
       p.accessVisualOffsetPx = 0;
-      this.spawnFloater('SEGUNDO TABLERO', p.x + p.width / 2, p.y - 8, '#7dd3fc', 1);
     } else if (activeFloorLevel === 0 && this.platform) {
       const centerX = p.x + p.width / 2;
       const centerY = Math.floor((p.y + p.height / 2) / TILE_SIZE);

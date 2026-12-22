@@ -2711,12 +2711,13 @@ export class GameSimulation {
     this.checkBomberItemPickup(p);
   }
 
-  private getDangerousTileSet(): Set<string> {
+  private getDangerousTileSet(floorLevel: FloorLevel = 0): Set<string> {
     const danger = new Set<string>();
+    const floorTiles = this.getTilesForFloorLevel(floorLevel);
     for (const b of this.bombs) {
-      if ((b.floorLevel ?? 0) !== 0 || b.state === 'CARRIED') continue;
+      if (!areOnSameFloor(b.floorLevel, floorLevel) || b.state === 'CARRIED') continue;
       const cells = computeBombExplosionCells(
-        this.getTilesForFloorLevel(0),
+        floorTiles,
         b.gx,
         b.gy,
         b.range,
@@ -2725,7 +2726,7 @@ export class GameSimulation {
       for (const c of cells) danger.add(`${c.gx},${c.gy}`);
     }
     for (const exp of this.explosions) {
-      if ((exp.floorLevel ?? 0) !== 0) continue;
+      if (!areOnSameFloor(exp.floorLevel, floorLevel)) continue;
       for (const c of exp.cells) danger.add(`${c.gx},${c.gy}`);
     }
     return danger;
@@ -2736,14 +2737,20 @@ export class GameSimulation {
     bot.botTurnCommitMs = Math.max(0, (bot.botTurnCommitMs ?? 0) - dtMs);
     bot.botLoopRecoveryMs = Math.max(0, (bot.botLoopRecoveryMs ?? 0) - dtMs);
 
-    const gridWidth = this.tiles[0]?.length ?? 15;
-    const gridHeight = this.tiles.length;
+    const botFloorLevel = (bot.floorLevel ?? 0) as FloorLevel;
+    const botTiles = this.getTilesForFloorLevel(botFloorLevel);
+    const botBombs = this.bombs.filter((bomb) => areOnSameFloor(bomb.floorLevel, botFloorLevel));
+    const botEnemies = this.enemies.filter((enemy) => areOnSameFloor(enemy.floorLevel, botFloorLevel));
+    const botItems = this.items.filter((item) => areOnSameFloor(item.floorLevel, botFloorLevel));
+    const botMinecarts = this.minecarts.filter((cart) => areOnSameFloor(cart.floorLevel, botFloorLevel));
+    const gridWidth = botTiles[0]?.length ?? 15;
+    const gridHeight = botTiles.length;
     const gx = Math.floor((bot.x + bot.width / 2) / TILE_SIZE);
     const gy = Math.floor((bot.y + bot.height / 2) / TILE_SIZE);
     const currentKey = `${gx},${gy}`;
     const ownerTag = bot.id || 'bot';
     const personality = bot.botPersonality ?? getBotPersonalityForPlayerIndex(bot.spawnCornerIndex ?? 0);
-    const dangerSet = this.getDangerousTileSet();
+    const dangerSet = this.getDangerousTileSet(botFloorLevel);
     const inDanger = dangerSet.has(currentKey);
     if (inDanger) {
       bot.botObjective = undefined;
@@ -2751,7 +2758,7 @@ export class GameSimulation {
     }
 
     if (bot.ridingMinecartId) {
-      const cart = this.minecarts.find((c) => c.id === bot.ridingMinecartId && c.hp > 0);
+      const cart = botMinecarts.find((c) => c.id === bot.ridingMinecartId && c.hp > 0);
       if (!cart) {
         bot.ridingMinecartId = null;
       } else {
@@ -2759,7 +2766,7 @@ export class GameSimulation {
           ? { x: bot.botObjective.objectiveGx, y: bot.botObjective.objectiveGy }
           : null;
         if (!minecartTarget) {
-          for (const enemy of this.enemies) {
+          for (const enemy of botEnemies) {
             if (!enemy.dying && enemy.hp > 0) {
               minecartTarget = {
                 x: Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE),
@@ -2832,24 +2839,24 @@ export class GameSimulation {
         for (let tx = minGx; tx <= maxGx; tx++) enemyBlockedTiles.add(`${tx},${ty}`);
       }
     };
-    for (const enemy of this.enemies) {
+    for (const enemy of botEnemies) {
       if (!enemy.dying && !enemy.isJumping) {
         markEnemyOccupiedTiles(enemy.x, enemy.y, enemy.width, enemy.height);
       }
     }
-    if (this.boss && !this.boss.defeated) {
+    if (botFloorLevel === 0 && this.boss && !this.boss.defeated) {
       markEnemyOccupiedTiles(this.boss.x, this.boss.y, this.boss.width, this.boss.height);
     }
 
-    const blockedConnectorTiles = this.getPlatformConnectorBlockedKeys();
+    const blockedConnectorTiles = botFloorLevel === 0 ? this.getPlatformConnectorBlockedKeys() : new Set<string>();
     const canStep = (tx: number, ty: number): boolean => {
-      const tile = this.tiles[ty]?.[tx];
+      const tile = botTiles[ty]?.[tx];
       if (
         tile !== TileType.EMPTY ||
         enemyBlockedTiles.has(`${tx},${ty}`) ||
         ((bot.floorLevel ?? 0) === 0 && blockedConnectorTiles.has(`${tx},${ty}`))
       ) return false;
-      const blockingBomb = this.bombs.some(
+      const blockingBomb = botBombs.some(
         (bomb) =>
           bomb.state !== 'CARRIED' &&
           bomb.state !== 'THROWN' &&
@@ -2987,7 +2994,7 @@ export class GameSimulation {
             firingY <= 0 ||
             firingX >= gridWidth - 1 ||
             firingY >= gridHeight - 1 ||
-            this.tiles[firingY]?.[firingX] !== TileType.EMPTY ||
+            botTiles[firingY]?.[firingX] !== TileType.EMPTY ||
             dangerSet.has(`${firingX},${firingY}`) ||
             !Number.isFinite(routeDistance(firingX, firingY))
           ) {
@@ -2995,7 +3002,7 @@ export class GameSimulation {
           }
 
           const blastReachesTarget = computeBombExplosionCells(
-            this.tiles,
+            botTiles,
             firingX,
             firingY,
             effectiveStats.bombRange,
@@ -3036,8 +3043,8 @@ export class GameSimulation {
     }
 
     const itemRange = personality === 'opportunist' ? 14 : personality === 'guardian' ? 9 : 7;
-    for (const item of this.items) {
-      if (this.tiles[item.gy]?.[item.gx] !== TileType.EMPTY) continue;
+    for (const item of botItems) {
+      if (botTiles[item.gy]?.[item.gx] !== TileType.EMPTY) continue;
       if (dangerSet.has(`${item.gx},${item.gy}`)) continue;
       const distance = routeDistance(item.gx, item.gy);
       if (!Number.isFinite(distance) || distance > itemRange) continue;
@@ -3050,8 +3057,8 @@ export class GameSimulation {
     }
 
     // Bots also seek nearby parked Minecarts when distant targets exist to traverse fast & ram enemies
-    if (shouldPlanObjectives && !bot.ridingMinecartId && this.minecarts.length > 0) {
-      for (const cart of this.minecarts) {
+    if (shouldPlanObjectives && !bot.ridingMinecartId && botMinecarts.length > 0) {
+      for (const cart of botMinecarts) {
         if (cart.hp <= 0 || cart.riderPlayerId !== null || cart.isAirborne || cart.elevation > 0 || cart.dismountLockMs > 0) {
           continue;
         }
@@ -3086,14 +3093,14 @@ export class GameSimulation {
       addHostileObjective(ox, oy);
     }
 
-    for (const enemy of this.enemies) {
+    for (const enemy of botEnemies) {
       if (enemy.dying || enemy.hp <= 0) continue;
       const ex = Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE);
       const ey = Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE);
       addHostileObjective(ex, ey);
     }
 
-    if (this.boss && !this.boss.defeated) {
+    if (botFloorLevel === 0 && this.boss && !this.boss.defeated) {
       const bx = Math.floor((this.boss.x + this.boss.width / 2) / TILE_SIZE);
       const by = Math.floor((this.boss.y + this.boss.height / 2) / TILE_SIZE);
       addHostileObjective(bx, by);
@@ -3103,7 +3110,7 @@ export class GameSimulation {
     if (shouldPlanObjectives) {
       for (let ty = Math.max(1, gy - 5); ty <= Math.min(gridHeight - 2, gy + 5); ty++) {
         for (let tx = Math.max(1, gx - 5); tx <= Math.min(gridWidth - 2, gx + 5); tx++) {
-          if (this.tiles[ty]?.[tx] !== TileType.BLOCK) continue;
+          if (botTiles[ty]?.[tx] !== TileType.BLOCK) continue;
           for (const direction of dirs) {
             const vector = DIR_VECTOR[direction];
             const approachX = tx + vector.dx;
@@ -3361,7 +3368,7 @@ export class GameSimulation {
 
     // Bomb only when the intended target is inside the actual blast pattern, or
     // a destructible wall is adjacent. Validate the bomb's escape route first.
-    if (!inDanger && (bot.botCooldownMs ?? 0) <= 0 && this.tiles[gy]?.[gx] === TileType.EMPTY) {
+    if (!inDanger && (bot.botCooldownMs ?? 0) <= 0 && botTiles[gy]?.[gx] === TileType.EMPTY) {
       const effective = this.getPlayerEffectiveMoveStats(bot);
       const activeBombs = this.bombs.filter(
         (bomb) => bomb.owner === 'player' && (bomb.ownerPlayerId ?? 'p1') === ownerTag && !bomb.isSubMunition
@@ -3370,10 +3377,10 @@ export class GameSimulation {
       if (activeBombs < effective.maxBombs) {
         const nearBlock = dirs.some((direction) => {
           const vector = DIR_VECTOR[direction];
-          return this.tiles[gy + vector.dy]?.[gx + vector.dx] === TileType.BLOCK;
+          return botTiles[gy + vector.dy]?.[gx + vector.dx] === TileType.BLOCK;
         });
         const activeVariant = bot.activeBombVariant ?? 'classic';
-        const predictedBlast = computeBombExplosionCells(this.tiles, gx, gy, effective.bombRange, activeVariant);
+        const predictedBlast = computeBombExplosionCells(botTiles, gx, gy, effective.bombRange, activeVariant);
         const activeTarget = target as BotTarget | null;
         const targetInBlast = activeTarget?.kind === 'hostile' &&
           predictedBlast.some(

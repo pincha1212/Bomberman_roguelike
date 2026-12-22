@@ -2551,17 +2551,16 @@ export class GameSimulation {
               return canStep(nx, ny) && !dangerSet.has(`${nx},${ny}`);
             });
             alternatives.sort((a, b) => {
-              const av = DIR_VECTOR[a];
-              const bv = DIR_VECTOR[b];
-              const score = (vector: { dx: number; dy: number }): number => {
+              const score = (direction: Direction): number => {
+                const vector = DIR_VECTOR[direction];
                 const nx = gx + vector.dx;
                 const ny = gy + vector.dy;
                 const visits = recentTiles.filter((key) => key === `${nx},${ny}`).length;
                 const distance = Math.abs(nx - targetGx) + Math.abs(ny - targetGy);
-                const reverse = a === OPPOSITE_DIR[bot.dir] ? 1 : 0;
+                const reverse = direction === OPPOSITE_DIR[bot.dir] ? 1 : 0;
                 return distance * 4 + visits * 3 + reverse;
               };
-              return score(av) - score(bv);
+              return score(a) - score(b);
             });
             chosenDir = alternatives[0] ?? null;
           }
@@ -2593,8 +2592,9 @@ export class GameSimulation {
         });
         const activeVariant = bot.activeBombVariant ?? 'classic';
         const predictedBlast = computeBombExplosionCells(this.tiles, gx, gy, effective.bombRange, activeVariant);
-        const targetInBlast = target?.kind === 'hostile' &&
-          predictedBlast.some((cell) => cell.gx === target.gx && cell.gy === target.gy);
+        const activeTarget = target as BotTarget | null;
+        const targetInBlast = activeTarget?.kind === 'hostile' &&
+          predictedBlast.some((cell) => cell.gx === activeTarget.gx && cell.gy === activeTarget.gy);
         const shouldPlaceBomb =
           targetInBlast ||
           (nearBlock && target?.kind !== 'rescue' && target?.kind !== 'item');

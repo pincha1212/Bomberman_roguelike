@@ -501,6 +501,20 @@ test('priority visibility keeps bombs, enemies, and revealed items visible behin
     rh: 32,
   });
   assert.equal(enemyBehindPillarAlpha, 1, 'An enemy inside the full circular visor must remain visible behind a pillar');
+  const enemyOuterFadeAlpha = computeEntityPriorityAlpha({
+    tiles: grid,
+    observers,
+    lights: [],
+    priority: 'high',
+    rx: 8.1 * TILE_SIZE - 16,
+    ry: 7.5 * TILE_SIZE - 16,
+    rw: 32,
+    rh: 32,
+  });
+  assert.ok(
+    enemyOuterFadeAlpha > 0 && enemyOuterFadeAlpha < 1,
+    `An enemy beyond the full visor radius should gradually fade, got ${enemyOuterFadeAlpha}`
+  );
 
   // Dynamic light from a nearby bomb boosts visibility of an enemy next to it
   const bomb: BombEntity = {

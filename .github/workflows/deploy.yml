@@ -6,6 +6,7 @@ on:
       - main
       - ci/validate-spider-only
       - feat/raised-platform-levels
+      - fix/visible-raised-platform-board
   workflow_dispatch:
 
 permissions:

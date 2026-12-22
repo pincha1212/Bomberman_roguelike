@@ -37,6 +37,7 @@ import {
   findSafeEntitySpawnTile,
   findBotPathDirection,
   getBotPersonalityForPlayerIndex,
+  getBotReachableDistanceMap,
   getBotTargetPriority,
   isSafeEntitySpawnTile,
   findThrowLandingTile,
@@ -2329,29 +2330,136 @@ export class GameSimulation {
       return !blockingBomb;
     };
 
+    const activeBombVariant = bot.activeBombVariant ?? 'classic';
+    const effectiveStats = this.getPlayerEffectiveMoveStats(bot);
+    const reachableDistances = getBotReachableDistanceMap(
+      { x: gx, y: gy },
+      gridWidth,
+      gridHeight,
+      canStep,
+      dangerSet
+    );
+    const routeDistance = (tx: number, ty: number): number =>
+      reachableDistances.get(`${tx},${ty}`) ?? Infinity;
+    const dirs: Direction[] = ['up', 'down', 'left', 'right'];
+    const alliedBots = this.players.filter(
+      (other) =>
+        other !== bot &&
+        other.controlSlot === 'ai' &&
+        !other.isDead &&
+        !other.isDowned &&
+        other.team === bot.team
+    );
+
     type BotTarget = {
       gx: number;
       gy: number;
       kind: 'rescue' | 'hostile' | 'item' | 'block';
+      objectiveGx: number;
+      objectiveGy: number;
     };
     const hostiles: Array<{ x: number; y: number }> = [];
     let target: BotTarget | null = null;
     let bestTargetScore = Infinity;
+    const healthRatio = bot.maxHealth > 0 ? bot.health / bot.maxHealth : 1;
 
-    const addTarget = (tx: number, ty: number, kind: BotTarget['kind'], bonus = 0): void => {
+    const addTarget = (
+      tx: number,
+      ty: number,
+      kind: BotTarget['kind'],
+      bonus = 0,
+      objective: { x: number; y: number } = { x: tx, y: ty }
+    ): void => {
       if (tx < 0 || ty < 0 || tx >= gridWidth || ty >= gridHeight) return;
-      const distance = Math.abs(tx - gx) + Math.abs(ty - gy);
+
+      // Objective selection uses real walkable distance, not Manhattan distance.
+      const distance = routeDistance(tx, ty);
+      if (!Number.isFinite(distance)) return;
+
       const priority = getBotTargetPriority(personality, kind);
       const distanceWeight = personality === 'tactician' && kind === 'hostile' ? 0.9 : 1;
-      const score = priority * 22 + distance * distanceWeight - bonus;
+      const myObjectiveDistance =
+        Math.abs(objective.x - gx) + Math.abs(objective.y - gy);
+      const allyDistances = alliedBots.map((ally) => {
+        const allyX = Math.floor((ally.x + ally.width / 2) / TILE_SIZE);
+        const allyY = Math.floor((ally.y + ally.height / 2) / TILE_SIZE);
+        return Math.abs(objective.x - allyX) + Math.abs(objective.y - allyY);
+      });
+      const nearestAllyDistance = allyDistances.reduce(
+        (best, value) => Math.min(best, value),
+        Infinity
+      );
+      const nearbyAllyCount = allyDistances.filter((value) => value <= 2).length;
+      let coordinationPenalty = 0;
+
+      // Let the closest allied bot handle an objective when it is already engaging it.
+      if (nearestAllyDistance + 1 < myObjectiveDistance) coordinationPenalty += 14;
+      if (nearestAllyDistance <= 2) coordinationPenalty += 5;
+      coordinationPenalty += Math.min(6, Math.max(0, nearbyAllyCount - 1) * 3);
+
+      const score =
+        priority * 22 +
+        distance * distanceWeight +
+        coordinationPenalty -
+        bonus;
       if (score < bestTargetScore) {
         bestTargetScore = score;
-        target = { gx: tx, gy: ty, kind };
+        target = {
+          gx: tx,
+          gy: ty,
+          kind,
+          objectiveGx: objective.x,
+          objectiveGy: objective.y,
+        };
       }
     };
 
-    // Each role values different objectives. Guardian rescues, hunter pressures,
-    // tactician seeks firing lanes, and opportunist favors upgrades and openings.
+    const addHostileObjective = (hostileX: number, hostileY: number): void => {
+      hostiles.push({ x: hostileX, y: hostileY });
+      addTarget(hostileX, hostileY, 'hostile', 0, { x: hostileX, y: hostileY });
+
+      // Prefer a reachable firing lane over walking directly into an enemy.
+      // The actual bomb pattern is checked, so walls and blocks cannot create false lanes.
+      for (const direction of dirs) {
+        const vector = DIR_VECTOR[direction];
+        for (let distance = 1; distance <= effectiveStats.bombRange; distance++) {
+          const firingX = hostileX + vector.dx * distance;
+          const firingY = hostileY + vector.dy * distance;
+          if (
+            firingX <= 0 ||
+            firingY <= 0 ||
+            firingX >= gridWidth - 1 ||
+            firingY >= gridHeight - 1 ||
+            this.tiles[firingY]?.[firingX] !== TileType.EMPTY ||
+            dangerSet.has(`${firingX},${firingY}`) ||
+            !Number.isFinite(routeDistance(firingX, firingY))
+          ) {
+            continue;
+          }
+
+          const blastReachesTarget = computeBombExplosionCells(
+            this.tiles,
+            firingX,
+            firingY,
+            effectiveStats.bombRange,
+            activeBombVariant
+          ).some((cell) => cell.gx === hostileX && cell.gy === hostileY);
+          if (!blastReachesTarget) continue;
+
+          // A little extra distance is preferred when it still provides a verified shot.
+          addTarget(
+            firingX,
+            firingY,
+            'hostile',
+            2 + distance * 0.65,
+            { x: hostileX, y: hostileY }
+          );
+        }
+      }
+    };
+
+    // Each personality keeps its role, while decisions now account for route length,
+    // danger, health urgency and whether another allied bot is already closer.
     if (this.gameMode === 'coop') {
       const downedAlly = this.players.find((other) => other !== bot && other.isDowned && !other.isDead);
       if (downedAlly) {
@@ -2368,8 +2476,14 @@ export class GameSimulation {
     for (const item of this.items) {
       if (this.tiles[item.gy]?.[item.gx] !== TileType.EMPTY) continue;
       if (dangerSet.has(`${item.gx},${item.gy}`)) continue;
-      const distance = Math.abs(item.gx - gx) + Math.abs(item.gy - gy);
-      if (distance <= itemRange) addTarget(item.gx, item.gy, 'item');
+      const distance = routeDistance(item.gx, item.gy);
+      if (!Number.isFinite(distance) || distance > itemRange) continue;
+
+      const isHealingItem = item.powerupId === 'HEALTH_UP';
+      const healingBonus = isHealingItem && healthRatio < 1
+        ? 4 + (1 - healthRatio) * 14
+        : 0;
+      addTarget(item.gx, item.gy, 'item', healingBonus);
     }
 
     for (const other of this.players) {
@@ -2386,43 +2500,38 @@ export class GameSimulation {
       }
       const ox = Math.floor((other.x + other.width / 2) / TILE_SIZE);
       const oy = Math.floor((other.y + other.height / 2) / TILE_SIZE);
-      hostiles.push({ x: ox, y: oy });
-      addTarget(ox, oy, 'hostile');
+      addHostileObjective(ox, oy);
     }
 
     for (const enemy of this.enemies) {
       if (enemy.dying || enemy.hp <= 0) continue;
       const ex = Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE);
       const ey = Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE);
-      hostiles.push({ x: ex, y: ey });
-      addTarget(ex, ey, 'hostile');
+      addHostileObjective(ex, ey);
     }
 
     if (this.boss && !this.boss.defeated) {
       const bx = Math.floor((this.boss.x + this.boss.width / 2) / TILE_SIZE);
       const by = Math.floor((this.boss.y + this.boss.height / 2) / TILE_SIZE);
-      hostiles.push({ x: bx, y: by });
-      addTarget(bx, by, 'hostile');
+      addHostileObjective(bx, by);
     }
 
-    // If no immediate objective dominates, approach a nearby destructible block
-    // from an open neighboring tile instead of wandering toward a fixed map center.
+    // Approach destructible blocks from a reachable, safe neighboring tile.
     for (let ty = Math.max(1, gy - 5); ty <= Math.min(gridHeight - 2, gy + 5); ty++) {
       for (let tx = Math.max(1, gx - 5); tx <= Math.min(gridWidth - 2, gx + 5); tx++) {
         if (this.tiles[ty]?.[tx] !== TileType.BLOCK) continue;
-        for (const direction of ['up', 'down', 'left', 'right'] as Direction[]) {
+        for (const direction of dirs) {
           const vector = DIR_VECTOR[direction];
           const approachX = tx + vector.dx;
           const approachY = ty + vector.dy;
           if (!canStep(approachX, approachY) || dangerSet.has(`${approachX},${approachY}`)) continue;
-          addTarget(approachX, approachY, 'block');
+          addTarget(approachX, approachY, 'block', 0, { x: tx, y: ty });
         }
       }
     }
 
-    const targetGx = target?.gx ?? Math.floor(gridWidth / 2);
-    const targetGy = target?.gy ?? Math.floor(gridHeight / 2);
-    const dirs: Direction[] = ['up', 'down', 'left', 'right'];
+    const targetGx = target?.gx ?? gx;
+    const targetGy = target?.gy ?? gy;
     const recentTiles = bot.botRecentTiles ?? [];
     const pathHistory = (bot.botLoopRecoveryMs ?? 0) > 0
       ? [...recentTiles, ...recentTiles.slice(0, 6)]
@@ -2458,10 +2567,22 @@ export class GameSimulation {
         (best, hostile) => Math.min(best, Math.abs(hostile.x - gx) + Math.abs(hostile.y - gy)),
         Infinity
       );
+      const retreatHealthThreshold: Record<BotPersonalityId, number> = {
+        guardian: 0.5,
+        tactician: 0.36,
+        opportunist: 0.3,
+        hunter: 0.22,
+      };
+      const retreatDistanceThreshold: Record<BotPersonalityId, number> = {
+        guardian: 5,
+        tactician: 4,
+        opportunist: 3,
+        hunter: 2,
+      };
+      const shieldFactor = bot.hasShield ? 0.65 : 1;
       const shouldRetreat =
-        personality === 'guardian' &&
-        bot.health <= Math.max(1, bot.maxHealth * 0.4) &&
-        nearestThreatDistance <= 4;
+        healthRatio <= retreatHealthThreshold[personality] * shieldFactor &&
+        nearestThreatDistance <= retreatDistanceThreshold[personality];
 
       const mustReplan =
         (bot.botTurnCommitMs ?? 0) <= 0 ||
@@ -2558,7 +2679,9 @@ export class GameSimulation {
         const predictedBlast = computeBombExplosionCells(this.tiles, gx, gy, effective.bombRange, activeVariant);
         const activeTarget = target as BotTarget | null;
         const targetInBlast = activeTarget?.kind === 'hostile' &&
-          predictedBlast.some((cell) => cell.gx === activeTarget.gx && cell.gy === activeTarget.gy);
+          predictedBlast.some(
+            (cell) => cell.gx === activeTarget.objectiveGx && cell.gy === activeTarget.objectiveGy
+          );
         const shouldPlaceBomb =
           targetInBlast ||
           (nearBlock && target?.kind !== 'rescue' && target?.kind !== 'item');

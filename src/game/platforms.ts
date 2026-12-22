@@ -47,11 +47,11 @@ function getPlatformBounds(width: number, height: number) {
  * visible two-tile gap crossed by the stairs and bridge.
  */
 export function getRaisedPlatformGroundAccessTiles(width: number, height: number): GridPoint[] {
-  if (width < 13 || height < 13) return [];
+  if (width < 15 || height < 15) return [];
   const centerY = Math.floor(height / 2);
   return [
-    { x: width - 2, y: centerY - 1 },
-    { x: width - 2, y: centerY + 1 },
+    { x: width - 2, y: centerY - 2 },
+    { x: width - 2, y: centerY + 2 },
   ];
 }
 
@@ -66,7 +66,7 @@ export function generateRaisedPlatformLayer(
 ): RaisedPlatformLayer | null {
   const height = groundTiles.length;
   const width = groundTiles[0]?.length ?? 0;
-  if (options.isBoss || width < 13 || height < 13) return null;
+  if (options.isBoss || width < 15 || height < 15) return null;
   void nextRandom;
 
   const reserved = options.reservedTileKeys ?? new Set<string>();
@@ -77,8 +77,8 @@ export function generateRaisedPlatformLayer(
 
   const [stairsGround, bridgeGround] = getRaisedPlatformGroundAccessTiles(width, height);
   const platformEntrances = [
-    { x, y: y + 2 },
-    { x, y: y + 4 },
+    { x, y: y + 1 },
+    { x, y: y + 5 },
   ];
   const groundApproaches = [stairsGround, bridgeGround];
 
@@ -108,9 +108,9 @@ export function generateRaisedPlatformLayer(
 
   // Solid and destructible structures occupy separate corners; the central
   // route and both gate approaches remain open.
-  platformTiles[y + 1][x + 1] = TileType.WALL;
+  platformTiles[y + 2][x + 2] = TileType.WALL;
   platformTiles[y + 1][x + 5] = TileType.BLOCK;
-  platformTiles[y + 5][x + 1] = TileType.BLOCK;
+  platformTiles[y + 4][x + 2] = TileType.BLOCK;
 
   const connections: PlatformAccessConnection[] = [
     {

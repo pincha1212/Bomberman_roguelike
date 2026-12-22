@@ -115,6 +115,7 @@ import {
   EnemyEntity,
   ExplosionEntity,
   FloatingText,
+  FloorLevel,
   GameModeId,
   GamePhase,
   GameSummary,
@@ -131,6 +132,7 @@ import {
   PowerupId,
   PressureTrap,
   QualityLevel,
+  RaisedPlatformLayer,
   RailSegment,
   SonarPing,
   TILE_SIZE,
@@ -140,6 +142,7 @@ import {
   TrampolineEntity,
   WallThemeId,
 } from '../game/types';
+import { getPlatformConnectionAt } from '../game/platforms';
 import {
   applyDamageToMinecart,
   buildRailMap,
@@ -269,6 +272,7 @@ export class GameSimulation {
   private currentIsMiniBoss = false;
 
   private tiles: TileType[][] = [];
+  private platform: RaisedPlatformLayer | null = null;
   private dirtTiles: boolean[][] = [];
   private gridRevision = 0;
   private mapVisualSalt = 0;
@@ -361,6 +365,7 @@ export class GameSimulation {
       team,
       x: TILE_SIZE + 8,
       y: TILE_SIZE + 8,
+      floorLevel: 0,
       width: 32,
       height: 32,
       dir: 'down',
@@ -1249,6 +1254,10 @@ export class GameSimulation {
     this.mountEl.focus();
   }
 
+  private getTilesForFloorLevel(floorLevel: FloorLevel = 0): TileType[][] {
+    return floorLevel === 1 && this.platform ? this.platform.tiles : this.tiles;
+  }
+
   private loadLevel(level: number, seed: string): void {
     const modeDef = getGameModeDef(this.gameMode);
     const isPvpMode = this.gameMode === 'ffa' || this.gameMode === 'teams2v2';
@@ -1266,6 +1275,7 @@ export class GameSimulation {
     });
 
     this.tiles = generated.tiles;
+    this.platform = generated.platform ?? null;
     this.dirtTiles = generated.tiles.map((row) => row.map(() => false));
     this.gridRevision += 1;
     this.mapVisualSalt = generated.destructibleVariant;
@@ -1292,6 +1302,7 @@ export class GameSimulation {
       bp.botLoopRecoveryMs = 0;
       bp.botTurnCommitMs = 0;
       bp.botObjective = undefined;
+      bp.floorLevel = 0;
       bp.x = sp.x * TILE_SIZE + (TILE_SIZE - bp.width) / 2;
       bp.y = sp.y * TILE_SIZE + (TILE_SIZE - bp.height) / 2;
       bp.dir = sp.y > generated.height / 2 ? 'up' : 'down';
@@ -2521,8 +2532,10 @@ export class GameSimulation {
     const pxPerSec = effective.speed * TILE_SIZE * 1.15 * (p.isDashing ? 2.45 : 1);
     const stepPx = pxPerSec * dtSec;
 
+    const currentFloorLevel = (p.floorLevel ?? 0) as FloorLevel;
+    const movementBombs = this.bombs.filter((bomb) => (bomb.floorLevel ?? 0) === currentFloorLevel);
     const ignoreBombIds = new Set<string>();
-    for (const bomb of this.bombs) {
+    for (const bomb of movementBombs) {
       if (bomb.passThroughOwners.includes(ownerTag) || bomb.passThroughOwners.includes('player')) {
         const bx = bomb.gx * TILE_SIZE;
         const by = bomb.gy * TILE_SIZE;
@@ -2536,8 +2549,17 @@ export class GameSimulation {
       }
     }
 
+    const transitionDir = primaryDir ?? fallbackDir;
+    const startGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
+    const startGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+    if (currentFloorLevel === 1 && transitionDir && getPlatformConnectionAt(this.platform, 1, startGx, startGy, transitionDir)) {
+      p.floorLevel = 0;
+    }
+    const activeFloorLevel = (p.floorLevel ?? 0) as FloorLevel;
+    const movementTiles = this.getTilesForFloorLevel(activeFloorLevel);
+    const activeBombs = this.bombs.filter((bomb) => (bomb.floorLevel ?? 0) === activeFloorLevel);
     const assistMarginPx = 20;
-    const botEnemyBlockers = p.controlSlot === 'ai'
+    const botEnemyBlockers = activeFloorLevel === 0 && p.controlSlot === 'ai'
       ? [
           ...this.enemies
             .filter((enemy) => !enemy.dying && !enemy.isJumping)
@@ -2549,7 +2571,7 @@ export class GameSimulation {
       : [];
     const moveVec = primaryDir ? DIR_VECTOR[primaryDir] : { dx: 0, dy: 0 };
     let res = movePlayerWithCornerAssist({
-      tiles: this.tiles,
+      tiles: movementTiles,
       x: p.x,
       y: p.y,
       width: p.width,
@@ -2558,7 +2580,7 @@ export class GameSimulation {
       dy: moveVec.dy,
       stepPx,
       assistMarginPx,
-      bombs: this.bombs,
+      bombs: activeBombs,
       ignoreBombIds,
       insetPx: 2,
       blockedRects: botEnemyBlockers,
@@ -2567,7 +2589,7 @@ export class GameSimulation {
     if (!res.moved && !res.hitBomb && fallbackDir) {
       const fbVec = DIR_VECTOR[fallbackDir];
       const fbRes = movePlayerWithCornerAssist({
-        tiles: this.tiles,
+        tiles: movementTiles,
         x: p.x,
         y: p.y,
         width: p.width,
@@ -2576,7 +2598,7 @@ export class GameSimulation {
         dy: fbVec.dy,
         stepPx,
         assistMarginPx,
-        bombs: this.bombs,
+        bombs: activeBombs,
         ignoreBombIds,
         insetPx: 2,
         blockedRects: botEnemyBlockers,
@@ -2590,6 +2612,12 @@ export class GameSimulation {
 
     p.x = res.x;
     p.y = res.y;
+    const endGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
+    const endGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+    if (activeFloorLevel === 0 && getPlatformConnectionAt(this.platform, 0, endGx, endGy, p.dir)) {
+      p.floorLevel = 1;
+      this.spawnFloater('PLATAFORMA ELEVADA', p.x + p.width / 2, p.y - 8, '#7dd3fc');
+    }
     p.isMoving = res.moved && Boolean(primaryDir);
     if (p.isMoving) {
       p.walkCycle += dtSec * (p.isDashing ? 16 : p.mount ? 13.5 : 9.5);
@@ -2600,7 +2628,7 @@ export class GameSimulation {
       const vec = DIR_VECTOR[res.hitBombDir];
       const nextGx = b.gx + vec.dx;
       const nextGy = b.gy + vec.dy;
-      if (canOccupyTile(this.tiles, nextGx, nextGy, { bombs: this.bombs })) {
+      if (canOccupyTile(movementTiles, nextGx, nextGy, { bombs: activeBombs })) {
         b.state = 'SLIDING';
         const kickSpeed = p.mount ? 380 : 320;
         b.vx = vec.dx * kickSpeed;

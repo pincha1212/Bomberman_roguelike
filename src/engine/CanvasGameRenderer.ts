@@ -1124,9 +1124,6 @@ export class CanvasGameRenderer {
     for (const bomb of bombs) {
       if (bomb.state === 'CARRIED' || bomb.state === 'THROWN') {
         const bombFloor = (bomb.floorLevel ?? 0) as 0 | 1;
-        const bombGx = Math.floor(bomb.px / TILE_SIZE);
-        const bombGy = Math.floor(bomb.py / TILE_SIZE);
-        if (entityIsUnderDeck(bombFloor, bombGx, bombGy)) continue;
         const bombOffset = floorOffsetFor(bombFloor);
         const targetAlpha =
           !isPlayingVision || bomb.state === 'CARRIED'

@@ -29,28 +29,21 @@ function isInside(tiles: TileType[][], point: GridPoint): boolean {
   return point.y >= 0 && point.x >= 0 && point.y < tiles.length && point.x < (tiles[0]?.length ?? 0);
 }
 
-function shuffledOffsets(next: () => number): Array<{ x: number; y: number }> {
-  const offsets = [
-    { x: 0, y: 0 },
-    { x: -1, y: 0 },
-    { x: 1, y: 0 },
-    { x: 0, y: -1 },
-    { x: 0, y: 1 },
-    { x: -1, y: -1 },
-    { x: 1, y: 1 },
-    { x: -1, y: 1 },
-    { x: 1, y: -1 },
-  ];
-  for (let i = offsets.length - 1; i > 0; i--) {
+function shuffleOffsets(
+  offsets: Array<{ x: number; y: number }>,
+  next: () => number
+): Array<{ x: number; y: number }> {
+  const shuffled = [...offsets];
+  for (let i = shuffled.length - 1; i > 0; i--) {
     const j = Math.floor(next() * (i + 1));
-    [offsets[i], offsets[j]] = [offsets[j], offsets[i]];
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
   }
-  return offsets;
+  return shuffled;
 }
 
 /**
- * Builds a separate, elevated collision grid. The lower map remains intact apart
- * from the four walkable connector cells; no entity can reach the deck except
+ * Builds a separate, elevated collision grid. The lower map remains unchanged;
+ * no entity can reach the deck except
  * through one of the explicit connections.
  */
 export function generateRaisedPlatformLayer(
@@ -70,9 +63,13 @@ export function generateRaisedPlatformLayer(
   const spawnZones = options.spawnZones ?? [];
   const baseX = Math.floor((width - 5) / 2);
   const baseY = Math.floor((height - 5) / 2);
-  const offsets = shuffledOffsets(nextRandom);
+  const offsets: Array<{ x: number; y: number }> = [];
+  for (let oy = -3; oy <= 3; oy++) {
+    for (let ox = -3; ox <= 3; ox++) offsets.push({ x: ox, y: oy });
+  }
+  const orderedOffsets = shuffleOffsets(offsets, nextRandom);
 
-  for (const offset of offsets) {
+  for (const offset of orderedOffsets) {
     const x = baseX + offset.x;
     const y = baseY + offset.y;
     const bounds = { x, y, width: 5, height: 5 };
@@ -85,6 +82,9 @@ export function generateRaisedPlatformLayer(
     const connectorPoints = [leftGround, leftPlatform, rightGround, rightPlatform];
 
     if (connectorPoints.some((point) => !isInside(groundTiles, point))) continue;
+    // Keep the base dungeon's pillar lattice and reserved corridors intact:
+    // connections may only use cells that are already walkable below.
+    if (connectorPoints.some((point) => groundTiles[point.y][point.x] !== TileType.EMPTY)) continue;
     if (connectorPoints.some((point) => reserved.has(pointKey(point)))) continue;
     if (
       connectorPoints.some((point) =>
@@ -139,12 +139,8 @@ export function generateRaisedPlatformLayer(
 
     if (!validateRaisedPlatformLayer(layer)) continue;
 
-    // Carve only the four connector cells in the lower map. This cannot close
-    // an existing route and gives each ramp/bridge a clear approach tile.
-    for (const point of connectorPoints) {
-      groundTiles[point.y][point.x] = TileType.EMPTY;
-    }
-
+    // The lower dungeon remains unchanged; floor transitions are handled by
+    // the explicit connector pair in the separate platform layer.
     return layer;
   }
 

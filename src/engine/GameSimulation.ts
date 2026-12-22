@@ -1174,6 +1174,7 @@ export class GameSimulation {
 
         this.sonarRevealMs = pet.level >= 2 ? 3200 : 2500;
         this.sonarPings.push({
+          floorLevel,
           x: originX,
           y: originY,
           radiusPx: Math.max(radiusPx, 5.5 * TILE_SIZE),
@@ -3520,6 +3521,10 @@ export class GameSimulation {
       let rider: PlayerState | null = cart.riderPlayerId
         ? (this.players.find((p) => p.id === cart.riderPlayerId && !p.isDead && !p.isDowned) ?? null)
         : null;
+      if (rider && !areOnSameFloor(rider.floorLevel, cart.floorLevel)) {
+        rider.ridingMinecartId = null;
+        rider = null;
+      }
       if (cart.riderPlayerId && !rider) {
         cart.riderPlayerId = null;
       }
@@ -3545,7 +3550,13 @@ export class GameSimulation {
             rider = candidate;
             if (candidate.controlSlot !== 'ai') {
               audioController.playSfx('click');
-              this.spawnFloater('¡EN VAGÓN!', cart.x + cart.width / 2, cart.y - 10, '#fbbf24');
+              this.spawnFloater(
+                '¡EN VAGÓN!',
+                cart.x + cart.width / 2,
+                cart.y - 10,
+                '#fbbf24',
+                (cart.floorLevel ?? 0) as FloorLevel
+              );
               this.emitHud(true);
             }
             break;
@@ -3568,22 +3579,22 @@ export class GameSimulation {
 
       if (stepRes.launched) {
         audioController.playSfx('minecartJump');
-        this.renderer.spawnBurstPx(ccx, ccy + 8, '#fbbf24', 12, 1.05);
+        this.renderer.spawnBurstPx(ccx, ccy + 8, '#fbbf24', 12, 1.05, (cart.floorLevel ?? 0) as 0 | 1);
         if (rider && rider.controlSlot !== 'ai') {
-          this.spawnFloater('¡SALTO!', ccx, ccy - 18, '#fde047');
+          this.spawnFloater('¡SALTO!', ccx, ccy - 18, '#fde047', (cart.floorLevel ?? 0) as FloorLevel);
         }
       }
       if (stepRes.landed) {
         audioController.playSfx('minecartLand');
-        this.renderer.spawnBurstPx(ccx, ccy + 10, '#94a3b8', 12, 0.95);
+        this.renderer.spawnBurstPx(ccx, ccy + 10, '#94a3b8', 12, 0.95, (cart.floorLevel ?? 0) as 0 | 1);
         this.shakeTrauma = Math.max(this.shakeTrauma, 0.2);
       }
       if (stepRes.emittedBrakeSpark) {
         audioController.playSfx('minecartBrake');
-        this.renderer.spawnBurstPx(ccx, ccy + 10, '#fde047', 6, 0.8);
+        this.renderer.spawnBurstPx(ccx, ccy + 10, '#fde047', 6, 0.8, (cart.floorLevel ?? 0) as 0 | 1);
       }
       if (stepRes.emittedRollSpark) {
-        this.renderer.spawnBurstPx(ccx, ccy + 8, '#cbd5e1', 5, 0.65);
+        this.renderer.spawnBurstPx(ccx, ccy + 8, '#cbd5e1', 5, 0.65, (cart.floorLevel ?? 0) as 0 | 1);
       }
 
       if (rider) {
@@ -3624,7 +3635,7 @@ export class GameSimulation {
             const impact = resolveMinecartEnemyImpact(e.hp, Boolean(e.isMiniBoss));
             this.damageEnemy(e, impact.enemyDamage, rider.id);
             audioController.playSfx('minecartClang');
-            this.renderer.spawnBurstPx(ccx, ccy, '#facc15', 14, 1.05);
+            this.renderer.spawnBurstPx(ccx, ccy, '#facc15', 14, 1.05, (cart.floorLevel ?? 0) as 0 | 1);
             this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.3);
 
             if (impact.shouldRecoil) {
@@ -3635,9 +3646,15 @@ export class GameSimulation {
             }
             if (impact.riderDamage > 0) {
               this.damageBomber(rider, `Choque blindado con ${e.name}`);
-              this.spawnFloater(impact.enemyKilled ? '¡K.O. BLINDADO!' : '¡IMPACTO!', ccx, ccy - 14, '#fb7185');
+              this.spawnFloater(
+                impact.enemyKilled ? '¡K.O. BLINDADO!' : '¡IMPACTO!',
+                ccx,
+                ccy - 14,
+                '#fb7185',
+                (cart.floorLevel ?? 0) as FloorLevel
+              );
             } else {
-              this.spawnFloater('¡ATROPELLO!', ccx, ccy - 14, '#fde047');
+              this.spawnFloater('¡ATROPELLO!', ccx, ccy - 14, '#fde047', (cart.floorLevel ?? 0) as FloorLevel);
             }
             break;
           }
@@ -3662,7 +3679,7 @@ export class GameSimulation {
           this.cartRamCooldownMs.set(cart.id, 460);
           this.damageBoss(2, rider.id);
           audioController.playSfx('minecartClang');
-          this.renderer.spawnBurstPx(ccx, ccy, '#fb923c', 16, 1.15);
+          this.renderer.spawnBurstPx(ccx, ccy, '#fb923c', 16, 1.15, 0);
           cart.speedPxPerSec = 0;
           cart.dir = OPPOSITE_DIR[cart.dir];
           this.damageBomber(rider, `Choque con ${this.boss.name}`);
@@ -5640,18 +5657,26 @@ export class GameSimulation {
       if (p.controlSlot !== 'ai') {
         audioController.playSfx('hurt');
       }
-      this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, def.bodyColor, 18, 1.15);
+      this.renderer.spawnBurstPx(
+        p.x + p.width / 2,
+        p.y + p.height / 2,
+        def.bodyColor,
+        18,
+        1.15,
+        (p.floorLevel ?? 0) as 0 | 1
+      );
 
       if (absRes.alfaShockwave) {
         const pCx = p.x + p.width / 2;
         const pCy = p.y + p.height / 2;
         for (const e of this.enemies) {
-          if (e.dying) continue;
+          if (e.dying || !areOnSameFloor(e.floorLevel, p.floorLevel)) continue;
           if (Math.hypot(e.x + e.width / 2 - pCx, e.y + e.height / 2 - pCy) <= 2.6 * TILE_SIZE) {
             e.stunTimerMs = Math.max(e.stunTimerMs, 1100);
           }
         }
         this.sonarPings.push({
+          floorLevel: (p.floorLevel ?? 0) as FloorLevel,
           x: pCx,
           y: pCy,
           radiusPx: 2.6 * TILE_SIZE,

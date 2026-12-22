@@ -4,7 +4,7 @@ import { BOMB_VARIANT_ORDER, BOMB_VARIANTS, getBombAmmoCount } from '../game/bom
 import { getCharacterDef } from '../game/characters';
 import { PET_VARIANTS } from '../game/pets';
 import { getWorldBiomeForLevel } from '../game/powerups';
-import { getGameModeDef, getTeamDisplayMeta } from '../game/modes';
+import { getGameModeDef, getSuddenDeathSecondsLeft, getTeamDisplayMeta } from '../game/modes';
 import { BombVariantId, HudSnapshot } from '../game/types';
 import {
   BoltIcon,
@@ -160,19 +160,19 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
         </div>
 
         {/* Center: Mode-Specific Clock / Wave / Team Score Banner */}
-        <div className="flex flex-col items-center justify-center px-3 py-1 rounded-lg bg-[#0b101d] border border-[#243150] min-w-[190px]">
+        <div className="flex flex-col items-center justify-center px-3 py-1 rounded-lg bg-[#0b101d] border border-[#243150] min-w-[200px]">
           {hud.gameMode === 'teams2v2' ? (
-            <div className="flex items-center gap-3 font-mono-tabular text-[11px] font-bold">
-              <span className="text-sky-400">AZUL: {hud.teamScores.alpha}</span>
-              <span className="text-slate-500">VS</span>
-              <span className="text-rose-400">ROJO: {hud.teamScores.beta}</span>
+            <div className="flex items-center gap-2 font-mono-tabular text-[11px] font-bold leading-none">
+              <span className="text-sky-400">AZUL {hud.teamScores.alpha} <span className="text-[9.5px] text-sky-300/80">♥{hud.teamLives.alpha}</span></span>
+              <span className="text-amber-300 px-1">{timeFormatted}</span>
+              <span className="text-rose-400"><span className="text-[9.5px] text-rose-300/80">♥{hud.teamLives.beta}</span> {hud.teamScores.beta} ROJO</span>
             </div>
           ) : hud.gameMode === 'survival' ? (
             <div className="text-[10px] font-bold tracking-wider uppercase text-purple-300 leading-none">
               OLEADA {hud.wave} · <span className="text-amber-300">MULT x{(1 + (hud.wave - 1) * 0.25).toFixed(2)}</span>
             </div>
           ) : hud.gameMode === 'ffa' ? (
-            <div className="text-[10px] font-bold tracking-wider uppercase text-slate-300 leading-none">
+            <div className="text-[10.5px] font-bold tracking-wider uppercase text-slate-300 leading-none">
               TIEMPO: <span className="text-amber-300 font-mono-tabular">{timeFormatted}</span>
             </div>
           ) : (
@@ -186,14 +186,35 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
             </div>
           )}
 
-          <div
-            className={`font-pixel text-[10.5px] mt-1 leading-none ${
-              timerUrgent ? 'text-rose-400' : 'text-slate-300'
-            }`}
-            title="Tiempo hasta colapso"
-          >
-            {hud.collapseActive ? 'COLAPSO ACTIVO' : `Colapso: ${Math.round(hud.collapseSecondsLeft)}s`}
-          </div>
+          {(() => {
+            const suddenDeathSec = getSuddenDeathSecondsLeft(hud.gameMode, hud.matchTimeLeftMs);
+            if (hud.gameMode === 'survival') {
+              const nextSec = Math.ceil(hud.waveCountdownMs / 1000);
+              return (
+                <div className="font-pixel text-[10px] mt-1 leading-none text-purple-300">
+                  {nextSec > 0 ? `Siguiente oleada: ${nextSec}s` : 'Sin colapso · Oleada activa'}
+                </div>
+              );
+            }
+            if (suddenDeathSec !== null) {
+              const urgent = hud.collapseActive || suddenDeathSec <= 10;
+              return (
+                <div className={`font-pixel text-[10px] mt-1 leading-none ${urgent ? 'text-rose-400' : 'text-slate-300'}`}>
+                  {hud.collapseActive || suddenDeathSec <= 0 ? 'MUERTE SÚBITA' : `Muerte súbita: ${suddenDeathSec}s`}
+                </div>
+              );
+            }
+            return (
+              <div
+                className={`font-pixel text-[10.5px] mt-1 leading-none ${
+                  timerUrgent ? 'text-rose-400' : 'text-slate-300'
+                }`}
+                title="Tiempo hasta colapso"
+              >
+                {hud.collapseActive ? 'COLAPSO ACTIVO' : `Colapso: ${Math.round(hud.collapseSecondsLeft)}s`}
+              </div>
+            );
+          })()}
         </div>
 
         {/* Right: Loadout Stats + Mount Badge + Camera/Utility Controls */}
@@ -310,11 +331,15 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
         </div>
       </div>
 
-      {/* Multiplayer Match Players Status Strip (FFA, 2v2, Coop) */}
-      {hud.matchPlayers && hud.matchPlayers.length > 0 && (
-        <div className="flex items-center gap-1.5 overflow-x-auto py-0.5 px-1 rounded-lg bg-[#0b101d] border border-[#243150] font-mono-tabular text-[10px]">
+      {/* Multiplayer Match Players Status Strip (hidden in true solo mode) */}
+      {hud.matchPlayers && hud.matchPlayers.length > 1 && (
+        <div
+          className="flex items-center gap-1.5 overflow-x-auto py-0.5 px-1 rounded-lg bg-[#0b101d] border border-[#243150] font-mono-tabular text-[10px]"
+          aria-label="Estado de jugadores"
+        >
           {hud.matchPlayers.map((mp) => {
             const teamMeta = getTeamDisplayMeta(mp.team);
+            const isSelf = mp.id === 'p1';
             return (
               <div
                 key={mp.id}
@@ -322,20 +347,27 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
                   mp.eliminated
                     ? 'bg-rose-950/40 border-rose-900/60 opacity-60'
                     : mp.downed
-                      ? 'bg-amber-950/40 border-amber-500/50 animate-pulse'
-                      : 'bg-slate-900/80 border-slate-700'
+                      ? 'bg-amber-950/40 border-amber-500/60 animate-pulse'
+                      : isSelf
+                        ? 'bg-slate-900 border-amber-400/70'
+                        : 'bg-slate-900/80 border-slate-700'
                 }`}
               >
                 <CharacterAvatar characterId={mp.characterId} className="w-5 h-5 shrink-0" />
-                <span className="font-bold text-slate-200 truncate max-w-[80px]">{mp.name}</span>
+                <span className="font-bold text-slate-200 truncate max-w-[84px]">{mp.name}</span>
                 {hud.gameMode === 'teams2v2' && (
                   <span className="text-[9px] font-bold px-1 rounded" style={{ color: teamMeta.color, backgroundColor: teamMeta.bg }}>
                     {teamMeta.label}
                   </span>
                 )}
                 <span className="text-amber-300 font-bold">{mp.score}pts</span>
-                <span className="text-rose-300">♥{mp.lives}</span>
-                {mp.downed && <span className="text-emerald-400 font-extrabold">CAÍDO</span>}
+                {modeDef.usesDownedRevive ? (
+                  <span className={mp.downed ? 'text-emerald-400 font-extrabold' : 'text-emerald-300'}>
+                    {mp.downed ? 'CAÍDO' : `HP ${mp.health}/${mp.maxHealth}`}
+                  </span>
+                ) : (
+                  <span className="text-rose-300">♥{mp.lives}</span>
+                )}
                 {mp.eliminated && <span className="text-rose-400 font-extrabold">OUT</span>}
               </div>
             );

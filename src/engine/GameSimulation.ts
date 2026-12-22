@@ -2,16 +2,22 @@ import { createRng, generateArcadeStage } from '../game/dungeon';
 import { getBotRosterExcluding, getCharacterDef } from '../game/characters';
 import { ExplosionAfterglow } from '../game/lighting';
 import {
+  applyScoreDelta,
   computeMatchStandings,
+  computeTeamLives,
   getCornerSpawnPoints,
   getGameModeDef,
+  getPlayerRosterBlueprint,
   getSharedTeamPowerupBonus,
+  getSurvivalWaveConfig,
   isCoopSquadDefeated,
   isPlayerStillInMatch,
   isSquadDefeated,
-  getSurvivalWaveConfig,
   pickSurvivalWaveBuff,
+  resolveFfaWinner,
+  resolveTeams2v2Winner,
   shouldHarmTargetInMode,
+  shouldSharePowerupWith,
 } from '../game/modes';
 import {
   CLASSIC_ARENA_PALETTE,
@@ -66,6 +72,7 @@ import {
   stepPetRecovery,
   togglePetMountedStance,
 } from '../game/pets';
+import { stepPetFollowMovement } from '../game/petMovement';
 import {
   BOMB_VARIANTS,
   computeBombExplosionCells,
@@ -117,6 +124,7 @@ import {
 import { audioController } from './audioController';
 import { CanvasGameRenderer } from './CanvasGameRenderer';
 import { getDestructibleParticleColor } from './sprites2d';
+import { createPlayerActionAnim, stepPlayerActionAnim } from './spriteManifest';
 import {
   directionToAngle,
   getBossVisionProfile,
@@ -139,6 +147,7 @@ interface SavedArcadePayload {
   blocksBroken: number;
   elapsedMs: number;
   player: {
+    characterId?: CharacterId;
     maxBombs: number;
     bombRange: number;
     speed: number;
@@ -221,6 +230,7 @@ export class GameSimulation {
   private survivalWaveSpawnPending = false;
   private teamScores: { alpha: number; beta: number } = { alpha: 0, beta: 0 };
   private teamLives: { alpha: number; beta: number } = { alpha: 4, beta: 4 };
+  private lastWinnerBannerLabel: string | undefined = undefined;
   private currentIsBoss = false;
   private currentIsMiniBoss = false;
 
@@ -247,7 +257,7 @@ export class GameSimulation {
   private trampolines: TrampolineEntity[] = [];
   private sonarPings: SonarPing[] = [];
   private sonarRevealMs = 0;
-  private playerTrail: Array<{ x: number; y: number; dir: Direction }> = [];
+  private petOwnerTiles = new Map<string, { cur: GridPoint; prev: GridPoint }>();
   private nextIdCounter = 1;
 
   private hitstopMs = 0;
@@ -341,6 +351,7 @@ export class GameSimulation {
       squashX: 1,
       squashY: 1,
       carryingBombId: null,
+      actionAnim: null,
       godMode: false,
       visionLevel: st.visionLevel,
       visionAngle: directionToAngle('down'),
@@ -507,54 +518,23 @@ export class GameSimulation {
     this.deathCooldownMs = 0;
     this.pendingDeathCause = '';
     this.pendingVictory = false;
+    this.lastWinnerBannerLabel = undefined;
     this.afterglows = [];
 
     const otherChars = getBotRosterExcluding(this.selectedCharacterId);
-    const p2Char = this.localP2Enabled ? this.localP2CharacterId : otherChars[0];
-    const p3Char = otherChars[1] ?? 'volt';
-    const p4Char = otherChars[2] ?? 'titan';
-
-    if (this.gameMode === 'teams2v2') {
-      this.player = this.createInitialPlayer(this.selectedCharacterId, 'p1', 'local1', 'alpha', 'J1 (Tú)', modeDef.startingLives);
-      const p2 = this.createInitialPlayer(
-        p2Char,
-        'p2',
-        this.localP2Enabled ? 'local2' : 'ai',
-        'beta',
-        this.localP2Enabled ? 'J2' : `${getCharacterDef(p2Char).name} (BOT)`,
-        modeDef.startingLives
-      );
-      const p3 = this.createInitialPlayer(p3Char, 'p3', 'ai', 'alpha', `${getCharacterDef(p3Char).name} (BOT)`, modeDef.startingLives);
-      const p4 = this.createInitialPlayer(p4Char, 'p4', 'ai', 'beta', `${getCharacterDef(p4Char).name} (BOT)`, modeDef.startingLives);
-      this.players = [this.player, p2, p3, p4];
-    } else if (this.gameMode === 'ffa') {
-      this.player = this.createInitialPlayer(this.selectedCharacterId, 'p1', 'local1', 'none', 'J1 (Tú)', modeDef.startingLives);
-      const p2 = this.createInitialPlayer(
-        p2Char,
-        'p2',
-        this.localP2Enabled ? 'local2' : 'ai',
-        'none',
-        this.localP2Enabled ? 'J2' : `${getCharacterDef(p2Char).name} (BOT)`,
-        modeDef.startingLives
-      );
-      const p3 = this.createInitialPlayer(p3Char, 'p3', 'ai', 'none', `${getCharacterDef(p3Char).name} (BOT)`, modeDef.startingLives);
-      const p4 = this.createInitialPlayer(p4Char, 'p4', 'ai', 'none', `${getCharacterDef(p4Char).name} (BOT)`, modeDef.startingLives);
-      this.players = [this.player, p2, p3, p4];
-    } else {
-      // 'coop', 'roguelike', or 'survival' (4-Bomber cooperative squad)
-      this.player = this.createInitialPlayer(this.selectedCharacterId, 'p1', 'local1', 'alpha', 'J1 (Tú)', modeDef.startingLives);
-      const p2 = this.createInitialPlayer(
-        p2Char,
-        'p2',
-        this.localP2Enabled ? 'local2' : 'ai',
-        'alpha',
-        this.localP2Enabled ? 'J2' : `${getCharacterDef(p2Char).name} (BOT)`,
-        modeDef.startingLives
-      );
-      const p3 = this.createInitialPlayer(p3Char, 'p3', 'ai', 'alpha', `${getCharacterDef(p3Char).name} (BOT)`, modeDef.startingLives);
-      const p4 = this.createInitialPlayer(p4Char, 'p4', 'ai', 'alpha', `${getCharacterDef(p4Char).name} (BOT)`, modeDef.startingLives);
-      this.players = [this.player, p2, p3, p4];
-    }
+    const roster = getPlayerRosterBlueprint({
+      mode: this.gameMode,
+      p1CharacterId: this.selectedCharacterId,
+      localP2Enabled: this.localP2Enabled,
+      localP2CharacterId: this.localP2CharacterId,
+      otherCharacters: otherChars,
+      characterName: (cid) => getCharacterDef(cid).name,
+    });
+    this.players = roster.map((slot) =>
+      this.createInitialPlayer(slot.characterId, slot.id, slot.controlSlot, slot.team, slot.name, modeDef.startingLives)
+    );
+    this.player = this.players[0];
+    this.teamLives = computeTeamLives(this.players);
 
     this.phase = 'playing';
     this.loadLevel(startLv, this.seed);
@@ -590,11 +570,28 @@ export class GameSimulation {
       this.elapsedMs = Math.max(0, saved.elapsedMs || 0);
 
       this.gameMode = 'roguelike';
-      this.player = this.createInitialPlayer('classic', 'p1', 'local1', 'alpha', 'J1 (Tú)', 3);
-      const b2 = this.createInitialPlayer('ignis', 'p2', 'ai', 'alpha', 'Ignis (BOT)', 3);
-      const b3 = this.createInitialPlayer('volt', 'p3', 'ai', 'alpha', 'Volt (BOT)', 3);
-      const b4 = this.createInitialPlayer('titan', 'p4', 'ai', 'alpha', 'Titán (BOT)', 3);
-      this.players = [this.player, b2, b3, b4];
+      this.lastWinnerBannerLabel = undefined;
+      const savedChar: CharacterId =
+        saved.player.characterId === 'ignis' ||
+        saved.player.characterId === 'volt' ||
+        saved.player.characterId === 'titan' ||
+        saved.player.characterId === 'classic'
+          ? saved.player.characterId
+          : 'classic';
+      this.selectedCharacterId = savedChar;
+      const roster = getPlayerRosterBlueprint({
+        mode: 'roguelike',
+        p1CharacterId: savedChar,
+        localP2Enabled: false,
+        localP2CharacterId: this.localP2CharacterId,
+        otherCharacters: getBotRosterExcluding(savedChar),
+        characterName: (cid) => getCharacterDef(cid).name,
+      });
+      this.players = roster.map((slot) =>
+        this.createInitialPlayer(slot.characterId, slot.id, slot.controlSlot, slot.team, slot.name, getGameModeDef('roguelike').startingLives)
+      );
+      this.player = this.players[0];
+      this.teamLives = computeTeamLives(this.players);
       this.player.maxBombs = saved.player.maxBombs;
       this.player.bombRange = saved.player.bombRange;
       this.player.speed = saved.player.speed;
@@ -729,6 +726,7 @@ export class GameSimulation {
           carried.targetGy = dest.y;
           carried.arcProgress = 0;
           carried.arcDurationMs = 300;
+          p.actionAnim = createPlayerActionAnim('throw', p.dir);
           audioController.playSfx('dash');
         } else {
           const pgx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
@@ -765,6 +763,7 @@ export class GameSimulation {
       if (targetBomb) {
         targetBomb.state = 'CARRIED';
         p.carryingBombId = targetBomb.id;
+        p.actionAnim = createPlayerActionAnim('grab', p.dir);
         audioController.playSfx('pickup');
         this.emitHud(true);
         return;
@@ -850,7 +849,8 @@ export class GameSimulation {
       pet.x = this.player.x;
       pet.y = this.player.y;
       pet.dir = this.player.dir;
-      this.playerTrail = [];
+    } else {
+      this.petOwnerTiles.delete(this.player.id ?? 'p1');
     }
     const def = PET_VARIANTS[pet.variant];
     audioController.playSfx('click');
@@ -1045,6 +1045,7 @@ export class GameSimulation {
           nearestBomb.arcProgress = 0;
           nearestBomb.arcDurationMs = 280;
           nearestBomb.maxArcHeight = 46;
+          p.actionAnim = createPlayerActionAnim('throw', p.dir);
           audioController.playSfx('dash');
           this.renderer.spawnBurstPx(nearestBomb.px, nearestBomb.py, def.bodyColor, 14, 0.95);
           this.spawnFloater('¡ZARPA!', originX, p.y - 8, def.accentColor);
@@ -1179,6 +1180,7 @@ export class GameSimulation {
       bp.jumpProgress = 0;
       bp.dashEnergy = bp.maxDashEnergy;
       bp.carryingBombId = null;
+      bp.actionAnim = null;
       bp.dashGhostTrails = [];
       bp.isDowned = false;
       bp.reviveProgressMs = 0;
@@ -1202,7 +1204,7 @@ export class GameSimulation {
       generated.height
     );
 
-    this.playerTrail = [];
+    this.petOwnerTiles.clear();
     this.sonarPings = [];
     this.sonarRevealMs = 0;
     this.bombs = [];
@@ -1636,8 +1638,8 @@ export class GameSimulation {
     const modeDef = getGameModeDef(this.gameMode);
     if (modeDef.matchDurationMs > 0) {
       this.matchTimeLeftMs = Math.max(0, this.matchTimeLeftMs - dtMs);
-      // Sudden-death arena collapse begins during the final 28 seconds
-      if (this.matchTimeLeftMs <= 28_000 && !this.collapse.active) {
+      // Sudden-death arena collapse begins during the configured final window
+      if (modeDef.suddenDeathMs > 0 && this.matchTimeLeftMs <= modeDef.suddenDeathMs && !this.collapse.active) {
         this.collapse.elapsedMs = Math.max(this.collapse.elapsedMs, this.collapse.timeToCollapseMs - 100);
       }
       if (this.matchTimeLeftMs <= 0) {
@@ -1655,7 +1657,7 @@ export class GameSimulation {
     }
 
     this.updateAllPlayers(dtMs, dtSec);
-    this.updatePet(dtMs, dtSec);
+    this.updateAllPets(dtMs, dtSec);
     this.updateTrampolines(dtMs);
     this.updateBombs(dtMs, dtSec);
     this.updateExplosions(dtMs);
@@ -1696,21 +1698,16 @@ export class GameSimulation {
   }
 
   private finishTimedMatch(): void {
-    const standings = computeMatchStandings(this.players);
     if (this.gameMode === 'teams2v2') {
-      const alphaPts = this.teamScores.alpha;
-      const betaPts = this.teamScores.beta;
-      if (alphaPts === betaPts) {
-        this.pendingVictory = false;
-        this.pendingDeathCause = 'Empate técnico por tiempo';
-      } else {
-        this.pendingVictory = alphaPts > betaPts;
-        this.pendingDeathCause = alphaPts > betaPts ? 'Victoria del Equipo Azul' : 'Victoria del Equipo Rojo';
-      }
+      const outcome = resolveTeams2v2Winner(this.players, this.teamScores, true);
+      this.pendingVictory = outcome.victory;
+      this.pendingDeathCause = outcome.causeLabel;
+      this.lastWinnerBannerLabel = outcome.bannerLabel;
     } else {
-      const top = standings[0];
-      this.pendingVictory = Boolean(top && top.id === this.player.id);
-      this.pendingDeathCause = top ? `Tiempo cumplido · Ganador: ${top.name}` : 'Tiempo cumplido';
+      const outcome = resolveFfaWinner(this.players, this.player.id || 'p1', true);
+      this.pendingVictory = outcome.victory;
+      this.pendingDeathCause = outcome.causeLabel;
+      this.lastWinnerBannerLabel = outcome.bannerLabel;
     }
     this.finalizeGameOver(this.pendingVictory);
   }
@@ -1891,29 +1888,73 @@ export class GameSimulation {
     }
   }
 
-  private updatePet(dtMs: number, dtSec: number): void {
-    const p = this.player;
+  private recordPetOwnerTile(p: PlayerState): { cur: GridPoint; prev: GridPoint } {
+    const key = p.id ?? 'p1';
+    const curGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
+    const curGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+    const existing = this.petOwnerTiles.get(key);
+    if (!existing) {
+      const init = { cur: { x: curGx, y: curGy }, prev: { x: curGx, y: curGy } };
+      this.petOwnerTiles.set(key, init);
+      return init;
+    }
+    if (existing.cur.x !== curGx || existing.cur.y !== curGy) {
+      existing.prev = existing.cur;
+      existing.cur = { x: curGx, y: curGy };
+    }
+    return existing;
+  }
+
+  private updateAllPets(dtMs: number, dtSec: number): void {
+    for (const bp of this.players) {
+      if (bp.isDead) {
+        if (bp.pet) {
+          bp.pet = null;
+          bp.mount = null;
+          this.petOwnerTiles.delete(bp.id ?? 'p1');
+        }
+        continue;
+      }
+      if (!bp.pet) {
+        bp.mount = null;
+        continue;
+      }
+      this.updatePetForPlayer(bp, dtMs, dtSec);
+    }
+  }
+
+  private updatePetForPlayer(p: PlayerState, dtMs: number, dtSec: number): void {
     const pet = p.pet;
     if (!pet) {
       p.mount = null;
       return;
     }
 
+    const ownerKey = p.id ?? 'p1';
+    const isHuman = p.controlSlot !== 'ai';
     const bonuses = getPetEffectiveBonuses(pet);
     const def = PET_VARIANTS[pet.variant];
 
     const rec = stepPetRecovery(pet, dtMs);
     if (rec.recovered) {
       p.mount = 'beast';
-      audioController.playSfx('reward');
+      pet.x = p.x;
+      pet.y = p.y;
+      pet.dir = p.dir;
+      this.petOwnerTiles.delete(ownerKey);
+      if (isHuman) {
+        audioController.playSfx('reward');
+      }
       this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, def.bodyColor, 14, 0.95);
       this.spawnFloater(`¡${def.shortName} SANA!`, p.x + p.width / 2, p.y - 8, def.bodyColor);
-      this.emitHud(true);
+      if (p === this.player) {
+        this.emitHud(true);
+      }
     } else {
       p.mount = pet.status === 'healthy' && pet.mounted ? 'beast' : null;
     }
 
-    // Danger Alert: detect nearby bomb with fuse <= 1050ms threatening pet or player
+    // Danger Alert: detect nearby bomb with fuse <= 1050ms threatening pet or owner
     const refX = pet.mounted && pet.status === 'healthy' ? p.x + p.width / 2 : pet.x + 16;
     const refY = pet.mounted && pet.status === 'healthy' ? p.y + p.height / 2 : pet.y + 16;
     const refGx = Math.floor(refX / TILE_SIZE);
@@ -1940,6 +1981,8 @@ export class GameSimulation {
       }
     }
 
+    const ownerTileEntry = this.recordPetOwnerTile(p);
+
     if (pet.mounted && pet.status === 'healthy') {
       pet.x = p.x;
       pet.y = p.y;
@@ -1949,38 +1992,34 @@ export class GameSimulation {
       return;
     }
 
-    // Autonomous follow mode (either tactical dismount [E] or Injured state)
-    const lastPt = this.playerTrail[this.playerTrail.length - 1];
-    if (!lastPt || Math.hypot(p.x - lastPt.x, p.y - lastPt.y) >= 10) {
-      this.playerTrail.push({ x: p.x, y: p.y, dir: p.dir });
-      if (this.playerTrail.length > 8) this.playerTrail.shift();
-    }
-
-    const followTarget = this.playerTrail.length >= 3 ? this.playerTrail[0] : { x: p.x, y: p.y, dir: p.dir };
-    const dx = followTarget.x - pet.x;
-    const dy = followTarget.y - pet.y;
-    const dist = Math.hypot(dx, dy);
-    const minKeepDist = 14;
-
-    if (dist > minKeepDist) {
-      const followSpeed = pet.status === 'injured' ? 125 : 175;
-      const step = Math.min(dist, followSpeed * dtSec);
-      pet.x += (dx / dist) * step;
-      pet.y += (dy / dist) * step;
-      pet.isMoving = true;
-      pet.walkCycle += dtSec * (pet.status === 'injured' ? 7.5 : 11);
-      pet.dir = Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 'right' : 'left') : dy >= 0 ? 'down' : 'up';
-    } else {
-      pet.isMoving = false;
-      pet.dir = p.dir;
-    }
+    // Autonomous 4-way cardinal follow mode behind owner (dismounted [E] or Injured state)
+    const effective = this.getPlayerEffectiveMoveStats(p);
+    const ownerSpeedPxPerSec = effective.speed * TILE_SIZE * 1.15;
+    stepPetFollowMovement({
+      pet,
+      tiles: this.tiles,
+      ownerX: p.x,
+      ownerY: p.y,
+      ownerWidth: p.width,
+      ownerHeight: p.height,
+      ownerDir: p.dir,
+      ownerSpeedPxPerSec,
+      dtSec,
+      lastOwnerTile: ownerTileEntry.prev,
+    });
 
     // Risk Mechanic: if INJURED pet is caught in explosion or enemy contact after grace i-frames, it is LOST!
     if (pet.status === 'injured' && pet.invincibleTimerMs <= 0 && !p.godMode) {
       const petGx = Math.floor((pet.x + 16) / TILE_SIZE);
       const petGy = Math.floor((pet.y + 16) / TILE_SIZE);
-      const hitByFlame = this.explosions.some((exp) =>
-        exp.cells.some((c) => c.gx === petGx && c.gy === petGy)
+      const hitByFlame = this.explosions.some(
+        (exp) =>
+          shouldHarmTargetInMode({
+            mode: this.gameMode,
+            attackerPlayerId: exp.ownerPlayerId,
+            attackerTeam: exp.ownerTeam,
+            targetPlayer: p,
+          }) && exp.cells.some((c) => c.gx === petGx && c.gy === petGy)
       );
       const hitByEnemy = this.enemies.some(
         (e) =>
@@ -1989,18 +2028,23 @@ export class GameSimulation {
       );
 
       if (hitByFlame || hitByEnemy) {
-        this.player.pet = null;
-        this.player.mount = null;
-        audioController.playSfx('hurt');
+        p.pet = null;
+        p.mount = null;
+        this.petOwnerTiles.delete(ownerKey);
         this.renderer.spawnBurstPx(pet.x + 16, pet.y + 16, def.bodyColor, 18, 1.1);
         this.spawnFloater('MASCOTA PERDIDA', pet.x + 16, pet.y - 6, '#fb7185');
-        this.callbacks.onToast({
-          icon: '💔',
-          name: `${def.name.toUpperCase()} PERDIDA`,
-          desc: 'Recibió daño estando herida. Buscá otro huevo en los bloques.',
-          color: '#fb7185',
-        });
-        this.emitHud(true);
+        if (isHuman) {
+          audioController.playSfx('hurt');
+          this.callbacks.onToast({
+            icon: '💔',
+            name: `${def.name.toUpperCase()} PERDIDA`,
+            desc: 'Recibió daño estando herida. Buscá otro huevo en los bloques.',
+            color: '#fb7185',
+          });
+        }
+        if (p === this.player) {
+          this.emitHud(true);
+        }
       }
     }
   }
@@ -2137,6 +2181,7 @@ export class GameSimulation {
     p.squashX += (1 - p.squashX) * Math.min(1, dtSec * 14);
     p.squashY += (1 - p.squashY) * Math.min(1, dtSec * 14);
     p.hitFlashMs = Math.max(0, p.hitFlashMs - dtMs);
+    p.actionAnim = stepPlayerActionAnim(p.actionAnim, dtMs);
 
     if (p.invincibleTimerMs > 0) {
       p.invincibleTimerMs -= dtMs;
@@ -2286,6 +2331,7 @@ export class GameSimulation {
         b.vx = vec.dx * kickSpeed;
         b.vy = vec.dy * kickSpeed;
         b.passThroughOwners = [];
+        p.actionAnim = createPlayerActionAnim('kick', res.hitBombDir);
         audioController.playBombKickSfx();
       }
     }
@@ -2540,7 +2586,7 @@ export class GameSimulation {
 
     // Each personality keeps its role, while decisions account for route length,
     // danger, health urgency and whether another allied bot is already closer.
-    if (this.gameMode === 'coop') {
+    if (getGameModeDef(this.gameMode).usesDownedRevive) {
       const downedAlly = this.players.find((other) => other !== bot && other.isDowned && !other.isDead);
       if (downedAlly) {
         addTarget(
@@ -2961,15 +3007,18 @@ export class GameSimulation {
 
   private addScoreForPlayer(p: PlayerState, rawPoints: number): void {
     const mult = this.gameMode === 'survival' ? getSurvivalWaveConfig(this.survivalWave).scoreMultiplier : 1;
-    const pts = Math.max(0, Math.round(rawPoints * mult));
-    p.score = (p.score ?? 0) + pts;
+    const scaledDelta = Math.round(rawPoints * mult);
+    const prevPlayerScore = p.score ?? 0;
+    const nextPlayerScore = applyScoreDelta(prevPlayerScore, scaledDelta);
+    const appliedDelta = nextPlayerScore - prevPlayerScore;
+    p.score = nextPlayerScore;
     if (p === this.player || this.gameMode === 'coop') {
-      this.score += pts;
+      this.score = applyScoreDelta(this.score, appliedDelta);
     }
     if (p.team === 'alpha') {
-      this.teamScores.alpha += pts;
+      this.teamScores.alpha = applyScoreDelta(this.teamScores.alpha, appliedDelta);
     } else if (p.team === 'beta') {
-      this.teamScores.beta += pts;
+      this.teamScores.beta = applyScoreDelta(this.teamScores.beta, appliedDelta);
     }
   }
 
@@ -2980,15 +3029,13 @@ export class GameSimulation {
 
     this.addScoreForPlayer(p, isEgg ? 120 : 60);
 
-    // Shared team powerup bonus in 2v2 & Co-op
+    // Shared team powerup bonus driven by unified mode rules
     const modeDef = getGameModeDef(this.gameMode);
     if (modeDef.sharedPowerups) {
       const sharedKind = getSharedTeamPowerupBonus(item.powerupId);
       if (sharedKind) {
         for (const ally of this.players) {
-          if (ally === p || ally.isDead) continue;
-          const sameSide = this.gameMode === 'coop' || (p.team && p.team !== 'none' && ally.team === p.team);
-          if (!sameSide) continue;
+          if (!shouldSharePowerupWith(this.gameMode, p, ally)) continue;
           if (sharedKind === 'bomb') ally.maxBombs = Math.min(PLAYER_CAPS.maxBombs, ally.maxBombs + 1);
           else if (sharedKind === 'fire') ally.bombRange = Math.min(PLAYER_CAPS.maxRange, ally.bombRange + 1);
           else if (sharedKind === 'speed') ally.speed = Math.min(PLAYER_CAPS.maxSpeed, +(ally.speed + 0.25).toFixed(2));
@@ -4623,16 +4670,21 @@ export class GameSimulation {
 
     if (p.pet && p.pet.status === 'healthy') {
       const def = PET_VARIANTS[p.pet.variant];
+      const wasMounted = p.pet.mounted;
       const absRes = handlePetDamageAbsorption(p.pet);
-      p.pet.x = p.x;
-      p.pet.y = p.y;
+      if (wasMounted) {
+        p.pet.x = p.x;
+        p.pet.y = p.y;
+      }
       p.mount = null;
       p.isJumping = false;
       p.isInvincible = true;
       p.invincibleTimerMs = 1350;
       p.hitFlashMs = 220;
       this.hitstopMs = 45;
-      audioController.playSfx('hurt');
+      if (p.controlSlot !== 'ai') {
+        audioController.playSfx('hurt');
+      }
       this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, def.bodyColor, 18, 1.15);
 
       if (absRes.alfaShockwave) {
@@ -4655,13 +4707,17 @@ export class GameSimulation {
       }
 
       this.spawnFloater(`¡${def.shortName} HERIDA!`, p.x + p.width / 2, p.y, '#fb7185');
-      this.callbacks.onToast({
-        icon: '🩹',
-        name: `${def.name.toUpperCase()} HERIDA`,
-        desc: 'Absorbió el golpe. Protegela o recogé VIDA +1 para sanarla.',
-        color: '#fb7185',
-      });
-      this.emitHud(true);
+      if (p.controlSlot !== 'ai') {
+        this.callbacks.onToast({
+          icon: '🩹',
+          name: `${def.name.toUpperCase()} HERIDA`,
+          desc: 'Absorbió el golpe. Protegela o recogé VIDA +1 para sanarla.',
+          color: '#fb7185',
+        });
+      }
+      if (p === this.player) {
+        this.emitHud(true);
+      }
       return;
     }
 
@@ -4682,14 +4738,10 @@ export class GameSimulation {
       this.pendingDeathCause = cause;
       const attacker = attackerPlayerId ? this.players.find((x) => x.id === attackerPlayerId) : undefined;
 
-      if (
-        this.gameMode === 'ffa' ||
-        this.gameMode === 'teams2v2' ||
-        this.gameMode === 'roguelike' ||
-        this.gameMode === 'survival'
-      ) {
+      const modeDef = getGameModeDef(this.gameMode);
+      if (!modeDef.usesDownedRevive) {
         p.deaths = (p.deaths ?? 0) + 1;
-        p.livesLeft = Math.max(0, (p.livesLeft ?? getGameModeDef(this.gameMode).startingLives) - 1);
+        p.livesLeft = Math.max(0, (p.livesLeft ?? modeDef.startingLives) - 1);
         const isCompetitiveMode = this.gameMode === 'ffa' || this.gameMode === 'teams2v2';
         if (isCompetitiveMode && attacker && attacker !== p) {
           attacker.kills = (attacker.kills ?? 0) + 1;
@@ -4699,10 +4751,15 @@ export class GameSimulation {
         }
 
         p.isDead = (p.livesLeft ?? 0) <= 0;
-        if (!p.isDead) {
+        if (p.isDead) {
+          p.pet = null;
+          p.mount = null;
+          this.petOwnerTiles.delete(p.id ?? 'p1');
+        } else {
           // A lost life does not remove or relocate the bomber: restore health in place.
           p.health = p.maxHealth;
         }
+        this.teamLives = computeTeamLives(this.players);
         this.spawnFloater(
           p.isDead ? '¡FUERA!' : '¡VIDA -1!',
           p.x + p.width / 2,
@@ -4719,29 +4776,27 @@ export class GameSimulation {
           ).length;
 
           if (alphaAlive === 0 || betaAlive === 0) {
-            this.pendingVictory = alphaAlive > 0 && betaAlive === 0;
-            this.pendingDeathCause =
-              alphaAlive > 0 && betaAlive === 0
-                ? 'Victoria del Equipo Azul'
-                : betaAlive > 0 && alphaAlive === 0
-                  ? 'Victoria del Equipo Rojo'
-                  : 'Empate · Ambos equipos eliminados';
+            const outcome = resolveTeams2v2Winner(this.players, this.teamScores, false);
+            this.pendingVictory = outcome.victory;
+            this.pendingDeathCause = outcome.causeLabel;
+            this.lastWinnerBannerLabel = outcome.bannerLabel;
             this.deathCooldownMs = 450;
           }
         } else if (this.gameMode === 'ffa') {
           const activeAlive = this.players.filter(isPlayerStillInMatch);
           if (activeAlive.length <= 1) {
-            const winner = activeAlive[0];
-            this.pendingVictory = Boolean(winner && winner === this.player);
-            this.pendingDeathCause = winner ? `Ganador: ${winner.name}` : 'Todos eliminados · Sin ganador';
+            const outcome = resolveFfaWinner(this.players, this.player.id || 'p1', false);
+            this.pendingVictory = outcome.victory;
+            this.pendingDeathCause = outcome.causeLabel;
+            this.lastWinnerBannerLabel = outcome.bannerLabel;
             this.deathCooldownMs = 450;
           }
         } else if (isSquadDefeated(this.players)) {
           this.pendingVictory = false;
-          this.pendingDeathCause = `Escuadrón eliminado · ${cause}`;
+          this.pendingDeathCause = this.players.length > 1 ? `Escuadrón eliminado · ${cause}` : cause;
           this.deathCooldownMs = 450;
         }
-      } else if (this.gameMode === 'coop') {
+      } else {
         p.isDowned = true;
         p.reviveProgressMs = 0;
         p.deaths = (p.deaths ?? 0) + 1;
@@ -4786,17 +4841,7 @@ export class GameSimulation {
     this.emitHud(true);
 
     const standings = computeMatchStandings(this.players);
-    const top = standings[0];
-    const winnerLabel =
-      this.gameMode === 'teams2v2'
-        ? this.teamScores.alpha > this.teamScores.beta
-          ? '¡VICTORIA DEL EQUIPO AZUL!'
-          : this.teamScores.beta > this.teamScores.alpha
-            ? '¡VICTORIA DEL EQUIPO ROJO!'
-            : '¡EMPATE TÉCNICO!'
-        : this.gameMode === 'ffa' && top && !this.pendingDeathCause.startsWith('Todos eliminados')
-          ? `¡GANADOR: ${top.name.toUpperCase()} (${top.score} PTS)!`
-          : undefined;
+    const winnerLabel = this.lastWinnerBannerLabel;
 
     this.callbacks.onGameFinished({
       score: Math.round(this.player.score ?? this.score),
@@ -4812,7 +4857,7 @@ export class GameSimulation {
       characterId: this.player.characterId ?? 'classic',
       wave: this.survivalWave,
       winnerLabel,
-      standings: this.gameMode === 'ffa' || this.gameMode === 'teams2v2' ? standings : undefined,
+      standings: this.players.length > 1 ? standings : undefined,
     });
   }
 
@@ -4826,6 +4871,7 @@ export class GameSimulation {
         blocksBroken: this.blocksBroken,
         elapsedMs: this.elapsedMs,
         player: {
+          characterId: this.player.characterId ?? 'classic',
           maxBombs: this.player.maxBombs,
           bombRange: this.player.bombRange,
           speed: this.player.speed,
@@ -5255,7 +5301,7 @@ export class GameSimulation {
       waveCountdownMs: Math.max(0, Math.round(this.waveBreatherMs)),
       matchTimeLeftMs: Math.round(this.matchTimeLeftMs),
       teamScores: { ...this.teamScores },
-      teamLives: { ...this.teamLives },
+      teamLives: computeTeamLives(this.players),
       tempBuffs: [...(this.player.tempBuffs ?? [])],
       localP2Enabled: this.localP2Enabled,
       matchPlayers: this.players.map((bp) => ({

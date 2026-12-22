@@ -71,7 +71,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 BOMBERMAN
               </h1>
               <div className="font-mono-tabular text-[10px] tracking-widest text-slate-400">
-                VISOR & GAMEPLAY EXPANSION v10.17.1
+                MONTURA UPDATE v10.20.0
               </div>
             </div>
           </div>
@@ -169,6 +169,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   );
                 })}
               </div>
+              <p className="text-[10px] text-slate-400 leading-snug px-0.5">
+                {activeModeDef.description}
+              </p>
             </div>
 
             {/* Character Selector */}
@@ -207,12 +210,14 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               </div>
             </div>
 
-            {/* Local 2P Toggle & P2 Character Selector (available for figma/ffa/2v2/coop) */}
-            {selectedMode !== 'roguelike' && selectedMode !== 'survival' && (
+            {/* Local 2P Toggle & P2 Character Selector (driven by mode metadata) */}
+            {activeModeDef.p2Allowed && (
               <div className="rounded-xl bg-[#0b101d] border border-[#243150] p-2.5 flex flex-col gap-2">
-                <div className="flex items-center justify-between">
-                  <div className="flex flex-col">
-                    <span className="text-[11px] font-bold text-slate-200">Jugador 2 Local (Teclado Compartido)</span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-col min-w-0">
+                    <span className="text-[11px] font-bold text-slate-200">
+                      Jugador 2 Local · <span style={{ color: activeModeDef.accentColor }}>{activeModeDef.p2RoleLabel}</span>
+                    </span>
                     <span className="text-[9.5px] text-slate-400">J1: WASD+Espacio · J2: Flechas+Enter</span>
                   </div>
                   <button

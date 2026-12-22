@@ -6,6 +6,7 @@ import {
   ExplosionAfterglow,
   QUALITY_LIGHT_BUDGET,
 } from '../game/lighting';
+import { isBombTelegraphVisibleTo, shouldShareVisionWith } from '../game/modes';
 import { getPetEffectiveBonuses } from '../game/pets';
 import { CLASSIC_ARENA_PALETTE, getWorldBiomeByTheme } from '../game/powerups';
 import {
@@ -815,13 +816,7 @@ export class CanvasGameRenderer {
     for (const p of allPlayers) {
       if (p.isDead && !p.isDowned) continue;
       const isPrimary = p === player || p.id === player.id;
-      const isTeamMode =
-        gameMode === 'teams2v2' || gameMode === 'roguelike' || gameMode === 'survival';
-      const sharesVision =
-        isPrimary ||
-        gameMode === 'coop' ||
-        (isTeamMode && Boolean(player.team) && player.team !== 'none' && p.team === player.team) ||
-        p.controlSlot === 'local2';
+      const sharesVision = isPrimary || shouldShareVisionWith(gameMode, player, p);
       if (!sharesVision) continue;
 
       const pPet = getPetEffectiveBonuses(p.pet);
@@ -914,12 +909,7 @@ export class CanvasGameRenderer {
 
     // 5a. Floor danger telegraphs sit beneath bombs and entities (only shown for ally bombs, not enemy bombs)
     for (const entry of visibleBombsForDraw) {
-      const isAllyBomb =
-        (entry.bomb.owner === 'player' || !entry.bomb.owner) &&
-        (gameMode === 'coop' ||
-          (gameMode === 'teams2v2' && player.team && entry.bomb.ownerTeam === player.team) ||
-          (gameMode !== 'teams2v2' && (entry.bomb.ownerPlayerId ? entry.bomb.ownerPlayerId === player.id : true)));
-
+      const isAllyBomb = isBombTelegraphVisibleTo(gameMode, player, entry.bomb);
       if (!isAllyBomb) continue; // Do not show danger telegraphs for enemy or opposing bombs
 
       if (entry.alpha < 0.995) {
@@ -1181,13 +1171,10 @@ export class CanvasGameRenderer {
       for (const bp of sortedPlayers) {
         if (bp.isDead && !bp.isDowned) continue;
 
-        const isTeamMode =
-          gameMode === 'teams2v2' || gameMode === 'roguelike' || gameMode === 'survival';
         const isPrimaryOrAlly =
           bp === player ||
           bp.id === player.id ||
-          gameMode === 'coop' ||
-          (isTeamMode && Boolean(player.team) && player.team !== 'none' && bp.team === player.team);
+          shouldShareVisionWith(gameMode, player, bp);
 
         let pAlpha = 1;
         if (isPlayingVision && !isPrimaryOrAlly) {
@@ -1214,11 +1201,16 @@ export class CanvasGameRenderer {
           ctx.globalAlpha = pAlpha;
         }
 
-        if (bp.pet && (!bp.pet.mounted || bp.pet.status === 'injured')) {
+        const showLoosePet = Boolean(bp.pet && (!bp.pet.mounted || bp.pet.status === 'injured'));
+        if (showLoosePet && bp.pet && bp.pet.y < bp.y) {
           drawCompanionPet2D(ctx, bp.pet, animTimeMs);
+          drawPlayer2D(ctx, bp, animTimeMs, isMultiMode);
+        } else {
+          drawPlayer2D(ctx, bp, animTimeMs, isMultiMode);
+          if (showLoosePet && bp.pet) {
+            drawCompanionPet2D(ctx, bp.pet, animTimeMs);
+          }
         }
-
-        drawPlayer2D(ctx, bp, animTimeMs, isMultiMode);
 
         if (pAlpha < 0.995) {
           ctx.restore();

@@ -2,8 +2,11 @@ import type {
   BombVariantId,
   BossTypeId,
   CharacterId,
+  Direction,
   EnemyTypeId,
   PetVariantId,
+  PlayerActionAnimKind,
+  PlayerActionAnimState,
   PowerupId,
 } from '../game/types';
 
@@ -444,6 +447,344 @@ export interface SpriteCoverageSummary {
   enemies: number;
   bosses: number;
   explosions: number;
+  actionAtlases: number;
+}
+
+export type CharacterActionPoseRow =
+  | 'seated'
+  | 'grab'
+  | 'kick'
+  | 'throwWindup'
+  | 'throwRelease';
+
+export type ActionSourceSheetKey = 'actions' | 'extra';
+
+export type ActionCellSelector =
+  | { sheet: ActionSourceSheetKey; mode: 'grid4x4'; col: number; row: number; flipX?: boolean }
+  | { sheet: ActionSourceSheetKey; mode: 'rowBlob'; row: number; blobIndex: number; flipX?: boolean };
+
+export type CharacterActionSheetSpec = {
+  seated: Record<Direction, ActionCellSelector>;
+  grab: Record<Direction, ActionCellSelector>;
+  kick: { left: ActionCellSelector; right: ActionCellSelector };
+  throwWindup: { left: ActionCellSelector; right: ActionCellSelector };
+  throwRelease: { left: ActionCellSelector; right: ActionCellSelector };
+};
+
+export const CHARACTER_ACTION_POSE_ROWS: readonly CharacterActionPoseRow[] = [
+  'seated',
+  'grab',
+  'kick',
+  'throwWindup',
+  'throwRelease',
+] as const;
+
+export const CHARACTER_ACTION_SOURCE_MAP: Record<CharacterId, CharacterActionSheetSpec> = {
+  classic: {
+    seated: {
+      up: { sheet: 'actions', mode: 'grid4x4', col: 0, row: 0 },
+      down: { sheet: 'actions', mode: 'grid4x4', col: 1, row: 0 },
+      left: { sheet: 'extra', mode: 'grid4x4', col: 1, row: 2 },
+      right: { sheet: 'extra', mode: 'grid4x4', col: 1, row: 2, flipX: true },
+    },
+    grab: {
+      up: { sheet: 'extra', mode: 'grid4x4', col: 1, row: 0 },
+      down: { sheet: 'actions', mode: 'grid4x4', col: 0, row: 1 },
+      left: { sheet: 'extra', mode: 'grid4x4', col: 2, row: 0, flipX: true },
+      right: { sheet: 'extra', mode: 'grid4x4', col: 2, row: 0 },
+    },
+    kick: {
+      left: { sheet: 'actions', mode: 'grid4x4', col: 0, row: 2 },
+      right: { sheet: 'actions', mode: 'grid4x4', col: 0, row: 2, flipX: true },
+    },
+    throwWindup: {
+      left: { sheet: 'actions', mode: 'grid4x4', col: 0, row: 3, flipX: true },
+      right: { sheet: 'actions', mode: 'grid4x4', col: 0, row: 3 },
+    },
+    throwRelease: {
+      left: { sheet: 'extra', mode: 'grid4x4', col: 3, row: 2, flipX: true },
+      right: { sheet: 'extra', mode: 'grid4x4', col: 3, row: 2 },
+    },
+  },
+  ignis: {
+    seated: {
+      up: { sheet: 'extra', mode: 'grid4x4', col: 0, row: 0 },
+      down: { sheet: 'extra', mode: 'grid4x4', col: 1, row: 0 },
+      left: { sheet: 'extra', mode: 'grid4x4', col: 1, row: 1, flipX: true },
+      right: { sheet: 'extra', mode: 'grid4x4', col: 1, row: 1 },
+    },
+    grab: {
+      up: { sheet: 'actions', mode: 'grid4x4', col: 0, row: 1 },
+      down: { sheet: 'actions', mode: 'grid4x4', col: 1, row: 1 },
+      left: { sheet: 'extra', mode: 'grid4x4', col: 3, row: 2, flipX: true },
+      right: { sheet: 'extra', mode: 'grid4x4', col: 3, row: 2 },
+    },
+    kick: {
+      left: { sheet: 'actions', mode: 'grid4x4', col: 0, row: 2, flipX: true },
+      right: { sheet: 'actions', mode: 'grid4x4', col: 0, row: 2 },
+    },
+    throwWindup: {
+      left: { sheet: 'actions', mode: 'grid4x4', col: 2, row: 3, flipX: true },
+      right: { sheet: 'actions', mode: 'grid4x4', col: 2, row: 3 },
+    },
+    throwRelease: {
+      left: { sheet: 'actions', mode: 'grid4x4', col: 0, row: 3, flipX: true },
+      right: { sheet: 'actions', mode: 'grid4x4', col: 0, row: 3 },
+    },
+  },
+  volt: {
+    seated: {
+      up: { sheet: 'extra', mode: 'rowBlob', row: 0, blobIndex: 0 },
+      down: { sheet: 'extra', mode: 'rowBlob', row: 1, blobIndex: 0 },
+      left: { sheet: 'extra', mode: 'rowBlob', row: 1, blobIndex: 3, flipX: true },
+      right: { sheet: 'extra', mode: 'rowBlob', row: 1, blobIndex: 3 },
+    },
+    grab: {
+      up: { sheet: 'actions', mode: 'rowBlob', row: 1, blobIndex: 0 },
+      down: { sheet: 'actions', mode: 'rowBlob', row: 1, blobIndex: 1 },
+      left: { sheet: 'extra', mode: 'rowBlob', row: 3, blobIndex: 3, flipX: true },
+      right: { sheet: 'extra', mode: 'rowBlob', row: 3, blobIndex: 3 },
+    },
+    kick: {
+      left: { sheet: 'actions', mode: 'rowBlob', row: 2, blobIndex: 0 },
+      right: { sheet: 'actions', mode: 'rowBlob', row: 2, blobIndex: 0, flipX: true },
+    },
+    throwWindup: {
+      left: { sheet: 'actions', mode: 'rowBlob', row: 3, blobIndex: 2, flipX: true },
+      right: { sheet: 'actions', mode: 'rowBlob', row: 3, blobIndex: 2 },
+    },
+    throwRelease: {
+      left: { sheet: 'actions', mode: 'rowBlob', row: 3, blobIndex: 1, flipX: true },
+      right: { sheet: 'actions', mode: 'rowBlob', row: 3, blobIndex: 1 },
+    },
+  },
+  titan: {
+    seated: {
+      up: { sheet: 'actions', mode: 'grid4x4', col: 0, row: 0 },
+      down: { sheet: 'actions', mode: 'grid4x4', col: 1, row: 0 },
+      left: { sheet: 'extra', mode: 'grid4x4', col: 0, row: 0, flipX: true },
+      right: { sheet: 'extra', mode: 'grid4x4', col: 0, row: 0 },
+    },
+    grab: {
+      up: { sheet: 'extra', mode: 'grid4x4', col: 2, row: 0 },
+      down: { sheet: 'actions', mode: 'grid4x4', col: 0, row: 1 },
+      left: { sheet: 'extra', mode: 'grid4x4', col: 0, row: 2, flipX: true },
+      right: { sheet: 'extra', mode: 'grid4x4', col: 0, row: 2 },
+    },
+    kick: {
+      left: { sheet: 'actions', mode: 'grid4x4', col: 0, row: 2, flipX: true },
+      right: { sheet: 'actions', mode: 'grid4x4', col: 0, row: 2 },
+    },
+    throwWindup: {
+      left: { sheet: 'actions', mode: 'grid4x4', col: 0, row: 3, flipX: true },
+      right: { sheet: 'actions', mode: 'grid4x4', col: 0, row: 3 },
+    },
+    throwRelease: {
+      left: { sheet: 'extra', mode: 'grid4x4', col: 3, row: 2, flipX: true },
+      right: { sheet: 'extra', mode: 'grid4x4', col: 3, row: 2 },
+    },
+  },
+};
+
+export const PLAYER_ACTION_DURATIONS_MS: Record<PlayerActionAnimKind, number> = {
+  kick: 260,
+  grab: 220,
+  throw: 300,
+};
+
+export function createPlayerActionAnim(
+  kind: PlayerActionAnimKind,
+  dir: Direction,
+  durationMs = PLAYER_ACTION_DURATIONS_MS[kind]
+): PlayerActionAnimState {
+  const safeDuration = Math.max(60, Math.round(durationMs));
+  return {
+    kind,
+    dir,
+    timerMs: safeDuration,
+    durationMs: safeDuration,
+  };
+}
+
+export function stepPlayerActionAnim(
+  anim: PlayerActionAnimState | null | undefined,
+  dtMs: number
+): PlayerActionAnimState | null {
+  if (!anim) return null;
+  const nextTimer = anim.timerMs - Math.max(0, dtMs);
+  if (nextTimer <= 0) return null;
+  return {
+    ...anim,
+    timerMs: nextTimer,
+  };
+}
+
+/** Normalized 0..1 elapsed progress of an active action animation. */
+export function getPlayerActionProgress(anim: PlayerActionAnimState | null | undefined): number {
+  if (!anim || anim.durationMs <= 0) return 0;
+  return Math.max(0, Math.min(1, 1 - anim.timerMs / anim.durationMs));
+}
+
+export type ResolvedPlayerPose =
+  | { mode: 'walk'; progress: 0; actionDir: Direction; useSeatedLowerHalf: false }
+  | { mode: 'seated'; progress: 0; actionDir: Direction; useSeatedLowerHalf: false }
+  | { mode: 'grab'; progress: number; actionDir: Direction; useSeatedLowerHalf: boolean }
+  | { mode: 'kick'; progress: number; actionDir: Direction; useSeatedLowerHalf: boolean }
+  | { mode: 'throwWindup'; progress: number; actionDir: Direction; useSeatedLowerHalf: boolean }
+  | { mode: 'throwRelease'; progress: number; actionDir: Direction; useSeatedLowerHalf: boolean };
+
+/**
+ * Determines which pixel-art pose should be rendered for the player based on
+ * mounted stance, carried bomb, and active transient action animation (kick/grab/throw).
+ */
+export function resolvePlayerSpritePose(params: {
+  dir: Direction;
+  isMounted: boolean;
+  carryingBomb: boolean;
+  actionAnim: PlayerActionAnimState | null | undefined;
+}): ResolvedPlayerPose {
+  const { dir, isMounted, carryingBomb, actionAnim } = params;
+
+  if (actionAnim && actionAnim.timerMs > 0) {
+    const progress = getPlayerActionProgress(actionAnim);
+    if (actionAnim.kind === 'throw') {
+      return {
+        mode: progress < 0.34 ? 'throwWindup' : 'throwRelease',
+        progress,
+        actionDir: actionAnim.dir,
+        useSeatedLowerHalf: isMounted,
+      };
+    }
+    if (actionAnim.kind === 'kick') {
+      return {
+        mode: 'kick',
+        progress,
+        actionDir: actionAnim.dir,
+        useSeatedLowerHalf: isMounted,
+      };
+    }
+    if (actionAnim.kind === 'grab') {
+      return {
+        mode: 'grab',
+        progress,
+        actionDir: actionAnim.dir,
+        useSeatedLowerHalf: isMounted,
+      };
+    }
+  }
+
+  if (carryingBomb) {
+    return {
+      mode: 'grab',
+      progress: 1,
+      actionDir: dir,
+      useSeatedLowerHalf: isMounted,
+    };
+  }
+
+  if (isMounted) {
+    return {
+      mode: 'seated',
+      progress: 0,
+      actionDir: dir,
+      useSeatedLowerHalf: false,
+    };
+  }
+
+  return {
+    mode: 'walk',
+    progress: 0,
+    actionDir: dir,
+    useSeatedLowerHalf: false,
+  };
+}
+
+export interface MountedRiderLayout {
+  beastOffsetY: number;
+  riderOffsetX: number;
+  riderFeetOffsetY: number;
+  riderScale: number;
+  /** Whether rider draws behind the beast's ears/head occlusion. */
+  riderBehindBeast: boolean;
+  saddleAnchorX: number;
+  saddleAnchorY: number;
+  saddleWidth: number;
+  saddleHeight: number;
+  /** Secondary lean angle (radians) while galloping. */
+  gallopLeanRad: number;
+  /** Carried bomb anchor offset relative to rider center X / effectiveCy. */
+  carriedBombOffsetY: number;
+}
+
+/**
+ * Pure geometric layout placing a seated Bomberman snugly inside the horned
+ * companion's saddle across all 4 facing directions.
+ */
+export function getMountedRiderLayout(
+  dir: Direction,
+  isMoving: boolean,
+  walkCycle: number
+): MountedRiderLayout {
+  const leanWave = isMoving ? Math.sin(walkCycle * 1.15) * 0.035 : 0;
+
+  switch (dir) {
+    case 'down':
+      return {
+        beastOffsetY: 25,
+        riderOffsetX: 0,
+        riderFeetOffsetY: 9,
+        riderScale: 0.94,
+        riderBehindBeast: false,
+        saddleAnchorX: 0,
+        saddleAnchorY: -10,
+        saddleWidth: 24,
+        saddleHeight: 8,
+        gallopLeanRad: leanWave * 0.6,
+        carriedBombOffsetY: -41,
+      };
+    case 'up':
+      return {
+        beastOffsetY: 24,
+        riderOffsetX: 0,
+        riderFeetOffsetY: 7,
+        riderScale: 0.94,
+        riderBehindBeast: false,
+        saddleAnchorX: 0,
+        saddleAnchorY: -6,
+        saddleWidth: 26,
+        saddleHeight: 9,
+        gallopLeanRad: leanWave * 0.5,
+        carriedBombOffsetY: -42,
+      };
+    case 'left':
+      return {
+        beastOffsetY: 24,
+        riderOffsetX: 6,
+        riderFeetOffsetY: 8,
+        riderScale: 0.95,
+        riderBehindBeast: false,
+        saddleAnchorX: 5,
+        saddleAnchorY: -6,
+        saddleWidth: 22,
+        saddleHeight: 9,
+        gallopLeanRad: (isMoving ? -0.055 : -0.015) + leanWave * 0.65,
+        carriedBombOffsetY: -41,
+      };
+    case 'right':
+      return {
+        beastOffsetY: 24,
+        riderOffsetX: -6,
+        riderFeetOffsetY: 8,
+        riderScale: 0.95,
+        riderBehindBeast: false,
+        saddleAnchorX: -5,
+        saddleAnchorY: -6,
+        saddleWidth: 22,
+        saddleHeight: 9,
+        gallopLeanRad: (isMoving ? 0.055 : 0.015) + leanWave * 0.65,
+        carriedBombOffsetY: -41,
+      };
+  }
 }
 
 export function getSpriteCoverageSummary(): SpriteCoverageSummary {
@@ -455,5 +796,6 @@ export function getSpriteCoverageSummary(): SpriteCoverageSummary {
     enemies: Object.keys(ENEMY_SPRITE_MAP).length,
     bosses: Object.keys(BOSS_SPRITE_MAP).length,
     explosions: Object.keys(EXPLOSION_SPRITE_CELL_MAP).length,
+    actionAtlases: Object.keys(CHARACTER_ACTION_SOURCE_MAP).length,
   };
 }

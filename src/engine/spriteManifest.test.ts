@@ -13,6 +13,7 @@ import {
   AVATAR_BUST_WIDTH,
   BOMB_VARIANT_SPRITE_SPECS,
   BOSS_SPRITE_MAP,
+  CHARACTER_ACTION_SOURCE_MAP,
   CHARACTER_ATLAS_SPECS,
   ENEMY_SPRITE_MAP,
   EXPLOSION_SPRITE_CELL_MAP,
@@ -21,10 +22,15 @@ import {
   POWERUP_SPRITE_SOURCE_MAP,
   computeCharacterBustCropRect,
   computeInsetQuadRect,
+  createPlayerActionAnim,
   extractHorizontalBlobBounds,
   findLargestOpaqueComponentBounds,
+  getMountedRiderLayout,
+  getPlayerActionProgress,
   getSpriteCoverageSummary,
   pickEvenlySpacedItems,
+  resolvePlayerSpritePose,
+  stepPlayerActionAnim,
 } from './spriteManifest';
 
 const ALL_BOMB_VARIANTS: readonly BombVariantId[] = ['classic', 'pierce', 'cryo', 'cluster', 'remote'];
@@ -73,6 +79,13 @@ describe('spriteManifest coverage', () => {
 
     for (const c of ALL_CHARACTERS) {
       assert.ok(CHARACTER_ATLAS_SPECS[c], `Missing character atlas spec for ${c}`);
+      const actionSpec = CHARACTER_ACTION_SOURCE_MAP[c];
+      assert.ok(actionSpec, `Missing character action spec for ${c}`);
+      assert.ok(actionSpec.seated.up && actionSpec.seated.down && actionSpec.seated.left && actionSpec.seated.right);
+      assert.ok(actionSpec.grab.up && actionSpec.grab.down && actionSpec.grab.left && actionSpec.grab.right);
+      assert.ok(actionSpec.kick.left && actionSpec.kick.right);
+      assert.ok(actionSpec.throwWindup.left && actionSpec.throwWindup.right);
+      assert.ok(actionSpec.throwRelease.left && actionSpec.throwRelease.right);
     }
     for (const p of ALL_PETS) {
       assert.ok(PET_VARIANT_SPRITE_MAP[p], `Missing pet sprite for ${p}`);
@@ -97,6 +110,7 @@ describe('spriteManifest coverage', () => {
     assert.equal(summary.enemies, 4);
     assert.equal(summary.bosses, 5);
     assert.equal(summary.explosions, 4);
+    assert.equal(summary.actionAtlases, 4);
   });
 
   it('findLargestOpaqueComponentBounds drops smaller caption blobs below an icon', () => {
@@ -165,5 +179,83 @@ describe('spriteManifest coverage', () => {
     assert.ok(Math.abs(crop.w / crop.h - expectedAspect) < 0.02);
     // Horizontally centered on full sprite center (175)
     assert.ok(Math.abs(crop.x + crop.w / 2 - 175) <= 1);
+  });
+
+  it('steps player action animations cleanly and transitions throw from windup to release', () => {
+    let anim = createPlayerActionAnim('throw', 'right', 300);
+    assert.equal(getPlayerActionProgress(anim), 0);
+    const startPose = resolvePlayerSpritePose({
+      dir: 'right',
+      isMounted: false,
+      carryingBomb: false,
+      actionAnim: anim,
+    });
+    assert.equal(startPose.mode, 'throwWindup');
+    assert.equal(startPose.actionDir, 'right');
+
+    anim = stepPlayerActionAnim(anim, 150)!;
+    assert.ok(anim);
+    const midPose = resolvePlayerSpritePose({
+      dir: 'right',
+      isMounted: true,
+      carryingBomb: false,
+      actionAnim: anim,
+    });
+    assert.equal(midPose.mode, 'throwRelease');
+    assert.equal(midPose.useSeatedLowerHalf, true);
+
+    assert.equal(stepPlayerActionAnim(anim, 200), null);
+  });
+
+  it('resolves seated pose when mounted and grab pose when carrying a bomb', () => {
+    const mountedIdle = resolvePlayerSpritePose({
+      dir: 'left',
+      isMounted: true,
+      carryingBomb: false,
+      actionAnim: null,
+    });
+    assert.equal(mountedIdle.mode, 'seated');
+
+    const mountedCarry = resolvePlayerSpritePose({
+      dir: 'down',
+      isMounted: true,
+      carryingBomb: true,
+      actionAnim: null,
+    });
+    assert.equal(mountedCarry.mode, 'grab');
+    assert.equal(mountedCarry.useSeatedLowerHalf, true);
+
+    const footKick = resolvePlayerSpritePose({
+      dir: 'right',
+      isMounted: false,
+      carryingBomb: false,
+      actionAnim: createPlayerActionAnim('kick', 'right', 240),
+    });
+    assert.equal(footKick.mode, 'kick');
+    assert.equal(footKick.useSeatedLowerHalf, false);
+
+    const footWalk = resolvePlayerSpritePose({
+      dir: 'up',
+      isMounted: false,
+      carryingBomb: false,
+      actionAnim: null,
+    });
+    assert.equal(footWalk.mode, 'walk');
+  });
+
+  it('positions seated rider symmetrically inside the beast saddle for left and right', () => {
+    const left = getMountedRiderLayout('left', true, 0);
+    const right = getMountedRiderLayout('right', true, 0);
+    assert.equal(left.riderOffsetX, -right.riderOffsetX);
+    assert.equal(left.saddleAnchorX, -right.saddleAnchorX);
+    assert.equal(left.carriedBombOffsetY, right.carriedBombOffsetY);
+    assert.ok(left.gallopLeanRad < 0);
+    assert.ok(right.gallopLeanRad > 0);
+    assert.deepEqual(CHARACTER_ACTION_SOURCE_MAP.volt.seated.down, {
+      sheet: 'extra',
+      mode: 'rowBlob',
+      row: 1,
+      blobIndex: 0,
+    });
   });
 });

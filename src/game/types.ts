@@ -136,6 +136,15 @@ export interface TempBuffState {
   durationMs: number;
 }
 
+export type PlayerActionAnimKind = 'kick' | 'grab' | 'throw';
+
+export interface PlayerActionAnimState {
+  kind: PlayerActionAnimKind;
+  dir: Direction;
+  timerMs: number;
+  durationMs: number;
+}
+
 export interface PlayerState {
   id?: string;
   name?: string;
@@ -202,6 +211,7 @@ export interface PlayerState {
   squashX: number;
   squashY: number;
   carryingBombId: string | null;
+  actionAnim?: PlayerActionAnimState | null;
   godMode: boolean;
   visionLevel: number;
   visionAngle: number;

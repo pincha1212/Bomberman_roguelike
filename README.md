@@ -1,4 +1,4 @@
-# Bomberman Roguelike — v10.17.1 (React + TypeScript + Vite)
+# Bomberman Roguelike — v10.20.0 (Montura Update)
 
 Un roguelike de acción con laberintos procedurales, reliquias, bombas elementales y jefes. Esta edición remasterizada renueva la interfaz, mejora la lectura en pantallas pequeñas y separa las herramientas de desarrollo de la versión pública.
 
@@ -12,6 +12,42 @@ npm run dev
 Controles: movete con WASD o las flechas, colocá bombas con Espacio y usá Dash con Shift o X. En pantallas táctiles, deslizá para moverte, tocá para colocar bombas y hacé doble toque para el Dash.
 
 ---
+
+## Versión 10.20.0 — Montura Update
+
+- **Seguimiento cardinal estricto y anti-traspaso de paredes (`src/game/petMovement.ts`, `src/game/pets.test.ts`)**:
+  - Se creó el módulo puro sin ciclos `src/game/petMovement.ts` que reutiliza `canOccupyRect` y `movePlayerWithCornerAssist` desde `src/game/rules.ts`.
+  - Todas las monturas a pie (J1, J2 y bots) se desplazan **estrictamente en vertical u horizontal** (nunca en diagonal) usando búsqueda BFS de camino más corto alrededor de paredes sólidas (`TileType.WALL`) y bloques destruibles (`TileType.BLOCK`), con rescate automático si quedaran dentro de un muro.
+  - `findPetRearTile` apunta siempre a la **casilla de atrás del Bomberman** (`getTileBehind`) para mantenerlos juntos; si esa casilla está bloqueada, elige ordenadamente la casilla transitable previa del dueño, los lados perpendiculares, el frente o la propia casilla del dueño.
+- **Consistencia total para monturas de bots y recuperación real (`src/engine/GameSimulation.ts`, `src/engine/CanvasGameRenderer.ts`)**:
+  - Se reemplazó `updatePet` (que solo actualizaba `this.player`) por `updateAllPets` + `updatePetForPlayer`, ejecutando para **todos** los Bomberman: temporizador de invulnerabilidad (`invincibleTimerMs`), curación y remonte automático (`stepPetRecovery`), alerta de peligro, imán de Louie Esmeralda, seguimiento tras el dueño y riesgo de pérdida ante segundo golpe (respetando `shouldHarmTargetInMode`).
+  - Se reemplazó el rastro único `playerTrail` por `petOwnerTiles` indexado por cada jugador/bot, se limpian las monturas al ser eliminado un Bomberman (`isDead`) y se preservan recuperándose junto a aliados caídos en cooperativo (`isDowned`).
+  - `damageBomber` deja de mostrar toasts personales o sonido de herida cuando la montura herida pertenece a un bot y conserva la posición de la montura si ya estaba desmontada.
+  - `CanvasGameRenderer` ordena en eje Y la montura suelta respecto a su dueño (`bp.pet.y < bp.y`) para que el seguimiento vertical detrás/delante se dibuje correctamente.
+
+## Versión 10.19.0
+
+- **Contrato unificado de modos de juego (`src/game/modes.ts`, `src/game/modes.test.ts`)**:
+  - **Aventura Individual (`roguelike`)**: ahora es un verdadero modo **1P en solitario** (sin 3 bots aliados ocupando las esquinas ni compartiendo puntaje/visión), conservando el personaje elegido al guardar y reanudar.
+  - **Cooperativo Aventura (`coop`)**: escuadrón aliado de **4 Bombers** (J1 + J2 opcional + bots) con visión y mejoras compartidas, fuego amigo desactivado y estado **CAÍDO/REVIVIR** (el HUD ahora muestra `HP` real en lugar de vidas fijas).
+  - **Todos contra Todos (`ffa`)**: 4 Bombers independientes con visión propia (sin revelar bots enemigos fuera del visor), `-25 pts` reales por autodaño (`applyScoreDelta` respeta penalizaciones hasta piso `0`) y cronómetro sincronizado con la ventana de **Muerte súbita**.
+  - **Batallas 2 vs 2 (`teams2v2`)**: 2 Azul vs 2 Rojo con visión, mejoras y telegrafía de bombas compartidas solo dentro del mismo bando, vidas totales del equipo calculadas en vivo (`computeTeamLives`) y cronómetro visible en el marcador.
+- **Resolución de ganador consistente y cierre de partida (`src/engine/GameSimulation.ts`, `src/engine/CanvasGameRenderer.ts`, `src/components/Modals.tsx`)**:
+  - `resolveTeams2v2Winner` y `resolveFfaWinner` priorizan la eliminación total sobre el puntaje acumulado (corrigiendo el conflicto donde un equipo eliminado con más puntos aparecía como ganador en el cartel).
+  - `GameOverModal` muestra borde/encabezado de victoria coherente, evita textos duplicados y añade el **Resumen del Escuadrón** en modos cooperativos y de supervivencia.
+- **Selector de modos y HUD claros (`src/components/TitleScreen.tsx`, `src/components/PlayingHud.tsx`)**:
+  - El menú principal muestra la descripción de cada modo y el rol exacto del **Jugador 2 Local** (`J1 + J2 en el mismo equipo`, `J1 vs J2 vs 2 Bots`, `J1 (Azul) vs J2 (Rojo)`).
+  - La franja de jugadores se oculta en **Aventura Individual**, resalta a `J1` y sincroniza el temporizador de **Colapso / Muerte súbita / Oleada** con la lógica real de cada modo.
+
+## Versión 10.18.0
+
+- **8 nuevas hojas de sprites pixel-art de acción para los 4 héroes (`src/assets/images/char_*_actions_*.jpg`, `src/assets/images/char_*_extra_*.jpg`, `src/engine/spriteManifest.ts`, `src/engine/sprites2d.ts`)**:
+  - **Blanco**, **Ignis**, **Volt** y **Titán** ahora tienen sprites reales procesados con chroma-key magenta para **montura sentada** (`up/down/left/right`), **agarrar/cargar sobre la cabeza** (`up/down/left/right`), **patada** (`left/right` con arco dinámico en las 4 direcciones) y **lanzamiento en 2 fases** (`throwWindup` → `throwRelease`).
+- **Montura integrada con montura de cuero y pose sentada real (`src/engine/spriteManifest.ts`, `src/engine/sprites2d.ts`)**:
+  - `getMountedRiderLayout` ubica al personaje sentado dentro de la montura de **Louie** en las 4 direcciones con piernas flexionadas a horcajadas, sillín con correa lateral, sombra de contacto, inclinación al galope y rebote secundario (`riderLagBob`).
+  - Al agarrar o lanzar una bomba mientras se cabalga, el personaje conserva la mitad inferior sentada (`clipRegion: 'lower'`) mientras el torso superior levanta o lanza la bomba (`clipRegion: 'upper'`), y `drawBomb2D` alinea la bomba cargada directamente sobre los guantes levantados.
+- **Máquina de estados de animaciones de acción y pruebas unitarias (`src/game/types.ts`, `src/engine/GameSimulation.ts`, `src/engine/spriteManifest.test.ts`)**:
+  - Se añadieron `PlayerActionAnimState`, `createPlayerActionAnim`, `stepPlayerActionAnim` y `resolvePlayerSpritePose` conectados a patada, agarre, lanzamiento y `SNATCH` (Louie Esmeralda), con cobertura completa en `spriteManifest.test.ts`.
 
 ## Versión 10.17.1
 

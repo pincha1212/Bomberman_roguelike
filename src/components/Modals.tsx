@@ -126,9 +126,17 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   onHardReset,
 }) => (
   <div className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-[#070a14]/85 overflow-y-auto" role="dialog" aria-label="Fin de la partida">
-    <div className="w-full max-w-[500px] my-auto max-h-[94dvh] overflow-y-auto rounded-2xl bg-[#12182b] border-2 border-rose-500/55 shadow-[0_24px_60px_rgba(0,0,0,0.85),0_8px_0_#070a14] p-4 sm:p-5 flex flex-col gap-3 text-slate-100">
+    <div
+      className={`w-full max-w-[500px] my-auto max-h-[94dvh] overflow-y-auto rounded-2xl bg-[#12182b] border-2 shadow-[0_24px_60px_rgba(0,0,0,0.85),0_8px_0_#070a14] p-4 sm:p-5 flex flex-col gap-3 text-slate-100 ${
+        summary.victory ? 'border-emerald-400/70' : 'border-rose-500/55'
+      }`}
+    >
       <div className="text-center">
-        <p className="font-mono-tabular text-[10px] tracking-[0.2em] uppercase text-rose-400">
+        <p
+          className={`font-mono-tabular text-[10px] tracking-[0.2em] uppercase ${
+            summary.victory ? 'text-emerald-300' : 'text-rose-400'
+          }`}
+        >
           PARTIDA FINALIZADA
         </p>
         <h2 className="font-display text-lg sm:text-xl text-slate-50 mt-1">
@@ -138,15 +146,21 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           <p className="text-xs font-bold text-amber-300 mt-1">{summary.winnerLabel}</p>
         )}
         <p className="text-xs text-slate-300 mt-0.5">
-          {summary.gameMode === 'survival' ? `Oleada alcanzada: ${summary.wave ?? 1}` : `Causa: ${summary.causeOfDeath}`}
+          {summary.gameMode === 'survival'
+            ? `Oleada alcanzada: ${summary.wave ?? 1}`
+            : summary.winnerLabel
+              ? summary.causeOfDeath
+              : `Causa: ${summary.causeOfDeath}`}
         </p>
       </div>
 
-      {/* Standings Table for Multiplayer / FFA / 2v2 */}
-      {summary.standings && summary.standings.length > 0 && (
+      {/* Standings / Squad Summary Table for all multi-player modes */}
+      {summary.standings && summary.standings.length > 1 && (
         <div className="rounded-xl bg-[#0b101d] border border-[#243150] p-3 flex flex-col gap-2">
           <div className="text-[10px] font-bold tracking-wider uppercase text-slate-400">
-            Clasificación de la Partida
+            {summary.gameMode === 'ffa' || summary.gameMode === 'teams2v2'
+              ? 'Clasificación de la Partida'
+              : 'Resumen del Escuadrón'}
           </div>
           <div className="flex flex-col gap-1.5">
             {summary.standings.map((st) => {
@@ -157,7 +171,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                     <span className="font-bold text-amber-400 w-4">#{st.rank}</span>
                     <CharacterAvatar characterId={st.characterId} className="w-6 h-6 shrink-0" />
                     <span className="font-bold text-slate-100 truncate">{st.name}</span>
-                    {st.team !== 'none' && (
+                    {summary.gameMode === 'teams2v2' && st.team !== 'none' && (
                       <span className="text-[9px] font-bold px-1.5 py-0.5 rounded" style={{ color: teamMeta.color, backgroundColor: teamMeta.bg }}>
                         {teamMeta.label}
                       </span>

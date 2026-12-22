@@ -17,6 +17,15 @@ import {
   stepPetRecovery,
   togglePetMountedStance,
 } from './pets';
+import {
+  PET_BODY_SIZE,
+  findPetNextPathTile,
+  findPetRearTile,
+  getTileBehind,
+  stepPetFollowMovement,
+} from './petMovement';
+import { canOccupyRect } from './rules';
+import { TILE_SIZE, TileType } from './types';
 import { getPlayerVisionProfile } from './vision';
 
 test('all four pet variants define distinct roles, exclusive abilities, and balanced trade-offs', () => {
@@ -157,4 +166,259 @@ test('pickPetEggVariantForLevel deterministically cycles across all 4 variants',
     seen.add(a);
   }
   assert.equal(seen.size, 4);
+});
+
+function createGrid(rows: string[]): TileType[][] {
+  return rows.map((row) =>
+    row.split('').map((ch) => (ch === '#' ? TileType.WALL : ch === 'B' ? TileType.BLOCK : TileType.EMPTY))
+  );
+}
+
+function tileTopLeft(gx: number, gy: number): { x: number; y: number } {
+  const offset = (TILE_SIZE - PET_BODY_SIZE) / 2;
+  return { x: gx * TILE_SIZE + offset, y: gy * TILE_SIZE + offset };
+}
+
+test('getTileBehind and findPetRearTile target the tile behind owner and fall back when blocked', () => {
+  assert.deepEqual(getTileBehind(3, 3, 'right'), { x: 2, y: 3 });
+  assert.deepEqual(getTileBehind(3, 3, 'left'), { x: 4, y: 3 });
+  assert.deepEqual(getTileBehind(3, 3, 'down'), { x: 3, y: 2 });
+  assert.deepEqual(getTileBehind(3, 3, 'up'), { x: 3, y: 4 });
+
+  const openTiles = createGrid([
+    '#####',
+    '#...#',
+    '#...#',
+    '#...#',
+    '#####',
+  ]);
+  assert.deepEqual(
+    findPetRearTile({ tiles: openTiles, ownerGx: 2, ownerGy: 2, ownerDir: 'right' }),
+    { x: 1, y: 2 }
+  );
+
+  // Rear tile blocked by solid wall (#) -> prefer last walkable adjacent tile
+  const cornerTiles = createGrid([
+    '#####',
+    '#...#',
+    '#...#',
+    '#####',
+  ]);
+  assert.deepEqual(
+    findPetRearTile({
+      tiles: cornerTiles,
+      ownerGx: 1,
+      ownerGy: 1,
+      ownerDir: 'right',
+      lastWalkableTile: { x: 1, y: 2 },
+    }),
+    { x: 1, y: 2 }
+  );
+
+  // Rear tile blocked by destructible block (B) without lastWalkable -> falls back to side tile
+  const blockBehind = createGrid([
+    '#####',
+    '#B..#',
+    '#...#',
+    '#####',
+  ]);
+  const chosen = findPetRearTile({ tiles: blockBehind, ownerGx: 2, ownerGy: 1, ownerDir: 'right' });
+  assert.equal(blockBehind[chosen.y][chosen.x], TileType.EMPTY);
+  assert.deepEqual(chosen, { x: 2, y: 2 });
+
+  // Completely boxed-in owner -> stays on owner's tile instead of targeting a wall
+  const boxed = createGrid([
+    '###',
+    '#.#',
+    '###',
+  ]);
+  assert.deepEqual(
+    findPetRearTile({ tiles: boxed, ownerGx: 1, ownerGy: 1, ownerDir: 'down' }),
+    { x: 1, y: 1 }
+  );
+});
+
+test('stepPetFollowMovement moves strictly vertically or horizontally around solid walls without clipping', () => {
+  // U-shaped obstacle separating pet (1,3) from owner (3,3) facing right (rear tile = 2,3 -> wall!)
+  // Actually let's place a vertical wall at x=2, y=2..3 so the pet must detour around row y=1!
+  const maze = createGrid([
+    '#######',
+    '#.....#',
+    '#.#.#.#',
+    '#.#...#',
+    '#######',
+  ]);
+  // Wall at (2,2) and (2,3) forces pet at (1,3) to go UP (1,2 -> 1,1) -> RIGHT (2,1 -> 3,1 -> 4,1) -> DOWN (4,2 -> 4,3)
+  const petStart = tileTopLeft(1, 3);
+  const ownerPos = tileTopLeft(5, 3);
+  const pet = createPetState('amber', petStart.x, petStart.y, 'right');
+  pet.mounted = false;
+
+  const expectedNext = findPetNextPathTile(maze, 1, 3, 4, 3, 'x');
+  assert.deepEqual(expectedNext, { x: 1, y: 2 });
+
+  let arrived = false;
+  for (let frame = 0; frame < 400; frame++) {
+    const prevX = pet.x;
+    const prevY = pet.y;
+    const res = stepPetFollowMovement({
+      pet,
+      tiles: maze,
+      ownerX: ownerPos.x,
+      ownerY: ownerPos.y,
+      ownerWidth: PET_BODY_SIZE,
+      ownerHeight: PET_BODY_SIZE,
+      ownerDir: 'right',
+      ownerSpeedPxPerSec: 180,
+      dtSec: 1 / 60,
+    });
+
+    const dx = Math.abs(pet.x - prevX);
+    const dy = Math.abs(pet.y - prevY);
+    // Strict cardinal movement invariant: never move both X and Y on the same tick
+    assert.ok(dx === 0 || dy === 0, `diagonal move detected on frame ${frame}: dx=${dx}, dy=${dy}`);
+    // Strict solid wall/block collision invariant
+    assert.equal(
+      canOccupyRect(maze, pet.x, pet.y, PET_BODY_SIZE, PET_BODY_SIZE, { canFly: false, bombs: [], insetPx: 2 }),
+      true,
+      `pet overlapped solid wall/block on frame ${frame} at (${pet.x}, ${pet.y})`
+    );
+    assert.deepEqual(res.targetTile, { x: 4, y: 3 });
+
+    if (res.arrived) {
+      arrived = true;
+      break;
+    }
+  }
+
+  assert.equal(arrived, true, 'pet should navigate around the wall and arrive behind the owner');
+  const rearPx = tileTopLeft(4, 3);
+  assert.equal(pet.x, rearPx.x);
+  assert.equal(pet.y, rearPx.y);
+  assert.equal(pet.dir, 'right');
+  assert.equal(pet.isMoving, false);
+});
+
+test('stepPetFollowMovement repositions behind owner when owner turns and rescues pet stuck inside a wall', () => {
+  const arena = createGrid([
+    '#####',
+    '#...#',
+    '#...#',
+    '#...#',
+    '#####',
+  ]);
+  const ownerPos = tileTopLeft(2, 2);
+  const startAbove = tileTopLeft(2, 1); // behind owner when owner faces down
+  const pet = createPetState('cyan', startAbove.x, startAbove.y, 'down');
+  pet.mounted = false;
+
+  // Owner turns to face LEFT -> rear tile becomes (3, 2)
+  let arrived = false;
+  for (let frame = 0; frame < 120; frame++) {
+    const prevX = pet.x;
+    const prevY = pet.y;
+    const res = stepPetFollowMovement({
+      pet,
+      tiles: arena,
+      ownerX: ownerPos.x,
+      ownerY: ownerPos.y,
+      ownerWidth: PET_BODY_SIZE,
+      ownerHeight: PET_BODY_SIZE,
+      ownerDir: 'left',
+      dtSec: 1 / 60,
+    });
+    assert.ok(Math.abs(pet.x - prevX) === 0 || Math.abs(pet.y - prevY) === 0);
+    if (res.arrived) {
+      arrived = true;
+      break;
+    }
+  }
+  assert.equal(arrived, true);
+  assert.equal(pet.x, tileTopLeft(3, 2).x);
+  assert.equal(pet.y, tileTopLeft(3, 2).y);
+  assert.equal(pet.dir, 'left');
+
+  // If pet somehow spawns inside a solid wall, it snaps immediately to a safe tile
+  pet.x = 0;
+  pet.y = 0;
+  const rescue = stepPetFollowMovement({
+    pet,
+    tiles: arena,
+    ownerX: ownerPos.x,
+    ownerY: ownerPos.y,
+    ownerWidth: PET_BODY_SIZE,
+    ownerHeight: PET_BODY_SIZE,
+    ownerDir: 'left',
+    dtSec: 1 / 60,
+  });
+  assert.equal(rescue.snappedFromWall, true);
+  assert.equal(
+    canOccupyRect(arena, pet.x, pet.y, PET_BODY_SIZE, PET_BODY_SIZE, { canFly: false, bombs: [], insetPx: 2 }),
+    true
+  );
+});
+
+test('bot and player injured mounts follow consistently, clear invulnerability, and recover to mounted', () => {
+  const arena = createGrid([
+    '#######',
+    '#.....#',
+    '#.....#',
+    '#.....#',
+    '#######',
+  ]);
+  const playerPet = createPetState('amber', tileTopLeft(1, 1).x, tileTopLeft(1, 1).y, 'right');
+  const botPet = createPetState('crimson', tileTopLeft(1, 3).x, tileTopLeft(1, 3).y, 'right');
+
+  handlePetDamageAbsorption(playerPet);
+  handlePetDamageAbsorption(botPet);
+  assert.equal(playerPet.status, 'injured');
+  assert.equal(botPet.status, 'injured');
+  assert.ok(botPet.invincibleTimerMs > 0);
+
+  const playerOwner = tileTopLeft(4, 1);
+  const botOwner = tileTopLeft(4, 3);
+
+  // Advance simulation identically for both player and bot pets over 13 seconds
+  const dtMs = 100;
+  let botRecovered = false;
+  let playerRecovered = false;
+  for (let i = 0; i < 130; i++) {
+    const pRec = stepPetRecovery(playerPet, dtMs);
+    const bRec = stepPetRecovery(botPet, dtMs);
+    if (pRec.recovered) playerRecovered = true;
+    if (bRec.recovered) botRecovered = true;
+
+    if (!playerPet.mounted) {
+      stepPetFollowMovement({
+        pet: playerPet,
+        tiles: arena,
+        ownerX: playerOwner.x,
+        ownerY: playerOwner.y,
+        ownerWidth: PET_BODY_SIZE,
+        ownerHeight: PET_BODY_SIZE,
+        ownerDir: 'right',
+        dtSec: dtMs / 1000,
+      });
+    }
+    if (!botPet.mounted) {
+      stepPetFollowMovement({
+        pet: botPet,
+        tiles: arena,
+        ownerX: botOwner.x,
+        ownerY: botOwner.y,
+        ownerWidth: PET_BODY_SIZE,
+        ownerHeight: PET_BODY_SIZE,
+        ownerDir: 'right',
+        dtSec: dtMs / 1000,
+      });
+    }
+  }
+
+  assert.equal(playerRecovered, true);
+  assert.equal(botRecovered, true);
+  assert.equal(botPet.invincibleTimerMs, 0);
+  assert.equal(botPet.status, 'healthy');
+  assert.equal(botPet.mounted, true);
+  assert.equal(botPet.x, tileTopLeft(3, 3).x);
+  assert.equal(botPet.y, tileTopLeft(3, 3).y);
 });

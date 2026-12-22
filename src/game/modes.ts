@@ -1,4 +1,5 @@
 import {
+  BombEntity,
   CharacterId,
   GameModeId,
   GridPoint,
@@ -24,76 +25,50 @@ export interface GameModeDef {
   sharedPowerups: boolean;
   hasEnemies: boolean;
   hasWaves: boolean;
+  usesDownedRevive: boolean;
   matchDurationMs: number; // 0 = endless / progression
+  suddenDeathMs: number; // 0 = standard level collapse
   startingLives: number;
+  p2Allowed: boolean;
+  p2RoleLabel: string;
 }
 
 export const GAME_MODE_ORDER: readonly GameModeId[] = [
   'roguelike',
+  'coop',
   'ffa',
   'teams2v2',
-  'coop',
   'survival',
 ] as const;
 
 export const GAME_MODE_DEFS: Record<GameModeId, GameModeDef> = {
   roguelike: {
     id: 'roguelike',
-    name: 'Aventura Roguelike',
-    shortLabel: 'AVENTURA',
-    tagline: 'Escuadrón 4P · 5 Biomas + Jefes',
-    description: 'Explorá niveles con tu escuadrón de 4 Bombers, rescaten mascotas y derroten a los 5 jefes.',
+    name: 'Aventura Individual',
+    shortLabel: 'INDIVIDUAL',
+    tagline: 'Solo 1P · 5 Biomas + Jefes',
+    description: 'Explorá los 5 biomas por tu cuenta, rescatá mascotas y derrotá a cada jefe con 3 vidas.',
     accentColor: '#fbbf24',
-    maxPlayers: 4,
-    hasTeams: true,
+    maxPlayers: 1,
+    hasTeams: false,
     friendlyFire: false,
-    sharedVision: true,
-    sharedPowerups: true,
+    sharedVision: false,
+    sharedPowerups: false,
     hasEnemies: true,
     hasWaves: false,
+    usesDownedRevive: false,
     matchDurationMs: 0,
+    suddenDeathMs: 0,
     startingLives: 3,
-  },
-  ffa: {
-    id: 'ffa',
-    name: 'Todos contra Todos',
-    shortLabel: 'FFA 4P',
-    tagline: '4 Bombers · 2:00 · 3 vidas totales',
-    description: 'Cada jugador compite por su cuenta. 3 vidas totales, sin reapariciones y +100 pts por baja.',
-    accentColor: '#fb7185',
-    maxPlayers: 4,
-    hasTeams: false,
-    friendlyFire: true,
-    sharedVision: true,
-    sharedPowerups: false,
-    hasEnemies: false,
-    hasWaves: false,
-    matchDurationMs: 120_000,
-    startingLives: 3,
-  },
-  teams2v2: {
-    id: 'teams2v2',
-    name: 'Batallas 2 vs 2',
-    shortLabel: '2 vs 2',
-    tagline: 'Equipo Azul vs Equipo Rojo',
-    description: 'Duelo por equipos con visión aliada compartida, fuego amigo desactivado y puntuación grupal.',
-    accentColor: '#38bdf8',
-    maxPlayers: 4,
-    hasTeams: true,
-    friendlyFire: false,
-    sharedVision: true,
-    sharedPowerups: true,
-    hasEnemies: false,
-    hasWaves: false,
-    matchDurationMs: 150_000,
-    startingLives: 3,
+    p2Allowed: false,
+    p2RoleLabel: '',
   },
   coop: {
     id: 'coop',
-    name: 'Cooperativo',
+    name: 'Cooperativo Aventura',
     shortLabel: 'CO-OP',
-    tagline: 'Alianza vs Horda y Jefes',
-    description: 'Hasta 4 Bombers unidos contra enemigos del tablero. Acercate a aliados caídos para revivirlos.',
+    tagline: 'Escuadrón 4P · Revivir aliados',
+    description: 'Hasta 4 Bombers unidos contra enemigos y jefes más duros. Acercate a aliados caídos para revivirlos.',
     accentColor: '#34d399',
     maxPlayers: 4,
     hasTeams: true,
@@ -102,8 +77,54 @@ export const GAME_MODE_DEFS: Record<GameModeId, GameModeDef> = {
     sharedPowerups: true,
     hasEnemies: true,
     hasWaves: false,
+    usesDownedRevive: true,
     matchDurationMs: 0,
+    suddenDeathMs: 0,
     startingLives: 3,
+    p2Allowed: true,
+    p2RoleLabel: 'J1 + J2 en el mismo equipo',
+  },
+  ffa: {
+    id: 'ffa',
+    name: 'Todos contra Todos',
+    shortLabel: 'FFA 4P',
+    tagline: '4 Bombers · 2:00 · 3 vidas',
+    description: 'Cada jugador compite solo con visión propia. +100 pts por baja, -25 pts por autodaño y muerte súbita al final.',
+    accentColor: '#fb7185',
+    maxPlayers: 4,
+    hasTeams: false,
+    friendlyFire: true,
+    sharedVision: false,
+    sharedPowerups: false,
+    hasEnemies: false,
+    hasWaves: false,
+    usesDownedRevive: false,
+    matchDurationMs: 120_000,
+    suddenDeathMs: 28_000,
+    startingLives: 3,
+    p2Allowed: true,
+    p2RoleLabel: 'J1 vs J2 vs 2 Bots',
+  },
+  teams2v2: {
+    id: 'teams2v2',
+    name: 'Batallas 2 vs 2',
+    shortLabel: '2 vs 2',
+    tagline: 'Equipo Azul vs Rojo · 2:30',
+    description: 'Duelo por equipos con visión y mejoras compartidas dentro del bando, fuego amigo desactivado y puntuación grupal.',
+    accentColor: '#38bdf8',
+    maxPlayers: 4,
+    hasTeams: true,
+    friendlyFire: false,
+    sharedVision: true,
+    sharedPowerups: true,
+    hasEnemies: false,
+    hasWaves: false,
+    usesDownedRevive: false,
+    matchDurationMs: 150_000,
+    suddenDeathMs: 28_000,
+    startingLives: 3,
+    p2Allowed: true,
+    p2RoleLabel: 'J1 (Azul) vs J2 (Rojo)',
   },
   survival: {
     id: 'survival',
@@ -119,8 +140,12 @@ export const GAME_MODE_DEFS: Record<GameModeId, GameModeDef> = {
     sharedPowerups: true,
     hasEnemies: true,
     hasWaves: true,
+    usesDownedRevive: false,
     matchDurationMs: 0,
+    suddenDeathMs: 0,
     startingLives: 3,
+    p2Allowed: false,
+    p2RoleLabel: '',
   },
 };
 
@@ -286,7 +311,7 @@ export function shouldHarmTargetInMode(params: {
   return true;
 }
 
-export function computeMatchStandings(players: Array<Pick<PlayerState, 'id' | 'name' | 'characterId' | 'team' | 'score' | 'kills' | 'deaths'>>): MatchStanding[] {
+export function computeMatchStandings(players: ReadonlyArray<Pick<PlayerState, 'id' | 'name' | 'characterId' | 'team' | 'score' | 'kills' | 'deaths'>>): MatchStanding[] {
   const sorted = [...players].sort((a, b) => {
     const scoreDiff = (b.score ?? 0) - (a.score ?? 0);
     if (scoreDiff !== 0) return scoreDiff;
@@ -332,4 +357,266 @@ export function getSharedTeamPowerupBonus(powerupId: PowerupId): 'bomb' | 'fire'
     default:
       return null;
   }
+}
+
+export interface PlayerRosterSlot {
+  id: string;
+  controlSlot: NonNullable<PlayerState['controlSlot']>;
+  team: TeamId;
+  characterId: CharacterId;
+  name: string;
+  cornerIndex: number;
+}
+
+/**
+ * Single source of truth for which Bombers spawn in each mode.
+ * - `roguelike`: True solo 1P adventure (no ally bots).
+ * - `coop`: 4P allied squad (alpha team) with downed/revive.
+ * - `ffa`: 4P independent free-for-all (no teams).
+ * - `teams2v2`: 2v2 Azul (left corners) vs Rojo (right corners).
+ * - `survival`: 4P allied squad vs waves.
+ */
+export function getPlayerRosterBlueprint(params: {
+  mode: GameModeId;
+  p1CharacterId: CharacterId;
+  localP2Enabled: boolean;
+  localP2CharacterId: CharacterId;
+  otherCharacters: readonly CharacterId[];
+  characterName: (id: CharacterId) => string;
+}): PlayerRosterSlot[] {
+  const { mode, p1CharacterId, localP2Enabled, localP2CharacterId, otherCharacters, characterName } = params;
+  const def = getGameModeDef(mode);
+  const p2IsLocal = def.p2Allowed && localP2Enabled;
+  const p2Char = p2IsLocal ? localP2CharacterId : (otherCharacters[0] ?? 'ignis');
+  const p3Char = otherCharacters[1] ?? 'volt';
+  const p4Char = otherCharacters[2] ?? 'titan';
+
+  if (mode === 'roguelike') {
+    return [
+      {
+        id: 'p1',
+        controlSlot: 'local1',
+        team: 'none',
+        characterId: p1CharacterId,
+        name: 'J1 (Tú)',
+        cornerIndex: 0,
+      },
+    ];
+  }
+
+  if (mode === 'teams2v2') {
+    return [
+      { id: 'p1', controlSlot: 'local1', team: 'alpha', characterId: p1CharacterId, name: 'J1 (Tú)', cornerIndex: 0 },
+      {
+        id: 'p2',
+        controlSlot: p2IsLocal ? 'local2' : 'ai',
+        team: 'beta',
+        characterId: p2Char,
+        name: p2IsLocal ? 'J2' : `${characterName(p2Char)} (BOT)`,
+        cornerIndex: 1,
+      },
+      { id: 'p3', controlSlot: 'ai', team: 'alpha', characterId: p3Char, name: `${characterName(p3Char)} (BOT)`, cornerIndex: 2 },
+      { id: 'p4', controlSlot: 'ai', team: 'beta', characterId: p4Char, name: `${characterName(p4Char)} (BOT)`, cornerIndex: 3 },
+    ];
+  }
+
+  if (mode === 'ffa') {
+    return [
+      { id: 'p1', controlSlot: 'local1', team: 'none', characterId: p1CharacterId, name: 'J1 (Tú)', cornerIndex: 0 },
+      {
+        id: 'p2',
+        controlSlot: p2IsLocal ? 'local2' : 'ai',
+        team: 'none',
+        characterId: p2Char,
+        name: p2IsLocal ? 'J2' : `${characterName(p2Char)} (BOT)`,
+        cornerIndex: 1,
+      },
+      { id: 'p3', controlSlot: 'ai', team: 'none', characterId: p3Char, name: `${characterName(p3Char)} (BOT)`, cornerIndex: 2 },
+      { id: 'p4', controlSlot: 'ai', team: 'none', characterId: p4Char, name: `${characterName(p4Char)} (BOT)`, cornerIndex: 3 },
+    ];
+  }
+
+  // 'coop' & 'survival'
+  return [
+    { id: 'p1', controlSlot: 'local1', team: 'alpha', characterId: p1CharacterId, name: 'J1 (Tú)', cornerIndex: 0 },
+    {
+      id: 'p2',
+      controlSlot: p2IsLocal ? 'local2' : 'ai',
+      team: 'alpha',
+      characterId: p2Char,
+      name: p2IsLocal ? 'J2' : `${characterName(p2Char)} (BOT)`,
+      cornerIndex: 1,
+    },
+    { id: 'p3', controlSlot: 'ai', team: 'alpha', characterId: p3Char, name: `${characterName(p3Char)} (BOT)`, cornerIndex: 2 },
+    { id: 'p4', controlSlot: 'ai', team: 'alpha', characterId: p4Char, name: `${characterName(p4Char)} (BOT)`, cornerIndex: 3 },
+  ];
+}
+
+export function shouldShareVisionWith(
+  mode: GameModeId,
+  viewer: Pick<PlayerState, 'id' | 'team'>,
+  candidate: Pick<PlayerState, 'id' | 'team' | 'controlSlot'>
+): boolean {
+  if (candidate.id === viewer.id) return true;
+  if (candidate.controlSlot === 'local2') return true; // Local couch split-free shared display
+  const def = getGameModeDef(mode);
+  if (!def.sharedVision) return false;
+  if (mode === 'coop') return true;
+  return Boolean(viewer.team) && viewer.team !== 'none' && candidate.team === viewer.team;
+}
+
+export function shouldSharePowerupWith(
+  mode: GameModeId,
+  collector: Pick<PlayerState, 'id' | 'team'>,
+  ally: Pick<PlayerState, 'id' | 'team' | 'isDead'>
+): boolean {
+  if (ally.id === collector.id || ally.isDead) return false;
+  const def = getGameModeDef(mode);
+  if (!def.sharedPowerups) return false;
+  if (mode === 'coop') return true;
+  return Boolean(collector.team) && collector.team !== 'none' && ally.team === collector.team;
+}
+
+export function isBombTelegraphVisibleTo(
+  mode: GameModeId,
+  viewer: Pick<PlayerState, 'id' | 'team'>,
+  bomb: Pick<BombEntity, 'owner' | 'ownerPlayerId' | 'ownerTeam'>
+): boolean {
+  if (bomb.owner && bomb.owner !== 'player') return false;
+  if (bomb.ownerPlayerId && bomb.ownerPlayerId === viewer.id) return true;
+  const def = getGameModeDef(mode);
+  if (def.sharedVision && mode === 'coop') return true;
+  if (def.sharedVision && def.hasTeams && viewer.team && viewer.team !== 'none') {
+    return bomb.ownerTeam === viewer.team;
+  }
+  return !bomb.ownerPlayerId;
+}
+
+/** Clamps the resulting score at >= 0 instead of dropping negative penalties like -25 self-KO. */
+export function applyScoreDelta(currentScore: number, delta: number): number {
+  return Math.max(0, Math.round(currentScore + delta));
+}
+
+export function computeTeamLives(
+  players: ReadonlyArray<Pick<PlayerState, 'team' | 'isDead' | 'livesLeft'>>
+): { alpha: number; beta: number } {
+  let alpha = 0;
+  let beta = 0;
+  for (const p of players) {
+    if (p.isDead) continue;
+    const lives = Math.max(0, p.livesLeft ?? 0);
+    if (p.team === 'alpha') alpha += lives;
+    else if (p.team === 'beta') beta += lives;
+  }
+  return { alpha, beta };
+}
+
+export interface MatchOutcome {
+  winner: 'alpha' | 'beta' | 'draw';
+  victory: boolean;
+  causeLabel: string;
+  bannerLabel: string;
+}
+
+/**
+ * Elimination ALWAYS wins over raw points in 2v2; team scores break ties on
+ * timeout or simultaneous team wipe.
+ */
+export function resolveTeams2v2Winner(
+  players: ReadonlyArray<Pick<PlayerState, 'team' | 'isDead' | 'livesLeft'>>,
+  teamScores: { alpha: number; beta: number },
+  byTimeout: boolean
+): MatchOutcome {
+  const alphaAlive = players.filter((p) => p.team === 'alpha' && isPlayerStillInMatch(p)).length;
+  const betaAlive = players.filter((p) => p.team === 'beta' && isPlayerStillInMatch(p)).length;
+
+  if (!byTimeout && (alphaAlive === 0 || betaAlive === 0)) {
+    if (alphaAlive > 0 && betaAlive === 0) {
+      return {
+        winner: 'alpha',
+        victory: true,
+        causeLabel: 'Equipo Rojo eliminado',
+        bannerLabel: '¡VICTORIA DEL EQUIPO AZUL!',
+      };
+    }
+    if (betaAlive > 0 && alphaAlive === 0) {
+      return {
+        winner: 'beta',
+        victory: false,
+        causeLabel: 'Equipo Azul eliminado',
+        bannerLabel: '¡VICTORIA DEL EQUIPO ROJO!',
+      };
+    }
+    return {
+      winner: 'draw',
+      victory: false,
+      causeLabel: 'Ambos equipos eliminados',
+      bannerLabel: '¡EMPATE TÉCNICO!',
+    };
+  }
+
+  if (teamScores.alpha > teamScores.beta) {
+    return {
+      winner: 'alpha',
+      victory: true,
+      causeLabel: byTimeout ? `Tiempo cumplido (${teamScores.alpha} vs ${teamScores.beta})` : 'Mayor puntaje grupal',
+      bannerLabel: '¡VICTORIA DEL EQUIPO AZUL!',
+    };
+  }
+  if (teamScores.beta > teamScores.alpha) {
+    return {
+      winner: 'beta',
+      victory: false,
+      causeLabel: byTimeout ? `Tiempo cumplido (${teamScores.beta} vs ${teamScores.alpha})` : 'Mayor puntaje grupal',
+      bannerLabel: '¡VICTORIA DEL EQUIPO ROJO!',
+    };
+  }
+  return {
+    winner: 'draw',
+    victory: false,
+    causeLabel: 'Empate técnico por tiempo',
+    bannerLabel: '¡EMPATE TÉCNICO!',
+  };
+}
+
+export function resolveFfaWinner(
+  players: ReadonlyArray<Pick<PlayerState, 'id' | 'name' | 'characterId' | 'team' | 'score' | 'kills' | 'deaths' | 'isDead' | 'livesLeft'>>,
+  localPlayerId: string,
+  byTimeout: boolean
+): { victory: boolean; causeLabel: string; bannerLabel?: string } {
+  const standings = computeMatchStandings(players);
+  if (!byTimeout) {
+    const alive = players.filter(isPlayerStillInMatch);
+    if (alive.length === 1) {
+      const winner = alive[0];
+      const name = winner.name ?? 'Bomber';
+      return {
+        victory: winner.id === localPlayerId,
+        causeLabel: `Último en pie: ${name}`,
+        bannerLabel: `¡GANADOR: ${name.toUpperCase()} (${Math.round(winner.score ?? 0)} PTS)!`,
+      };
+    }
+    if (alive.length === 0) {
+      return {
+        victory: false,
+        causeLabel: 'Todos eliminados · Sin ganador',
+        bannerLabel: 'SIN GANADOR',
+      };
+    }
+  }
+  const top = standings[0];
+  if (!top) {
+    return { victory: false, causeLabel: 'Tiempo cumplido' };
+  }
+  return {
+    victory: top.id === localPlayerId,
+    causeLabel: byTimeout ? `Tiempo cumplido · Líder: ${top.name}` : `Ganador: ${top.name}`,
+    bannerLabel: `¡GANADOR: ${top.name.toUpperCase()} (${top.score} PTS)!`,
+  };
+}
+
+export function getSuddenDeathSecondsLeft(mode: GameModeId, matchTimeLeftMs: number): number | null {
+  const def = getGameModeDef(mode);
+  if (def.matchDurationMs <= 0 || def.suddenDeathMs <= 0) return null;
+  return Math.max(0, Math.ceil((matchTimeLeftMs - def.suddenDeathMs) / 1000));
 }

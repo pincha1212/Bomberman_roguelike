@@ -5,10 +5,21 @@ import explosionFxSheetUrl from '../assets/images/explosion_fx_sheet_17979402052
 import charIgnisWalkUrl from '../assets/images/char_ignis_walk_1797940206138.jpg';
 import charVoltWalkUrl from '../assets/images/char_volt_walk_1797940206800.jpg';
 import charTitanWalkUrl from '../assets/images/char_titan_walk_1797940206949.jpg';
+import charClassicActionsUrl from '../assets/images/char_classic_actions_1797943340977.jpg';
+import charClassicExtraUrl from '../assets/images/char_classic_extra_1797943368615.jpg';
+import charIgnisActionsUrl from '../assets/images/char_ignis_actions_1797943342937.jpg';
+import charIgnisExtraUrl from '../assets/images/char_ignis_extra_1797943368413.jpg';
+import charVoltActionsUrl from '../assets/images/char_volt_actions_1797943343908.jpg';
+import charVoltExtraUrl from '../assets/images/char_volt_extra_1797943369217.jpg';
+import charTitanActionsUrl from '../assets/images/char_titan_actions_1797943344573.jpg';
+import charTitanExtraUrl from '../assets/images/char_titan_extra_1797943370171.jpg';
 import {
   AVATAR_BUST_HEIGHT,
   AVATAR_BUST_WIDTH,
+  ActionCellSelector,
+  ActionSourceSheetKey,
   BOMB_VARIANT_SPRITE_SPECS,
+  CHARACTER_ACTION_SOURCE_MAP,
   CHARACTER_ATLAS_SPECS,
   EXPLOSION_SPRITE_CELL_MAP,
   ExplosionSpriteRole,
@@ -18,7 +29,9 @@ import {
   computeInsetQuadRect,
   extractHorizontalBlobBounds,
   findLargestOpaqueComponentBounds,
+  getMountedRiderLayout,
   pickEvenlySpacedItems,
+  resolvePlayerSpritePose,
 } from './spriteManifest';
 import { BOMB_VARIANTS, computeBombExplosionCells, getEffectiveBombRange } from '../game/bombs';
 import { getCharacterDef } from '../game/characters';
@@ -2812,6 +2825,215 @@ if (typeof Image !== 'undefined') {
   }
 }
 
+// ============================================================================
+// Character Action Atlases (v10.18.0): SEATED (mounted), GRAB/HOLD, KICK, THROW
+// ============================================================================
+
+interface BakedCharacterActionPoses {
+  seated: Partial<Record<Direction, HTMLCanvasElement>>;
+  grab: Partial<Record<Direction, HTMLCanvasElement>>;
+  kick: { left?: HTMLCanvasElement; right?: HTMLCanvasElement };
+  throwWindup: { left?: HTMLCanvasElement; right?: HTMLCanvasElement };
+  throwRelease: { left?: HTMLCanvasElement; right?: HTMLCanvasElement };
+}
+
+const characterActionPoseCache: Partial<Record<CharacterId, BakedCharacterActionPoses>> = {};
+
+const CHARACTER_ACTION_URLS: Record<CharacterId, Record<ActionSourceSheetKey, string>> = {
+  classic: { actions: charClassicActionsUrl, extra: charClassicExtraUrl },
+  ignis: { actions: charIgnisActionsUrl, extra: charIgnisExtraUrl },
+  volt: { actions: charVoltActionsUrl, extra: charVoltExtraUrl },
+  titan: { actions: charTitanActionsUrl, extra: charTitanExtraUrl },
+};
+
+function extractActionCellCanvas(
+  keyed: HTMLCanvasElement,
+  alphaBuf: { alpha: Uint8Array; width: number; height: number },
+  rowBlobsCache: Map<number, PixelBounds[]>,
+  selector: ActionCellSelector,
+  dstSize = 48,
+  padBottom = 1
+): HTMLCanvasElement | null {
+  let bounds: PixelBounds | null = null;
+  if (selector.mode === 'grid4x4') {
+    const cellW = keyed.width / 4;
+    const cellH = keyed.height / 4;
+    bounds = getOpaqueBounds(keyed, selector.col * cellW, selector.row * cellH, cellW, cellH);
+  } else {
+    let blobs = rowBlobsCache.get(selector.row);
+    if (!blobs) {
+      const rowH = keyed.height / 4;
+      const y0 = Math.floor(selector.row * rowH);
+      const y1 = Math.ceil((selector.row + 1) * rowH);
+      blobs = extractHorizontalBlobBounds(
+        alphaBuf.alpha,
+        alphaBuf.width,
+        alphaBuf.height,
+        24,
+        y0,
+        y1,
+        Math.round(keyed.width * 0.05),
+        Math.round(rowH * 0.42)
+      );
+      rowBlobsCache.set(selector.row, blobs);
+    }
+    bounds = blobs[selector.blobIndex] ?? blobs[Math.min(blobs.length - 1, selector.blobIndex)] ?? null;
+  }
+  if (!bounds) return null;
+
+  const bw = bounds.maxX - bounds.minX + 1;
+  const bh = bounds.maxY - bounds.minY + 1;
+  const maxDrawW = dstSize - 2;
+  const maxDrawH = dstSize - 2;
+  const scale = Math.min(maxDrawW / bw, maxDrawH / bh);
+  const dw = Math.max(1, Math.round(bw * scale));
+  const dh = Math.max(1, Math.round(bh * scale));
+  const dx = Math.round((dstSize - dw) / 2);
+  const dy = Math.round(dstSize - padBottom - dh);
+
+  const out = document.createElement('canvas');
+  out.width = dstSize;
+  out.height = dstSize;
+  const ctx = out.getContext('2d');
+  if (!ctx) return null;
+  ctx.imageSmoothingEnabled = false;
+
+  if (selector.flipX) {
+    ctx.save();
+    ctx.translate(dx + dw, dy);
+    ctx.scale(-1, 1);
+    ctx.drawImage(keyed, bounds.minX, bounds.minY, bw, bh, 0, 0, dw, dh);
+    ctx.restore();
+  } else {
+    ctx.drawImage(keyed, bounds.minX, bounds.minY, bw, bh, dx, dy, dw, dh);
+  }
+  return out;
+}
+
+function buildCharacterActionPoses(
+  characterId: CharacterId,
+  sheets: Partial<Record<ActionSourceSheetKey, HTMLImageElement>>
+): void {
+  const spec = CHARACTER_ACTION_SOURCE_MAP[characterId];
+  const keyedSheets: Partial<Record<ActionSourceSheetKey, HTMLCanvasElement>> = {};
+  const alphaBufs: Partial<Record<ActionSourceSheetKey, { alpha: Uint8Array; width: number; height: number }>> = {};
+  const blobCaches: Partial<Record<ActionSourceSheetKey, Map<number, PixelBounds[]>>> = {};
+
+  for (const key of ['actions', 'extra'] as const) {
+    const img = sheets[key];
+    if (!img || !img.complete || img.naturalWidth <= 0) continue;
+    const keyed = createMagentaKeyedCanvas(img, {
+      seedMinR: 195,
+      seedMinB: 195,
+      seedMaxG: 75,
+      expandMinR: 115,
+      expandMinB: 115,
+      expandMaxG: 90,
+      expandMinRG: 50,
+      expandMinBG: 50,
+      expandMaxRB: 82,
+      fringeMaxRB: 82,
+      fringePasses: 2,
+    });
+    if (!keyed) continue;
+    const alpha = extractAlphaChannel(keyed);
+    if (!alpha) continue;
+    keyedSheets[key] = keyed;
+    alphaBufs[key] = alpha;
+    blobCaches[key] = new Map<number, PixelBounds[]>();
+  }
+
+  const pick = (selector: ActionCellSelector): HTMLCanvasElement | undefined => {
+    const keyed = keyedSheets[selector.sheet];
+    const alphaBuf = alphaBufs[selector.sheet];
+    const cache = blobCaches[selector.sheet];
+    if (!keyed || !alphaBuf || !cache) return undefined;
+    return extractActionCellCanvas(keyed, alphaBuf, cache, selector, 48, 1) ?? undefined;
+  };
+
+  const prev = characterActionPoseCache[characterId] ?? {
+    seated: {},
+    grab: {},
+    kick: {},
+    throwWindup: {},
+    throwRelease: {},
+  };
+
+  const merged: BakedCharacterActionPoses = {
+    seated: {
+      up: pick(spec.seated.up) ?? prev.seated.up,
+      down: pick(spec.seated.down) ?? prev.seated.down,
+      left: pick(spec.seated.left) ?? prev.seated.left,
+      right: pick(spec.seated.right) ?? prev.seated.right,
+    },
+    grab: {
+      up: pick(spec.grab.up) ?? prev.grab.up,
+      down: pick(spec.grab.down) ?? prev.grab.down,
+      left: pick(spec.grab.left) ?? prev.grab.left,
+      right: pick(spec.grab.right) ?? prev.grab.right,
+    },
+    kick: {
+      left: pick(spec.kick.left) ?? prev.kick.left,
+      right: pick(spec.kick.right) ?? prev.kick.right,
+    },
+    throwWindup: {
+      left: pick(spec.throwWindup.left) ?? prev.throwWindup.left,
+      right: pick(spec.throwWindup.right) ?? prev.throwWindup.right,
+    },
+    throwRelease: {
+      left: pick(spec.throwRelease.left) ?? prev.throwRelease.left,
+      right: pick(spec.throwRelease.right) ?? prev.throwRelease.right,
+    },
+  };
+
+  characterActionPoseCache[characterId] = merged;
+  notifySpriteSheetsReady();
+}
+
+if (typeof Image !== 'undefined') {
+  for (const rawId of Object.keys(CHARACTER_ACTION_URLS)) {
+    const charId = rawId as CharacterId;
+    const urls = CHARACTER_ACTION_URLS[charId];
+    const imgs: Partial<Record<ActionSourceSheetKey, HTMLImageElement>> = {};
+    for (const key of ['actions', 'extra'] as const) {
+      const img = new Image();
+      imgs[key] = img;
+      img.onload = () => {
+        try {
+          buildCharacterActionPoses(charId, imgs);
+        } catch {
+          // Ignored if canvas cross-origin or security restriction
+        }
+      };
+      img.src = urls[key];
+      if (img.complete && img.naturalWidth > 0) {
+        try {
+          buildCharacterActionPoses(charId, imgs);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+}
+
+export function getCharacterActionPoseSprite(
+  characterId: CharacterId,
+  pose: 'seated' | 'grab' | 'kick' | 'throwWindup' | 'throwRelease',
+  dir: Direction
+): HTMLCanvasElement | null {
+  const entry = characterActionPoseCache[characterId];
+  if (!entry) return null;
+  if (pose === 'seated') return entry.seated[dir] ?? null;
+  if (pose === 'grab') return entry.grab[dir] ?? null;
+  if (dir === 'left' || dir === 'right') {
+    if (pose === 'kick') return entry.kick[dir] ?? null;
+    if (pose === 'throwWindup') return entry.throwWindup[dir] ?? null;
+    if (pose === 'throwRelease') return entry.throwRelease[dir] ?? null;
+  }
+  return null;
+}
+
 export function getPickupSpriteDataUrl(powerupId: PowerupId): string | null {
   return missingPickupDataUrls[powerupId] ?? null;
 }
@@ -3489,10 +3711,17 @@ export function drawBomb2D(
 
   if (bomb.state === 'CARRIED') {
     if (player.carryingBombId === bomb.id) {
-      drawX = player.x + player.width / 2;
-      drawY = player.y - (player.mount ? 22 : 14);
-      liftY = 16;
-      scale = 0.88 * subScale;
+      const carryBob = player.isMoving ? Math.abs(Math.cos(player.walkCycle)) * 2.2 : 0;
+      const isMountedCarry = Boolean((player.pet && player.pet.status === 'healthy' && player.pet.mounted) || player.mount);
+      const layout = isMountedCarry ? getMountedRiderLayout(player.dir, player.isMoving, player.walkCycle) : null;
+      drawX = player.x + player.width / 2 + (layout ? layout.riderOffsetX * 0.7 : 0);
+      drawY =
+        player.y +
+        player.height / 2 +
+        (layout ? layout.carriedBombOffsetY : -33) -
+        carryBob;
+      liftY = 0;
+      scale = 0.84 * subScale;
     }
   } else if (bomb.state === 'THROWN') {
     const arc = bomb.arcProgress ?? 0;
@@ -4167,6 +4396,292 @@ function drawCharacterCrestOverlay(
   ctx.restore();
 }
 
+function drawBeastSaddleOverlay(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  dir: Direction,
+  petAccentColor: string,
+  layout: ReturnType<typeof getMountedRiderLayout>,
+  hopBob: number
+): void {
+  const sx = cx + layout.saddleAnchorX;
+  const sy = cy + layout.saddleAnchorY - hopBob;
+
+  ctx.save();
+  // Soft contact shadow cast by the seated rider onto the beast's back
+  ctx.fillStyle = 'rgba(11, 16, 32, 0.34)';
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + 2, layout.saddleWidth * 0.56, layout.saddleHeight * 0.58, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Leather saddle pad + stitched rim so rider reads as seated *inside* the mount
+  ctx.fillStyle = '#5b3416';
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.ellipse(sx, sy, layout.saddleWidth * 0.52, layout.saddleHeight * 0.52, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Accent strap/blanket trim matching the Louie variant
+  ctx.fillStyle = petAccentColor;
+  ctx.globalAlpha = 0.8;
+  ctx.fillRect(Math.round(sx - layout.saddleWidth * 0.28), Math.round(sy - 1.5), Math.round(layout.saddleWidth * 0.56), 3);
+
+  // Subtle side girth strap hinting at saddle cinch on profile views
+  if (dir === 'left' || dir === 'right') {
+    ctx.globalAlpha = 0.72;
+    ctx.strokeStyle = '#3f220e';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy + 2);
+    ctx.lineTo(sx, sy + 11);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawActionMotionFx2D(
+  ctx: CanvasRenderingContext2D,
+  mode: 'kick' | 'throwRelease' | 'grab',
+  cx: number,
+  cy: number,
+  dir: Direction,
+  progress: number,
+  accentColor: string
+): void {
+  if (progress <= 0 || progress >= 1) return;
+  const fade = Math.max(0, 1 - progress);
+  const dx = dir === 'left' ? -1 : dir === 'right' ? 1 : 0;
+  const dy = dir === 'up' ? -1 : dir === 'down' ? 1 : 0;
+
+  ctx.save();
+  if (mode === 'kick') {
+    // Crisp arcade kick swoosh arc radiating outward in the kick direction
+    const reach = 14 + progress * 14;
+    const baseAngle = Math.atan2(dy, dx);
+    ctx.strokeStyle = '#f8fafc';
+    ctx.globalAlpha = fade * 0.88;
+    ctx.lineWidth = 3.2 * fade + 0.8;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(cx + dx * 4, cy + 4 + dy * 4, reach, baseAngle - 0.78, baseAngle + 0.78);
+    ctx.stroke();
+
+    ctx.strokeStyle = accentColor;
+    ctx.globalAlpha = fade * 0.7;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(cx + dx * 4, cy + 4 + dy * 4, reach - 4, baseAngle - 0.62, baseAngle + 0.62);
+    ctx.stroke();
+  } else if (mode === 'throwRelease') {
+    // Overhand throwing motion arc trail
+    const reach = 16 + progress * 18;
+    const baseAngle = Math.atan2(dy - 0.25, dx);
+    ctx.strokeStyle = '#fde68a';
+    ctx.globalAlpha = fade * 0.85;
+    ctx.lineWidth = 3 * fade + 0.8;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(cx + dx * 6, cy - 10 + dy * 3, reach, baseAngle - 0.95, baseAngle + 0.45);
+    ctx.stroke();
+  } else if (mode === 'grab' && progress < 0.9) {
+    // Quick hoist glint lines around hands when grabbing a bomb overhead
+    ctx.strokeStyle = '#7dd3fc';
+    ctx.globalAlpha = fade * 0.68;
+    ctx.lineWidth = 2;
+    const liftY = cy - 22 - progress * 8;
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(cx + side * 12, liftY + 6);
+      ctx.lineTo(cx + side * 16, liftY - 2);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawCharacterPoseCanvas(
+  ctx: CanvasRenderingContext2D,
+  sprite: HTMLCanvasElement,
+  cx: number,
+  feetBaseY: number,
+  scale = 1,
+  alpha = 1,
+  hitFlash = false,
+  tiltRad = 0,
+  clipRegion?: 'lower' | 'upper'
+): void {
+  const dw = Math.round(48 * scale);
+  const dh = Math.round(48 * scale);
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  if (alpha < 1) {
+    ctx.globalAlpha = Math.max(0, Math.min(1, ctx.globalAlpha * alpha));
+  }
+  if (hitFlash) {
+    ctx.filter = 'brightness(2.2) contrast(1.1)';
+  }
+  if (tiltRad !== 0) {
+    const pivotY = feetBaseY - dh * 0.35;
+    ctx.translate(cx, pivotY);
+    ctx.rotate(tiltRad);
+    ctx.translate(-cx, -pivotY);
+  }
+  const dx = Math.round(cx - dw / 2);
+  const dy = Math.round(feetBaseY - dh);
+  if (clipRegion === 'lower') {
+    const cutY = Math.round(dy + dh * 0.56);
+    ctx.beginPath();
+    ctx.rect(dx - 2, cutY, dw + 4, dh - (cutY - dy) + 2);
+    ctx.clip();
+  } else if (clipRegion === 'upper') {
+    const cutH = Math.round(dh * 0.68);
+    ctx.beginPath();
+    ctx.rect(dx - 2, dy - 2, dw + 4, cutH + 2);
+    ctx.clip();
+  }
+  ctx.drawImage(sprite, 0, 0, sprite.width, sprite.height, dx, dy, dw, dh);
+  ctx.restore();
+}
+
+function drawPlayerActionOrWalkSprite(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  feetBaseY: number,
+  dir: Direction,
+  walkCycle: number,
+  isMoving: boolean,
+  alpha: number,
+  hitFlash: boolean,
+  characterId: CharacterId,
+  pose: ReturnType<typeof resolvePlayerSpritePose>,
+  scale = 1,
+  tiltRad = 0
+): void {
+  // 1. Seated riding pose (mounted idle/moving)
+  if (pose.mode === 'seated') {
+    const seatedSprite = getCharacterActionPoseSprite(characterId, 'seated', pose.actionDir);
+    if (seatedSprite) {
+      drawCharacterPoseCanvas(ctx, seatedSprite, cx, feetBaseY, scale, alpha, hitFlash, tiltRad);
+      return;
+    }
+    // Fallback if sheet still decoding: crop lower legs so rider doesn't show swinging standing feet
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(cx - 28, feetBaseY - 56, 56, 44);
+    ctx.clip();
+    drawAuthenticPlayerSprite(ctx, cx, feetBaseY + 6, dir, 0, false, alpha, hitFlash, characterId);
+    ctx.restore();
+    return;
+  }
+
+  // 2. Transient actions (grab/hold, kick, throw)
+  if (pose.mode !== 'walk') {
+    const actionSprite = getCharacterActionPoseSprite(characterId, pose.mode, pose.actionDir);
+    const seatedSprite = pose.useSeatedLowerHalf
+      ? getCharacterActionPoseSprite(characterId, 'seated', dir)
+      : null;
+
+    // Slight dynamic tilt for up/down kicks & throws or animated grab hoist bounce
+    let extraTilt = tiltRad;
+    let extraLiftY = 0;
+    if (pose.mode === 'kick') {
+      const kickPulse = Math.sin(pose.progress * Math.PI);
+      if (pose.actionDir === 'left') extraTilt += 0.08 * kickPulse;
+      else if (pose.actionDir === 'right') extraTilt -= 0.08 * kickPulse;
+      else extraTilt += 0.06 * kickPulse;
+      extraLiftY = kickPulse * 2;
+    } else if (pose.mode === 'throwWindup') {
+      const sign = pose.actionDir === 'left' ? 1 : -1;
+      extraTilt += sign * 0.1 * pose.progress;
+    } else if (pose.mode === 'throwRelease') {
+      const sign = pose.actionDir === 'left' ? -1 : 1;
+      extraTilt += sign * 0.14 * (1 - pose.progress * 0.5);
+      extraLiftY = Math.sin(pose.progress * Math.PI) * 2;
+    } else if (pose.mode === 'grab') {
+      if (pose.progress < 1) {
+        extraLiftY = Math.sin(pose.progress * Math.PI) * 4;
+      } else if (isMoving) {
+        extraLiftY = Math.abs(Math.cos(walkCycle)) * 2.2;
+      }
+    }
+
+    if (pose.useSeatedLowerHalf && seatedSprite && actionSprite) {
+      // Keep the character firmly seated in the saddle while upper torso hoists or throws!
+      drawCharacterPoseCanvas(ctx, seatedSprite, cx, feetBaseY, scale, alpha, hitFlash, tiltRad, 'lower');
+      drawCharacterPoseCanvas(
+        ctx,
+        actionSprite,
+        cx,
+        feetBaseY - extraLiftY,
+        scale,
+        alpha,
+        hitFlash,
+        extraTilt,
+        'upper'
+      );
+      return;
+    }
+
+    if (actionSprite) {
+      drawCharacterPoseCanvas(
+        ctx,
+        actionSprite,
+        cx,
+        feetBaseY - extraLiftY,
+        scale,
+        alpha,
+        hitFlash,
+        extraTilt
+      );
+      return;
+    }
+
+    // Directional fallback for up/down kick & throw (re-uses walk/grab sprites with expressive lean/bounce)
+    if (pose.mode === 'kick' || pose.mode === 'throwRelease' || pose.mode === 'throwWindup') {
+      const grabFallback = getCharacterActionPoseSprite(characterId, 'grab', pose.actionDir);
+      if (pose.mode === 'throwWindup' && grabFallback) {
+        drawCharacterPoseCanvas(
+          ctx,
+          grabFallback,
+          cx,
+          feetBaseY - extraLiftY,
+          scale,
+          alpha,
+          hitFlash,
+          extraTilt
+        );
+        return;
+      }
+      ctx.save();
+      const pivotY = feetBaseY - 18;
+      if (extraTilt !== 0) {
+        ctx.translate(cx, pivotY);
+        ctx.rotate(extraTilt);
+        ctx.translate(-cx, -pivotY);
+      }
+      drawAuthenticPlayerSprite(
+        ctx,
+        cx,
+        feetBaseY - extraLiftY,
+        pose.actionDir,
+        pose.mode === 'kick' ? 1.6 : 0.8,
+        true,
+        alpha,
+        hitFlash,
+        characterId
+      );
+      ctx.restore();
+      return;
+    }
+  }
+
+  // 3. Default walk/idle cycle
+  drawAuthenticPlayerSprite(ctx, cx, feetBaseY, dir, walkCycle, isMoving, alpha, hitFlash, characterId);
+}
+
 export function drawPlayer2D(
   ctx: CanvasRenderingContext2D,
   player: PlayerState,
@@ -4184,31 +4699,41 @@ export function drawPlayer2D(
   const isMounted = Boolean(activeMountedPet || player.mount);
   const petVariant: PetVariantId = activeMountedPet ? activeMountedPet.variant : 'amber';
   const petDef = PET_VARIANTS[petVariant];
+  const activePose = resolvePlayerSpritePose({
+    dir: player.dir,
+    isMounted,
+    carryingBomb: Boolean(player.carryingBombId),
+    actionAnim: player.actionAnim,
+  });
 
-  // Smooth translucent dash/jump afterimages using the authentic sprites
+  // Smooth translucent dash/jump afterimages using the authentic sprites (seated when mounted!)
   for (const ghost of player.dashGhostTrails) {
     const ghostAlpha = Math.max(0, (ghost.ttlMs / 240) * 0.45);
     const gCx = ghost.x + player.width / 2;
     const gCy = ghost.y + player.height / 2;
     if (isMounted) {
-      if (ghost.dir === 'down') {
-        drawAuthenticPlayerSprite(ctx, gCx, gCy + 2, ghost.dir, 0, false, ghostAlpha, false, charId);
-        drawAuthenticBeastSprite(ctx, gCx, gCy + 25, ghost.dir, 0, false, ghostAlpha, false, petVariant);
-      } else {
-        drawAuthenticBeastSprite(ctx, gCx, gCy + 24, ghost.dir, 0, false, ghostAlpha, false, petVariant);
-        const riderShiftX = ghost.dir === 'left' ? 4 : ghost.dir === 'right' ? -4 : 0;
-        drawAuthenticPlayerSprite(
-          ctx,
-          gCx + riderShiftX,
-          gCy + (ghost.dir === 'up' ? 3 : 5),
-          ghost.dir,
-          0,
-          false,
-          ghostAlpha,
-          false,
-          charId
-        );
-      }
+      const gLayout = getMountedRiderLayout(ghost.dir, true, 0);
+      drawAuthenticBeastSprite(ctx, gCx, gCy + gLayout.beastOffsetY, ghost.dir, 0, false, ghostAlpha, false, petVariant);
+      const seatedGhostPose = resolvePlayerSpritePose({
+        dir: ghost.dir,
+        isMounted: true,
+        carryingBomb: false,
+        actionAnim: null,
+      });
+      drawPlayerActionOrWalkSprite(
+        ctx,
+        gCx + gLayout.riderOffsetX,
+        gCy + gLayout.riderFeetOffsetY,
+        ghost.dir,
+        0,
+        false,
+        ghostAlpha,
+        false,
+        charId,
+        seatedGhostPose,
+        gLayout.riderScale,
+        gLayout.gallopLeanRad
+      );
     } else {
       drawAuthenticPlayerSprite(
         ctx,
@@ -4295,72 +4820,71 @@ export function drawPlayer2D(
   const isHit = player.hitFlashMs > 0 && Math.floor(timeMs / 45) % 2 === 0;
 
   if (isMounted) {
+    const layout = getMountedRiderLayout(player.dir, player.isMoving, player.walkCycle);
     const hopBob = player.isJumping
       ? -2
       : player.isMoving
-        ? Math.abs(Math.cos(player.walkCycle)) * 2
-        : Math.sin(timeMs * 0.006) * 0.8;
-    if (player.dir === 'down') {
-      // Facing camera: draw rider slightly behind/above the beast's head so both faces are visible
-      drawAuthenticPlayerSprite(
+        ? Math.abs(Math.cos(player.walkCycle)) * 2.4
+        : Math.sin(timeMs * 0.006) * 0.85;
+    // Slight secondary delayed bounce so rider settles naturally into the saddle
+    const riderLagBob = player.isJumping
+      ? -2
+      : player.isMoving
+        ? Math.abs(Math.cos(player.walkCycle - 0.35)) * 2.1
+        : hopBob * 0.9;
+
+    const riderX = cx + layout.riderOffsetX;
+    const riderFeetY = effectiveCy + layout.riderFeetOffsetY - riderLagBob;
+
+    drawAuthenticBeastSprite(
+      ctx,
+      cx,
+      effectiveCy + layout.beastOffsetY - hopBob,
+      player.dir,
+      player.walkCycle,
+      player.isMoving,
+      1,
+      isHit,
+      petVariant
+    );
+    drawBeastSaddleOverlay(ctx, cx, effectiveCy, player.dir, petDef.accentColor, layout, hopBob);
+
+    drawPlayerActionOrWalkSprite(
+      ctx,
+      riderX,
+      riderFeetY,
+      player.dir,
+      player.walkCycle,
+      player.isMoving,
+      1,
+      isHit,
+      charId,
+      activePose,
+      layout.riderScale,
+      layout.gallopLeanRad
+    );
+    drawCharacterCrestOverlay(ctx, charId, riderX, riderFeetY - 40, player.dir, timeMs);
+
+    if (activePose.mode === 'kick' || activePose.mode === 'throwRelease' || activePose.mode === 'grab') {
+      drawActionMotionFx2D(
         ctx,
-        cx,
-        effectiveCy + 2 - hopBob,
-        player.dir,
-        player.walkCycle,
-        player.isMoving,
-        1,
-        isHit,
-        charId
+        activePose.mode,
+        riderX,
+        riderFeetY - 12,
+        activePose.actionDir,
+        activePose.progress,
+        charDef.palette.glow
       );
-      drawCharacterCrestOverlay(ctx, charId, cx, effectiveCy - 40 - hopBob, player.dir, timeMs);
-      drawAuthenticBeastSprite(
-        ctx,
-        cx,
-        effectiveCy + 25 - hopBob,
-        player.dir,
-        player.walkCycle,
-        player.isMoving,
-        1,
-        isHit,
-        petVariant
-      );
-    } else {
-      drawAuthenticBeastSprite(
-        ctx,
-        cx,
-        effectiveCy + 24 - hopBob,
-        player.dir,
-        player.walkCycle,
-        player.isMoving,
-        1,
-        isHit,
-        petVariant
-      );
-      const riderShiftX = player.dir === 'left' ? 4 : player.dir === 'right' ? -4 : 0;
-      const riderFeetY = effectiveCy + (player.dir === 'up' ? 3 : 5) - hopBob;
-      drawAuthenticPlayerSprite(
-        ctx,
-        cx + riderShiftX,
-        riderFeetY,
-        player.dir,
-        player.walkCycle,
-        player.isMoving,
-        1,
-        isHit,
-        charId
-      );
-      drawCharacterCrestOverlay(ctx, charId, cx + riderShiftX, riderFeetY - 42, player.dir, timeMs);
     }
 
     if (activeMountedPet && activeMountedPet.level >= 3) {
-      drawPetLevelCrown(ctx, cx, effectiveCy - 34, petDef.accentColor, timeMs);
+      drawPetLevelCrown(ctx, cx, effectiveCy - 36, petDef.accentColor, timeMs);
     }
     if (activeMountedPet?.dangerAlert) {
-      drawPetDangerAlertBadge(ctx, cx + 16, effectiveCy - 24, timeMs);
+      drawPetDangerAlertBadge(ctx, cx + 16, effectiveCy - 26, timeMs);
     }
   } else {
-    drawAuthenticPlayerSprite(
+    drawPlayerActionOrWalkSprite(
       ctx,
       cx,
       effectiveCy + 18,
@@ -4369,9 +4893,24 @@ export function drawPlayer2D(
       player.isMoving,
       1,
       isHit,
-      charId
+      charId,
+      activePose,
+      1,
+      0
     );
     drawCharacterCrestOverlay(ctx, charId, cx, effectiveCy - 24, player.dir, timeMs);
+
+    if (activePose.mode === 'kick' || activePose.mode === 'throwRelease' || activePose.mode === 'grab') {
+      drawActionMotionFx2D(
+        ctx,
+        activePose.mode,
+        cx,
+        effectiveCy + 4,
+        activePose.actionDir,
+        activePose.progress,
+        charDef.palette.glow
+      );
+    }
   }
 
   // Compact overhead tag for multi-bomber modes (no rounded pills)

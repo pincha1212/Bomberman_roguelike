@@ -342,6 +342,14 @@ export function validateRaisedPlatformLayer(layer: RaisedPlatformLayer): boolean
   return hasAlternativeAccessRoutes(layer.tiles, routeStart, routeEnd);
 }
 
+/** Missing floorLevel values belong to the original/main board. */
+export function areOnSameFloor(
+  first: FloorLevel | undefined,
+  second: FloorLevel | undefined
+): boolean {
+  return (first ?? 0) === (second ?? 0);
+}
+
 export function getPlatformConnectionAt(
   layer: RaisedPlatformLayer | null | undefined,
   floorLevel: FloorLevel,
@@ -409,7 +417,12 @@ export function getConnectionRiseProgress(
   worldX: number
 ): number {
   const startX = connection.route[0]?.x ?? 0;
-  return Math.max(0, Math.min(1, (worldX - startX * TILE_SIZE) / TILE_SIZE));
+  // Spread the elevation change across the complete three-cell bridge.
+  // The player reaches the secondary deck at the same height as its floor.
+  return Math.max(
+    0,
+    Math.min(1, (worldX - startX * TILE_SIZE) / (connection.length * TILE_SIZE))
+  );
 }
 
 export function isInsideRaisedPlatform(

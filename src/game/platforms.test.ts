@@ -51,7 +51,7 @@ test('raised platform transitions are directional and stay on their access pair'
   const reverse = stairs.direction === 'right' ? 'left' : stairs.direction === 'left' ? 'right' : stairs.direction === 'up' ? 'down' : 'up';
 
   assert.equal(
-    getPlatformConnectionAt(platform, 0, stairs.platform.x, stairs.platform.y, stairs.direction)?.id,
+    getPlatformConnectionAt(platform, 0, stairs.ground.x, stairs.ground.y, stairs.direction)?.id,
     stairs.id
   );
   assert.equal(
@@ -70,8 +70,9 @@ test('platform footprint and upper-level solid/destructible tiles are explicit',
   const { x, y } = platform.bounds;
   assert.equal(isInsideRaisedPlatform(platform, x + 2, y + 2), true);
   assert.equal(isInsideRaisedPlatform(platform, 1, 1), false);
-  assert.equal(platform.tiles[y + 1][x + 2], TileType.WALL);
-  assert.equal(platform.tiles[y + 2][x + 2], TileType.BLOCK);
+  assert.equal(platform.tiles[y + 1][x + 1], TileType.WALL);
+  assert.equal(platform.tiles[y + 2][x + 3], TileType.BLOCK);
+  assert.equal(platform.tiles[y + 2][x + 2], TileType.EMPTY);
   assert.equal(platform.tiles[y + 3][x + 2], TileType.EMPTY);
 });
 

@@ -2339,9 +2339,10 @@ export class GameSimulation {
       !forwardSafe ||
       (bot.botNoProgressMs ?? 0) >= 750;
 
+    const shouldPlanObjectives = !inDanger && mustReplan;
     const activeBombVariant = bot.activeBombVariant ?? 'classic';
     const effectiveStats = this.getPlayerEffectiveMoveStats(bot);
-    const reachableDistances = mustReplan
+    const reachableDistances = shouldPlanObjectives
       ? getBotReachableDistanceMap(
           { x: gx, y: gy },
           gridWidth,
@@ -2383,7 +2384,7 @@ export class GameSimulation {
       bonus = 0,
       objective: { x: number; y: number } = { x: tx, y: ty }
     ): void => {
-      if (tx < 0 || ty < 0 || tx >= gridWidth || ty >= gridHeight) return;
+      if (inDanger || tx < 0 || ty < 0 || tx >= gridWidth || ty >= gridHeight) return;
 
       // Objective selection uses real walkable distance when replanning.
       const distance = routeDistance(tx, ty);
@@ -2403,10 +2404,20 @@ export class GameSimulation {
         Infinity
       );
       const nearbyAllyCount = allyDistances.filter((value) => value <= 2).length;
+      const allyHasObjectiveLead = alliedBots.some((ally) => {
+        const allyX = Math.floor((ally.x + ally.width / 2) / TILE_SIZE);
+        const allyY = Math.floor((ally.y + ally.height / 2) / TILE_SIZE);
+        const allyDistance = Math.abs(objective.x - allyX) + Math.abs(objective.y - allyY);
+        const isClearlyCloser = allyDistance + 1 < myObjectiveDistance;
+        const winsEqualDistanceTie =
+          Math.abs(allyDistance - myObjectiveDistance) <= 1 &&
+          (ally.spawnCornerIndex ?? 0) < (bot.spawnCornerIndex ?? 0);
+        return allyDistance <= 8 && (isClearlyCloser || winsEqualDistanceTie);
+      });
       let coordinationPenalty = 0;
 
-      // Let the closest allied bot handle an objective when it is already engaging it.
-      if (nearestAllyDistance + 1 < myObjectiveDistance) coordinationPenalty += 14;
+      // One bot claims an objective; teammates choose another task when possible.
+      if (allyHasObjectiveLead) coordinationPenalty += 14;
       if (nearestAllyDistance <= 2) coordinationPenalty += 5;
       coordinationPenalty += Math.min(6, Math.max(0, nearbyAllyCount - 1) * 3);
 
@@ -2430,7 +2441,7 @@ export class GameSimulation {
     const addHostileObjective = (hostileX: number, hostileY: number): void => {
       hostiles.push({ x: hostileX, y: hostileY });
       addTarget(hostileX, hostileY, 'hostile', 0, { x: hostileX, y: hostileY });
-      if (!mustReplan) return;
+      if (!shouldPlanObjectives) return;
 
       // Prefer a reachable firing lane over walking directly into an enemy.
       // The actual bomb pattern is checked, so walls and blocks cannot create false lanes.

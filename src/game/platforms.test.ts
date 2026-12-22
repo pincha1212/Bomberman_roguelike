@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRng } from './dungeon';
+import { createRng, generateArcadeStage } from './dungeon';
 import {
   generateRaisedPlatformLayer,
   getPlatformConnectionAt,
@@ -93,4 +93,26 @@ test('boss stages, spawn safety zones and undersized maps do not generate a rais
     }),
     null
   );
+});
+
+test('normal generated stages can host a raised platform without altering their ground routes', () => {
+  const stages = Array.from({ length: 24 }, (_, index) => {
+    const level = index + 1;
+    return generateArcadeStage({
+      seed: `raised-platform-stage-${level}`,
+      level,
+      isBoss: level % 4 === 0,
+    });
+  });
+  const generatedPlatforms = stages.filter((stage) => stage.platform);
+
+  assert.ok(generatedPlatforms.length > 0, 'At least one normal stage should generate a raised platform');
+  for (const stage of generatedPlatforms) {
+    const platform = stage.platform!;
+    assert.equal(validateRaisedPlatformLayer(platform), true);
+    for (const connection of platform.connections) {
+      assert.equal(stage.tiles[connection.ground.y][connection.ground.x], TileType.EMPTY);
+      assert.equal(stage.tiles[connection.platform.y][connection.platform.x], TileType.EMPTY);
+    }
+  }
 });

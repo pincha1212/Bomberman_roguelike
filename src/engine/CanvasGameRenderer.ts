@@ -949,9 +949,9 @@ export class CanvasGameRenderer {
     const allPlayers = players && players.length > 0 ? players : [player];
     const isMultiMode = gameMode === 'ffa' || gameMode === 'teams2v2' || gameMode === 'coop' || allPlayers.length > 1;
     const playerFloorLevel = (player.floorLevel ?? 0) as 0 | 1;
-    const playerFloorOffset = floorOffsetFor(playerFloorLevel);
-    const px = player.x + player.width / 2;
-    const py = player.y + player.height / 2 + playerFloorOffset;
+    const playerFloorOffsetX = floorOffsetXFor(playerFloorLevel);
+    const px = player.x + player.width / 2 + playerFloorOffsetX;
+    const py = player.y + player.height / 2;
     const petBonuses = getPetEffectiveBonuses(player.pet);
     const tempVisorBonus = (player.tempBuffs ?? []).some((b) => b.id === 'full_visor' && b.remainingMs > 0) ? 2.6 : 0;
     const playerVis = getPlayerVisionProfile(player.visionLevel ?? 0, petBonuses.visionTilesBonus + tempVisorBonus);
@@ -972,8 +972,8 @@ export class CanvasGameRenderer {
       const pVis = getPlayerVisionProfile(p.visionLevel ?? 0, pPet.visionTilesBonus + pBuffBonus);
       const softR = isPrimary ? this.smoothedVisorRadius : pVis.softCircleRadiusPx;
       observers.push({
-        x: p.x + p.width / 2,
-        y: p.y + p.height / 2 + floorOffsetFor((p.floorLevel ?? 0) as 0 | 1),
+        x: p.x + p.width / 2 + floorOffsetXFor((p.floorLevel ?? 0) as 0 | 1),
+        y: p.y + p.height / 2,
         fullRadiusPx: pVis.rangePx,
         fadeRadiusPx: softR + 72,
       });
@@ -988,7 +988,10 @@ export class CanvasGameRenderer {
     }
 
     const dynamicLights = isPlayingVision
-      ? collectPrioritizedDynamicLights(bombs, explosions, afterglows, animTimeMs, quality)
+      ? collectPrioritizedDynamicLights(bombs, explosions, afterglows, animTimeMs, quality).map((light) => ({
+          ...light,
+          x: light.x + floorOffsetXFor((light.floorLevel ?? 0) as 0 | 1),
+        }))
       : [];
     const lightBudget = QUALITY_LIGHT_BUDGET[quality] ?? QUALITY_LIGHT_BUDGET.medium;
     const seenVisKeys = new Set<string>();
@@ -1005,7 +1008,7 @@ export class CanvasGameRenderer {
       const itemFloor = (item.floorLevel ?? 0) as 0 | 1;
       const itemTiles = floorTilesFor(itemFloor);
       if (itemTiles[item.gy]?.[item.gx] === TileType.BLOCK) continue;
-      const itemOffset = floorOffsetFor(itemFloor);
+      const itemOffsetX = floorOffsetXFor(itemFloor);
       const targetAlpha = !isPlayingVision
         ? 1
         : computeEntityPriorityAlpha({
@@ -1013,8 +1016,8 @@ export class CanvasGameRenderer {
             observers,
             lights: dynamicLights,
             priority: 'normal',
-            rx: item.gx * TILE_SIZE + 8,
-            ry: item.gy * TILE_SIZE + 8 + itemOffset,
+            rx: item.gx * TILE_SIZE + 8 + itemOffsetX,
+            ry: item.gy * TILE_SIZE + 8,
             rw: TILE_SIZE - 16,
             rh: TILE_SIZE - 16,
           });
@@ -1024,7 +1027,7 @@ export class CanvasGameRenderer {
       if (alpha <= 0.02) continue;
       visiblePickupCount += 1;
       ctx.save();
-      if (itemOffset !== 0) ctx.translate(0, itemOffset);
+      if (itemOffsetX !== 0) ctx.translate(itemOffsetX, 0);
       ctx.globalAlpha = alpha;
       drawPickup2D(ctx, item, animTimeMs);
       ctx.restore();
@@ -1035,7 +1038,7 @@ export class CanvasGameRenderer {
     for (const bomb of bombs) {
       const bombFloor = (bomb.floorLevel ?? 0) as 0 | 1;
       if (bomb.state !== 'CARRIED' && bomb.state !== 'THROWN') {
-        const bombOffset = floorOffsetFor(bombFloor);
+        const bombOffsetX = floorOffsetXFor(bombFloor);
         const targetAlpha = !isPlayingVision
           ? 1
           : computeEntityPriorityAlpha({
@@ -1043,8 +1046,8 @@ export class CanvasGameRenderer {
               observers,
               lights: dynamicLights,
               priority: 'critical',
-              rx: bomb.px - 14,
-              ry: bomb.py - 14 + bombOffset,
+              rx: bomb.px - 14 + bombOffsetX,
+              ry: bomb.py - 14,
               rw: 28,
               rh: 28,
             });
@@ -1065,12 +1068,12 @@ export class CanvasGameRenderer {
       if (entry.alpha < 0.995) {
         ctx.save();
         ctx.globalAlpha = entry.alpha;
-        ctx.translate(0, floorOffsetFor(entry.floorLevel));
+        ctx.translate(floorOffsetXFor(entry.floorLevel), 0);
         drawBombTelegraph2D(ctx, entry.bomb, floorTilesFor(entry.floorLevel), animTimeMs);
         ctx.restore();
       } else {
         ctx.save();
-        ctx.translate(0, floorOffsetFor(entry.floorLevel));
+        ctx.translate(floorOffsetXFor(entry.floorLevel), 0);
         drawBombTelegraph2D(ctx, entry.bomb, floorTilesFor(entry.floorLevel), animTimeMs);
         ctx.restore();
       }
@@ -1081,12 +1084,12 @@ export class CanvasGameRenderer {
       if (entry.alpha < 0.995) {
         ctx.save();
         ctx.globalAlpha = entry.alpha;
-        ctx.translate(0, floorOffsetFor(entry.floorLevel));
+        ctx.translate(floorOffsetXFor(entry.floorLevel), 0);
         drawBomb2D(ctx, entry.bomb, player, animTimeMs);
         ctx.restore();
       } else {
         ctx.save();
-        ctx.translate(0, floorOffsetFor(entry.floorLevel));
+        ctx.translate(floorOffsetXFor(entry.floorLevel), 0);
         drawBomb2D(ctx, entry.bomb, player, animTimeMs);
         ctx.restore();
       }
@@ -1096,7 +1099,7 @@ export class CanvasGameRenderer {
     for (const exp of explosions) {
       const expFloor = (exp.floorLevel ?? 0) as 0 | 1;
       ctx.save();
-      ctx.translate(0, floorOffsetFor(expFloor));
+      ctx.translate(floorOffsetXFor(expFloor), 0);
       drawExplosion2D(ctx, exp);
       ctx.restore();
     }
@@ -1106,7 +1109,7 @@ export class CanvasGameRenderer {
     // 7. Enemies & Boss (high priority: smooth silhouette floor outside visor, full brightness near bomb light or visor)
     for (const enemy of enemies) {
       const enemyFloor = (enemy.floorLevel ?? 0) as 0 | 1;
-      const enemyOffset = floorOffsetFor(enemyFloor);
+      const enemyOffsetX = floorOffsetXFor(enemyFloor);
       const targetAlpha = !isPlayingVision
         ? 1
         : computeEntityPriorityAlpha({
@@ -1114,8 +1117,8 @@ export class CanvasGameRenderer {
             observers,
             lights: dynamicLights,
             priority: 'high',
-            rx: enemy.x,
-            ry: enemy.y + enemyOffset,
+            rx: enemy.x + enemyOffsetX,
+            ry: enemy.y,
             rw: enemy.width,
             rh: enemy.height,
           });
@@ -1126,13 +1129,13 @@ export class CanvasGameRenderer {
       visibleEnemyCount += 1;
 
       ctx.save();
-      ctx.translate(0, enemyOffset);
+      ctx.translate(enemyOffsetX, 0);
       ctx.globalAlpha = alpha;
       drawEnemy2D(ctx, enemy, animTimeMs);
       ctx.restore();
 
       if (lightBudget.enableRimTint && dynamicLights.length > 0) {
-        const ex = enemy.x + enemy.width * 0.5;
+        const ex = enemy.x + enemy.width * 0.5 + enemyOffsetX;
         const ey = enemy.y + enemy.height * 0.5;
         const { illumination, dominantColor } = computeLightIlluminationAt(ex, ey, dynamicLights);
         if (illumination > 0.16 && dominantColor) {
@@ -1181,7 +1184,7 @@ export class CanvasGameRenderer {
     for (const bomb of bombs) {
       if (bomb.state === 'CARRIED' || bomb.state === 'THROWN') {
         const bombFloor = (bomb.floorLevel ?? 0) as 0 | 1;
-        const bombOffset = floorOffsetFor(bombFloor);
+        const bombOffsetX = floorOffsetXFor(bombFloor);
         const targetAlpha =
           !isPlayingVision || bomb.state === 'CARRIED'
             ? 1
@@ -1190,8 +1193,8 @@ export class CanvasGameRenderer {
                 observers,
                 lights: dynamicLights,
                 priority: 'critical',
-                rx: bomb.px - 14,
-                ry: bomb.py - 14 + bombOffset,
+                rx: bomb.px - 14 + bombOffsetX,
+                ry: bomb.py - 14,
                 rw: 28,
                 rh: 28,
               });
@@ -1203,12 +1206,12 @@ export class CanvasGameRenderer {
           if (alpha < 0.995) {
             ctx.save();
             ctx.globalAlpha = alpha;
-            ctx.translate(0, bombOffset);
+            ctx.translate(bombOffsetX, 0);
             drawBomb2D(ctx, bomb, player, animTimeMs);
             ctx.restore();
           } else {
             ctx.save();
-            ctx.translate(0, bombOffset);
+            ctx.translate(bombOffsetX, 0);
             drawBomb2D(ctx, bomb, player, animTimeMs);
             ctx.restore();
           }
@@ -1298,7 +1301,10 @@ export class CanvasGameRenderer {
 
     // 11b. Cyan Pet Sonar Ping Rings & Brief Threat Markers through darkness
     if (isPlayingVision && sonarPings.length > 0) {
+      ctx.save();
+      ctx.translate(playerFloorOffsetX, 0);
       drawSonarPings2D(ctx, sonarPings);
+      ctx.restore();
     }
     if (isPlayingVision && sonarRevealMs > 0) {
       const markerAlpha = Math.min(0.85, sonarRevealMs / 800);
@@ -1379,7 +1385,7 @@ export class CanvasGameRenderer {
         const bomberFloor = (bp.floorLevel ?? 0) as 0 | 1;
         const bomberGx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
         const bomberGy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
-        const bomberOffset = floorOffsetFor(bomberFloor);
+        const bomberOffsetX = floorOffsetXFor(bomberFloor);
 
         const isPrimaryOrAlly =
           bp === player ||
@@ -1391,8 +1397,8 @@ export class CanvasGameRenderer {
           const targetAlpha = computePlayerVisibilityAlpha({
             tiles,
             observers,
-            rx: bp.x,
-            ry: bp.y + bomberOffset,
+            rx: bp.x + bomberOffsetX,
+            ry: bp.y,
             rw: bp.width,
             rh: bp.height,
           });
@@ -1408,7 +1414,7 @@ export class CanvasGameRenderer {
 
         if (!bp.ridingMinecartId) {
           ctx.save();
-          ctx.translate(0, bomberOffset);
+          ctx.translate(bomberOffsetX, 0);
           ctx.globalAlpha = pAlpha;
 
           const showLoosePet = Boolean(bp.pet && (!bp.pet.mounted || bp.pet.status === 'injured'));
@@ -1426,8 +1432,8 @@ export class CanvasGameRenderer {
         }
 
         if (lightBudget.enableRimTint && dynamicLights.length > 0) {
-          const bcx = bp.x + bp.width * 0.5;
-          const bcy = bp.y + bp.height * 0.5 + bomberOffset;
+          const bcx = bp.x + bp.width * 0.5 + bomberOffsetX;
+          const bcy = bp.y + bp.height * 0.5;
           const { illumination, dominantColor } = computeLightIlluminationAt(bcx, bcy, dynamicLights);
           if (illumination > 0.22 && dominantColor) {
             ctx.save();

@@ -560,7 +560,7 @@ export function generateArcadeStage(params: {
   );
 
   const reservedRailKeys = getReservedRailCorridorKeys(width, height, isBoss);
-  const platformAccessKeys = getRaisedPlatformGroundAccessTiles(width, height).map((point) =>
+  const platformAccessKeys = (isBoss ? [] : getRaisedPlatformGroundAccessTiles(width, height)).map((point) =>
     key(point.x, point.y)
   );
   const reservedOpenKeys = new Set([...reservedRailKeys, ...platformAccessKeys]);

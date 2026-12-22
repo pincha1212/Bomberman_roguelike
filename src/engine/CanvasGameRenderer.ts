@@ -897,7 +897,7 @@ export class CanvasGameRenderer {
       ctx.fillStyle = 'rgba(191, 219, 254, 0.96)';
       ctx.font = 'bold 11px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('PLATAFORMA ELEVADA', boardX + (width * TILE_SIZE) / 2, boardY - 8);
+      ctx.fillText('SEGUNDO TABLERO', boardX + (width * TILE_SIZE) / 2, boardY - 8);
 
       // The stairs and bridge cross the visible gap between both independent boards.
       for (const connection of platform.connections) {

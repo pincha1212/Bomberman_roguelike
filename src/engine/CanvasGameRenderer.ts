@@ -828,11 +828,6 @@ export class CanvasGameRenderer {
       drawTrampoline2D(ctx, t.gx * TILE_SIZE, t.gy * TILE_SIZE, t.phase, animTimeMs);
     }
 
-    const isInsideRaisedDeck = (gx: number, gy: number): boolean => {
-      if (!platform) return false;
-      const bounds = platform.bounds;
-      return gx >= bounds.x && gy >= bounds.y && gx < bounds.x + bounds.width && gy < bounds.y + bounds.height;
-    };
     const floorTilesFor = (floorLevel: 0 | 1): TileType[][] =>
       floorLevel === 1 && platform ? platform.tiles : tiles;
     const floorOffsetFor = (floorLevel: 0 | 1): number =>
@@ -1043,7 +1038,6 @@ export class CanvasGameRenderer {
     // 6. Explosions stay on the floor where their bomb detonated.
     for (const exp of explosions) {
       const expFloor = (exp.floorLevel ?? 0) as 0 | 1;
-      const firstCell = exp.cells[0];
       ctx.save();
       ctx.translate(0, floorOffsetFor(expFloor));
       drawExplosion2D(ctx, exp);
@@ -1055,8 +1049,6 @@ export class CanvasGameRenderer {
     // 7. Enemies & Boss (high priority: smooth silhouette floor outside visor, full brightness near bomb light or visor)
     for (const enemy of enemies) {
       const enemyFloor = (enemy.floorLevel ?? 0) as 0 | 1;
-      const enemyGx = Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE);
-      const enemyGy = Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE);
       const enemyOffset = floorOffsetFor(enemyFloor);
       const targetAlpha = !isPlayingVision
         ? 1

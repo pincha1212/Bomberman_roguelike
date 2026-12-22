@@ -83,6 +83,44 @@ test('generateArenaMechanics is deterministic and avoids spawns, walls, and tram
   }
 });
 
+test('generateArenaMechanics avoids reserved connector landings', () => {
+  const tiles = makeOpenArena(15);
+  const seed = 'connector-landing-reservation';
+  const baseline = generateArenaMechanics({
+    seed,
+    level: 4,
+    width: 15,
+    height: 15,
+    tiles,
+    trampolines: [],
+    spawnPoints: [{ x: 1, y: 1 }],
+  });
+  assert.ok(baseline.conveyors.length > 0 || baseline.traps.length > 0);
+
+  const reserved = baseline.conveyors.length > 0
+    ? { x: baseline.conveyors[0].gx, y: baseline.conveyors[0].gy }
+    : { x: baseline.traps[0].gx, y: baseline.traps[0].gy };
+  const constrained = generateArenaMechanics({
+    seed,
+    level: 4,
+    width: 15,
+    height: 15,
+    tiles,
+    trampolines: [],
+    spawnPoints: [{ x: 1, y: 1 }],
+    blockedTiles: [reserved],
+  });
+
+  assert.equal(
+    constrained.conveyors.some((belt) => belt.gx === reserved.x && belt.gy === reserved.y),
+    false
+  );
+  assert.equal(
+    constrained.traps.some((trap) => trap.gx === reserved.x && trap.gy === reserved.y),
+    false
+  );
+});
+
 test('stepConveyorPushBomb pushes IDLE bombs along chained belts and stops at walls or other bombs', () => {
   const tiles = makeOpenArena(9);
   tiles[3][5] = TileType.WALL;

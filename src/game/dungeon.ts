@@ -560,9 +560,10 @@ export function generateArcadeStage(params: {
   );
 
   const reservedRailKeys = getReservedRailCorridorKeys(width, height, isBoss);
-  const platformAccessKeys = (isBoss ? [] : getRaisedPlatformGroundAccessTiles(width, height)).map((point) =>
-    key(point.x, point.y)
-  );
+  const platformAccessKeys = (isBoss ? [] : getRaisedPlatformGroundAccessTiles(width, height)).flatMap((point) => [
+    key(point.x, point.y),
+    key(point.x - 1, point.y),
+  ]);
   const reservedOpenKeys = new Set([...reservedRailKeys, ...platformAccessKeys]);
 
   // Classic Bomberman pillar lattice + smart random wall unions (biconnected, zero dead-ends)

@@ -3835,7 +3835,9 @@ export class GameSimulation {
           }
           b.passThroughOwners = overlappingOwners;
 
-          const landingGeyser = (b.floorLevel ?? 0) === 0 ? this.trampolines.find((t) => t.gx === b.gx && t.gy === b.gy) : undefined;
+          const landingGeyser = this.trampolines.find(
+            (t) => areOnSameFloor(t.floorLevel, b.floorLevel) && t.gx === b.gx && t.gy === b.gy
+          );
           if (landingGeyser) {
             this.launchBombFromGeyser(b, landingGeyser);
           }
@@ -3867,9 +3869,10 @@ export class GameSimulation {
         // Geyser mechanic: If sliding bomb passes over or enters a geyser, activate and launch it!
         const geyser = this.trampolines.find(
           (t) =>
-            (t.gx === curGx && t.gy === curGy) ||
-            (t.gx === nextTileGx && t.gy === nextTileGy) ||
-            (t.gx === leadGx && t.gy === leadGy)
+            areOnSameFloor(t.floorLevel, bombFloorLevel) &&
+            ((t.gx === curGx && t.gy === curGy) ||
+              (t.gx === nextTileGx && t.gy === nextTileGy) ||
+              (t.gx === leadGx && t.gy === leadGy))
         );
 
         if (geyser) {
@@ -3908,12 +3911,15 @@ export class GameSimulation {
           b.gx = Math.floor(b.px / TILE_SIZE);
           b.gy = Math.floor(b.py / TILE_SIZE);
         }
-      } else if (b.state === 'IDLE' && (b.floorLevel ?? 0) === 0 && this.conveyors.length > 0) {
+      } else if (b.state === 'IDLE' && this.conveyors.length > 0) {
+        const bombFloorLevel = (b.floorLevel ?? 0) as FloorLevel;
+        const floorTiles = this.getTilesForFloorLevel(bombFloorLevel);
+        const floorBombs = this.bombs.filter((candidate) => areOnSameFloor(candidate.floorLevel, bombFloorLevel));
         const pushRes = stepConveyorPushBomb({
           bomb: b,
           conveyors: this.conveyors,
-          tiles: this.tiles,
-          otherBombs: this.bombs,
+          tiles: floorTiles,
+          otherBombs: floorBombs,
           dtSec,
         });
         if (pushRes.moved) {
@@ -3921,7 +3927,9 @@ export class GameSimulation {
           b.py = pushRes.py;
           b.gx = pushRes.gx;
           b.gy = pushRes.gy;
-          const beltGeyser = this.trampolines.find((t) => t.gx === b.gx && t.gy === b.gy);
+          const beltGeyser = this.trampolines.find(
+            (t) => areOnSameFloor(t.floorLevel, b.floorLevel) && t.gx === b.gx && t.gy === b.gy
+          );
           if (beltGeyser && this.launchBombFromGeyser(b, beltGeyser)) {
             continue;
           }
@@ -5834,30 +5842,34 @@ export class GameSimulation {
     if (this.conveyors.length > 0 && this.phase === 'playing') {
       for (const p of this.players) {
         if (p.isDead || p.isDowned || p.isJumping || p.ridingMinecartId) continue;
+        const floorLevel = (p.floorLevel ?? 0) as FloorLevel;
+        const floorTiles = this.getTilesForFloorLevel(floorLevel);
         const gx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
         const gy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
-        const belt = findConveyorAtTile(this.conveyors, gx, gy);
+        const belt = findConveyorAtTile(this.conveyors, gx, gy, floorLevel);
         if (!belt) continue;
         const { dx, dy } = directionToVector(belt.dir);
         const step = belt.speedPxPerSec * CONVEYOR_ENTITY_SPEED_MULT * dtSec;
         const nx = p.x + dx * step;
         const ny = p.y + dy * step;
-        if (canOccupyRect(this.tiles, nx, ny, p.width, p.height, { insetPx: 2 })) {
+        if (canOccupyRect(floorTiles, nx, ny, p.width, p.height, { insetPx: 2 })) {
           p.x = nx;
           p.y = ny;
         }
       }
       for (const e of this.enemies) {
         if (e.dying || e.canFly || e.isJumping) continue;
+        const floorLevel = (e.floorLevel ?? 0) as FloorLevel;
+        const floorTiles = this.getTilesForFloorLevel(floorLevel);
         const gx = Math.floor((e.x + e.width / 2) / TILE_SIZE);
         const gy = Math.floor((e.y + e.height / 2) / TILE_SIZE);
-        const belt = findConveyorAtTile(this.conveyors, gx, gy);
+        const belt = findConveyorAtTile(this.conveyors, gx, gy, floorLevel);
         if (!belt) continue;
         const { dx, dy } = directionToVector(belt.dir);
         const step = belt.speedPxPerSec * CONVEYOR_ENTITY_SPEED_MULT * 0.8 * dtSec;
         const nx = e.x + dx * step;
         const ny = e.y + dy * step;
-        if (canOccupyRect(this.tiles, nx, ny, e.width, e.height, { insetPx: 2 })) {
+        if (canOccupyRect(floorTiles, nx, ny, e.width, e.height, { insetPx: 2 })) {
           e.x = nx;
           e.y = ny;
         }
@@ -5866,12 +5878,14 @@ export class GameSimulation {
 
     // 2. Telegraphed spike & frost pressure traps
     for (const trap of this.traps) {
+      const floorLevel = (trap.floorLevel ?? 0) as FloorLevel;
       const playersOn = this.players.filter(
         (p) =>
           !p.isDead &&
           !p.isDowned &&
           !p.isJumping &&
           !p.ridingMinecartId &&
+          areOnSameFloor(p.floorLevel, floorLevel) &&
           Math.floor((p.x + p.width / 2) / TILE_SIZE) === trap.gx &&
           Math.floor((p.y + p.height / 2) / TILE_SIZE) === trap.gy
       );
@@ -5880,11 +5894,12 @@ export class GameSimulation {
           !e.dying &&
           !e.canFly &&
           !e.isJumping &&
+          areOnSameFloor(e.floorLevel, floorLevel) &&
           Math.floor((e.x + e.width / 2) / TILE_SIZE) === trap.gx &&
           Math.floor((e.y + e.height / 2) / TILE_SIZE) === trap.gy
       );
       const bombsOn = this.bombs.filter(
-        (b) => b.state === 'IDLE' && b.gx === trap.gx && b.gy === trap.gy
+        (b) => b.state === 'IDLE' && areOnSameFloor(b.floorLevel, floorLevel) && b.gx === trap.gx && b.gy === trap.gy
       );
       const hasWeight = playersOn.length > 0 || enemiesOn.length > 0 || bombsOn.length > 0;
       const ev = stepPressureTrap(trap, hasWeight, dtMs);
@@ -5900,13 +5915,15 @@ export class GameSimulation {
           cy,
           trap.kind === 'frost' ? '#38bdf8' : '#fb7185',
           12,
-          0.95
+          0.95,
+          floorLevel
         );
         this.spawnFloater(
           trap.kind === 'frost' ? '¡ESCARCHA!' : '¡PINCHOS!',
           cx,
           cy - 14,
-          trap.kind === 'frost' ? '#7dd3fc' : '#fb7185'
+          trap.kind === 'frost' ? '#7dd3fc' : '#fb7185',
+          floorLevel
         );
         for (const b of bombsOn) {
           if (trap.kind === 'spikes' && !b.manualTrigger) {
@@ -5947,10 +5964,15 @@ export class GameSimulation {
       return false;
     }
 
+    const floorLevel = (bomb.floorLevel ?? 0) as FloorLevel;
+    if (!areOnSameFloor(geyser.floorLevel, floorLevel)) return false;
+    const floorTiles = this.getTilesForFloorLevel(floorLevel);
+    const floorBombs = this.bombs.filter((candidate) => areOnSameFloor(candidate.floorLevel, floorLevel));
+    const floorTrampolines = this.trampolines.filter((candidate) => areOnSameFloor(candidate.floorLevel, floorLevel));
     const dest = findGeyserBombRandomLandingTile(
-      this.tiles,
-      this.bombs,
-      this.trampolines,
+      floorTiles,
+      floorBombs,
+      floorTrampolines,
       [],
       geyser.gx,
       geyser.gy
@@ -5969,13 +5991,13 @@ export class GameSimulation {
     const ventCy = (geyser.gy + 0.55) * TILE_SIZE;
 
     // Visual embers and camera trauma
-    this.renderer.spawnVentEmbersPx(ventCx, ventCy, 16, true);
+    this.renderer.spawnVentEmbersPx(ventCx, ventCy, 16, true, floorLevel);
     this.shakeTrauma = Math.max(this.shakeTrauma, 0.38);
 
     // Audio & Floater feedback
     audioController.playSfx('reward');
     audioController.playSfx('dash');
-    this.spawnFloater('¡GÉISER!', ventCx, ventCy - 18, '#38bdf8');
+    this.spawnFloater('¡GÉISER!', ventCx, ventCy - 18, '#38bdf8', floorLevel);
 
     // Launch the bomb high into the air towards random empty grass/dirt floor
     const dist = Math.hypot(dest.x - geyser.gx, dest.y - geyser.gy);

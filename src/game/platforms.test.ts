@@ -4,11 +4,12 @@ import { createRng, generateArcadeStage } from './dungeon';
 import {
   createConnectedGroundLayer,
   generateRaisedPlatformLayer,
+  getConnectionRiseProgress,
   getPlatformConnectionAt,
   isInsideRaisedPlatform,
   validateRaisedPlatformLayer,
 } from './platforms';
-import { TileType } from './types';
+import { TILE_SIZE, TileType } from './types';
 
 function makeGround(): TileType[][] {
   return Array.from({ length: 15 }, (_, y) =>
@@ -86,6 +87,51 @@ test('entry and exit are triggered only at the real secondary-board opening', ()
   assert.equal(
     getPlatformConnectionAt(platform, 1, stairs.platform.x, stairs.platform.y, 'left')?.id,
     stairs.id
+  );
+});
+
+test('bridge and staircase elevation increase toward the secondary board', () => {
+  const platform = generate('platform-rise-profile');
+  assert.ok(platform);
+  const bridge = platform.connections.find((connection) => connection.kind === 'bridge')!;
+  const stairs = platform.connections.find((connection) => connection.kind === 'stairs')!;
+
+  const bridgeStart = bridge.route[0].x * TILE_SIZE;
+  assert.equal(getConnectionRiseProgress(bridge, bridgeStart), 0);
+  assert.equal(getConnectionRiseProgress(bridge, bridgeStart + TILE_SIZE / 2), 0.5);
+  assert.equal(getConnectionRiseProgress(bridge, bridgeStart + TILE_SIZE), 1);
+
+  const stairsStart = stairs.route[0].x * TILE_SIZE;
+  assert.equal(getConnectionRiseProgress(stairs, stairsStart), 0);
+  assert.equal(getConnectionRiseProgress(stairs, stairsStart + TILE_SIZE * 1.5), 0.5);
+  assert.equal(getConnectionRiseProgress(stairs, stairsStart + TILE_SIZE * 3), 1);
+});
+
+test('procedural obstacles preserve partial horizontal symmetry without closing routes', () => {
+  let mirroredObstacleCells = 0;
+  let obstacleCells = 0;
+
+  for (let seedIndex = 0; seedIndex < 12; seedIndex++) {
+    const platform = generate(`platform-partial-symmetry-${seedIndex}`);
+    assert.ok(platform);
+    const { x, y, width, height } = platform.bounds;
+    const centerY = y + Math.floor(height / 2);
+
+    for (let gy = y + 1; gy < y + height - 1; gy++) {
+      for (let gx = x + 1; gx < x + width - 1; gx++) {
+        const tile = platform.tiles[gy][gx];
+        if (tile !== TileType.WALL && tile !== TileType.BLOCK) continue;
+        obstacleCells += 1;
+        const mirrorY = centerY * 2 - gy;
+        if (platform.tiles[mirrorY]?.[gx] === tile) mirroredObstacleCells += 1;
+      }
+    }
+  }
+
+  assert.ok(obstacleCells > 0);
+  assert.ok(
+    mirroredObstacleCells / obstacleCells >= 0.2,
+    'At least a portion of procedural obstacles should appear in mirrored pairs'
   );
 });
 

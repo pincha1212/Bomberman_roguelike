@@ -1007,6 +1007,9 @@ export class GameSimulation {
     const pet = p.pet;
     const curGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
     const curGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+    const floorLevel = (p.floorLevel ?? 0) as FloorLevel;
+    const floorTiles = this.getTilesForFloorLevel(floorLevel);
+    const floorBombs = this.bombs.filter((bomb) => (bomb.floorLevel ?? 0) === floorLevel);
     const vec = DIR_VECTOR[p.dir];
 
     // Healthy Pet triggers its Exclusive Variant Ability!
@@ -1022,7 +1025,7 @@ export class GameSimulation {
           pet.mounted = true;
           p.mount = 'beast';
         }
-        const dest = findMountJumpLandingTile(this.tiles, this.bombs, curGx, curGy, vec.dx, vec.dy, bonuses.leapMaxTiles);
+        const dest = findMountJumpLandingTile(floorTiles, floorBombs, curGx, curGy, vec.dx, vec.dy, bonuses.leapMaxTiles);
         p.isJumping = true;
         p.jumpProgress = 0;
         p.jumpDurationMs = 240;
@@ -1056,10 +1059,10 @@ export class GameSimulation {
 
         // Kick/launch any IDLE bomb within 1.6 tiles ahead
         let hitSomething = false;
-        for (const b of this.bombs) {
+        for (const b of floorBombs) {
           if (b.state !== 'IDLE') continue;
           const distTiles = Math.hypot(b.gx - curGx, b.gy - curGy);
-          if (distTiles <= 1.6 && canOccupyTile(this.tiles, b.gx + vec.dx, b.gy + vec.dy, { bombs: this.bombs })) {
+          if (distTiles <= 1.6 && canOccupyTile(floorTiles, b.gx + vec.dx, b.gy + vec.dy, { bombs: floorBombs })) {
             b.state = 'SLIDING';
             b.vx = vec.dx * 440;
             b.vy = vec.dy * 440;
@@ -1070,7 +1073,7 @@ export class GameSimulation {
 
         // Stun nearby enemies in front/close radius
         for (const e of this.enemies) {
-          if (e.dying) continue;
+          if (floorLevel !== 0 || e.dying || (e.floorLevel ?? 0) !== floorLevel) continue;
           const eCx = e.x + e.width / 2;
           const eCy = e.y + e.height / 2;
           const distTiles = Math.hypot(eCx - pCx, eCy - pCy) / TILE_SIZE;
@@ -1096,7 +1099,7 @@ export class GameSimulation {
         const radiusPx = bonuses.pulseRadiusTiles * TILE_SIZE;
 
         let affectedBombs = 0;
-        for (const b of this.bombs) {
+        for (const b of floorBombs) {
           if (b.state === 'CARRIED') continue;
           if (Math.hypot(b.px - originX, b.py - originY) <= radiusPx) {
             b.timerMs += bonuses.pulseFreezeMs;
@@ -1107,7 +1110,7 @@ export class GameSimulation {
         }
 
         for (const e of this.enemies) {
-          if (e.dying) continue;
+          if (floorLevel !== 0 || e.dying || (e.floorLevel ?? 0) !== floorLevel) continue;
           const ex = e.x + e.width / 2;
           const ey = e.y + e.height / 2;
           if (Math.hypot(ex - originX, ey - originY) <= radiusPx * 1.25) {
@@ -1147,7 +1150,7 @@ export class GameSimulation {
         let pulledCount = 0;
         for (let i = this.items.length - 1; i >= 0; i--) {
           const item = this.items[i];
-          if (this.tiles[item.gy]?.[item.gx] === TileType.BLOCK) continue;
+          if ((item.floorLevel ?? 0) !== floorLevel || floorTiles[item.gy]?.[item.gx] === TileType.BLOCK) continue;
           const ix = (item.gx + 0.5) * TILE_SIZE;
           const iy = (item.gy + 0.5) * TILE_SIZE;
           if (Math.hypot(ix - originX, iy - originY) <= 3.1 * TILE_SIZE) {
@@ -1159,7 +1162,7 @@ export class GameSimulation {
 
         let nearestBomb: BombEntity | null = null;
         let bestDist = Infinity;
-        for (const b of this.bombs) {
+        for (const b of floorBombs) {
           if (b.state !== 'IDLE') continue;
           const d = Math.hypot(b.gx - curGx, b.gy - curGy);
           if (d <= 1.7 && d < bestDist) {
@@ -1169,7 +1172,8 @@ export class GameSimulation {
         }
 
         if (nearestBomb) {
-          const dest = findThrowLandingTile(this.tiles, this.bombs, nearestBomb.gx, nearestBomb.gy, vec.dx, vec.dy, throwDist);
+          const dest = findThrowLandingTile(floorTiles, floorBombs, nearestBomb.gx, nearestBomb.gy, vec.dx, vec.dy, throwDist);
+          nearestBomb.floorLevel = floorLevel;
           nearestBomb.state = 'THROWN';
           nearestBomb.startPx = nearestBomb.px;
           nearestBomb.startPy = nearestBomb.py;

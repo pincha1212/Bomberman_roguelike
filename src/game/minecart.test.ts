@@ -6,6 +6,7 @@ import {
   buildRailMap,
   chooseNextRailDir,
   createMinecartEntity,
+  findNearbyBoardableMinecart,
   generateMinecartTrackNetwork,
   getBotMinecartInput,
   getMinecartObstacleTileKeys,
@@ -129,6 +130,43 @@ test('Minecart steers through fork, launches off ramp across gap, and lands on e
   assert.equal(sawAerialElevation, true, 'Cart should reach elevation 1 on aerial deck (7,5)');
   assert.equal(cart.gx, 7);
   assert.equal(cart.gy, 5);
+});
+
+test('minecarts cannot be boarded across independent boards', () => {
+  const network = generateMinecartTrackNetwork({ width: 15, height: 15, isBoss: false });
+  const railMap = buildRailMap(network.rails);
+  const cart = createMinecartEntity('mc_board_isolation', railMap.get(railKey(4, 3))!, 'right');
+  const playerNearCart = {
+    playerX: cart.x,
+    playerY: cart.y,
+    playerWidth: cart.width,
+    playerHeight: cart.height,
+    minecarts: [cart],
+  };
+
+  assert.equal(
+    findNearbyBoardableMinecart({ ...playerNearCart, floorLevel: 1 }),
+    null,
+    'A player on the secondary board must not board a cart from the main board'
+  );
+  assert.equal(
+    findNearbyBoardableMinecart({ ...playerNearCart, floorLevel: 0 })?.id,
+    cart.id
+  );
+
+  cart.floorLevel = 1;
+  assert.equal(
+    findNearbyBoardableMinecart({ ...playerNearCart, floorLevel: 0 }),
+    null,
+    'A player on the main board must not board a cart owned by the secondary board'
+  );
+  assert.equal(
+    findNearbyBoardableMinecart({ ...playerNearCart, floorLevel: 1 })?.id,
+    cart.id
+  );
+
+  assert.equal(getMinecartObstacleTileKeys([cart], 0).has('4,3'), false);
+  assert.equal(getMinecartObstacleTileKeys([cart], 1).has('4,3'), true);
 });
 
 test('Ground minecart acts as a solid wall for enemies while elevated/airborne carts do not block floor', () => {

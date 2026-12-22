@@ -2,6 +2,7 @@ name: Deploy to GitHub Pages
 
 on:
   push:
+    # Feature branches run build, tests and sprite validation; deployment remains main-only.
     branches:
       - main
       - ci/validate-spider-only

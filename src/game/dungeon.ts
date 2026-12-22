@@ -322,7 +322,7 @@ export function buildBombermanPillarUnions(params: {
   // 1. Place the classic Bomberman (even, even) stone pillar lattice
   for (let y = 2; y < height - 1; y += 2) {
     for (let x = 2; x < width - 1; x += 2) {
-      if (isBossArenaCell(x, y)) continue;
+      if (isBossArenaCell(x, y) || reservedOpenKeys?.has(key(x, y))) continue;
       tiles[y][x] = TileType.WALL;
     }
   }

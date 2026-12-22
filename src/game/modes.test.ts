@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isCoopSquadDefeated, isPlayerStillInMatch, isSquadDefeated } from './modes';
+import { getCornerSpawnPoints, isCoopSquadDefeated, isPlayerStillInMatch, isSquadDefeated } from './modes';
 
 test('a dead player with lives remaining is still in the match while waiting to respawn', () => {
   assert.equal(isPlayerStillInMatch({ isDead: true, livesLeft: 2 }), true);
@@ -46,4 +46,14 @@ test('co-op only ends when every member is downed or dead', () => {
     ]),
     true
   );
+});
+
+
+test('corner spawn order assigns one stable corner to each bomber', () => {
+  assert.deepEqual(getCornerSpawnPoints(15, 11), [
+    { x: 1, y: 1 },
+    { x: 13, y: 1 },
+    { x: 1, y: 9 },
+    { x: 13, y: 9 },
+  ]);
 });

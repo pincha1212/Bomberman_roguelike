@@ -4,6 +4,8 @@ import {
   TRAP_COOLDOWN_MS,
   TRAP_TRIGGERED_MS,
   TRAP_WARNING_MS,
+  findConveyorAtTile,
+  findTrapAtTile,
   generateArenaMechanics,
   stepConveyorPushBomb,
   stepPressureTrap,
@@ -35,6 +37,22 @@ function makeBomb(id: string, gx: number, gy: number): BombEntity {
     passThroughOwners: [],
   };
 }
+
+test('conveyors and traps at matching coordinates remain isolated by board', () => {
+  const conveyors: ConveyorBelt[] = [
+    { id: 'main-belt', floorLevel: 0, gx: 4, gy: 5, dir: 'right', speedPxPerSec: 100 },
+    { id: 'upper-belt', floorLevel: 1, gx: 4, gy: 5, dir: 'left', speedPxPerSec: 100 },
+  ];
+  const traps: PressureTrap[] = [
+    { id: 'main-trap', floorLevel: 0, gx: 7, gy: 6, kind: 'spikes', phase: 'armed', timerMs: 0 },
+    { id: 'upper-trap', floorLevel: 1, gx: 7, gy: 6, kind: 'frost', phase: 'armed', timerMs: 0 },
+  ];
+
+  assert.equal(findConveyorAtTile(conveyors, 4, 5, 0)?.id, 'main-belt');
+  assert.equal(findConveyorAtTile(conveyors, 4, 5, 1)?.id, 'upper-belt');
+  assert.equal(findTrapAtTile(traps, 7, 6, 0)?.id, 'main-trap');
+  assert.equal(findTrapAtTile(traps, 7, 6, 1)?.id, 'upper-trap');
+});
 
 test('generateArenaMechanics is deterministic and avoids spawns, walls, and trampolines', () => {
   const tiles = makeOpenArena(13);

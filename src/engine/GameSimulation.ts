@@ -79,6 +79,7 @@ import {
 import {
   BombEntity,
   BombVariantId,
+  BotPersonalityId,
   BossEntity,
   CameraMode,
   CapabilityId,
@@ -2330,17 +2331,29 @@ export class GameSimulation {
       return !blockingBomb;
     };
 
+    const forward = DIR_VECTOR[bot.dir];
+    const forwardSafe = canStep(gx + forward.dx, gy + forward.dy) &&
+      !dangerSet.has(`${gx + forward.dx},${gy + forward.dy}`);
+    const mustReplan =
+      (bot.botTurnCommitMs ?? 0) <= 0 ||
+      !forwardSafe ||
+      (bot.botNoProgressMs ?? 0) >= 750;
+
     const activeBombVariant = bot.activeBombVariant ?? 'classic';
     const effectiveStats = this.getPlayerEffectiveMoveStats(bot);
-    const reachableDistances = getBotReachableDistanceMap(
-      { x: gx, y: gy },
-      gridWidth,
-      gridHeight,
-      canStep,
-      dangerSet
-    );
-    const routeDistance = (tx: number, ty: number): number =>
-      reachableDistances.get(`${tx},${ty}`) ?? Infinity;
+    const reachableDistances = mustReplan
+      ? getBotReachableDistanceMap(
+          { x: gx, y: gy },
+          gridWidth,
+          gridHeight,
+          canStep,
+          dangerSet
+        )
+      : null;
+    const routeDistance = (tx: number, ty: number): number => {
+      if (reachableDistances) return reachableDistances.get(`${tx},${ty}`) ?? Infinity;
+      return Math.abs(tx - gx) + Math.abs(ty - gy);
+    };
     const dirs: Direction[] = ['up', 'down', 'left', 'right'];
     const alliedBots = this.players.filter(
       (other) =>
@@ -2372,7 +2385,7 @@ export class GameSimulation {
     ): void => {
       if (tx < 0 || ty < 0 || tx >= gridWidth || ty >= gridHeight) return;
 
-      // Objective selection uses real walkable distance, not Manhattan distance.
+      // Objective selection uses real walkable distance when replanning.
       const distance = routeDistance(tx, ty);
       if (!Number.isFinite(distance)) return;
 
@@ -2417,6 +2430,7 @@ export class GameSimulation {
     const addHostileObjective = (hostileX: number, hostileY: number): void => {
       hostiles.push({ x: hostileX, y: hostileY });
       addTarget(hostileX, hostileY, 'hostile', 0, { x: hostileX, y: hostileY });
+      if (!mustReplan) return;
 
       // Prefer a reachable firing lane over walking directly into an enemy.
       // The actual bomb pattern is checked, so walls and blocks cannot create false lanes.
@@ -2446,7 +2460,7 @@ export class GameSimulation {
           ).some((cell) => cell.gx === hostileX && cell.gy === hostileY);
           if (!blastReachesTarget) continue;
 
-          // A little extra distance is preferred when it still provides a verified shot.
+          // Prefer a little more distance when the shot remains clear and reachable.
           addTarget(
             firingX,
             firingY,
@@ -2458,7 +2472,7 @@ export class GameSimulation {
       }
     };
 
-    // Each personality keeps its role, while decisions now account for route length,
+    // Each personality keeps its role, while decisions account for route length,
     // danger, health urgency and whether another allied bot is already closer.
     if (this.gameMode === 'coop') {
       const downedAlly = this.players.find((other) => other !== bot && other.isDowned && !other.isDead);
@@ -2538,13 +2552,10 @@ export class GameSimulation {
       : recentTiles;
 
     let chosenDir: Direction | null = bot.dir;
-    const forward = DIR_VECTOR[bot.dir];
-    const forwardSafe = canStep(gx + forward.dx, gy + forward.dy) &&
-      !dangerSet.has(`${gx + forward.dx},${gy + forward.dy}`);
 
     if (inDanger) {
       // Keep a verified escape direction briefly; recalculate if blocked or its commitment expires.
-      if ((bot.botTurnCommitMs ?? 0) <= 0 || !forwardSafe) {
+      if (mustReplan) {
         chosenDir = findBotPathDirection(
           { x: gx, y: gy },
           { x: gx, y: gy },
@@ -2583,11 +2594,6 @@ export class GameSimulation {
       const shouldRetreat =
         healthRatio <= retreatHealthThreshold[personality] * shieldFactor &&
         nearestThreatDistance <= retreatDistanceThreshold[personality];
-
-      const mustReplan =
-        (bot.botTurnCommitMs ?? 0) <= 0 ||
-        !forwardSafe ||
-        (bot.botNoProgressMs ?? 0) >= 750;
 
       if (mustReplan) {
         if (shouldRetreat) {

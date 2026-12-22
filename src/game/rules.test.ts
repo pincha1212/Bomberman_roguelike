@@ -11,6 +11,9 @@ import {
   getBossPhase,
   getEnemyBiomeProfile,
   findSafeEntitySpawnTile,
+  findBotPathDirection,
+  getBotPersonalityForPlayerIndex,
+  getBotTargetPriority,
   isSafeEntitySpawnTile,
   initMapCollapse,
   isBossStage,
@@ -18,7 +21,7 @@ import {
   pickEnemyBehavior,
 } from './rules';
 import { WORLD_BIOMES, activateCapability, getWorldBiomeForLevel } from './powerups';
-import { BombEntity, EnemyEntity, TileType } from './types';
+import { BotPersonalityId, BombEntity, EnemyEntity, TileType } from './types';
 
 function makeOpenGrid(size = 9): TileType[][] {
   return Array.from({ length: size }, (_, y) =>
@@ -347,4 +350,63 @@ test('safe spawn search returns null when every open tile is sealed', () => {
   grid[2][3] = TileType.WALL;
 
   assert.equal(findSafeEntitySpawnTile(grid, { x: 2, y: 2 }, 30, 30), null);
+});
+
+
+test('bot personality rotation assigns four distinct counterbalancing roles', () => {
+  const roles: BotPersonalityId[] = [0, 1, 2, 3].map((index) => getBotPersonalityForPlayerIndex(index));
+  assert.deepEqual(roles, ['guardian', 'hunter', 'tactician', 'opportunist']);
+  assert.equal(new Set(roles).size, 4);
+  assert.equal(getBotPersonalityForPlayerIndex(4), 'guardian');
+  assert.equal(getBotTargetPriority('guardian', 'rescue') < getBotTargetPriority('guardian', 'hostile'), true);
+  assert.equal(getBotTargetPriority('hunter', 'hostile') < getBotTargetPriority('hunter', 'item'), true);
+  assert.equal(getBotTargetPriority('opportunist', 'item') < getBotTargetPriority('opportunist', 'hostile'), true);
+});
+
+test('bot pathfinding routes around blocked tiles instead of reversing in place', () => {
+  const grid = makeOpenGrid(9);
+  grid[4][3] = TileType.BLOCK;
+  const direction = findBotPathDirection(
+    { x: 2, y: 4 },
+    { x: 4, y: 4 },
+    9,
+    9,
+    (x, y) => grid[y]?.[x] === TileType.EMPTY,
+    { personality: 'tactician' }
+  );
+  assert.notEqual(direction, null);
+  assert.notEqual(direction, 'right');
+});
+
+test('bot pathfinding avoids recently visited tiles to break side-to-side loops', () => {
+  const grid = makeOpenGrid(9);
+  const direction = findBotPathDirection(
+    { x: 2, y: 4 },
+    { x: 6, y: 4 },
+    9,
+    9,
+    (x, y) => grid[y]?.[x] === TileType.EMPTY,
+    { personality: 'hunter', recentTiles: ['3,4'] }
+  );
+  assert.notEqual(direction, 'right');
+  assert.ok(direction === 'up' || direction === 'down');
+});
+
+test('bot escape routing exits a blast zone through a safe tile', () => {
+  const grid = makeOpenGrid(9);
+  const direction = findBotPathDirection(
+    { x: 4, y: 4 },
+    { x: 4, y: 4 },
+    9,
+    9,
+    (x, y) => grid[y]?.[x] === TileType.EMPTY,
+    {
+      personality: 'guardian',
+      dangerTiles: new Set(['4,4', '5,4']),
+      allowDanger: true,
+      seekSafeTile: true,
+    }
+  );
+  assert.ok(direction !== null);
+  assert.notEqual(direction, 'right');
 });

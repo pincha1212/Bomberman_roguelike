@@ -21,8 +21,11 @@ const VECTOR: Record<Direction, GridPoint> = {
   right: { x: 1, y: 0 },
 };
 
-const PLATFORM_SIZE = 7;
-const PLATFORM_GAP_TILES = 2;
+const PLATFORM_SIZE = 9;
+const ACCESS_WIDTH = 2;
+const ACCESS_LENGTH = 3;
+const ACCESS_GAP_AFTER_MAIN_WALL = 3;
+const PLATFORM_ELEVATION_PX = 18;
 
 function pointKey(point: GridPoint): string {
   return `${point.x},${point.y}`;
@@ -41,18 +44,112 @@ function getPlatformBounds(width: number, height: number) {
   };
 }
 
-/**
- * Returns the two reserved access cells at the east edge of the main board.
- * The secondary board is rendered to the right of the main board, with a
- * visible two-tile gap crossed by the stairs and bridge.
- */
+/** Two-cell-wide door positions on the east wall of the main arena. */
 export function getRaisedPlatformGroundAccessTiles(width: number, height: number): GridPoint[] {
   if (width < 15 || height < 15) return [];
   const centerY = Math.floor(height / 2);
   return [
     { x: width - 2, y: centerY - 2 },
-    { x: width - 2, y: centerY + 2 },
+    { x: width - 2, y: centerY + 1 },
   ];
+}
+
+function getConnectionCells(
+  width: number,
+  anchorY: number,
+  boardOffsetX: number,
+  platformLeftX: number
+): PlatformAccessConnection {
+  const groundX = width - 2;
+  const wallX = width - 1;
+  const routeCells: GridPoint[] = [];
+
+  for (let x = width; x < width + ACCESS_LENGTH; x++) {
+    for (let row = 0; row < ACCESS_WIDTH; row++) {
+      routeCells.push({ x, y: anchorY + row });
+    }
+  }
+
+  return {
+    id: anchorY < Math.floor(15 / 2) ? 'platform-bridge' : 'platform-stairs',
+    kind: anchorY < Math.floor(15 / 2) ? 'bridge' : 'stairs',
+    ground: { x: groundX, y: anchorY },
+    groundOpening: Array.from({ length: ACCESS_WIDTH }, (_, row) => ({ x: wallX, y: anchorY + row })),
+    route: routeCells,
+    platform: { x: platformLeftX, y: anchorY },
+    platformOpening: Array.from({ length: ACCESS_WIDTH }, (_, row) => ({ x: platformLeftX, y: anchorY + row })),
+    platformApproach: Array.from({ length: ACCESS_WIDTH }, (_, row) => ({ x: platformLeftX + 1, y: anchorY + row })),
+    direction: 'right',
+    width: ACCESS_WIDTH,
+    length: ACCESS_LENGTH,
+    risePx: anchorY < Math.floor(15 / 2) ? 0 : PLATFORM_ELEVATION_PX,
+  };
+}
+
+function shuffle<T>(items: T[], nextRandom: () => number): T[] {
+  const result = [...items];
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = Math.min(i, Math.floor(Math.max(0, Math.min(0.999999, nextRandom())) * (i + 1)));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}
+
+function findPath(
+  tiles: TileType[][],
+  start: GridPoint,
+  end: GridPoint,
+  blocked = new Set<string>()
+): GridPoint[] | null {
+  const queue: GridPoint[] = [start];
+  const previous = new Map<string, string | null>([[pointKey(start), null]]);
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (current.x === end.x && current.y === end.y) {
+      const path: GridPoint[] = [];
+      let key: string | null = pointKey(end);
+      while (key) {
+        const [x, y] = key.split(',').map(Number);
+        path.push({ x, y });
+        key = previous.get(key) ?? null;
+      }
+      return path.reverse();
+    }
+
+    for (const direction of Object.keys(VECTOR) as Direction[]) {
+      const delta = VECTOR[direction];
+      const next = { x: current.x + delta.x, y: current.y + delta.y };
+      const key = pointKey(next);
+      if (!isInside(tiles, next) || blocked.has(key) || previous.has(key)) continue;
+      if (tiles[next.y][next.x] !== TileType.EMPTY) continue;
+      previous.set(key, pointKey(current));
+      queue.push(next);
+    }
+  }
+
+  return null;
+}
+
+/** A second route must remain after removing the first route's interior cells. */
+function hasAlternativeAccessRoutes(
+  tiles: TileType[][],
+  start: GridPoint,
+  end: GridPoint
+): boolean {
+  const first = findPath(tiles, start, end);
+  if (!first || first.length < 2) return false;
+  const blocked = new Set(first.slice(1, -1).map(pointKey));
+  return Boolean(findPath(tiles, start, end, blocked));
+}
+
+function isInsideDeck(point: GridPoint, bounds: RaisedPlatformLayer['bounds']): boolean {
+  return (
+    point.x >= bounds.x &&
+    point.x < bounds.x + bounds.width &&
+    point.y >= bounds.y &&
+    point.y < bounds.y + bounds.height
+  );
 }
 
 export function generateRaisedPlatformLayer(
@@ -67,7 +164,6 @@ export function generateRaisedPlatformLayer(
   const height = groundTiles.length;
   const width = groundTiles[0]?.length ?? 0;
   if (options.isBoss || width < 15 || height < 15) return null;
-  void nextRandom;
 
   const reserved = options.reservedTileKeys ?? new Set<string>();
   const spawnZones = options.spawnZones ?? [];
@@ -75,71 +171,137 @@ export function generateRaisedPlatformLayer(
   const { x, y } = bounds;
   if (x < 1 || y < 1 || x + PLATFORM_SIZE >= width - 1 || y + PLATFORM_SIZE >= height - 1) return null;
 
-  const [stairsGround, bridgeGround] = getRaisedPlatformGroundAccessTiles(width, height);
-  const platformEntrances = [
-    { x, y: y + 1 },
-    { x, y: y + 5 },
+  // The secondary board's west wall is aligned with the far side of the three-cell connector.
+  const boardWorldLeft = width + ACCESS_GAP_AFTER_MAIN_WALL;
+  const worldOffset = { x: boardWorldLeft - x, y: 0 };
+  const centerY = Math.floor(height / 2);
+  const bridgeY = centerY - 2;
+  const stairsY = centerY + 1;
+  const connections = [
+    getConnectionCells(width, bridgeY, worldOffset.x, x),
+    getConnectionCells(width, stairsY, worldOffset.x, x),
   ];
-  const groundApproaches = [stairsGround, bridgeGround];
 
-  if ([...groundApproaches, ...platformEntrances].some((point) => !isInside(groundTiles, point))) return null;
-  if (groundApproaches.some((point) => groundTiles[point.y][point.x] !== TileType.EMPTY)) return null;
-  if (groundApproaches.some((point) => reserved.has(pointKey(point)))) return null;
+  const groundLandingCells = connections.flatMap((connection) => [
+    { x: connection.ground.x, y: connection.ground.y },
+    { x: connection.ground.x, y: connection.ground.y + 1 },
+  ]);
+  if (groundLandingCells.some((point) => !isInside(groundTiles, point))) return null;
+  if (groundLandingCells.some((point) => groundTiles[point.y][point.x] !== TileType.EMPTY)) return null;
+  if (groundLandingCells.some((point) => reserved.has(pointKey(point)))) return null;
   if (
-    groundApproaches.some((point) =>
+    groundLandingCells.some((point) =>
       spawnZones.some((spawn) => Math.hypot(point.x - spawn.x, point.y - spawn.y) < 4)
     )
   ) return null;
 
-  // This is a local, independent board. Its tiles are never drawn over the
-  // main map; worldOffset moves the complete 7x7 board to the right.
+  // Open the actual two-cell-wide wall doors on both board perimeters.
+  for (const connection of connections) {
+    for (const opening of connection.groundOpening) groundTiles[opening.y][opening.x] = TileType.EMPTY;
+  }
+
+  // The secondary floor owns a complete 9x9 footprint: solid perimeter,
+  // 7x7 walkable interior, and two real openings in its western wall.
   const platformTiles = Array.from({ length: height }, () =>
     Array.from({ length: width }, () => TileType.WALL)
   );
-
-  for (let py = y + 1; py <= y + 5; py++) {
-    for (let px = x + 1; px <= x + 5; px++) platformTiles[py][px] = TileType.EMPTY;
+  for (let py = y + 1; py < y + PLATFORM_SIZE - 1; py++) {
+    for (let px = x + 1; px < x + PLATFORM_SIZE - 1; px++) {
+      platformTiles[py][px] = TileType.EMPTY;
+    }
+  }
+  for (const connection of connections) {
+    for (const opening of connection.platformOpening) platformTiles[opening.y][opening.x] = TileType.EMPTY;
   }
 
-  // Two open gates on the west edge lead into the same walkable deck.
-  for (const entrance of platformEntrances) {
-    platformTiles[entrance.y][entrance.x] = TileType.EMPTY;
+  // Protect each landing and its first two cells of turning space.
+  const safeInterior = new Set<string>();
+  for (const connection of connections) {
+    for (const cell of connection.platformOpening) safeInterior.add(pointKey({ x: cell.x + 1, y: cell.y }));
+    for (const row of [0, 1]) {
+      for (const col of [1, 2]) safeInterior.add(pointKey({ x: x + col, y: connection.platform.y + row }));
+    }
   }
 
-  // Solid and destructible structures occupy separate corners; the central
-  // route and both gate approaches remain open.
-  platformTiles[y + 2][x + 2] = TileType.WALL;
-  platformTiles[y + 1][x + 5] = TileType.BLOCK;
-  platformTiles[y + 4][x + 2] = TileType.BLOCK;
+  // Procedural solid walls (10-15%) and destructible blocks (20-30%).
+  // An obstacle is accepted only while both access routes remain connected
+  // by two distinct walkable paths.
+  const candidates: GridPoint[] = [];
+  for (let py = y + 1; py < y + PLATFORM_SIZE - 1; py++) {
+    for (let px = x + 1; px < x + PLATFORM_SIZE - 1; px++) {
+      const point = { x: px, y: py };
+      if (safeInterior.has(pointKey(point))) continue;
+      candidates.push(point);
+    }
+  }
 
-  const connections: PlatformAccessConnection[] = [
-    {
-      id: 'platform-stairs-west',
-      kind: 'stairs',
-      ground: stairsGround,
-      platform: platformEntrances[0],
-      direction: 'right',
-    },
-    {
-      id: 'platform-bridge-west',
-      kind: 'bridge',
-      ground: bridgeGround,
-      platform: platformEntrances[1],
-      direction: 'right',
-    },
-  ];
+  const shuffled = shuffle(candidates, nextRandom);
+  const routeStart = connections[0].platformApproach[0];
+  const routeEnd = connections[1].platformApproach[0];
+  const targetWalls = Math.max(3, Math.round(candidates.length * 0.12));
+  const targetBlocks = Math.max(6, Math.round(candidates.length * 0.25));
+  let placedWalls = 0;
+  let placedBlocks = 0;
+
+  for (const point of shuffled) {
+    if (placedWalls >= targetWalls && placedBlocks >= targetBlocks) break;
+    const preferWall = placedWalls < targetWalls && (placedBlocks >= targetBlocks || nextRandom() < 0.34);
+    const type = preferWall ? TileType.WALL : TileType.BLOCK;
+    platformTiles[point.y][point.x] = type;
+    if (hasAlternativeAccessRoutes(platformTiles, routeStart, routeEnd)) {
+      if (preferWall) placedWalls += 1;
+      else placedBlocks += 1;
+    } else {
+      platformTiles[point.y][point.x] = TileType.EMPTY;
+    }
+  }
 
   const layer: RaisedPlatformLayer = {
     tiles: platformTiles,
     bounds,
     connections,
-    worldOffset: {
-      x: width + PLATFORM_GAP_TILES - x,
-      y: 0,
-    },
+    worldOffset,
+    elevationPx: PLATFORM_ELEVATION_PX,
   };
 
   return validateRaisedPlatformLayer(layer) ? layer : null;
+}
+
+/**
+ * Extends the ground collision grid through the connector corridor and up to
+ * the secondary board's west-wall opening. The connector remains the same
+ * ground-level grid until the player crosses the destination threshold.
+ */
+export function createConnectedGroundLayer(
+  groundTiles: TileType[][],
+  layer: RaisedPlatformLayer | null | undefined
+): TileType[][] {
+  if (!layer || groundTiles.length === 0) return groundTiles;
+  const oldWidth = groundTiles[0]?.length ?? 0;
+  const newWidth = Math.max(
+    oldWidth,
+    layer.connections.reduce(
+      (max, connection) => Math.max(max, connection.platform.x + layer.worldOffset.x + 1),
+      oldWidth
+    )
+  );
+
+  const result = groundTiles.map((row) => {
+    const expanded = Array.from({ length: newWidth }, () => TileType.WALL);
+    for (let x = 0; x < row.length; x++) expanded[x] = row[x];
+    return expanded;
+  });
+
+  for (const connection of layer.connections) {
+    for (const opening of connection.groundOpening) result[opening.y][opening.x] = TileType.EMPTY;
+    for (const cell of connection.route) result[cell.y][cell.x] = TileType.EMPTY;
+    for (const opening of connection.platformOpening) {
+      const worldX = opening.x + layer.worldOffset.x;
+      result[opening.y][worldX] = TileType.EMPTY;
+    }
+  }
+
+  return result;
 }
 
 export function validateRaisedPlatformLayer(layer: RaisedPlatformLayer): boolean {
@@ -149,66 +311,54 @@ export function validateRaisedPlatformLayer(layer: RaisedPlatformLayer): boolean
   if (
     width === 0 ||
     height === 0 ||
-    !Number.isInteger(x) ||
-    !Number.isInteger(y) ||
     boundsWidth !== PLATFORM_SIZE ||
     boundsHeight !== PLATFORM_SIZE ||
     x < 1 ||
     y < 1 ||
-    x + boundsWidth >= width ||
-    y + boundsHeight >= height ||
+    x + boundsWidth >= width - 1 ||
+    y + boundsHeight >= height - 1 ||
     !Number.isInteger(layer.worldOffset.x) ||
-    !Number.isInteger(layer.worldOffset.y) ||
-    layer.worldOffset.y !== 0 ||
-    layer.worldOffset.x + x < width + PLATFORM_GAP_TILES ||
+    layer.worldOffset.x + x !== width + ACCESS_GAP_AFTER_MAIN_WALL ||
     layer.connections.length !== 2
-  ) {
-    return false;
-  }
+  ) return false;
 
-  const connectionKinds = new Set(layer.connections.map((connection) => connection.kind));
-  if (!connectionKinds.has('stairs') || !connectionKinds.has('bridge')) return false;
+  const bridge = layer.connections.find((connection) => connection.kind === 'bridge');
+  const stairs = layer.connections.find((connection) => connection.kind === 'stairs');
+  if (!bridge || !stairs || layer.elevationPx <= 0) return false;
 
   for (const connection of layer.connections) {
-    const isWithinDeck =
-      connection.platform.x >= x &&
-      connection.platform.x < x + boundsWidth &&
-      connection.platform.y > y &&
-      connection.platform.y < y + boundsHeight;
-    const isOpen =
-      isInside(layer.tiles, connection.platform) &&
-      layer.tiles[connection.platform.y][connection.platform.x] === TileType.EMPTY;
-    const isAligned =
-      connection.direction === 'right' &&
-      connection.ground.x === width - 2 &&
-      connection.ground.y === connection.platform.y;
-    const visibleGap =
-      connection.platform.x + layer.worldOffset.x - connection.ground.x >= PLATFORM_GAP_TILES + 1;
+    if (connection.width !== ACCESS_WIDTH || connection.length !== ACCESS_LENGTH) return false;
+    if (connection.route.length !== ACCESS_WIDTH * ACCESS_LENGTH) return false;
+    if (connection.platformOpening.length !== ACCESS_WIDTH || connection.groundOpening.length !== ACCESS_WIDTH) return false;
+    if (connection.platformApproach.length !== ACCESS_WIDTH) return false;
 
-    if (!isWithinDeck || !isOpen || !isAligned || !visibleGap) return false;
-  }
-
-  // Both gates must connect to the same interior walkable component.
-  const firstAccess = layer.connections[0]?.platform;
-  if (!firstAccess) return false;
-  const walkable = new Set<string>([pointKey(firstAccess)]);
-  const queue: GridPoint[] = [firstAccess];
-
-  while (queue.length > 0) {
-    const point = queue.shift()!;
-    for (const direction of Object.keys(VECTOR) as Direction[]) {
-      const delta = VECTOR[direction];
-      const next = { x: point.x + delta.x, y: point.y + delta.y };
-      if (!isInside(layer.tiles, next)) continue;
-      if (layer.tiles[next.y][next.x] !== TileType.EMPTY) continue;
-      const key = pointKey(next);
-      if (walkable.has(key)) continue;
-      walkable.add(key);
-      queue.push(next);
+    for (const cell of connection.groundOpening) {
+      if (cell.x !== width - 1 || layer.tiles[cell.y]?.[cell.x] === TileType.EMPTY) return false;
+    }
+    for (const cell of connection.route) {
+      if (cell.x < width || cell.x >= width + ACCESS_LENGTH) return false;
+      if (cell.y < connection.ground.y || cell.y >= connection.ground.y + ACCESS_WIDTH) return false;
+    }
+    for (const cell of connection.platformOpening) {
+      if (!isInside(layer.tiles, cell) || layer.tiles[cell.y][cell.x] !== TileType.EMPTY) return false;
+      if (!isInsideDeck(cell, layer.bounds) || cell.x !== x) return false;
+    }
+    for (const cell of connection.platformApproach) {
+      if (!isInside(layer.tiles, cell) || layer.tiles[cell.y][cell.x] !== TileType.EMPTY) return false;
     }
   }
 
-  return layer.connections.every((connection) => walkable.has(pointKey(connection.platform)));
+  const bridgeCells = new Set(bridge.route.map(pointKey));
+  if (bridgeCells.size !== ACCESS_WIDTH * ACCESS_LENGTH) return false;
+  if (stairs.risePx !== layer.elevationPx || bridge.risePx !== 0) return false;
+
+  const bridgeRows = bridge.route.map((point) => point.y);
+  const stairsRows = stairs.route.map((point) => point.y);
+  if (Math.min(...stairsRows) <= Math.max(...bridgeRows)) return false;
+
+  const start = bridge.platformApproach[0];
+  const end = stairs.platformApproach[0];
+  return hasAlternativeAccessRoutes(layer.tiles, start, end);
 }
 
 export function getPlatformConnectionAt(
@@ -223,18 +373,28 @@ export function getPlatformConnectionAt(
     layer.connections.find((connection) => {
       if (floorLevel === 0) {
         return (
-          connection.ground.x === gx &&
-          connection.ground.y === gy &&
-          connection.direction === direction
+          gx === connection.platform.x + layer.worldOffset.x &&
+          connection.platformOpening.some((cell) => cell.y === gy) &&
+          direction === connection.direction
         );
       }
       return (
-        connection.platform.x === gx &&
-        connection.platform.y === gy &&
+        gx === connection.platform.x &&
+        connection.platformOpening.some((cell) => cell.y === gy) &&
         OPPOSITE[connection.direction] === direction
       );
     }) ?? null
   );
+}
+
+export function getStaircaseProgress(
+  connection: PlatformAccessConnection,
+  worldX: number
+): number {
+  if (connection.kind !== 'stairs') return 0;
+  const startX = connection.route[0]?.x ?? 0;
+  const endX = startX + connection.length;
+  return Math.max(0, Math.min(1, (worldX - startX * 48) / Math.max(1, (endX - startX) * 48)));
 }
 
 export function isInsideRaisedPlatform(

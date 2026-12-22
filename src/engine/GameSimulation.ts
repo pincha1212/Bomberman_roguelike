@@ -37,6 +37,7 @@ import {
   findSafeEntitySpawnTile,
   findBotPathDirection,
   findBotSearchTile,
+  shouldBotRetreat,
   getBotPersonalityForPlayerIndex,
   getBotReachableDistanceMap,
   findBotSupportTile,
@@ -2211,6 +2212,16 @@ export class GameSimulation {
     }
 
     const assistMarginPx = 20;
+    const botEnemyBlockers = p.controlSlot === 'ai'
+      ? [
+          ...this.enemies
+            .filter((enemy) => !enemy.dying && !enemy.isJumping)
+            .map((enemy) => ({ x: enemy.x + 3, y: enemy.y + 3, width: enemy.width - 6, height: enemy.height - 6 })),
+          ...(this.boss && !this.boss.defeated
+            ? [{ x: this.boss.x + 4, y: this.boss.y + 4, width: this.boss.width - 8, height: this.boss.height - 8 }]
+            : []),
+        ]
+      : [];
     const moveVec = primaryDir ? DIR_VECTOR[primaryDir] : { dx: 0, dy: 0 };
     let res = movePlayerWithCornerAssist({
       tiles: this.tiles,
@@ -2225,6 +2236,7 @@ export class GameSimulation {
       bombs: this.bombs,
       ignoreBombIds,
       insetPx: 2,
+      blockedRects: botEnemyBlockers,
     });
 
     if (!res.moved && !res.hitBomb && fallbackDir) {
@@ -2242,6 +2254,7 @@ export class GameSimulation {
         bombs: this.bombs,
         ignoreBombIds,
         insetPx: 2,
+        blockedRects: botEnemyBlockers,
       });
       if (fbRes.moved || fbRes.hitBomb) {
         res = fbRes;
@@ -2333,9 +2346,28 @@ export class GameSimulation {
       bot.botSearchVisitedTiles = searchHistory.slice(0, gridWidth * gridHeight);
     }
 
+    const enemyBlockedTiles = new Set<string>();
+    const markEnemyOccupiedTiles = (x: number, y: number, width: number, height: number): void => {
+      const minGx = Math.floor((x + 4) / TILE_SIZE);
+      const maxGx = Math.floor((x + width - 4) / TILE_SIZE);
+      const minGy = Math.floor((y + 4) / TILE_SIZE);
+      const maxGy = Math.floor((y + height - 4) / TILE_SIZE);
+      for (let ty = minGy; ty <= maxGy; ty++) {
+        for (let tx = minGx; tx <= maxGx; tx++) enemyBlockedTiles.add(`${tx},${ty}`);
+      }
+    };
+    for (const enemy of this.enemies) {
+      if (!enemy.dying && !enemy.isJumping) {
+        markEnemyOccupiedTiles(enemy.x, enemy.y, enemy.width, enemy.height);
+      }
+    }
+    if (this.boss && !this.boss.defeated) {
+      markEnemyOccupiedTiles(this.boss.x, this.boss.y, this.boss.width, this.boss.height);
+    }
+
     const canStep = (tx: number, ty: number): boolean => {
       const tile = this.tiles[ty]?.[tx];
-      if (tile !== TileType.EMPTY) return false;
+      if (tile !== TileType.EMPTY || enemyBlockedTiles.has(`${tx},${ty}`)) return false;
       const blockingBomb = this.bombs.some(
         (bomb) =>
           bomb.state !== 'CARRIED' &&
@@ -2524,7 +2556,7 @@ export class GameSimulation {
 
       const isHealingItem = item.powerupId === 'HEALTH_UP';
       const healingBonus = isHealingItem && healthRatio < 1
-        ? 4 + (1 - healthRatio) * 14
+        ? 18 + (1 - healthRatio) * 42
         : 0;
       addTarget(item.gx, item.gy, 'item', healingBonus);
     }
@@ -2719,22 +2751,16 @@ export class GameSimulation {
         (best, hostile) => Math.min(best, Math.abs(hostile.x - gx) + Math.abs(hostile.y - gy)),
         Infinity
       );
-      const retreatHealthThreshold: Record<BotPersonalityId, number> = {
-        guardian: 0.5,
-        tactician: 0.36,
-        opportunist: 0.3,
-        hunter: 0.22,
-      };
-      const retreatDistanceThreshold: Record<BotPersonalityId, number> = {
-        guardian: 5,
-        tactician: 4,
-        opportunist: 3,
-        hunter: 2,
-      };
-      const shieldFactor = bot.hasShield ? 0.65 : 1;
-      const shouldRetreat =
-        healthRatio <= retreatHealthThreshold[personality] * shieldFactor &&
-        nearestThreatDistance <= retreatDistanceThreshold[personality];
+      const nearbyThreatCount = hostiles.filter(
+        (hostile) => Math.abs(hostile.x - gx) + Math.abs(hostile.y - gy) <= 4
+      ).length;
+      const shouldRetreat = shouldBotRetreat({
+        healthRatio,
+        nearestThreatDistance,
+        nearbyThreatCount,
+        personality,
+        hasShield: bot.hasShield,
+      });
 
       bot.botState = shouldRetreat
         ? 'retreating'

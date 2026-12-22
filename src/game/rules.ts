@@ -122,6 +122,60 @@ export function getBotReachableDistanceMap(
 }
 
 /**
+ * Applies defensive thresholds consistently across bot personalities.
+ * Contact is an emergency; low health and hostile pressure trigger earlier retreats.
+ */
+export function shouldBotRetreat(params: {
+  healthRatio: number;
+  nearestThreatDistance: number;
+  nearbyThreatCount: number;
+  personality: BotPersonalityId;
+  hasShield?: boolean;
+}): boolean {
+  const healthThreshold: Record<BotPersonalityId, number> = {
+    guardian: 0.72,
+    tactician: 0.62,
+    opportunist: 0.52,
+    hunter: 0.42,
+  };
+  const distanceThreshold: Record<BotPersonalityId, number> = {
+    guardian: 5,
+    tactician: 4,
+    opportunist: 3,
+    hunter: 3,
+  };
+  const healthRatio = Math.max(0, Math.min(1, params.healthRatio));
+  const distance = Math.max(0, params.nearestThreatDistance);
+  const shieldFactor = params.hasShield ? 0.78 : 1;
+
+  if (distance <= 0) return true;
+  if (params.nearbyThreatCount >= 2 && distance <= 4 && healthRatio <= 0.62 * shieldFactor) {
+    return true;
+  }
+  return healthRatio <= healthThreshold[params.personality] * shieldFactor &&
+    distance <= distanceThreshold[params.personality];
+}
+
+export interface MovementBlockingRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+function getRectOverlapArea(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  blocker: MovementBlockingRect
+): number {
+  const overlapWidth = Math.max(0, Math.min(x + width, blocker.x + blocker.width) - Math.max(x, blocker.x));
+  const overlapHeight = Math.max(0, Math.min(y + height, blocker.y + blocker.height) - Math.max(y, blocker.y));
+  return overlapWidth * overlapHeight;
+}
+
+/**
  * Selects a distant, reachable tile the bot has not visited yet.
  * Search targets are waypoints: they make the bot sweep the traversable map
  * instead of waiting beside its teammate when no hostile is currently reachable.
@@ -634,17 +688,30 @@ function moveSingleSubStep(params: {
   bombs: BombEntity[];
   ignoreBombIds: Set<string>;
   insetPx: number;
+  blockedRects?: readonly MovementBlockingRect[];
 }): { x: number; y: number; moved: boolean; hitBomb: BombEntity | null; hitBombDir: Direction | null } {
   const { tiles, width, height, dx, dy, stepPx, assistMarginPx, bombs, ignoreBombIds, insetPx } = params;
   const { x, y } = params;
+  const blockedRects = params.blockedRects ?? [];
   const opts = { canFly: false, bombs, ignoreBombIds, insetPx };
+  const canOccupyPosition = (candidateX: number, candidateY: number): boolean => {
+    if (!canOccupyRect(tiles, candidateX, candidateY, width, height, opts)) return false;
+    for (const blocker of blockedRects) {
+      const nextOverlap = getRectOverlapArea(candidateX, candidateY, width, height, blocker);
+      if (nextOverlap <= 0) continue;
+      const currentOverlap = getRectOverlapArea(x, y, width, height, blocker);
+      // If an enemy moved into the bot, allow only movement that reduces overlap.
+      if (currentOverlap <= 0 || nextOverlap >= currentOverlap - 0.01) return false;
+    }
+    return true;
+  };
   const axis: 'x' | 'y' = dx !== 0 ? 'x' : 'y';
   const delta = (axis === 'x' ? dx : dy) * stepPx;
   const nextX = axis === 'x' ? x + delta : x;
   const nextY = axis === 'y' ? y + delta : y;
 
   // Case A: Forward movement succeeds cleanly — apply subtle centering within current lane
-  if (canOccupyRect(tiles, nextX, nextY, width, height, opts)) {
+  if (canOccupyPosition(nextX, nextY)) {
     const margin = Math.max(0, assistMarginPx);
     if (margin > 0) {
       const softLimit = Math.min(margin, 8);
@@ -654,7 +721,7 @@ function moveSingleSubStep(params: {
         const error = laneCenterY - centerY;
         if (Math.abs(error) > 0.5 && Math.abs(error) <= softLimit) {
           const correction = Math.sign(error) * Math.min(Math.abs(error), stepPx * 0.4);
-          if (canOccupyRect(tiles, nextX, y + correction, width, height, opts)) {
+          if (canOccupyPosition(nextX, y + correction)) {
             return { x: nextX, y: y + correction, moved: true, hitBomb: null, hitBombDir: null };
           }
         }
@@ -664,7 +731,7 @@ function moveSingleSubStep(params: {
         const error = laneCenterX - centerX;
         if (Math.abs(error) > 0.5 && Math.abs(error) <= softLimit) {
           const correction = Math.sign(error) * Math.min(Math.abs(error), stepPx * 0.4);
-          if (canOccupyRect(tiles, x + correction, nextY, width, height, opts)) {
+          if (canOccupyPosition(x + correction, nextY)) {
             return { x: x + correction, y: nextY, moved: true, hitBomb: null, hitBombDir: null };
           }
         }
@@ -730,19 +797,19 @@ function moveSingleSubStep(params: {
       const alignedPerpPos = cand.laneCenter - perpSize / 2;
       const corridorOpen =
         axis === 'x'
-          ? canOccupyRect(tiles, nextX, alignedPerpPos, width, height, opts)
-          : canOccupyRect(tiles, alignedPerpPos, nextY, width, height, opts);
+          ? canOccupyPosition(nextX, alignedPerpPos)
+          : canOccupyPosition(alignedPerpPos, nextY);
       if (!corridorOpen) continue;
 
       const slideAmount = Math.sign(cand.error) * Math.min(Math.abs(cand.error), stepPx);
       const slidX = axis === 'x' ? x : x + slideAmount;
       const slidY = axis === 'x' ? y + slideAmount : y;
 
-      if (!canOccupyRect(tiles, slidX, slidY, width, height, opts)) continue;
+      if (!canOccupyPosition(slidX, slidY)) continue;
 
       const hookX = axis === 'x' ? nextX : slidX;
       const hookY = axis === 'x' ? slidY : nextY;
-      if (canOccupyRect(tiles, hookX, hookY, width, height, opts)) {
+      if (canOccupyPosition(hookX, hookY)) {
         return { x: hookX, y: hookY, moved: true, hitBomb: null, hitBombDir: null };
       }
 
@@ -779,6 +846,7 @@ export function movePlayerWithCornerAssist(params: {
   bombs: BombEntity[];
   ignoreBombIds: Set<string>;
   insetPx?: number;
+  blockedRects?: readonly MovementBlockingRect[];
 }): { x: number; y: number; moved: boolean; hitBomb: BombEntity | null; hitBombDir: Direction | null } {
   const { tiles, width, height, stepPx, assistMarginPx, bombs, ignoreBombIds } = params;
   let { x, y, dx, dy } = params;
@@ -821,6 +889,7 @@ export function movePlayerWithCornerAssist(params: {
       bombs,
       ignoreBombIds,
       insetPx,
+      blockedRects: params.blockedRects,
     });
     x = res.x;
     y = res.y;

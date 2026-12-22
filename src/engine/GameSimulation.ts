@@ -35,6 +35,9 @@ import {
   findMountJumpLandingTile,
   findSafeCenterTile,
   findSafeEntitySpawnTile,
+  findBotPathDirection,
+  getBotPersonalityForPlayerIndex,
+  getBotTargetPriority,
   isSafeEntitySpawnTile,
   findThrowLandingTile,
   findTrampolineLandingTile,
@@ -1143,6 +1146,12 @@ export class GameSimulation {
       const bp = this.players[idx];
       const sp = spawns[idx] ?? generated.playerSpawn;
       bp.spawnCornerIndex = idx;
+      bp.botPersonality = getBotPersonalityForPlayerIndex(idx);
+      bp.botRecentTiles = [];
+      bp.botLastTileKey = `${sp.x},${sp.y}`;
+      bp.botNoProgressMs = 0;
+      bp.botLoopRecoveryMs = 0;
+      bp.botTurnCommitMs = 0;
       bp.x = sp.x * TILE_SIZE + (TILE_SIZE - bp.width) / 2;
       bp.y = sp.y * TILE_SIZE + (TILE_SIZE - bp.height) / 2;
       bp.dir = sp.y > generated.height / 2 ? 'up' : 'down';
@@ -2044,6 +2053,10 @@ export class GameSimulation {
     bp.dashGhostTrails = [];
     bp.botCooldownMs = 320;
     bp.botTurnCommitMs = 0;
+    bp.botRecentTiles = [];
+    bp.botLastTileKey = `${Math.floor((bp.x + bp.width / 2) / TILE_SIZE)},${Math.floor((bp.y + bp.height / 2) / TILE_SIZE)}`;
+    bp.botNoProgressMs = 0;
+    bp.botLoopRecoveryMs = 0;
     bp.dir = safeSpawn.y > gridH / 2 ? 'up' : 'down';
     bp.visionAngle = directionToAngle(bp.dir);
     bp.squashX = 0.82;
@@ -2309,159 +2322,320 @@ export class GameSimulation {
   private updateBotPlayer(bot: PlayerState, dtMs: number, dtSec: number): void {
     bot.botCooldownMs = Math.max(0, (bot.botCooldownMs ?? 0) - dtMs);
     bot.botTurnCommitMs = Math.max(0, (bot.botTurnCommitMs ?? 0) - dtMs);
+    bot.botLoopRecoveryMs = Math.max(0, (bot.botLoopRecoveryMs ?? 0) - dtMs);
 
+    const gridWidth = this.tiles[0]?.length ?? 15;
+    const gridHeight = this.tiles.length;
     const gx = Math.floor((bot.x + bot.width / 2) / TILE_SIZE);
     const gy = Math.floor((bot.y + bot.height / 2) / TILE_SIZE);
+    const currentKey = `${gx},${gy}`;
     const ownerTag = bot.id || 'bot';
+    const personality = bot.botPersonality ?? getBotPersonalityForPlayerIndex(bot.spawnCornerIndex ?? 0);
     const dangerSet = this.getDangerousTileSet();
-    const inDanger = dangerSet.has(`${gx},${gy}`);
+    const inDanger = dangerSet.has(currentKey);
+
+    // Record tile changes. A repeated A-B-A-B pattern triggers a temporary anti-loop response.
+    if (bot.botLastTileKey && bot.botLastTileKey !== currentKey) {
+      const recent = bot.botRecentTiles ?? [];
+      recent.unshift(bot.botLastTileKey);
+      bot.botRecentTiles = recent.slice(0, 10);
+      bot.botNoProgressMs = 0;
+      if (
+        recent.length >= 3 &&
+        currentKey === recent[1] &&
+        recent[0] === recent[2]
+      ) {
+        bot.botLoopRecoveryMs = Math.max(bot.botLoopRecoveryMs ?? 0, 1500);
+      }
+    } else {
+      bot.botNoProgressMs = (bot.botNoProgressMs ?? 0) + dtMs;
+    }
+    bot.botLastTileKey = currentKey;
 
     const canStep = (tx: number, ty: number): boolean => {
-      const t = this.tiles[ty]?.[tx];
-      if (t !== TileType.EMPTY) return false;
+      const tile = this.tiles[ty]?.[tx];
+      if (tile !== TileType.EMPTY) return false;
       const blockingBomb = this.bombs.some(
-        (b) =>
-          b.state !== 'CARRIED' &&
-          b.state !== 'THROWN' &&
-          b.gx === tx &&
-          b.gy === ty &&
-          !b.passThroughOwners.includes(ownerTag)
+        (bomb) =>
+          bomb.state !== 'CARRIED' &&
+          bomb.state !== 'THROWN' &&
+          bomb.gx === tx &&
+          bomb.gy === ty &&
+          !bomb.passThroughOwners.includes(ownerTag)
       );
       return !blockingBomb;
     };
 
-    // Determine target: downed ally in coop > exposed item > nearest hostile (rival or enemy)
-    let targetGx = Math.floor((this.tiles[0]?.length ?? 15) / 2);
-    let targetGy = Math.floor(this.tiles.length / 2);
-    let hasCombatTarget = false;
+    type BotTarget = {
+      gx: number;
+      gy: number;
+      kind: 'rescue' | 'hostile' | 'item' | 'block';
+    };
+    const hostiles: Array<{ x: number; y: number }> = [];
+    let target: BotTarget | null = null;
+    let bestTargetScore = Infinity;
 
-    const downedAlly =
-      this.gameMode === 'coop'
-        ? this.players.find((other) => other !== bot && other.isDowned && !other.isDead)
-        : undefined;
-    if (downedAlly) {
-      targetGx = Math.floor((downedAlly.x + downedAlly.width / 2) / TILE_SIZE);
-      targetGy = Math.floor((downedAlly.y + downedAlly.height / 2) / TILE_SIZE);
-    } else {
-      let bestDist = Infinity;
-      for (const item of this.items) {
-        if (this.tiles[item.gy]?.[item.gx] === TileType.BLOCK) continue;
-        const d = Math.abs(item.gx - gx) + Math.abs(item.gy - gy);
-        if (d <= 5 && d < bestDist && !dangerSet.has(`${item.gx},${item.gy}`)) {
-          bestDist = d;
-          targetGx = item.gx;
-          targetGy = item.gy;
-        }
+    const addTarget = (tx: number, ty: number, kind: BotTarget['kind'], bonus = 0): void => {
+      if (tx < 0 || ty < 0 || tx >= gridWidth || ty >= gridHeight) return;
+      const distance = Math.abs(tx - gx) + Math.abs(ty - gy);
+      const priority = getBotTargetPriority(personality, kind);
+      const distanceWeight = personality === 'tactician' && kind === 'hostile' ? 0.9 : 1;
+      const score = priority * 22 + distance * distanceWeight - bonus;
+      if (score < bestTargetScore) {
+        bestTargetScore = score;
+        target = { gx: tx, gy: ty, kind };
       }
-      if (bestDist === Infinity) {
-        for (const other of this.players) {
-          if (other === bot || other.isDead || other.isDowned) continue;
-          if (!shouldHarmTargetInMode({ mode: this.gameMode, attackerPlayerId: bot.id, attackerTeam: bot.team, targetPlayer: other })) {
-            continue;
-          }
-          const ox = Math.floor((other.x + other.width / 2) / TILE_SIZE);
-          const oy = Math.floor((other.y + other.height / 2) / TILE_SIZE);
-          const d = Math.abs(ox - gx) + Math.abs(oy - gy);
-          if (d < bestDist) {
-            bestDist = d;
-            targetGx = ox;
-            targetGy = oy;
-            hasCombatTarget = true;
-          }
-        }
-        for (const enemy of this.enemies) {
-          if (enemy.dying) continue;
-          const ex = Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE);
-          const ey = Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE);
-          const d = Math.abs(ex - gx) + Math.abs(ey - gy);
-          if (d < bestDist) {
-            bestDist = d;
-            targetGx = ex;
-            targetGy = ey;
-            hasCombatTarget = true;
-          }
+    };
+
+    // Each role values different objectives. Guardian rescues, hunter pressures,
+    // tactician seeks firing lanes, and opportunist favors upgrades and openings.
+    if (this.gameMode === 'coop') {
+      const downedAlly = this.players.find((other) => other !== bot && other.isDowned && !other.isDead);
+      if (downedAlly) {
+        addTarget(
+          Math.floor((downedAlly.x + downedAlly.width / 2) / TILE_SIZE),
+          Math.floor((downedAlly.y + downedAlly.height / 2) / TILE_SIZE),
+          'rescue',
+          personality === 'guardian' ? 8 : 0
+        );
+      }
+    }
+
+    const itemRange = personality === 'opportunist' ? 14 : personality === 'guardian' ? 9 : 7;
+    for (const item of this.items) {
+      if (this.tiles[item.gy]?.[item.gx] !== TileType.EMPTY) continue;
+      if (dangerSet.has(`${item.gx},${item.gy}`)) continue;
+      const distance = Math.abs(item.gx - gx) + Math.abs(item.gy - gy);
+      if (distance <= itemRange) addTarget(item.gx, item.gy, 'item');
+    }
+
+    for (const other of this.players) {
+      if (other === bot || other.isDead || other.isDowned) continue;
+      if (
+        !shouldHarmTargetInMode({
+          mode: this.gameMode,
+          attackerPlayerId: bot.id,
+          attackerTeam: bot.team,
+          targetPlayer: other,
+        })
+      ) {
+        continue;
+      }
+      const ox = Math.floor((other.x + other.width / 2) / TILE_SIZE);
+      const oy = Math.floor((other.y + other.height / 2) / TILE_SIZE);
+      hostiles.push({ x: ox, y: oy });
+      addTarget(ox, oy, 'hostile');
+    }
+
+    for (const enemy of this.enemies) {
+      if (enemy.dying || enemy.hp <= 0) continue;
+      const ex = Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE);
+      const ey = Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE);
+      hostiles.push({ x: ex, y: ey });
+      addTarget(ex, ey, 'hostile');
+    }
+
+    if (this.boss && !this.boss.defeated) {
+      const bx = Math.floor((this.boss.x + this.boss.width / 2) / TILE_SIZE);
+      const by = Math.floor((this.boss.y + this.boss.height / 2) / TILE_SIZE);
+      hostiles.push({ x: bx, y: by });
+      addTarget(bx, by, 'hostile');
+    }
+
+    // If no immediate objective dominates, approach a nearby destructible block
+    // from an open neighboring tile instead of wandering toward a fixed map center.
+    for (let ty = Math.max(1, gy - 5); ty <= Math.min(gridHeight - 2, gy + 5); ty++) {
+      for (let tx = Math.max(1, gx - 5); tx <= Math.min(gridWidth - 2, gx + 5); tx++) {
+        if (this.tiles[ty]?.[tx] !== TileType.BLOCK) continue;
+        for (const direction of ['up', 'down', 'left', 'right'] as Direction[]) {
+          const vector = DIR_VECTOR[direction];
+          const approachX = tx + vector.dx;
+          const approachY = ty + vector.dy;
+          if (!canStep(approachX, approachY) || dangerSet.has(`${approachX},${approachY}`)) continue;
+          addTarget(approachX, approachY, 'block');
         }
       }
     }
 
+    const targetGx = target?.gx ?? Math.floor(gridWidth / 2);
+    const targetGy = target?.gy ?? Math.floor(gridHeight / 2);
     const dirs: Direction[] = ['up', 'down', 'left', 'right'];
-    let chosenDir: Direction | null = bot.dir;
+    const recentTiles = bot.botRecentTiles ?? [];
+    const pathHistory = (bot.botLoopRecoveryMs ?? 0) > 0
+      ? [...recentTiles, ...recentTiles.slice(0, 6)]
+      : recentTiles;
 
-    // 1. Escape nearest safe tile via short BFS if in blast zone
+    let chosenDir: Direction | null = bot.dir;
+    const forward = DIR_VECTOR[bot.dir];
+    const forwardSafe = canStep(gx + forward.dx, gy + forward.dy) &&
+      !dangerSet.has(`${gx + forward.dx},${gy + forward.dy}`);
+
     if (inDanger) {
-      const visited = new Set<string>([`${gx},${gy}`]);
-      const queue: Array<{ x: number; y: number; firstDir: Direction }> = [];
-      for (const d of dirs) {
-        const v = DIR_VECTOR[d];
-        const nx = gx + v.dx;
-        const ny = gy + v.dy;
-        if (canStep(nx, ny)) {
-          queue.push({ x: nx, y: ny, firstDir: d });
-          visited.add(`${nx},${ny}`);
+      // Emergency routing prioritizes leaving every currently predicted blast cell.
+      chosenDir = findBotPathDirection(
+        { x: gx, y: gy },
+        { x: gx, y: gy },
+        gridWidth,
+        gridHeight,
+        canStep,
+        {
+          personality,
+          dangerTiles: dangerSet,
+          recentTiles: pathHistory,
+          currentDirection: bot.dir,
+          allowDanger: true,
+          seekSafeTile: true,
         }
-      }
-      let foundSafe: Direction | null = null;
-      while (queue.length > 0 && visited.size < 45) {
-        const cur = queue.shift()!;
-        if (!dangerSet.has(`${cur.x},${cur.y}`)) {
-          foundSafe = cur.firstDir;
-          break;
-        }
-        for (const d of dirs) {
-          const v = DIR_VECTOR[d];
-          const nx = cur.x + v.dx;
-          const ny = cur.y + v.dy;
-          const k = `${nx},${ny}`;
-          if (!visited.has(k) && canStep(nx, ny)) {
-            visited.add(k);
-            queue.push({ x: nx, y: ny, firstDir: cur.firstDir });
+      );
+      bot.botTurnCommitMs = 120;
+    } else {
+      const nearestThreatDistance = hostiles.reduce(
+        (best, hostile) => Math.min(best, Math.abs(hostile.x - gx) + Math.abs(hostile.y - gy)),
+        Infinity
+      );
+      const shouldRetreat =
+        personality === 'guardian' &&
+        bot.health <= Math.max(1, bot.maxHealth * 0.4) &&
+        nearestThreatDistance <= 4;
+
+      const mustReplan =
+        (bot.botTurnCommitMs ?? 0) <= 0 ||
+        !forwardSafe ||
+        (bot.botLoopRecoveryMs ?? 0) > 0 ||
+        (bot.botNoProgressMs ?? 0) >= 750;
+
+      if (mustReplan) {
+        if (shouldRetreat) {
+          const retreatOptions = dirs.filter((direction) => {
+            const vector = DIR_VECTOR[direction];
+            const nx = gx + vector.dx;
+            const ny = gy + vector.dy;
+            return canStep(nx, ny) && !dangerSet.has(`${nx},${ny}`);
+          });
+          retreatOptions.sort((a, b) => {
+            const av = DIR_VECTOR[a];
+            const bv = DIR_VECTOR[b];
+            const aThreat = hostiles.reduce(
+              (best, h) => Math.min(best, Math.abs(gx + av.dx - h.x) + Math.abs(gy + av.dy - h.y)),
+              Infinity
+            );
+            const bThreat = hostiles.reduce(
+              (best, h) => Math.min(best, Math.abs(gx + bv.dx - h.x) + Math.abs(gy + bv.dy - h.y)),
+              Infinity
+            );
+            const aVisits = recentTiles.filter((key) => key === `${gx + av.dx},${gy + av.dy}`).length;
+            const bVisits = recentTiles.filter((key) => key === `${gx + bv.dx},${gy + bv.dy}`).length;
+            return bThreat - aThreat || aVisits - bVisits;
+          });
+          chosenDir = retreatOptions[0] ?? null;
+        } else {
+          chosenDir = findBotPathDirection(
+            { x: gx, y: gy },
+            { x: targetGx, y: targetGy },
+            gridWidth,
+            gridHeight,
+            canStep,
+            {
+              personality,
+              dangerTiles: dangerSet,
+              recentTiles: pathHistory,
+              currentDirection: bot.dir,
+            }
+          );
+
+          if (!chosenDir) {
+            const alternatives = dirs.filter((direction) => {
+              const vector = DIR_VECTOR[direction];
+              const nx = gx + vector.dx;
+              const ny = gy + vector.dy;
+              return canStep(nx, ny) && !dangerSet.has(`${nx},${ny}`);
+            });
+            alternatives.sort((a, b) => {
+              const av = DIR_VECTOR[a];
+              const bv = DIR_VECTOR[b];
+              const score = (vector: { dx: number; dy: number }): number => {
+                const nx = gx + vector.dx;
+                const ny = gy + vector.dy;
+                const visits = recentTiles.filter((key) => key === `${nx},${ny}`).length;
+                const distance = Math.abs(nx - targetGx) + Math.abs(ny - targetGy);
+                const reverse = a === OPPOSITE_DIR[bot.dir] ? 1 : 0;
+                return distance * 4 + visits * 3 + reverse;
+              };
+              return score(av) - score(bv);
+            });
+            chosenDir = alternatives[0] ?? null;
           }
         }
-      }
-      chosenDir = foundSafe ?? dirs.find((d) => canStep(gx + DIR_VECTOR[d].dx, gy + DIR_VECTOR[d].dy)) ?? bot.dir;
-    } else if ((bot.botTurnCommitMs ?? 0) <= 0 || !canStep(gx + DIR_VECTOR[bot.dir].dx, gy + DIR_VECTOR[bot.dir].dy)) {
-      // 2. Navigate safely toward target without walking into armed explosions
-      const validDirs = dirs.filter((d) => {
-        const v = DIR_VECTOR[d];
-        const nx = gx + v.dx;
-        const ny = gy + v.dy;
-        return canStep(nx, ny) && !dangerSet.has(`${nx},${ny}`);
-      });
-      if (validDirs.length > 0) {
-        validDirs.sort((a, b) => {
-          const va = DIR_VECTOR[a];
-          const vb = DIR_VECTOR[b];
-          const da = Math.abs(gx + va.dx - targetGx) + Math.abs(gy + va.dy - targetGy);
-          const db = Math.abs(gx + vb.dx - targetGx) + Math.abs(gy + vb.dy - targetGy);
-          return da - db;
-        });
-        chosenDir = Math.random() < 0.8 ? validDirs[0] : validDirs[Math.floor(Math.random() * validDirs.length)];
-        bot.botTurnCommitMs = 260;
-      } else {
+
+        const decisionInterval =
+          personality === 'hunter' ? 180 :
+          personality === 'guardian' ? 300 :
+          personality === 'tactician' ? 230 : 270;
+        bot.botTurnCommitMs = decisionInterval;
+        bot.botNoProgressMs = 0;
+      } else if (!forwardSafe) {
         chosenDir = null;
       }
     }
 
-    // 3. Tactical bomb placement if not in danger & escape exists
+    // Bomb only when the intended target is inside the actual blast pattern, or
+    // a destructible wall is adjacent. Validate the bomb's escape route first.
     if (!inDanger && (bot.botCooldownMs ?? 0) <= 0 && this.tiles[gy]?.[gx] === TileType.EMPTY) {
       const effective = this.getPlayerEffectiveMoveStats(bot);
-      const activeBombs = this.bombs.filter((b) => (b.ownerPlayerId ?? 'p1') === ownerTag && !b.isSubMunition).length;
+      const activeBombs = this.bombs.filter(
+        (bomb) => bomb.owner === 'player' && (bomb.ownerPlayerId ?? 'p1') === ownerTag && !bomb.isSubMunition
+      ).length;
+
       if (activeBombs < effective.maxBombs) {
-        const nearBlock = dirs.some((d) => {
-          const v = DIR_VECTOR[d];
-          return this.tiles[gy + v.dy]?.[gx + v.dx] === TileType.BLOCK;
+        const nearBlock = dirs.some((direction) => {
+          const vector = DIR_VECTOR[direction];
+          return this.tiles[gy + vector.dy]?.[gx + vector.dx] === TileType.BLOCK;
         });
-        const distTarget = Math.abs(targetGx - gx) + Math.abs(targetGy - gy);
-        const nearTarget = hasCombatTarget && (targetGx === gx || targetGy === gy) && distTarget <= effective.bombRange + 1;
-        const safeNeighbors = dirs.filter((d) => {
-          const v = DIR_VECTOR[d];
-          return canStep(gx + v.dx, gy + v.dy) && !dangerSet.has(`${gx + v.dx},${gy + v.dy}`);
-        });
-        if ((nearBlock || nearTarget) && safeNeighbors.length >= 2) {
-          this.triggerActionForPlayer(bot);
-          bot.botCooldownMs = 1550;
-          chosenDir = safeNeighbors[0];
-          bot.botTurnCommitMs = 420;
+        const activeVariant = bot.activeBombVariant ?? 'classic';
+        const predictedBlast = computeBombExplosionCells(this.tiles, gx, gy, effective.bombRange, activeVariant);
+        const targetInBlast = target?.kind === 'hostile' &&
+          predictedBlast.some((cell) => cell.gx === target.gx && cell.gy === target.gy);
+        const shouldPlaceBomb =
+          targetInBlast ||
+          (nearBlock && target?.kind !== 'rescue' && target?.kind !== 'item');
+
+        if (shouldPlaceBomb) {
+          const bombDanger = new Set(dangerSet);
+          for (const cell of predictedBlast) bombDanger.add(`${cell.gx},${cell.gy}`);
+          const safeExitDirs = dirs.filter((direction) => {
+            const vector = DIR_VECTOR[direction];
+            const nx = gx + vector.dx;
+            const ny = gy + vector.dy;
+            return canStep(nx, ny) && !bombDanger.has(`${nx},${ny}`);
+          });
+          const requiredExits = personality === 'guardian' || personality === 'tactician' ? 2 : 1;
+          const escapeDirection = safeExitDirs.length >= requiredExits
+            ? findBotPathDirection(
+                { x: gx, y: gy },
+                { x: gx, y: gy },
+                gridWidth,
+                gridHeight,
+                canStep,
+                {
+                  personality,
+                  dangerTiles: bombDanger,
+                  recentTiles: pathHistory,
+                  currentDirection: bot.dir,
+                  allowDanger: true,
+                  seekSafeTile: true,
+                }
+              )
+            : null;
+
+          if (escapeDirection) {
+            this.triggerActionForPlayer(bot);
+            bot.botCooldownMs =
+              personality === 'hunter' ? 1250 :
+              personality === 'guardian' ? 2100 :
+              personality === 'tactician' ? 1750 : 1550;
+            chosenDir = escapeDirection;
+            bot.botTurnCommitMs = 420;
+          }
         }
       }
     }

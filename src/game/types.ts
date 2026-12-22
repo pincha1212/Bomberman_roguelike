@@ -582,8 +582,7 @@ export interface HudSnapshot {
   capabilities: CapabilityId[];
   isBossStage: boolean;
   isMiniBossStage: boolean;
-  collapseSecondsLeft: number;
-  collapseActive: boolean;
+  /** @deprecated Reserved for legacy HUD snapshots; current builds do not expose collapse. */
   boss: {
     bossType: BossTypeId;
     name: string;

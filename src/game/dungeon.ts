@@ -1,7 +1,7 @@
 import { carveSafeSpawnCorners, getCornerSpawnPoints } from './modes';
 import { petVariantToPowerupId, pickPetEggVariantForLevel } from './pets';
 import { getWorldBiomeForLevel } from './powerups';
-import { isBossStage, isMiniBossStage } from './rules';
+import { isBossStage, isMiniBossStage, isOutsidePlayerSpawnSafetyZones } from './rules';
 import {
   EnemyTypeId,
   GeneratedMapData,
@@ -584,14 +584,8 @@ export function generateArcadeStage(params: {
   const baseCount = isBoss ? 1 : Math.min(8, Math.max(3, 3 + Math.floor(level * 0.45)));
   const minEmptyComponentSize = 8;
 
-  const isFarFromAllSpawns = (pt: GridPoint): boolean => {
-    for (const sp of cornerSpawns) {
-      if (Math.abs(pt.x - sp.x) + Math.abs(pt.y - sp.y) < (playerCount > 1 ? 4 : 5)) {
-        return false;
-      }
-    }
-    return true;
-  };
+  const isFarFromAllSpawns = (pt: GridPoint): boolean =>
+    isOutsidePlayerSpawnSafetyZones(pt.x, pt.y, cornerSpawns);
 
   const findQualifiedEnemySpawns = (): GridPoint[] => {
     const { componentId, sizes } = getEmptyConnectedComponents(tiles);
@@ -653,9 +647,9 @@ export function generateArcadeStage(params: {
   const isMiniBoss = !isBoss && isMiniBossStage(level);
 
   if (isMiniBoss && pool.length > 0) {
-    // Prefer placing the mini-boss at least 6 tiles from every active player corner.
+    // Prefer placing the mini-boss at least 6 radial tiles from every active player corner.
     let bestPoolIdx = pool.findIndex((pt) =>
-      cornerSpawns.every((sp) => Math.abs(pt.x - sp.x) + Math.abs(pt.y - sp.y) >= 6)
+      cornerSpawns.every((sp) => Math.hypot(pt.x - sp.x, pt.y - sp.y) >= 6)
     );
     if (bestPoolIdx < 0) {
       bestPoolIdx = rng.int(0, pool.length - 1);

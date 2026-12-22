@@ -10,11 +10,13 @@ import {
   findGeyserBombRandomLandingTile,
   getBossPhase,
   getEnemyBiomeProfile,
+  getPlayerSpawnSafetyZoneBlockedTiles,
   findSafeEntitySpawnTile,
   findBotPathDirection,
   getBotPersonalityForPlayerIndex,
   getBotTargetPriority,
   isSafeEntitySpawnTile,
+  isOutsidePlayerSpawnSafetyZones,
   initMapCollapse,
   isBossStage,
   isMiniBossStage,
@@ -327,6 +329,30 @@ test('safe spawn search avoids bombs and occupied tiles', () => {
   assert.notDeepEqual(spawn, { x: 4, y: 4 });
   assert.notDeepEqual(spawn, { x: 3, y: 4 });
   assert.equal(isSafeEntitySpawnTile(grid, spawn!.x, spawn!.y, 30, 30, { bombs: [bomb], blockedTiles: blocked }), true);
+});
+
+test('player spawn protection uses a four-tile radial distance from every starting position', () => {
+  const zones = [{ x: 4, y: 4 }, { x: 10, y: 10 }];
+
+  assert.equal(isOutsidePlayerSpawnSafetyZones(7, 4, zones), false);
+  assert.equal(isOutsidePlayerSpawnSafetyZones(6, 6, zones), false);
+  assert.equal(isOutsidePlayerSpawnSafetyZones(8, 4, zones), true);
+  assert.equal(isOutsidePlayerSpawnSafetyZones(7, 7, zones), true);
+});
+
+test('protected spawn tiles block the radial zone and remain blocked after spawn relocation', () => {
+  const grid = makeOpenGrid(11);
+  const zones = [{ x: 5, y: 5 }];
+  const blockedTiles = getPlayerSpawnSafetyZoneBlockedTiles(zones, 11, 11);
+
+  assert.equal(blockedTiles.has('7,5'), true);
+  assert.equal(blockedTiles.has('6,6'), true);
+  assert.equal(blockedTiles.has('9,5'), false);
+
+  const relocated = findSafeEntitySpawnTile(grid, { x: 5, y: 5 }, 30, 30, { blockedTiles });
+  assert.ok(relocated);
+  assert.equal(isOutsidePlayerSpawnSafetyZones(relocated!.x, relocated!.y, zones), true);
+  assert.ok(Math.hypot(relocated!.x - 5, relocated!.y - 5) >= 4);
 });
 
 test('safe spawn validation rejects sealed tiles with no usable exit', () => {

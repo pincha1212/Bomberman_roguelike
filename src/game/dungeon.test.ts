@@ -51,7 +51,7 @@ test('player always spawns at (1,1) with >=2 open escape tiles and pre-seeded Be
     const reachable = getReachableNonWallTiles(map.tiles, map.playerSpawn);
     assert.ok(reachable.size >= 15, `Stage ${level} should have walkable tiles`);
 
-    // Every enemy spawns at Manhattan distance >= 5 from playerSpawn, belongs to the world roster (or DEATH_ECHO mini-boss on level % 4 === 3), and is reachable
+    // Every enemy spawns at least 4 radial tiles from playerSpawn, belongs to the world roster (or DEATH_ECHO mini-boss on level % 4 === 3), and is reachable
     const levelBiome = getWorldBiomeForLevel(level);
     const miniBossCount = map.enemySpawns.filter((e) => e.type === 'DEATH_ECHO').length;
     assert.equal(
@@ -67,8 +67,8 @@ test('player always spawns at (1,1) with >=2 open escape tiles and pre-seeded Be
           `Enemy ${enemy.type} at level ${level} must belong to biome roster (${levelBiome.wallTheme})`
         );
       }
-      const dist = Math.abs(enemy.gx - 1) + Math.abs(enemy.gy - 1);
-      assert.ok(dist >= 5, `Enemy at (${enemy.gx},${enemy.gy}) too close to spawn (${dist})`);
+      const dist = Math.hypot(enemy.gx - 1, enemy.gy - 1);
+      assert.ok(dist >= 4, `Enemy at (${enemy.gx},${enemy.gy}) too close to spawn (${dist})`);
       assert.equal(
         reachable.has(`${enemy.gx},${enemy.gy}`),
         true,
@@ -326,7 +326,7 @@ test('four-player stages preserve safe starting corners and keep enemies and tra
 
     for (const enemy of map.enemySpawns) {
       for (const corner of corners) {
-        const distance = Math.abs(enemy.gx - corner.x) + Math.abs(enemy.gy - corner.y);
+        const distance = Math.hypot(enemy.gx - corner.x, enemy.gy - corner.y);
         assert.ok(distance >= 4, `Enemy at ${enemy.gx},${enemy.gy} is too close to corner ${corner.x},${corner.y}`);
       }
     }

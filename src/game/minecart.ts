@@ -243,11 +243,12 @@ export function createMinecartEntity(
  * Enemies treat these ground carts as solid walls.
  */
 export function getMinecartObstacleTileKeys(
-  minecarts: readonly MinecartEntity[]
+  minecarts: readonly MinecartEntity[],
+  floorLevel: FloorLevel = 0
 ): Set<string> {
   const keys = new Set<string>();
   for (const cart of minecarts) {
-    if (cart.hp <= 0) continue;
+    if (cart.hp <= 0 || (cart.floorLevel ?? 0) !== floorLevel) continue;
     if (cart.isAirborne || cart.elevation > 0) continue;
     const gx = Math.floor((cart.x + cart.width / 2) / TILE_SIZE);
     const gy = Math.floor((cart.y + cart.height / 2) / TILE_SIZE);

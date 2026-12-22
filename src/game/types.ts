@@ -443,6 +443,7 @@ export type TrampolinePhase = 'normal' | 'charging' | 'launching';
 
 export interface TrampolineEntity {
   id: string;
+  floorLevel?: FloorLevel;
   gx: number;
   gy: number;
   phase: TrampolinePhase;
@@ -454,6 +455,7 @@ export interface TrampolineEntity {
 
 export interface ConveyorBelt {
   id: string;
+  floorLevel?: FloorLevel;
   gx: number;
   gy: number;
   dir: Direction;
@@ -466,6 +468,7 @@ export type PressureTrapPhase = 'armed' | 'warning' | 'triggered' | 'cooldown';
 
 export interface PressureTrap {
   id: string;
+  floorLevel?: FloorLevel;
   gx: number;
   gy: number;
   kind: PressureTrapKind;
@@ -487,6 +490,7 @@ export interface RailSegment {
 
 export interface MinecartEntity {
   id: string;
+  floorLevel?: FloorLevel;
   x: number;
   y: number;
   gx: number;

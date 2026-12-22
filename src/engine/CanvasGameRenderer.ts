@@ -822,7 +822,7 @@ export class CanvasGameRenderer {
       observers.push({
         x: p.x + p.width / 2,
         y: p.y + p.height / 2,
-        fullRadiusPx: pVis.ambientRadiusPx,
+        fullRadiusPx: pVis.rangePx,
         fadeRadiusPx: softR + 72,
       });
     }
@@ -830,7 +830,7 @@ export class CanvasGameRenderer {
       observers.push({
         x: px,
         y: py,
-        fullRadiusPx: playerVis.ambientRadiusPx,
+        fullRadiusPx: playerVis.rangePx,
         fadeRadiusPx: this.smoothedVisorRadius + 72,
       });
     }

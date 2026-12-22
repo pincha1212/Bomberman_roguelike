@@ -2562,8 +2562,14 @@ export class GameSimulation {
     const transitionDir = primaryDir ?? fallbackDir;
     const startGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
     const startGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
-    if (currentFloorLevel === 1 && transitionDir && getPlatformConnectionAt(this.platform, 1, startGx, startGy, transitionDir)) {
+    const exitConnection =
+      currentFloorLevel === 1 && transitionDir
+        ? getPlatformConnectionAt(this.platform, 1, startGx, startGy, transitionDir)
+        : null;
+    if (exitConnection) {
       p.floorLevel = 0;
+      p.x += (exitConnection.ground.x - exitConnection.platform.x) * TILE_SIZE;
+      p.y += (exitConnection.ground.y - exitConnection.platform.y) * TILE_SIZE;
     }
     const activeFloorLevel = (p.floorLevel ?? 0) as FloorLevel;
     const movementTiles = this.getTilesForFloorLevel(activeFloorLevel);
@@ -2624,8 +2630,12 @@ export class GameSimulation {
     p.y = res.y;
     const endGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
     const endGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
-    if (activeFloorLevel === 0 && getPlatformConnectionAt(this.platform, 0, endGx, endGy, p.dir)) {
+    const entryConnection =
+      activeFloorLevel === 0 ? getPlatformConnectionAt(this.platform, 0, endGx, endGy, p.dir) : null;
+    if (entryConnection) {
       p.floorLevel = 1;
+      p.x += (entryConnection.platform.x - entryConnection.ground.x) * TILE_SIZE;
+      p.y += (entryConnection.platform.y - entryConnection.ground.y) * TILE_SIZE;
       this.spawnFloater('PLATAFORMA ELEVADA', p.x + p.width / 2, p.y - 8, '#7dd3fc');
     }
     p.isMoving = res.moved && Boolean(primaryDir);

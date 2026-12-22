@@ -4006,6 +4006,9 @@ export class GameSimulation {
       let dirtyTile = false;
       if (tile === TileType.BLOCK) {
         explosionTiles[cell.gy][cell.gx] = TileType.EMPTY;
+        if (floorLevel === 0 && cell.gx < (this.tiles[0]?.length ?? 0)) {
+          this.tiles[cell.gy][cell.gx] = TileType.EMPTY;
+        }
         this.blocksBroken += 1;
         dirtyTile = true;
         this.addScoreForPlayer(blockScorer, 20);
@@ -4018,7 +4021,14 @@ export class GameSimulation {
         );
         this.maybeSpawnDropFromBlock(cell.gx, cell.gy, floorLevel);
       }
-      if (floorLevel === 0 && tile !== undefined && tile !== TileType.WALL && this.dirtTiles[cell.gy] && !this.dirtTiles[cell.gy][cell.gx]) {
+      if (
+        floorLevel === 0 &&
+        cell.gx < (this.tiles[0]?.length ?? 0) &&
+        tile !== undefined &&
+        tile !== TileType.WALL &&
+        this.dirtTiles[cell.gy] &&
+        !this.dirtTiles[cell.gy][cell.gx]
+      ) {
         this.dirtTiles[cell.gy][cell.gx] = true;
         dirtyTile = true;
       }
@@ -4031,7 +4041,7 @@ export class GameSimulation {
       this.gridRevision += 1;
       if (changedTiles.length <= 12) {
         for (const pt of changedTiles) {
-          this.renderer.updateTerrainTile(pt.x, pt.y, explosionTiles, this.mapVisualSalt, floorLevel === 0 ? this.dirtTiles : undefined, this.wallTheme);
+          this.renderer.updateTerrainTile(pt.x, pt.y, this.tiles, this.mapVisualSalt, this.dirtTiles, this.wallTheme);
         }
       } else {
         this.renderer.invalidateTerrain();
@@ -5377,6 +5387,9 @@ export class GameSimulation {
         this.collapse.fallingBlocks.splice(i, 1);
         if (this.tiles[fb.gy]?.[fb.gx] !== undefined) {
           this.tiles[fb.gy][fb.gx] = TileType.WALL;
+          if (this.connectedGroundTiles?.[fb.gy]?.[fb.gx] !== undefined) {
+            this.connectedGroundTiles[fb.gy][fb.gx] = TileType.WALL;
+          }
           this.gridRevision += 1;
           this.renderer.updateTerrainTile(fb.gx, fb.gy, this.tiles, this.mapVisualSalt, this.dirtTiles, this.wallTheme);
 

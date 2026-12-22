@@ -70,10 +70,12 @@ test('platform footprint and upper-level solid/destructible tiles are explicit',
   const { x, y } = platform.bounds;
   assert.equal(isInsideRaisedPlatform(platform, x + 2, y + 2), true);
   assert.equal(isInsideRaisedPlatform(platform, 1, 1), false);
+  assert.deepEqual(platform.bounds, { x, y, width: 7, height: 7 });
   assert.equal(platform.tiles[y + 1][x + 1], TileType.WALL);
-  assert.equal(platform.tiles[y + 2][x + 3], TileType.BLOCK);
-  assert.equal(platform.tiles[y + 2][x + 2], TileType.EMPTY);
-  assert.equal(platform.tiles[y + 3][x + 2], TileType.EMPTY);
+  assert.equal(platform.tiles[y + 3][x + 5], TileType.BLOCK);
+  assert.equal(platform.tiles[y + 5][x + 1], TileType.BLOCK);
+  assert.equal(platform.tiles[y + 3][x + 3], TileType.EMPTY);
+  assert.equal(platform.tiles[y + 4][x + 3], TileType.EMPTY);
 });
 
 test('boss stages, spawn safety zones and undersized maps do not generate a raised platform', () => {
@@ -90,30 +92,51 @@ test('boss stages, spawn safety zones and undersized maps do not generate a rais
   const safeRng = createRng('platform-spawn-safe');
   assert.equal(
     generateRaisedPlatformLayer(makeGround(), () => safeRng.next(), {
-      spawnZones: [{ x: 5, y: 7 }, { x: 9, y: 7 }],
+      spawnZones: [{ x: 7, y: 3 }, { x: 7, y: 11 }],
     }),
     null
   );
 });
 
-test('normal generated stages can host a raised platform without altering their ground routes', () => {
-  const stages = Array.from({ length: 24 }, (_, index) => {
+test('every normal generated stage has a visible raised board and two protected entrances', () => {
+  const stages = Array.from({ length: 48 }, (_, index) => {
     const level = index + 1;
     return generateArcadeStage({
       seed: `raised-platform-stage-${level}`,
       level,
+      playerCount: level % 2 === 0 ? 4 : 1,
       isBoss: level % 4 === 0,
     });
   });
-  const generatedPlatforms = stages.filter((stage) => stage.platform);
 
-  assert.ok(generatedPlatforms.length > 0, 'At least one normal stage should generate a raised platform');
-  for (const stage of generatedPlatforms) {
+  for (const [index, stage] of stages.entries()) {
+    const level = index + 1;
+    if (level % 4 === 0) {
+      assert.equal(stage.platform, null, `Boss level ${level} must not receive a raised board`);
+      continue;
+    }
+
+    assert.ok(stage.platform, `Normal level ${level} must always receive a raised board`);
     const platform = stage.platform!;
     assert.equal(validateRaisedPlatformLayer(platform), true);
+    assert.equal(platform.bounds.width, 7);
+    assert.equal(platform.bounds.height, 7);
+
     for (const connection of platform.connections) {
       assert.equal(stage.tiles[connection.ground.y][connection.ground.x], TileType.EMPTY);
       assert.equal(platform.tiles[connection.platform.y][connection.platform.x], TileType.EMPTY);
+      assert.equal(
+        stage.enemySpawns.some((spawn) => spawn.gx === connection.ground.x && spawn.gy === connection.ground.y),
+        false
+      );
+      assert.equal(
+        stage.itemSpawns.some((spawn) => spawn.gx === connection.ground.x && spawn.gy === connection.ground.y),
+        false
+      );
+      assert.equal(
+        stage.trampolines.some((spawn) => spawn.gx === connection.ground.x && spawn.gy === connection.ground.y),
+        false
+      );
     }
   }
 });

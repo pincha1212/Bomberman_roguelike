@@ -64,7 +64,7 @@ export function generateRaisedPlatformLayer(
   const reserved = options.reservedTileKeys ?? new Set<string>();
   const spawnZones = options.spawnZones ?? [];
   const x = Math.floor((width - 7) / 2);
-  const y = Math.floor((height - 7) / 2);
+  const y = Math.floor((height - 7) / 2) + 1;
   const bounds = { x, y, width: 7, height: 7 };
   if (x < 1 || y < 1 || x + 7 >= width - 1 || y + 7 >= height - 1) return null;
 

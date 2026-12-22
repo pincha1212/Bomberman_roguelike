@@ -1155,7 +1155,7 @@ export class CanvasGameRenderer {
         ctx.restore();
       } else {
         ctx.save();
-        ctx.translate(floorOffsetXFor(entry.floorLevel), 0);
+        ctx.translate(floorOffsetXFor(entry.floorLevel), floorOffsetYFor(entry.floorLevel));
         drawBombTelegraph2D(ctx, entry.bomb, floorTilesFor(entry.floorLevel), animTimeMs);
         ctx.restore();
       }
@@ -1166,12 +1166,12 @@ export class CanvasGameRenderer {
       if (entry.alpha < 0.995) {
         ctx.save();
         ctx.globalAlpha = entry.alpha;
-        ctx.translate(floorOffsetXFor(entry.floorLevel), 0);
+        ctx.translate(floorOffsetXFor(entry.floorLevel), floorOffsetYFor(entry.floorLevel));
         drawBomb2D(ctx, entry.bomb, player, animTimeMs);
         ctx.restore();
       } else {
         ctx.save();
-        ctx.translate(floorOffsetXFor(entry.floorLevel), 0);
+        ctx.translate(floorOffsetXFor(entry.floorLevel), floorOffsetYFor(entry.floorLevel));
         drawBomb2D(ctx, entry.bomb, player, animTimeMs);
         ctx.restore();
       }
@@ -1267,6 +1267,7 @@ export class CanvasGameRenderer {
       if (bomb.state === 'CARRIED' || bomb.state === 'THROWN') {
         const bombFloor = (bomb.floorLevel ?? 0) as 0 | 1;
         const bombOffsetX = floorOffsetXFor(bombFloor);
+        const bombOffsetY = floorOffsetYFor(bombFloor);
         const targetAlpha =
           !isPlayingVision || bomb.state === 'CARRIED'
             ? 1
@@ -1276,7 +1277,7 @@ export class CanvasGameRenderer {
                 lights: dynamicLights,
                 priority: 'critical',
                 rx: bomb.px - 14 + bombOffsetX,
-                ry: bomb.py - 14,
+                ry: bomb.py - 14 + bombOffsetY,
                 rw: 28,
                 rh: 28,
               });
@@ -1293,7 +1294,7 @@ export class CanvasGameRenderer {
             ctx.restore();
           } else {
             ctx.save();
-            ctx.translate(bombOffsetX, 0);
+            ctx.translate(bombOffsetX, bombOffsetY);
             drawBomb2D(ctx, bomb, player, animTimeMs);
             ctx.restore();
           }

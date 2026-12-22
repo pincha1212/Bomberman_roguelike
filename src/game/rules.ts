@@ -339,6 +339,45 @@ export interface EntitySpawnOptions {
   requireEscapeRoute?: boolean;
 }
 
+export const PLAYER_SPAWN_SAFE_RADIUS_TILES = 4;
+
+/** True only when a candidate is at least the required radial distance from every level-start player position. */
+export function isOutsidePlayerSpawnSafetyZones(
+  gx: number,
+  gy: number,
+  spawnZones: readonly GridPoint[],
+  minDistance = PLAYER_SPAWN_SAFE_RADIUS_TILES
+): boolean {
+  if (!Number.isFinite(gx) || !Number.isFinite(gy) || !Number.isFinite(minDistance)) return false;
+  const radius = Math.max(0, minDistance);
+  return spawnZones.every(
+    (spawn) =>
+      Number.isFinite(spawn.x) &&
+      Number.isFinite(spawn.y) &&
+      Math.hypot(gx - spawn.x, gy - spawn.y) >= radius
+  );
+}
+
+/** Builds the immutable set of map tiles protected around the players' starting positions. */
+export function getPlayerSpawnSafetyZoneBlockedTiles(
+  spawnZones: readonly GridPoint[],
+  gridWidth: number,
+  gridHeight: number,
+  minDistance = PLAYER_SPAWN_SAFE_RADIUS_TILES
+): Set<string> {
+  const blocked = new Set<string>();
+  if (spawnZones.length === 0 || !Number.isFinite(minDistance) || minDistance <= 0) return blocked;
+
+  for (let gy = 1; gy < gridHeight - 1; gy++) {
+    for (let gx = 1; gx < gridWidth - 1; gx++) {
+      if (!isOutsidePlayerSpawnSafetyZones(gx, gy, spawnZones, minDistance)) {
+        blocked.add(`${gx},${gy}`);
+      }
+    }
+  }
+  return blocked;
+}
+
 /** True only when an entity can spawn on the tile and has a usable exit. */
 export function isSafeEntitySpawnTile(
   tiles: TileType[][],

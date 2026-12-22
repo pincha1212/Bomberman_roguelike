@@ -911,13 +911,36 @@ export class CanvasGameRenderer {
         }
       }
 
-      // The frame traces the real perimeter; the two openings remain open.
+      // The perimeter frame is deliberately broken at both real west-wall doors.
+      const frameLeft = boardX + 2;
+      const frameRight = boardX + boardWorldWidth - 2;
+      const frameTop = boardY + 2;
+      const frameBottom = boardY + boardWorldHeight - 2;
+      const doorRanges = platform.connections
+        .flatMap((connection) => connection.platformOpening)
+        .filter((point, index, all) => all.findIndex((candidate) => candidate.y === point.y) === index)
+        .map((point) => ({
+          top: point.y * TILE_SIZE - platform.elevationPx,
+          bottom: (point.y + 1) * TILE_SIZE - platform.elevationPx,
+        }))
+        .sort((a, b) => a.top - b.top);
       ctx.strokeStyle = 'rgba(125, 211, 252, 0.95)';
       ctx.lineWidth = 4;
-      ctx.strokeRect(boardX + 2, boardY + 2, boardWorldWidth - 4, boardWorldHeight - 4);
-      ctx.strokeStyle = 'rgba(30, 64, 90, 0.95)';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(boardX + 7, boardY + 7, boardWorldWidth - 14, boardWorldHeight - 14);
+      ctx.beginPath();
+      ctx.moveTo(frameLeft, frameTop);
+      ctx.lineTo(frameRight, frameTop);
+      ctx.lineTo(frameRight, frameBottom);
+      ctx.lineTo(frameLeft, frameBottom);
+      let frameCursorY = frameBottom;
+      for (let i = doorRanges.length - 1; i >= 0; i--) {
+        const door = doorRanges[i];
+        ctx.moveTo(frameLeft, frameCursorY);
+        ctx.lineTo(frameLeft, door.bottom);
+        frameCursorY = door.top;
+      }
+      ctx.moveTo(frameLeft, frameCursorY);
+      ctx.lineTo(frameLeft, frameTop);
+      ctx.stroke();
 
       ctx.fillStyle = 'rgba(191, 219, 254, 0.96)';
       ctx.font = 'bold 11px sans-serif';

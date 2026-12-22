@@ -2604,20 +2604,43 @@ export class GameSimulation {
         if (shouldPlaceBomb) {
           const bombDanger = new Set(dangerSet);
           for (const cell of predictedBlast) bombDanger.add(`${cell.gx},${cell.gy}`);
-          const safeExitDirs = dirs.filter((direction) => {
+          // A valid escape may need to cross several tiles inside the bomb radius.
+          // Check that each candidate first step has a complete route beyond the blast,
+          // without allowing the bot to step back onto the bomb after leaving it.
+          const canStepAfterBomb = (tx: number, ty: number): boolean =>
+            (tx !== gx || ty !== gy) && canStep(tx, ty);
+          const viableEscapeDirs = dirs.filter((direction) => {
             const vector = DIR_VECTOR[direction];
             const nx = gx + vector.dx;
             const ny = gy + vector.dy;
-            return canStep(nx, ny) && !bombDanger.has(`${nx},${ny}`);
+            if (!canStepAfterBomb(nx, ny)) return false;
+            if (!bombDanger.has(`${nx},${ny}`)) return true;
+            return Boolean(
+              findBotPathDirection(
+                { x: nx, y: ny },
+                { x: nx, y: ny },
+                gridWidth,
+                gridHeight,
+                canStepAfterBomb,
+                {
+                  personality,
+                  dangerTiles: bombDanger,
+                  recentTiles: pathHistory,
+                  currentDirection: direction,
+                  allowDanger: true,
+                  seekSafeTile: true,
+                }
+              )
+            );
           });
           const requiredExits = personality === 'guardian' || personality === 'tactician' ? 2 : 1;
-          const escapeDirection = safeExitDirs.length >= requiredExits
+          const escapeDirection = viableEscapeDirs.length >= requiredExits
             ? findBotPathDirection(
                 { x: gx, y: gy },
                 { x: gx, y: gy },
                 gridWidth,
                 gridHeight,
-                canStep,
+                canStepAfterBomb,
                 {
                   personality,
                   dangerTiles: bombDanger,

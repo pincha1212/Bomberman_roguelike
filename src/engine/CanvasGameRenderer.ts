@@ -1483,15 +1483,19 @@ export class CanvasGameRenderer {
     }
 
     // 13. Floating combat/pickup text (visible near any observer or active light)
+    const worldFloaters = floaters.map((fl) => ({
+      ...fl,
+      x: fl.x + floorOffsetXFor((fl.floorLevel ?? 0) as 0 | 1),
+    }));
     const visibleFloaters = isPlayingVision
-      ? floaters.filter((fl) => {
+      ? worldFloaters.filter((fl) => {
           for (const obs of observers) {
             if (Math.hypot(fl.x - obs.x, fl.y - obs.y) <= obs.fadeRadiusPx + 36) return true;
           }
           const { illumination } = computeLightIlluminationAt(fl.x, fl.y, dynamicLights);
           return illumination > 0.2;
         })
-      : floaters;
+      : worldFloaters;
     drawFloaters2D(ctx, visibleFloaters);
 
     ctx.restore();

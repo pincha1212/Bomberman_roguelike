@@ -1,11 +1,13 @@
 import {
   Direction,
+  FloorLevel,
   GridPoint,
   MinecartEntity,
   RailKind,
   RailSegment,
   TILE_SIZE,
 } from './types';
+import { areOnSameFloor } from './platforms';
 
 export const MINECART_SIZE = 34;
 export const MINECART_MAX_HP = 3;
@@ -203,6 +205,7 @@ export function createMinecartEntity(
 
   return {
     id,
+    floorLevel: 0,
     x,
     y,
     gx: rail.gx,
@@ -578,10 +581,12 @@ export function findNearbyBoardableMinecart(params: {
   playerY: number;
   playerWidth: number;
   playerHeight: number;
+  floorLevel?: FloorLevel;
   minecarts: readonly MinecartEntity[];
   maxDistPx?: number;
 }): MinecartEntity | null {
   const { playerX, playerY, playerWidth, playerHeight, minecarts } = params;
+  const floorLevel = params.floorLevel ?? 0;
   const maxDist = params.maxDistPx ?? 26;
   const pcx = playerX + playerWidth / 2;
   const pcy = playerY + playerHeight / 2;
@@ -589,7 +594,13 @@ export function findNearbyBoardableMinecart(params: {
   let best: MinecartEntity | null = null;
   let bestDist = maxDist;
   for (const cart of minecarts) {
-    if (cart.hp <= 0 || cart.riderPlayerId !== null || cart.isAirborne || cart.elevation > 0) continue;
+    if (
+      cart.hp <= 0 ||
+      cart.riderPlayerId !== null ||
+      cart.isAirborne ||
+      cart.elevation > 0 ||
+      !areOnSameFloor(cart.floorLevel, floorLevel)
+    ) continue;
     if (cart.dismountLockMs > 0) continue;
     const ccx = cart.x + cart.width / 2;
     const ccy = cart.y + cart.height / 2;

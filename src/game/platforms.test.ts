@@ -92,7 +92,7 @@ test('boss stages, spawn safety zones and undersized maps do not generate a rais
   const safeRng = createRng('platform-spawn-safe');
   assert.equal(
     generateRaisedPlatformLayer(makeGround(), () => safeRng.next(), {
-      spawnZones: [{ x: 7, y: 3 }, { x: 7, y: 11 }],
+      spawnZones: [{ x: 5, y: 7 }, { x: 9, y: 7 }],
     }),
     null
   );

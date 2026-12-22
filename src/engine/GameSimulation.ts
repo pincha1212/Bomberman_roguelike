@@ -4426,7 +4426,10 @@ export class GameSimulation {
         if ((hasVisualLead && distPlayer <= 4) || nearHotBomb) {
           const vec = DIR_VECTOR[e.dir];
           const dest = findMountJumpLandingTile(this.tiles, this.bombs, egx, egy, vec.dx, vec.dy, 2);
-          if (dest.x !== egx || dest.y !== egy) {
+          if (
+            (dest.x !== egx || dest.y !== egy) &&
+            !minecartWalls.has(`${dest.x},${dest.y}`)
+          ) {
             e.isJumping = true;
             e.jumpProgress = 0;
             e.jumpDurationMs = 340;

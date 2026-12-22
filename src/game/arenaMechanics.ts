@@ -217,7 +217,7 @@ export interface ConveyorBombStepResult {
  * or directly into a geyser tile happens naturally as its (gx, gy) updates.
  */
 export function stepConveyorPushBomb(params: {
-  bomb: Pick<BombEntity, 'id' | 'px' | 'py' | 'gx' | 'gy' | 'state'>;
+  bomb: Pick<BombEntity, 'id' | 'px' | 'py' | 'gx' | 'gy' | 'state' | 'floorLevel'>;
   conveyors: readonly ConveyorBelt[];
   tiles: TileType[][];
   otherBombs: readonly Pick<BombEntity, 'id' | 'gx' | 'gy' | 'state'>[];

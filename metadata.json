@@ -1,0 +1,5 @@
+{
+  "name": "Bomberman Arcade 2D",
+  "description": "Bomberman clásico arcade en 2D con poderes, mascotas evolutivas de 4 variantes con habilidades tácticas, patada de bombas y jefes por escenario.",
+  "capabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

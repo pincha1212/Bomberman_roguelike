@@ -159,6 +159,13 @@ export interface PlayerState {
   botLastTileKey?: string;
   botNoProgressMs?: number;
   botLoopRecoveryMs?: number;
+  botObjective?: {
+    gx: number;
+    gy: number;
+    kind: 'rescue' | 'hostile' | 'item' | 'block' | 'support';
+    objectiveGx: number;
+    objectiveGy: number;
+  };
   x: number;
   y: number;
   width: number;

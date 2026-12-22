@@ -1,6 +1,7 @@
 import { BOSS_STAGE_INTERVAL } from './powerups';
 import {
   BombEntity,
+  BotPersonalityId,
   CollapseBlock,
   Direction,
   EnemyBehaviorId,

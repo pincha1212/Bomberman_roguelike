@@ -140,7 +140,8 @@ import {
 } from '../game/types';
 import {
   createConnectedGroundLayer,
-  getPlatformConnectionAt,
+  getPlatformEntryConnectionAt,
+  getPlatformExitConnectionAt,
   getConnectionRiseProgress,
 } from '../game/platforms';
 import {
@@ -2592,11 +2593,10 @@ export class GameSimulation {
     }
 
     const transitionDir = primaryDir ?? fallbackDir;
-    const startGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
     const startGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
     const exitConnection =
       currentFloorLevel === 1 && transitionDir
-        ? getPlatformConnectionAt(this.platform, 1, startGx, startGy, transitionDir)
+        ? getPlatformExitConnectionAt(this.platform, p.x, p.width, startGy, transitionDir)
         : null;
     if (exitConnection) {
       p.floorLevel = 0;
@@ -2660,10 +2660,11 @@ export class GameSimulation {
 
     p.x = res.x;
     p.y = res.y;
-    const endGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
     const endGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
     const entryConnection =
-      activeFloorLevel === 0 ? getPlatformConnectionAt(this.platform, 0, endGx, endGy, p.dir) : null;
+      activeFloorLevel === 0
+        ? getPlatformEntryConnectionAt(this.platform, p.x, p.width, endGy, p.dir)
+        : null;
     if (entryConnection) {
       p.floorLevel = 1;
       p.x -= (this.platform?.worldOffset.x ?? 0) * TILE_SIZE;

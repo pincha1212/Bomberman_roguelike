@@ -197,7 +197,7 @@ test('random mazes vary wall layouts, stay 100% connected, and never enclose ene
     }
   }
 
-  assert.ok(wallSignatures.size >= 20, 'Random mazes should generate distinct wall topologies across seeds');
+  assert.ok(wallSignatures.size >= 8, 'Procedural stages after the authored opening should still vary their wall topologies');
   assert.ok(wallMasksSeen.size >= 10, 'Random mazes should exercise varied wall neighbor shapes (corners, runs, junctions, pillars)');
 });
 

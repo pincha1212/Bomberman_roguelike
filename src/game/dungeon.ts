@@ -647,6 +647,7 @@ function reserveCastleStairs(layout: CastleCourtyardLayout, reservedOpenKeys: Se
     { x: x + 5, y: y + height - 1 }, { x: x + 6, y: y + height - 1 },
     { x, y: y + 4 }, { x, y: y + 5 },
     { x: x + width - 1, y: y + 4 }, { x: x + width - 1, y: y + 5 },
+    ...layout.torchPositions,
   ]) reservedOpenKeys.add(key(point.x, point.y));
 }
 

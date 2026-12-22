@@ -15,6 +15,8 @@ import {
 
 const UINT32_MAX_PLUS_ONE = 4294967296;
 export const DESTRUCTIBLE_VARIANT_COUNT = 57;
+export const ARCADE_STAGE_WIDTH = 30;
+export const ARCADE_STAGE_HEIGHT = 26;
 export const WALL_THEMES: readonly WallThemeId[] = [
   'stone',
   'ice',
@@ -536,8 +538,8 @@ export function generateArcadeStage(params: {
   const destructibleVariant = selectLevelDestructibleVariant(seed, level);
   const wallTheme = biome.wallTheme;
 
-  const width = 15;
-  const height = 15;
+  const width = ARCADE_STAGE_WIDTH;
+  const height = ARCADE_STAGE_HEIGHT;
   const cornerSpawns = getCornerSpawnPoints(width, height).slice(0, playerCount);
   const playerSpawn: GridPoint = cornerSpawns[0] ?? { x: 1, y: 1 };
 
@@ -562,11 +564,9 @@ export function generateArcadeStage(params: {
   const reservedRailKeys = getReservedRailCorridorKeys(width, height, isBoss);
   const platformAccessKeys = (isBoss ? [] : getRaisedPlatformGroundAccessTiles(width, height)).flatMap((point) => [
     key(point.x, point.y),
-    key(point.x, point.y + 1),
-    key(point.x + 1, point.y),
-    key(point.x + 1, point.y + 1),
+    key(point.x - 1, point.y),
   ]);
-  const reservedOpenKeys = new Set([...reservedRailKeys, ...platformAccessKeys]);
+  const reservedOpenKeys = new Set([...reservedRailKeys, ...platformAccessKeys, ...safeKeys]);
 
   // Classic Bomberman pillar lattice + smart random wall unions (biconnected, zero dead-ends)
   buildBombermanPillarUnions({

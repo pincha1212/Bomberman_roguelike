@@ -562,7 +562,9 @@ export function generateArcadeStage(params: {
   const reservedRailKeys = getReservedRailCorridorKeys(width, height, isBoss);
   const platformAccessKeys = (isBoss ? [] : getRaisedPlatformGroundAccessTiles(width, height)).flatMap((point) => [
     key(point.x, point.y),
-    key(point.x - 1, point.y),
+    key(point.x, point.y + 1),
+    key(point.x + 1, point.y),
+    key(point.x + 1, point.y + 1),
   ]);
   const reservedOpenKeys = new Set([...reservedRailKeys, ...platformAccessKeys]);
 
@@ -588,7 +590,9 @@ export function generateArcadeStage(params: {
   });
   if (platform) {
     for (const connection of platform.connections) {
-      reservedOpenKeys.add(key(connection.ground.x, connection.ground.y));
+      for (const cell of [connection.ground, ...connection.groundOpening]) {
+        reservedOpenKeys.add(key(cell.x, cell.y));
+      }
     }
   }
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getCornerSpawnPoints, isCoopSquadDefeated, isPlayerStillInMatch, isSquadDefeated } from './modes';
+import { getCornerSpawnPoints, getGameModeDef, isCoopSquadDefeated, isPlayerStillInMatch, isSquadDefeated } from './modes';
 
 test('remaining lives do not revive a dead player or trigger a respawn', () => {
   assert.equal(isPlayerStillInMatch({ isDead: true, livesLeft: 2 }), false);
@@ -57,4 +57,11 @@ test('corner spawn order assigns one stable corner to each bomber', () => {
     { x: 1, y: 9 },
     { x: 13, y: 9 },
   ]);
+});
+
+test('life-based modes start with exactly three total lives and no respawn delay', () => {
+  for (const mode of ['roguelike', 'ffa', 'teams2v2', 'survival'] as const) {
+    assert.equal(getGameModeDef(mode).startingLives, 3);
+    assert.equal('respawnDelayMs' in getGameModeDef(mode), false);
+  }
 });

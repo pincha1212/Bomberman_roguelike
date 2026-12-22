@@ -74,7 +74,7 @@ test('solid walls and destructible blocks cut directional cone rays and raycasts
   assert.ok(wallRay.dist <= 1.5 * TILE_SIZE + 1);
 });
 
-test('circular player vision sees all around within radius, hides beyond radius or behind walls, and expands on upgrade', () => {
+test('directional cone helper checks angular range and obstacle occlusion', () => {
   const grid = makeOpenGrid(13);
   const originX = 4.5 * TILE_SIZE;
   const originY = 6.5 * TILE_SIZE;
@@ -113,7 +113,7 @@ test('circular player vision sees all around within radius, hides beyond radius 
     true
   );
 
-  // Target behind a destructible block within circular radius: NOT visible
+  // The directional cone helper still blocks obstacle-occluded targets; this is used by enemy AI sensing.
   grid[6][3] = TileType.BLOCK;
   assert.equal(
     isPointInVisionCone(

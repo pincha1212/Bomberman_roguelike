@@ -267,7 +267,7 @@ test('enemy vision profile & rect visibility check detect player only inside uno
   assert.ok(Math.abs(stepped - (-Math.PI + 0.1)) < 0.001);
 });
 
-test('pickups and bombs stay hidden outside circular visor or behind walls and blocks', () => {
+test('directional cone helper respects range and wall occlusion for target rectangles', () => {
   const grid = makeOpenGrid(13);
   const px = 2.5 * TILE_SIZE;
   const py = 6.5 * TILE_SIZE;

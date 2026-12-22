@@ -410,3 +410,34 @@ test('bot escape routing exits a blast zone through a safe tile', () => {
   assert.ok(direction !== null);
   assert.notEqual(direction, 'right');
 });
+
+
+test('bot escape routing can cross the blast radius to reach a distant safe tile', () => {
+  const grid = makeOpenGrid(9);
+  const danger = new Set([
+    '4,4',
+    '4,3',
+    '4,5',
+    '3,4',
+    '5,4',
+    '4,2',
+    '4,6',
+    '2,4',
+    '6,4',
+  ]);
+  const direction = findBotPathDirection(
+    { x: 4, y: 4 },
+    { x: 4, y: 4 },
+    9,
+    9,
+    (x, y) => (x !== 4 || y !== 4) && grid[y]?.[x] === TileType.EMPTY,
+    {
+      personality: 'tactician',
+      dangerTiles: danger,
+      allowDanger: true,
+      seekSafeTile: true,
+    }
+  );
+  assert.ok(direction !== null);
+  assert.notEqual(direction, 'up');
+});

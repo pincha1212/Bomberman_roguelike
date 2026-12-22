@@ -13,6 +13,7 @@ import {
   getPlayerSpawnSafetyZoneBlockedTiles,
   findSafeEntitySpawnTile,
   findBotPathDirection,
+  getBotReachableDistanceMap,
   getBotPersonalityForPlayerIndex,
   getBotTargetPriority,
   isSafeEntitySpawnTile,
@@ -402,6 +403,32 @@ test('bot pathfinding routes around blocked tiles instead of reversing in place'
   );
   assert.notEqual(direction, null);
   assert.notEqual(direction, 'right');
+});
+
+test('bot route distances follow reachable corridors and reject dangerous tiles', () => {
+  const grid = makeOpenGrid(7);
+  for (let y = 1; y <= 4; y++) grid[y][3] = TileType.WALL;
+
+  const distances = getBotReachableDistanceMap(
+    { x: 1, y: 3 },
+    7,
+    7,
+    (x, y) => grid[y]?.[x] === TileType.EMPTY,
+    new Set(['2,3'])
+  );
+
+  assert.equal(distances.get('5,3'), 8);
+  assert.equal(distances.has('2,3'), false);
+  assert.equal(distances.has('4,2'), true);
+
+  for (let y = 1; y <= 5; y++) grid[y][3] = TileType.WALL;
+  const disconnected = getBotReachableDistanceMap(
+    { x: 1, y: 3 },
+    7,
+    7,
+    (x, y) => grid[y]?.[x] === TileType.EMPTY
+  );
+  assert.equal(disconnected.has('5,3'), false);
 });
 
 test('bot pathfinding avoids recently visited tiles to break side-to-side loops', () => {

@@ -64,6 +64,64 @@ export function getBotTargetPriority(personality: BotPersonalityId, targetKind: 
 }
 
 /**
+ * Calculates shortest walkable distances from a bot to every reachable tile.
+ * Dangerous tiles are excluded so objective selection cannot route through an
+ * active blast or a bomb's predicted explosion.
+ */
+export function getBotReachableDistanceMap(
+  start: GridPoint,
+  gridWidth: number,
+  gridHeight: number,
+  canStep: (x: number, y: number) => boolean,
+  blockedTiles: ReadonlySet<string> = new Set<string>()
+): Map<string, number> {
+  const distances = new Map<string, number>();
+  if (
+    !Number.isInteger(start.x) ||
+    !Number.isInteger(start.y) ||
+    start.x < 0 ||
+    start.y < 0 ||
+    start.x >= gridWidth ||
+    start.y >= gridHeight ||
+    gridWidth <= 0 ||
+    gridHeight <= 0
+  ) {
+    return distances;
+  }
+
+  const keyOf = (x: number, y: number): string => `${x},${y}`;
+  const startKey = keyOf(start.x, start.y);
+  const queue: GridPoint[] = [{ x: start.x, y: start.y }];
+  distances.set(startKey, 0);
+
+  const directions: readonly GridPoint[] = [
+    { x: 0, y: -1 },
+    { x: 0, y: 1 },
+    { x: -1, y: 0 },
+    { x: 1, y: 0 },
+  ];
+
+  for (let head = 0; head < queue.length; head++) {
+    const current = queue[head];
+    const nextDistance = (distances.get(keyOf(current.x, current.y)) ?? 0) + 1;
+
+    for (const direction of directions) {
+      const nx = current.x + direction.x;
+      const ny = current.y + direction.y;
+      if (nx < 0 || ny < 0 || nx >= gridWidth || ny >= gridHeight) continue;
+
+      const nextKey = keyOf(nx, ny);
+      if (distances.has(nextKey) || blockedTiles.has(nextKey) || !canStep(nx, ny)) continue;
+
+      distances.set(nextKey, nextDistance);
+      queue.push({ x: nx, y: ny });
+    }
+  }
+
+  return distances;
+}
+
+/**
  * Finds a low-risk route to a target (or to the nearest safe tile).
  * Recent tiles receive an extra cost so bots stop repeating short movement loops.
  */

@@ -1,14 +1,14 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { ToastNotice } from '../engine/GameSimulation';
 import { BOMB_VARIANT_ORDER, BOMB_VARIANTS, getBombAmmoCount } from '../game/bombs';
-import { PET_VARIANT_ORDER, PET_VARIANTS } from '../game/pets';
+import { getCharacterDef } from '../game/characters';
+import { PET_VARIANTS } from '../game/pets';
 import { getWorldBiomeForLevel } from '../game/powerups';
 import { getGameModeDef, getTeamDisplayMeta } from '../game/modes';
 import { BombVariantId, HudSnapshot } from '../game/types';
 import {
   BoltIcon,
   BombIcon,
-  BomberFaceIcon,
   BootIcon,
   FlameIcon,
   FullscreenIcon,
@@ -44,6 +44,7 @@ interface ArcadeScoreboardBarProps {
   isMuted: boolean;
   isInfoOpen: boolean;
   isFullscreen: boolean;
+  onHeaderBottomChange?: (bottomPx: number) => void;
   onToggleCamera: () => void;
   onTogglePetStance?: () => void;
   onToggleMute: () => void;
@@ -57,6 +58,7 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
   isMuted,
   isInfoOpen,
   isFullscreen,
+  onHeaderBottomChange,
   onToggleCamera,
   onTogglePetStance,
   onToggleMute,
@@ -64,7 +66,31 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
   onPause,
   onToggleFullscreen,
 }) => {
+  const headerRef = useRef<HTMLElement | null>(null);
   const modeDef = getGameModeDef(hud.gameMode);
+
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el || !onHeaderBottomChange) return;
+    let raf = 0;
+    const report = () => {
+      const rect = el.getBoundingClientRect();
+      onHeaderBottomChange(Math.ceil(rect.bottom));
+    };
+    report();
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(report);
+    });
+    ro.observe(el);
+    window.addEventListener('resize', report);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      window.removeEventListener('resize', report);
+    };
+  }, [onHeaderBottomChange]);
+
   const timerUrgent = hud.collapseActive || hud.collapseSecondsLeft <= 15;
   const pet = hud.pet;
   const petHealthy = Boolean(pet && pet.status === 'healthy');
@@ -86,6 +112,7 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
 
   return (
     <header
+      ref={headerRef}
       aria-label="Marcador de partida"
       className="fixed top-2.5 left-1/2 -translate-x-1/2 z-20 w-[calc(100vw-20px)] max-w-[960px] rounded-xl bg-[#11182c]/94 border-2 border-[#2b3b64] shadow-[0_8px_24px_rgba(0,0,0,0.65)] px-2.5 sm:px-3.5 py-1.5 sm:py-2 flex flex-col gap-1.5"
     >
@@ -607,25 +634,139 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
       )}
 
       {/* Collapsible Info Drawer */}
-      {isInfoOpen && (
-        <aside
-          id="game-info-panel"
-          aria-label="Información de la partida"
-          className="fixed top-20 right-3 z-30 w-[292px] max-h-[calc(100dvh-144px)] overflow-y-auto rounded-xl bg-[#11172a] border-2 border-[#32436e] shadow-2xl p-2.5 flex flex-col gap-2.5 text-slate-100 pointer-events-auto"
-        >
-          <div className="border-b border-slate-800 pb-2">
-            <div
-              className="font-mono-tabular text-[10px] tracking-widest uppercase font-bold"
-              style={{ color: hud.biomeAccent }}
-            >
-              MODO: {hud.gameMode.toUpperCase()} · MUNDO 0{hud.worldIndex}
+      {isInfoOpen && (() => {
+        const modeDef = getGameModeDef(hud.gameMode);
+        const charDef = getCharacterDef(hud.characterId);
+        const activeBombSpec = BOMB_VARIANTS[hud.activeBombVariant];
+        const petDef = pet ? PET_VARIANTS[pet.variant] : null;
+        return (
+          <aside
+            id="game-info-panel"
+            aria-label="Información de la partida"
+            className="fixed top-[120px] right-3 z-30 w-[304px] max-h-[calc(100dvh-184px)] overflow-y-auto rounded-xl bg-[#11172a] border-2 border-[#32436e] shadow-2xl p-3 flex flex-col gap-2.5 text-slate-100 pointer-events-auto"
+          >
+            {/* Mode & World Biome */}
+            <div className="border-b border-slate-800 pb-2">
+              <div
+                className="font-mono-tabular text-[10px] tracking-widest uppercase font-bold"
+                style={{ color: hud.biomeAccent }}
+              >
+                {modeDef.shortLabel} · MUNDO 0{hud.worldIndex} · {worldBiome.name.toUpperCase()}
+              </div>
+              <p className="text-[11px] text-slate-300 mt-1 leading-snug">
+                {modeDef.description}
+              </p>
+              {modeDef.hasEnemies && (
+                <div className="mt-1.5 rounded-lg bg-[#0b101d] border border-slate-800 px-2 py-1.5 text-[10px]">
+                  <span className="font-bold text-rose-300">Jefe del mundo:</span>{' '}
+                  <span className="text-slate-100 font-semibold">{worldBiome.bossName}</span>
+                  <div className="text-slate-400 mt-0.5 leading-snug">{worldBiome.bossDesc}</div>
+                </div>
+              )}
             </div>
-            <p className="text-[11px] text-slate-300 mt-1 leading-snug">
-              Modo actual <strong className="text-amber-300">{hud.gameMode}</strong>. Derrotá enemigos, aprovechá géiseres y mantenete en el visor circular.
-            </p>
-          </div>
-        </aside>
-      )}
+
+            {/* P1 Character Stats */}
+            <div className="border-b border-slate-800 pb-2 flex flex-col gap-1.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 min-w-0">
+                  <CharacterAvatar characterId={hud.characterId} className="w-6 h-6 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-bold text-slate-100 truncate">{charDef.name} ({charDef.role})</div>
+                    <div className="text-[9.5px] text-slate-400 truncate">{charDef.title}</div>
+                  </div>
+                </div>
+                <span className="font-mono-tabular text-[10px] font-bold text-amber-300 shrink-0">
+                  Nv.{String(hud.level).padStart(2, '0')}
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-1 font-mono-tabular text-[10px]">
+                <div className="rounded bg-[#0b101d] border border-slate-800 px-1.5 py-1 flex flex-col items-center">
+                  <BombIcon className="w-3.5 h-3.5 mb-0.5" />
+                  <span className="text-amber-300 font-bold">{hud.bombsAvailable}/{hud.maxBombs}</span>
+                </div>
+                <div className="rounded bg-[#0b101d] border border-slate-800 px-1.5 py-1 flex flex-col items-center">
+                  <FlameIcon className="w-3.5 h-3.5 mb-0.5" />
+                  <span className="text-orange-300 font-bold">{hud.bombRange}</span>
+                </div>
+                <div className="rounded bg-[#0b101d] border border-slate-800 px-1.5 py-1 flex flex-col items-center">
+                  <SpeedIcon className="w-3.5 h-3.5 mb-0.5" />
+                  <span className="text-emerald-300 font-bold">{hud.speed.toFixed(1)}</span>
+                </div>
+                <div className="rounded bg-[#0b101d] border border-slate-800 px-1.5 py-1 flex flex-col items-center">
+                  <VisionIcon className="w-3.5 h-3.5 mb-0.5" />
+                  <span className="text-cyan-300 font-bold">{hud.visionRangeTiles.toFixed(1)}c</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Active Bomb Variant */}
+            <div className="border-b border-slate-800 pb-2 text-[10px]">
+              <div className="flex items-center justify-between font-bold">
+                <span style={{ color: activeBombSpec.accentColor }}>
+                  Bomba activa: {activeBombSpec.name}
+                </span>
+                <span className="font-mono-tabular text-slate-400">[{activeBombSpec.hotkey}]</span>
+              </div>
+              <p className="text-slate-300 mt-0.5 leading-snug">{activeBombSpec.desc}</p>
+            </div>
+
+            {/* Companion Pet Status */}
+            {pet && petDef && (
+              <div className="border-b border-slate-800 pb-2 text-[10px] flex flex-col gap-1">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold" style={{ color: petDef.bodyColor }}>
+                    {petDef.name} · {PET_STAGE_NAMES[pet.level]} (Nv.{pet.level})
+                  </span>
+                  <span className={pet.status === 'injured' ? 'text-rose-300 font-bold' : 'text-emerald-300 font-bold'}>
+                    {pet.status === 'injured' ? `HERIDA (${pet.recoverySecondsLeft}s)` : pet.mounted ? 'MONTADA' : 'SIGUIENDO'}
+                  </span>
+                </div>
+                <div className="text-slate-300 leading-snug">
+                  <strong>{petDef.abilityName}:</strong> {petDef.abilityDesc}
+                </div>
+                {pet.level < 3 && (
+                  <div className="w-full h-1.5 rounded-full bg-slate-900 overflow-hidden border border-slate-700">
+                    <div
+                      className="h-full"
+                      style={{
+                        width: `${Math.min(100, Math.round((pet.xp / Math.max(1, pet.xpToNext)) * 100))}%`,
+                        backgroundColor: petDef.bodyColor,
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Quick Keybind Reference */}
+            <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[9.5px] text-slate-400 font-mono-tabular">
+              <span><strong className="text-slate-200">WASD/↑↓←→</strong> Mover</span>
+              <span><strong className="text-slate-200">ESPACIO</strong> Bomba</span>
+              <span><strong className="text-slate-200">Q / 1-5</strong> Tipo</span>
+              <span><strong className="text-slate-200">R</strong> Detonar</span>
+              <span><strong className="text-slate-200">SHIFT/X</strong> Dash/Hab.</span>
+              <span><strong className="text-slate-200">E</strong> Mascota</span>
+              <span><strong className="text-slate-200">C</strong> Cámara</span>
+              <span><strong className="text-slate-200">I / M / P</strong> Info/Son/Pau</span>
+            </div>
+
+            {/* DEV-only God Mode */}
+            {import.meta.env.DEV && (
+              <button
+                type="button"
+                onClick={onToggleGodMode}
+                className={`mt-0.5 w-full py-1.5 rounded-lg border font-mono-tabular text-[10px] font-bold transition cursor-pointer ${
+                  hud.godMode
+                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                    : 'bg-[#0b101d] border-slate-700 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                DEV · GOD MODE: {hud.godMode ? 'ACTIVO' : 'INACTIVO'}
+              </button>
+            )}
+          </aside>
+        );
+      })()}
     </>
   );
 };

@@ -1,4 +1,4 @@
-# Bomberman Roguelike — v10.15.0 (React + TypeScript + Vite)
+# Bomberman Roguelike — v10.17.1 (React + TypeScript + Vite)
 
 Un roguelike de acción con laberintos procedurales, reliquias, bombas elementales y jefes. Esta edición remasterizada renueva la interfaz, mejora la lectura en pantallas pequeñas y separa las herramientas de desarrollo de la versión pública.
 
@@ -12,6 +12,34 @@ npm run dev
 Controles: movete con WASD o las flechas, colocá bombas con Espacio y usá Dash con Shift o X. En pantallas táctiles, deslizá para moverte, tocá para colocar bombas y hacé doble toque para el Dash.
 
 ---
+
+## Versión 10.17.1
+
+- **Retratos busto `80×96` alineados con Blanco (`src/engine/spriteManifest.ts`, `src/engine/sprites2d.ts`, `src/engine/spriteManifest.test.ts`)**:
+  - Se agregó `computeCharacterBustCropRect` (`80×96`, proporción `5:6` idéntica a `public/assets/sprites/bomberman-avatar.png`).
+  - `bakeCharacterAvatarDataUrl` ahora recorta el primer plano cabeza-hombros directamente desde el sprite chroma-keyed de alta resolución de **Ignis**, **Volt** y **Titán**, igualando el encuadre de retrato clásico de **Blanco**.
+
+## Versión 10.17.0
+
+- **Manifiesto y extracción determinista de hojas de sprites (`src/engine/spriteManifest.ts`, `src/engine/spriteManifest.test.ts`)**:
+  - Se creó un manifiesto puro y probado con `node:test` que cubre el 100 % de las entidades: 5 variantes de bomba, 18 IDs de power-ups/huevos, 4 personajes, 4 variantes de mascota, 4 enemigos, 5 jefes y 4 roles de explosión.
+  - Incluye extracción por componente conexo (`findLargestOpaqueComponentBounds`) para descartar subtítulos bajo los íconos de atlas, recorte con margen (`computeInsetQuadRect`) para evitar líneas divisoras y extracción horizontal de filas (`extractHorizontalBlobBounds` + `pickEvenlySpacedItems`) para hojas de caminata irregulares.
+- **6 nuevas hojas de sprites pixel-art integradas (`src/engine/sprites2d.ts`, `src/components/GameIcons.tsx`, `src/assets/images/*`)**:
+  - **Bombas especiales (`special_bombs_sheet`)**: sprites dedicados 2×2 para `pierce`, `cryo`, `cluster` y `remote` reemplazando las superposiciones vectoriales.
+  - **Cajas de bombas y huevos de mascota (`missing_pickups_sheet`)**: atlas 4×2 para `BOMB_PACK_PIERCE`, `BOMB_PACK_CRYO`, `BOMB_PACK_CLUSTER`, `BOMB_PACK_REMOTE`, `PET_EGG_AMBER`/`MOUNT_BEAST`, `PET_EGG_CRIMSON`, `PET_EGG_CYAN` y `PET_EGG_EMERALD`, visibles tanto en el tablero como en los íconos de HUD.
+  - **Explosiones pixel-art (`explosion_fx_sheet`)**: sprites 2×2 para centro, haz, punta rotada y nova criogénica, con tintado cacheado por variante de bomba sin coste de `ctx.filter` por cuadro.
+  - **Hojas de caminata 4×4 de héroes (`char_ignis_walk`, `char_volt_walk`, `char_titan_walk`)**: atlases reales de 4 direcciones × 4 cuadros (y retratos frontales en `CharacterAvatar` de `TitleScreen`) para Ignis, Volt y Titán.
+
+## Versión 10.16.0
+
+- **Aislamiento de contador de bombas y sincronización HUD de escuadrón (`src/game/bombs.ts`, `src/engine/GameSimulation.ts`, `src/game/bombs.test.ts`)**:
+  - Se extrajo `countPlayerOwnedBombs` en `src/game/bombs.ts` para filtrar estrictamente por `ownerPlayerId` y excluir bombas de bots y sub-municiones del contador `bombsAvailable` y `activeRemoteCount` de J1.
+  - Se corrigió `eliminated` en `getHudSnapshot` para coincidir con `Boolean(bp.isDead)` y se amplió el hash de `emitHud` con `matchPlayers`, `teamScores`, `tempBuffs`, `wave` y `matchTimeLeftMs` para mantener el marcador sincronizado en vivo.
+- **Encuadre dinámico del tablero debajo del marcador (`src/engine/CanvasGameRenderer.ts`, `src/engine/GameSimulation.ts`, `src/components/PlayingHud.tsx`, `src/App.tsx`)**:
+  - `ArcadeScoreboardBar` mide su altura real con `ResizeObserver` (`onHeaderBottomChange`) y la envía a `CanvasGameRenderer.setTopHudInsetPx`, evitando que el muro superior y la etiqueta `J1` queden cubiertos por el marcador en modos con barra de escuadrón, buffs o jefes.
+- **Panel de información `v10.16.0` completo y grilla de modos equilibrada (`src/components/PlayingHud.tsx`, `src/components/TitleScreen.tsx`)**:
+  - Se completó `#game-info-panel` consumiendo los módulos reales (`getWorldBiomeForLevel`, `getCharacterDef`, `BOMB_VARIANTS`, `PET_VARIANTS`, `getGameModeDef`) e incluyendo el control de God Mode limitado a builds de desarrollo (`import.meta.env.DEV`), además de limpiar imports sin uso.
+  - En `TitleScreen.tsx` se equilibró la grilla de 5 modos (`sm:grid-cols-6` con 3+2 filas simétricas) y se sincronizó el rótulo visible a `v10.16.0`.
 
 ## Versión 10.15.0
 

@@ -411,3 +411,24 @@ export function shouldTriggerChainOnBomb(
 export function getChainCascadeDelayMs(chainDepth: number): number {
   return Math.max(45, CHAIN_DETONATION_DELAY_MS - Math.min(20, chainDepth * 4));
 }
+
+export function countPlayerOwnedBombs(
+  bombs: ReadonlyArray<Pick<BombEntity, 'owner' | 'ownerPlayerId' | 'isSubMunition' | 'manualTrigger' | 'state'>>,
+  playerId: string
+): { activeCount: number; remoteCount: number } {
+  let activeCount = 0;
+  let remoteCount = 0;
+  for (let i = 0; i < bombs.length; i++) {
+    const b = bombs[i];
+    if (b.owner !== 'player') continue;
+    if ((b.ownerPlayerId ?? 'p1') !== playerId) continue;
+    if (!b.isSubMunition) {
+      activeCount += 1;
+    }
+    if (b.manualTrigger && b.state !== 'CARRIED') {
+      remoteCount += 1;
+    }
+  }
+  return { activeCount, remoteCount };
+}
+

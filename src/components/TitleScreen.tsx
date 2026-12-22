@@ -71,7 +71,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 BOMBERMAN
               </h1>
               <div className="font-mono-tabular text-[10px] tracking-widest text-slate-400">
-                VISOR & GAMEPLAY EXPANSION v10.16
+                VISOR & GAMEPLAY EXPANSION v10.17.1
               </div>
             </div>
           </div>
@@ -141,10 +141,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   {activeModeDef.tagline}
                 </span>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5" role="radiogroup" aria-label="Modo de juego">
-                {GAME_MODE_ORDER.map((modeId) => {
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5" role="radiogroup" aria-label="Modo de juego">
+                {GAME_MODE_ORDER.map((modeId, idx) => {
                   const mDef = GAME_MODE_DEFS[modeId];
                   const selected = selectedMode === modeId;
+                  const colSpanClass = idx < 3 ? 'sm:col-span-2' : 'sm:col-span-3';
+                  const mobileLastSpan = idx === GAME_MODE_ORDER.length - 1 ? 'col-span-2 sm:col-span-3' : '';
                   return (
                     <button
                       key={modeId}
@@ -152,7 +154,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                       role="radio"
                       aria-checked={selected}
                       onClick={() => onSelectMode(modeId)}
-                      className={`px-2 py-2 rounded-lg border text-left transition cursor-pointer ${
+                      className={`px-2 py-2 rounded-lg border text-left transition cursor-pointer ${colSpanClass} ${mobileLastSpan} ${
                         selected
                           ? 'bg-slate-900 border-amber-400 text-slate-100 shadow-sm'
                           : 'bg-[#0b101d] border-[#243150] text-slate-400 hover:border-slate-600'

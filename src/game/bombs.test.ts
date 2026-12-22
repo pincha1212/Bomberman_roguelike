@@ -6,6 +6,7 @@ import {
   addBombAmmo,
   computeBombExplosionCells,
   consumeBombAmmo,
+  countPlayerOwnedBombs,
   createInitialBombStock,
   cycleActiveBombVariant,
   findClusterScatterTiles,
@@ -155,3 +156,124 @@ test('bomb stock management, cycling, and BOMB_PACK powerup application', () => 
   addBombAmmo(stock, 'cluster', 20);
   assert.equal(stock.cluster, 12);
 });
+
+test('countPlayerOwnedBombs isolates P1 active and remote counts from bot allies and sub-munitions', () => {
+  const bombs: BombEntity[] = [
+    {
+      id: 'b_p1_classic',
+      owner: 'player',
+      ownerPlayerId: 'p1',
+      variant: 'classic',
+      gx: 1,
+      gy: 1,
+      px: 72,
+      py: 72,
+      range: 1,
+      timerMs: 2000,
+      fuseTotalMs: 2400,
+      state: 'IDLE',
+      vx: 0,
+      vy: 0,
+      passThroughOwners: [],
+    },
+    {
+      id: 'b_p1_remote_ground',
+      owner: 'player',
+      ownerPlayerId: 'p1',
+      variant: 'remote',
+      manualTrigger: true,
+      gx: 2,
+      gy: 1,
+      px: 120,
+      py: 72,
+      range: 1,
+      timerMs: 11000,
+      fuseTotalMs: 12000,
+      state: 'IDLE',
+      vx: 0,
+      vy: 0,
+      passThroughOwners: [],
+    },
+    {
+      id: 'b_p1_remote_carried',
+      owner: 'player',
+      ownerPlayerId: 'p1',
+      variant: 'remote',
+      manualTrigger: true,
+      gx: 2,
+      gy: 2,
+      px: 120,
+      py: 120,
+      range: 1,
+      timerMs: 11000,
+      fuseTotalMs: 12000,
+      state: 'CARRIED',
+      vx: 0,
+      vy: 0,
+      passThroughOwners: [],
+    },
+    {
+      id: 'b_p1_sub',
+      owner: 'player',
+      ownerPlayerId: 'p1',
+      variant: 'cluster',
+      isSubMunition: true,
+      gx: 3,
+      gy: 1,
+      px: 168,
+      py: 72,
+      range: 1,
+      timerMs: 900,
+      fuseTotalMs: 1000,
+      state: 'IDLE',
+      vx: 0,
+      vy: 0,
+      passThroughOwners: [],
+    },
+    {
+      id: 'b_bot_classic',
+      owner: 'player',
+      ownerPlayerId: 'p2',
+      variant: 'classic',
+      gx: 5,
+      gy: 1,
+      px: 264,
+      py: 72,
+      range: 1,
+      timerMs: 2000,
+      fuseTotalMs: 2400,
+      state: 'IDLE',
+      vx: 0,
+      vy: 0,
+      passThroughOwners: [],
+    },
+    {
+      id: 'b_bot_remote',
+      owner: 'player',
+      ownerPlayerId: 'p3',
+      variant: 'remote',
+      manualTrigger: true,
+      gx: 6,
+      gy: 1,
+      px: 312,
+      py: 72,
+      range: 1,
+      timerMs: 11000,
+      fuseTotalMs: 12000,
+      state: 'IDLE',
+      vx: 0,
+      vy: 0,
+      passThroughOwners: [],
+    },
+  ];
+
+  const p1Counts = countPlayerOwnedBombs(bombs, 'p1');
+  assert.deepEqual(p1Counts, { activeCount: 3, remoteCount: 1 });
+
+  const p2Counts = countPlayerOwnedBombs(bombs, 'p2');
+  assert.deepEqual(p2Counts, { activeCount: 1, remoteCount: 0 });
+
+  const p3Counts = countPlayerOwnedBombs(bombs, 'p3');
+  assert.deepEqual(p3Counts, { activeCount: 1, remoteCount: 1 });
+});
+

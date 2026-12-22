@@ -207,6 +207,7 @@ export const App: React.FC = () => {
             isMuted={isMuted}
             isInfoOpen={isInfoOpen}
             isFullscreen={isFullscreen}
+            onHeaderBottomChange={(bottomPx) => simRef.current?.setTopHudInsetPx(bottomPx)}
             onToggleCamera={() => simRef.current?.toggleCameraMode()}
             onTogglePetStance={() => simRef.current?.togglePetStance()}
             onToggleMute={() => {

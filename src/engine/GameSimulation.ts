@@ -70,6 +70,7 @@ import {
   BOMB_VARIANTS,
   computeBombExplosionCells,
   consumeBombAmmo,
+  countPlayerOwnedBombs,
   createInitialBombStock,
   cycleActiveBombVariant,
   findClusterScatterTiles,
@@ -686,6 +687,10 @@ export class GameSimulation {
     });
     this.emitHud(true);
     return this.cameraMode;
+  }
+
+  public setTopHudInsetPx(px: number): void {
+    this.renderer.setTopHudInsetPx(px);
   }
 
   public toggleGodMode(): boolean {
@@ -4910,6 +4915,7 @@ export class GameSimulation {
       wallTheme: this.wallTheme,
       bombs: this.bombs,
       explosions: this.explosions,
+      afterglows: this.afterglows,
       items: this.items,
       enemies: this.enemies,
       boss: this.boss,
@@ -5141,8 +5147,11 @@ export class GameSimulation {
   }
 
   public getHudSnapshot(): HudSnapshot {
-    const activePlayerBombs = this.bombs.filter((b) => b.owner === 'player' && !b.isSubMunition).length;
-    const activeRemoteCount = this.bombs.filter((b) => b.owner === 'player' && b.manualTrigger && b.state !== 'CARRIED').length;
+    const p1Id = this.player.id || 'p1';
+    const { activeCount: activePlayerBombs, remoteCount: activeRemoteCount } = countPlayerOwnedBombs(
+      this.bombs,
+      p1Id
+    );
     const remainingCollapseSec = Math.max(0, Math.ceil((this.collapse.timeToCollapseMs - this.collapse.elapsedMs) / 1000));
     const effective = getEffectivePlayerStats(this.player);
     const biome = getWorldBiomeForLevel(this.level);
@@ -5260,7 +5269,7 @@ export class GameSimulation {
         health: bp.health,
         maxHealth: bp.maxHealth,
         downed: Boolean(bp.isDowned),
-        eliminated: Boolean(bp.isDead && (bp.livesLeft ?? 1) <= 0),
+        eliminated: Boolean(bp.isDead),
         isBot: bp.controlSlot === 'ai',
       })),
     };
@@ -5272,7 +5281,12 @@ export class GameSimulation {
       ? `${snap.pet.variant}:${snap.pet.level}:${snap.pet.xp}:${snap.pet.status}:${snap.pet.mounted ? 1 : 0}:${snap.pet.recoverySecondsLeft}:${snap.pet.dangerAlert ? 1 : 0}`
       : 'none';
     const stockHash = `${snap.activeBombVariant}:${snap.activeRemoteCount}:${snap.bombStock.pierce},${snap.bombStock.cryo},${snap.bombStock.cluster},${snap.bombStock.remote}`;
-    const hash = `${snap.phase}|${snap.level}|${snap.worldIndex}|${snap.score}|${snap.health}|${snap.hasShield}|${Math.floor(snap.dashEnergy / 10)}|${snap.bombsAvailable}/${snap.maxBombs}|${snap.bombRange}|${snap.speed}|${stockHash}|${petHash}|${snap.capabilities.join(',')}|${snap.collapseSecondsLeft}|${snap.boss?.hp ?? -1}|${snap.miniBoss?.hp ?? -1}|${snap.godMode}|${snap.carryingBomb}|${snap.cameraMode}|${snap.visionLevel}`;
+    const playersHash = snap.matchPlayers
+      .map((mp) => `${mp.id}:${mp.score}:${mp.lives}:${mp.health}:${mp.downed ? 1 : 0}:${mp.eliminated ? 1 : 0}`)
+      .join(';');
+    const buffsHash = snap.tempBuffs.map((tb) => `${tb.id}:${Math.ceil(tb.remainingMs / 1000)}`).join(',');
+    const matchSec = Math.ceil(snap.matchTimeLeftMs / 1000);
+    const hash = `${snap.phase}|${snap.gameMode}|${snap.level}|${snap.worldIndex}|${snap.score}|${snap.health}|${snap.hasShield}|${Math.floor(snap.dashEnergy / 10)}|${snap.bombsAvailable}/${snap.maxBombs}|${snap.bombRange}|${snap.speed}|${stockHash}|${petHash}|${snap.capabilities.join(',')}|${snap.collapseSecondsLeft}|${snap.boss?.hp ?? -1}|${snap.miniBoss?.hp ?? -1}|${snap.godMode}|${snap.carryingBomb}|${snap.cameraMode}|${snap.visionLevel}|${snap.wave}|${matchSec}|${snap.teamScores.alpha}-${snap.teamScores.beta}|${playersHash}|${buffsHash}`;
     if (!force && hash === this.lastHudHash) return;
     this.lastHudHash = hash;
     this.callbacks.onHudChange(snap);

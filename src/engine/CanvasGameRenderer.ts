@@ -140,6 +140,7 @@ export class CanvasGameRenderer {
   private camY = 360;
   private camZoom = 1;
   private smoothedVisorRadius = 268;
+  private topHudInsetPx = 0;
   private glowSpriteCache = new Map<string, HTMLCanvasElement>();
 
   private particlePool: Particle2D[] = Array.from({ length: MAX_PARTICLES }, () => ({
@@ -286,6 +287,10 @@ export class CanvasGameRenderer {
 
   public invalidateTerrain(): void {
     this.cachedTerrainRevision = -1;
+  }
+
+  public setTopHudInsetPx(px: number): void {
+    this.topHudInsetPx = Number.isFinite(px) ? Math.max(0, Math.round(px)) : 0;
   }
 
   public updateTerrainTile(
@@ -609,9 +614,13 @@ export class CanvasGameRenderer {
     dtSec: number,
     hasBossHud: boolean
   ): { topInset: number } {
-    const topHudMargin = phase === 'playing' ? (hasBossHud ? 104 : 74) : 16;
+    const fallbackTopMargin = hasBossHud ? 148 : 112;
+    const topHudMargin =
+      phase === 'playing'
+        ? Math.max(fallbackTopMargin, this.topHudInsetPx > 0 ? this.topHudInsetPx + 10 : fallbackTopMargin)
+        : 16;
     const sidePad = this.viewportW < 640 ? 10 : 28;
-    const bottomPad = this.viewportW < 640 ? 16 : 24;
+    const bottomPad = this.viewportW < 640 ? 58 : 24;
 
     const availW = Math.max(200, this.viewportW - sidePad * 2);
     const availH = Math.max(200, this.viewportH - topHudMargin - bottomPad);
@@ -1051,11 +1060,6 @@ export class CanvasGameRenderer {
     }
 
     if (isPlayingVision) {
-      for (const existingKey of this.entityVisibilityAlpha.keys()) {
-        if (!seenVisKeys.has(existingKey)) {
-          this.entityVisibilityAlpha.delete(existingKey);
-        }
-      }
       this.canvas.dataset.visibleEnemies = String(visibleEnemyCount);
       this.canvas.dataset.visionLevel = String(playerVis.level);
       this.canvas.dataset.visiblePickups = String(visiblePickupCount);
@@ -1205,11 +1209,20 @@ export class CanvasGameRenderer {
 
         if (pAlpha <= 0.02) continue;
 
+        if (pAlpha < 0.995) {
+          ctx.save();
+          ctx.globalAlpha = pAlpha;
+        }
+
         if (bp.pet && (!bp.pet.mounted || bp.pet.status === 'injured')) {
           drawCompanionPet2D(ctx, bp.pet, animTimeMs);
         }
 
         drawPlayer2D(ctx, bp, animTimeMs, isMultiMode);
+
+        if (pAlpha < 0.995) {
+          ctx.restore();
+        }
 
         if (lightBudget.enableRimTint && dynamicLights.length > 0) {
           const bcx = bp.x + bp.width * 0.5;
@@ -1218,13 +1231,21 @@ export class CanvasGameRenderer {
           if (illumination > 0.22 && dominantColor) {
             ctx.save();
             ctx.globalCompositeOperation = 'lighter';
-            ctx.globalAlpha = Math.min(0.32, illumination * 0.34);
+            ctx.globalAlpha = Math.min(0.32, illumination * 0.34) * pAlpha;
             ctx.fillStyle = dominantColor;
             ctx.beginPath();
             ctx.arc(bcx, bcy, 18, 0, Math.PI * 2);
             ctx.fill();
             ctx.restore();
           }
+        }
+      }
+    }
+
+    if (isPlayingVision) {
+      for (const existingKey of this.entityVisibilityAlpha.keys()) {
+        if (!seenVisKeys.has(existingKey)) {
+          this.entityVisibilityAlpha.delete(existingKey);
         }
       }
     }

@@ -1,4 +1,25 @@
 import modernBombSpriteUrl from '../assets/images/modern_bomb_sprite_1797873312758.jpg';
+import specialBombsSheetUrl from '../assets/images/special_bombs_sheet_1797940203848.jpg';
+import missingPickupsSheetUrl from '../assets/images/missing_pickups_sheet_1797940204139.jpg';
+import explosionFxSheetUrl from '../assets/images/explosion_fx_sheet_1797940205252.jpg';
+import charIgnisWalkUrl from '../assets/images/char_ignis_walk_1797940206138.jpg';
+import charVoltWalkUrl from '../assets/images/char_volt_walk_1797940206800.jpg';
+import charTitanWalkUrl from '../assets/images/char_titan_walk_1797940206949.jpg';
+import {
+  AVATAR_BUST_HEIGHT,
+  AVATAR_BUST_WIDTH,
+  BOMB_VARIANT_SPRITE_SPECS,
+  CHARACTER_ATLAS_SPECS,
+  EXPLOSION_SPRITE_CELL_MAP,
+  ExplosionSpriteRole,
+  MISSING_PICKUP_CELL_MAP,
+  PixelBounds,
+  computeCharacterBustCropRect,
+  computeInsetQuadRect,
+  extractHorizontalBlobBounds,
+  findLargestOpaqueComponentBounds,
+  pickEvenlySpacedItems,
+} from './spriteManifest';
 import { BOMB_VARIANTS, computeBombExplosionCells, getEffectiveBombRange } from '../game/bombs';
 import { getCharacterDef } from '../game/characters';
 import { DESTRUCTIBLE_VARIANT_COUNT } from '../game/dungeon';
@@ -2241,11 +2262,102 @@ interface ModernBombSpriteCache {
   sphereRadius: number;
   sparkTipX: number;
   sparkTipY: number;
+  hasSpark: boolean;
+}
+
+const spriteSheetListeners = new Set<() => void>();
+let spriteSheetsVersion = 0;
+
+function notifySpriteSheetsReady(): void {
+  spriteSheetsVersion++;
+  for (const listener of spriteSheetListeners) {
+    listener();
+  }
+}
+
+export function getSpriteSheetsVersion(): number {
+  return spriteSheetsVersion;
+}
+
+export function subscribeSpriteSheetsReady(cb: () => void): () => void {
+  spriteSheetListeners.add(cb);
+  return () => {
+    spriteSheetListeners.delete(cb);
+  };
 }
 
 let modernBombCache: ModernBombSpriteCache | null = null;
+const bombVariantCaches: Partial<Record<BombVariantId, ModernBombSpriteCache>> = {};
+const bombVariantDataUrls: Partial<Record<BombVariantId, string>> = {};
 const modernBombRawImage: HTMLImageElement | null =
   typeof Image !== 'undefined' ? new Image() : null;
+
+const missingPickupCanvases: Partial<Record<PowerupId, HTMLCanvasElement>> = {};
+const missingPickupDataUrls: Partial<Record<PowerupId, string>> = {};
+
+const explosionBaseCanvases: Partial<Record<ExplosionSpriteRole, HTMLCanvasElement>> = {};
+const explosionTintedCache = new Map<string, HTMLCanvasElement>();
+
+const dedicatedCharacterAtlases: Partial<Record<CharacterId, HTMLCanvasElement>> = {};
+const characterAvatarDataUrls: Partial<Record<CharacterId, string>> = {};
+
+function extractAlphaChannel(canvas: HTMLCanvasElement): {
+  alpha: Uint8Array;
+  width: number;
+  height: number;
+} | null {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+  const width = canvas.width;
+  const height = canvas.height;
+  const data = ctx.getImageData(0, 0, width, height).data;
+  const alpha = new Uint8Array(width * height);
+  for (let i = 0; i < alpha.length; i++) {
+    alpha[i] = data[(i << 2) + 3];
+  }
+  return { alpha, width, height };
+}
+
+function bakeBombSpriteFromCanvas(
+  source: HTMLCanvasElement,
+  sx: number,
+  sy: number,
+  sw: number,
+  sh: number,
+  variant: BombVariantId
+): ModernBombSpriteCache | null {
+  const bounds = getOpaqueBounds(source, sx, sy, sw, sh);
+  if (!bounds) return null;
+  const cropW = bounds.maxX - bounds.minX + 1;
+  const cropH = bounds.maxY - bounds.minY + 1;
+  const maxDim = Math.max(cropW, cropH);
+  const bakeScale = 96 / maxDim;
+  const bakedW = Math.max(1, Math.round(cropW * bakeScale));
+  const bakedH = Math.max(1, Math.round(cropH * bakeScale));
+
+  const baked = document.createElement('canvas');
+  baked.width = bakedW;
+  baked.height = bakedH;
+  const bctx = baked.getContext('2d');
+  if (!bctx) return null;
+  bctx.imageSmoothingEnabled = false;
+  bctx.drawImage(source, bounds.minX, bounds.minY, cropW, cropH, 0, 0, bakedW, bakedH);
+
+  const spec = BOMB_VARIANT_SPRITE_SPECS[variant];
+  return {
+    canvas: baked,
+    cropX: 0,
+    cropY: 0,
+    cropW: bakedW,
+    cropH: bakedH,
+    sphereCenterX: bakedW * spec.sphereCenterRatioX,
+    sphereCenterY: bakedH * spec.sphereCenterRatioY,
+    sphereRadius: bakedW * spec.sphereRadiusRatio,
+    sparkTipX: bakedW * spec.sparkTipRatioX,
+    sparkTipY: bakedH * spec.sparkTipRatioY,
+    hasSpark: spec.hasSpark,
+  };
+}
 
 function processBombSpriteImage(): void {
   if (!modernBombRawImage) return;
@@ -2269,59 +2381,12 @@ function processBombSpriteImage(): void {
     });
     if (!keyed) return;
 
-    const kctx = keyed.getContext('2d', { willReadFrequently: true });
-    if (!kctx) return;
-    const imgData = kctx.getImageData(0, 0, W, H);
-    const d = imgData.data;
-
-    let minX = W;
-    let minY = H;
-    let maxX = 0;
-    let maxY = 0;
-    for (let y = 0; y < H; y++) {
-      const row = y * W;
-      for (let x = 0; x < W; x++) {
-        if (d[((row + x) << 2) + 3] > 20) {
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-        }
-      }
-    }
-
-    if (maxX <= minX || maxY <= minY) return;
-    const cropW = maxX - minX + 1;
-    const cropH = maxY - minY + 1;
-
-    // Pre-bake keyed sprite into a crisp 96px offscreen buffer to avoid per-frame 900px downsampling
-    const maxDim = Math.max(cropW, cropH);
-    const bakeScale = 96 / maxDim;
-    const bakedW = Math.max(1, Math.round(cropW * bakeScale));
-    const bakedH = Math.max(1, Math.round(cropH * bakeScale));
-    const baked = document.createElement('canvas');
-    baked.width = bakedW;
-    baked.height = bakedH;
-    const bctx = baked.getContext('2d');
-    if (bctx) {
-      bctx.imageSmoothingEnabled = true;
-      bctx.imageSmoothingQuality = 'high';
-      bctx.drawImage(keyed, minX, minY, cropW, cropH, 0, 0, bakedW, bakedH);
-    }
-
-    // Proportions measured directly from modern_bomb_sprite (sphere slightly left of crop center due to right spark)
-    modernBombCache = {
-      canvas: bctx ? baked : keyed,
-      cropX: bctx ? 0 : minX,
-      cropY: bctx ? 0 : minY,
-      cropW: bctx ? bakedW : cropW,
-      cropH: bctx ? bakedH : cropH,
-      sphereCenterX: (bctx ? 0 : minX) + (bctx ? bakedW : cropW) * 0.43,
-      sphereCenterY: (bctx ? 0 : minY) + (bctx ? bakedH : cropH) * 0.67,
-      sphereRadius: (bctx ? bakedW : cropW) * 0.365,
-      sparkTipX: (bctx ? 0 : minX) + (bctx ? bakedW : cropW) * 0.87,
-      sparkTipY: (bctx ? 0 : minY) + (bctx ? bakedH : cropH) * 0.14,
-    };
+    const cache = bakeBombSpriteFromCanvas(keyed, 0, 0, W, H, 'classic');
+    if (!cache) return;
+    modernBombCache = cache;
+    bombVariantCaches.classic = cache;
+    bombVariantDataUrls.classic = cache.canvas.toDataURL('image/png');
+    notifySpriteSheetsReady();
   } catch {
     // Ignored if canvas cross-origin or security restriction
   }
@@ -2333,6 +2398,430 @@ if (modernBombRawImage) {
   if (modernBombRawImage.complete && modernBombRawImage.naturalWidth > 0) {
     processBombSpriteImage();
   }
+}
+
+const specialBombsRawImage: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+if (specialBombsRawImage) {
+  const processSpecialBombs = () => {
+    try {
+      const keyed = createMagentaKeyedCanvas(specialBombsRawImage, {
+        seedMinR: 195,
+        seedMinB: 195,
+        seedMaxG: 75,
+        expandMinR: 115,
+        expandMinB: 115,
+        expandMaxG: 90,
+        expandMinRG: 50,
+        expandMinBG: 50,
+        expandMaxRB: 82,
+        fringeMaxRB: 82,
+        fringePasses: 2,
+      });
+      if (!keyed) return;
+
+      const variants: BombVariantId[] = ['pierce', 'cryo', 'cluster', 'remote'];
+      for (const variant of variants) {
+        const spec = BOMB_VARIANT_SPRITE_SPECS[variant];
+        if (!spec.cell) continue;
+        const rect = computeInsetQuadRect(keyed.width, keyed.height, spec.cell.col, spec.cell.row, 0.015);
+        const cache = bakeBombSpriteFromCanvas(keyed, rect.x, rect.y, rect.w, rect.h, variant);
+        if (cache) {
+          bombVariantCaches[variant] = cache;
+          bombVariantDataUrls[variant] = cache.canvas.toDataURL('image/png');
+        }
+      }
+      notifySpriteSheetsReady();
+    } catch {
+      // Ignored if canvas cross-origin or security restriction
+    }
+  };
+  specialBombsRawImage.onload = processSpecialBombs;
+  specialBombsRawImage.src = specialBombsSheetUrl;
+  if (specialBombsRawImage.complete && specialBombsRawImage.naturalWidth > 0) {
+    processSpecialBombs();
+  }
+}
+
+const missingPickupsRawImage: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+if (missingPickupsRawImage) {
+  const processMissingPickups = () => {
+    try {
+      const keyed = createMagentaKeyedCanvas(missingPickupsRawImage, {
+        seedMinR: 195,
+        seedMinB: 195,
+        seedMaxG: 75,
+        expandMinR: 115,
+        expandMinB: 115,
+        expandMaxG: 90,
+        expandMinRG: 50,
+        expandMinBG: 50,
+        expandMaxRB: 82,
+        fringeMaxRB: 82,
+        fringePasses: 2,
+      });
+      if (!keyed) return;
+
+      const alphaBuf = extractAlphaChannel(keyed);
+      if (!alphaBuf) return;
+
+      const cellW = keyed.width / 4;
+      const cellH = keyed.height / 2;
+
+      for (const [rawId, cell] of Object.entries(MISSING_PICKUP_CELL_MAP)) {
+        if (!cell) continue;
+        const id = rawId as PowerupId;
+        const rx = cell.col * cellW;
+        const ry = cell.row * cellH;
+        // Connected-component extraction cleanly drops the white-outlined text captions below each icon.
+        const bounds =
+          findLargestOpaqueComponentBounds(
+            alphaBuf.alpha,
+            alphaBuf.width,
+            alphaBuf.height,
+            24,
+            rx,
+            ry,
+            cellW,
+            cellH
+          ) ?? getOpaqueBounds(keyed, rx, ry, cellW, cellH * 0.78);
+        if (!bounds) continue;
+
+        const bw = bounds.maxX - bounds.minX + 1;
+        const bh = bounds.maxY - bounds.minY + 1;
+        const dstSize = 96;
+        const pad = 4;
+        const scale = Math.min((dstSize - pad * 2) / bw, (dstSize - pad * 2) / bh);
+        const dw = Math.max(1, Math.round(bw * scale));
+        const dh = Math.max(1, Math.round(bh * scale));
+
+        const baked = document.createElement('canvas');
+        baked.width = dstSize;
+        baked.height = dstSize;
+        const bctx = baked.getContext('2d');
+        if (!bctx) continue;
+        bctx.imageSmoothingEnabled = false;
+        bctx.drawImage(
+          keyed,
+          bounds.minX,
+          bounds.minY,
+          bw,
+          bh,
+          Math.round((dstSize - dw) / 2),
+          Math.round((dstSize - dh) / 2),
+          dw,
+          dh
+        );
+
+        missingPickupCanvases[id] = baked;
+        missingPickupDataUrls[id] = baked.toDataURL('image/png');
+      }
+      notifySpriteSheetsReady();
+    } catch {
+      // Ignored if canvas cross-origin or security restriction
+    }
+  };
+  missingPickupsRawImage.onload = processMissingPickups;
+  missingPickupsRawImage.src = missingPickupsSheetUrl;
+  if (missingPickupsRawImage.complete && missingPickupsRawImage.naturalWidth > 0) {
+    processMissingPickups();
+  }
+}
+
+const explosionFxRawImage: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+if (explosionFxRawImage) {
+  const processExplosionFx = () => {
+    try {
+      const keyed = createMagentaKeyedCanvas(explosionFxRawImage, {
+        seedMinR: 195,
+        seedMinB: 195,
+        seedMaxG: 75,
+        expandMinR: 115,
+        expandMinB: 115,
+        expandMaxG: 90,
+        expandMinRG: 50,
+        expandMinBG: 50,
+        expandMaxRB: 82,
+        fringeMaxRB: 82,
+        fringePasses: 2,
+      });
+      if (!keyed) return;
+
+      for (const [rawRole, cell] of Object.entries(EXPLOSION_SPRITE_CELL_MAP)) {
+        const role = rawRole as ExplosionSpriteRole;
+        const rect = computeInsetQuadRect(keyed.width, keyed.height, cell.col, cell.row, 0.02);
+        const dstSize = 96;
+        const baked = document.createElement('canvas');
+        baked.width = dstSize;
+        baked.height = dstSize;
+        const bctx = baked.getContext('2d');
+        if (!bctx) continue;
+        bctx.imageSmoothingEnabled = false;
+        bctx.drawImage(keyed, rect.x, rect.y, rect.w, rect.h, 0, 0, dstSize, dstSize);
+        explosionBaseCanvases[role] = baked;
+      }
+      explosionTintedCache.clear();
+      notifySpriteSheetsReady();
+    } catch {
+      // Ignored if canvas cross-origin or security restriction
+    }
+  };
+  explosionFxRawImage.onload = processExplosionFx;
+  explosionFxRawImage.src = explosionFxSheetUrl;
+  if (explosionFxRawImage.complete && explosionFxRawImage.naturalWidth > 0) {
+    processExplosionFx();
+  }
+}
+
+function getExplosionVariantSprite(
+  role: ExplosionSpriteRole,
+  variant: BombVariantId
+): HTMLCanvasElement | null {
+  const effectiveRole: ExplosionSpriteRole =
+    variant === 'cryo' && role === 'center' ? 'cryoNova' : role;
+  const base = explosionBaseCanvases[effectiveRole];
+  if (!base) return null;
+  if (variant === 'classic' || variant === 'cluster' || effectiveRole === 'cryoNova') {
+    return base;
+  }
+
+  const key = `${effectiveRole}:${variant}`;
+  const cached = explosionTintedCache.get(key);
+  if (cached) return cached;
+
+  try {
+    const out = document.createElement('canvas');
+    out.width = base.width;
+    out.height = base.height;
+    const ctx = out.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return base;
+    ctx.drawImage(base, 0, 0);
+    const imgData = ctx.getImageData(0, 0, out.width, out.height);
+    const d = imgData.data;
+
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] < 16) continue;
+      const r = d[i];
+      const g = d[i + 1];
+      const b = d[i + 2];
+      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+
+      if (variant === 'cryo') {
+        d[i] = Math.min(255, Math.round(lum > 0.85 ? 245 : 35 + lum * 155));
+        d[i + 1] = Math.min(255, Math.round(135 + lum * 120));
+        d[i + 2] = 255;
+      } else if (variant === 'pierce') {
+        d[i] = Math.min(255, Math.round(150 + lum * 105));
+        d[i + 1] = Math.min(255, Math.round(lum > 0.82 ? 235 : g * 0.42));
+        d[i + 2] = Math.min(255, Math.round(lum > 0.82 ? 240 : 48 + lum * 55));
+      } else if (variant === 'remote') {
+        d[i] = Math.min(255, Math.round(lum > 0.82 ? 225 : 22 + lum * 78));
+        d[i + 1] = Math.min(255, Math.round(115 + lum * 140));
+        d[i + 2] = Math.min(255, Math.round(lum > 0.82 ? 225 : 70 + lum * 95));
+      }
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+    explosionTintedCache.set(key, out);
+    return out;
+  } catch {
+    return base;
+  }
+}
+
+interface DedicatedCharacterBuildResult {
+  atlas: HTMLCanvasElement;
+  keyed: HTMLCanvasElement;
+  frontFrameBounds: PixelBounds | null;
+}
+
+function buildDedicatedCharacterAtlas(
+  rawImg: HTMLImageElement,
+  characterId: CharacterId
+): DedicatedCharacterBuildResult | null {
+  const spec = CHARACTER_ATLAS_SPECS[characterId];
+  const keyed = createMagentaKeyedCanvas(rawImg, {
+    seedMinR: 195,
+    seedMinB: 195,
+    seedMaxG: 75,
+    expandMinR: 115,
+    expandMinB: 115,
+    expandMaxG: 90,
+    expandMinRG: 50,
+    expandMinBG: 50,
+    expandMaxRB: 82,
+    fringeMaxRB: 82,
+    fringePasses: 2,
+  });
+  if (!keyed) return null;
+
+  const alphaBuf = extractAlphaChannel(keyed);
+  if (!alphaBuf) return null;
+
+  const dstCell = 48;
+  const padBottom = 1;
+  const maxDrawW = dstCell - 4;
+  const maxDrawH = dstCell - 2;
+  const out = document.createElement('canvas');
+  out.width = dstCell * 4;
+  out.height = dstCell * 4;
+  const actx = out.getContext('2d');
+  if (!actx) return null;
+  actx.imageSmoothingEnabled = false;
+
+  const drawFrame = (
+    dstCol: number,
+    dstRow: number,
+    bounds: { minX: number; minY: number; maxX: number; maxY: number },
+    flipX = false
+  ) => {
+    const bw = bounds.maxX - bounds.minX + 1;
+    const bh = bounds.maxY - bounds.minY + 1;
+    const scale = Math.min(maxDrawW / bw, maxDrawH / bh);
+    const dw = Math.max(1, Math.round(bw * scale));
+    const dh = Math.max(1, Math.round(bh * scale));
+    const dx = Math.round(dstCol * dstCell + (dstCell - dw) / 2);
+    const dy = Math.round(dstRow * dstCell + dstCell - padBottom - dh);
+
+    if (flipX) {
+      actx.save();
+      actx.translate(dx + dw, dy);
+      actx.scale(-1, 1);
+      actx.drawImage(keyed, bounds.minX, bounds.minY, bw, bh, 0, 0, dw, dh);
+      actx.restore();
+    } else {
+      actx.drawImage(keyed, bounds.minX, bounds.minY, bw, bh, dx, dy, dw, dh);
+    }
+  };
+
+  const rowH = keyed.height / 4;
+  let frontFrameBounds: PixelBounds | null = null;
+  if (spec.layout === 'rowBlobsMirrorRight') {
+    const rowBlobs: Array<Array<{ minX: number; minY: number; maxX: number; maxY: number }>> = [];
+    for (let r = 0; r < 4; r++) {
+      const y0 = Math.floor(r * rowH);
+      const y1 = Math.ceil((r + 1) * rowH);
+      const blobs = extractHorizontalBlobBounds(
+        alphaBuf.alpha,
+        alphaBuf.width,
+        alphaBuf.height,
+        24,
+        y0,
+        y1,
+        Math.round(keyed.width * 0.05),
+        Math.round(rowH * 0.45)
+      );
+      rowBlobs.push(blobs);
+    }
+
+    const upFrames = pickEvenlySpacedItems(rowBlobs[0], 4);
+    const downFrames = pickEvenlySpacedItems(rowBlobs[1], 4);
+    const rightFrames = pickEvenlySpacedItems(rowBlobs[3], 4);
+    frontFrameBounds = downFrames[0] ?? null;
+
+    for (let c = 0; c < 4; c++) {
+      if (upFrames[c]) drawFrame(c, 0, upFrames[c]);
+      if (downFrames[c]) drawFrame(c, 1, downFrames[c]);
+      if (rightFrames[c]) {
+        // Row 3 holds 4 clean right-facing frames; mirror for consistent left-facing stride.
+        drawFrame(c, 2, rightFrames[c], true);
+        drawFrame(c, 3, rightFrames[c], false);
+      }
+    }
+  } else {
+    const srcCellW = keyed.width / 4;
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        const bounds = getOpaqueBounds(keyed, c * srcCellW, r * rowH, srcCellW, rowH);
+        if (bounds) {
+          if (r === 1 && c === 0) frontFrameBounds = bounds;
+          drawFrame(c, r, bounds);
+        }
+      }
+    }
+  }
+
+  return { atlas: out, keyed, frontFrameBounds };
+}
+
+function bakeCharacterAvatarDataUrl(
+  keyedSource: HTMLCanvasElement,
+  frontFrameBounds: PixelBounds | null,
+  characterId: CharacterId
+): string | null {
+  if (!frontFrameBounds) return null;
+  try {
+    const bustRatio = characterId === 'volt' ? 0.69 : 0.67;
+    const crop = computeCharacterBustCropRect(frontFrameBounds, bustRatio);
+    const out = document.createElement('canvas');
+    out.width = AVATAR_BUST_WIDTH;
+    out.height = AVATAR_BUST_HEIGHT;
+    const ctx = out.getContext('2d');
+    if (!ctx) return null;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(
+      keyedSource,
+      crop.x,
+      crop.y,
+      crop.w,
+      crop.h,
+      0,
+      0,
+      AVATAR_BUST_WIDTH,
+      AVATAR_BUST_HEIGHT
+    );
+    return out.toDataURL('image/png');
+  } catch {
+    return null;
+  }
+}
+
+const CHARACTER_SHEET_URLS: Partial<Record<CharacterId, string>> = {
+  ignis: charIgnisWalkUrl,
+  volt: charVoltWalkUrl,
+  titan: charTitanWalkUrl,
+};
+
+if (typeof Image !== 'undefined') {
+  for (const [rawId, url] of Object.entries(CHARACTER_SHEET_URLS)) {
+    if (!url) continue;
+    const charId = rawId as CharacterId;
+    const img = new Image();
+    const processChar = () => {
+      try {
+        const built = buildDedicatedCharacterAtlas(img, charId);
+        if (!built) return;
+        dedicatedCharacterAtlases[charId] = built.atlas;
+        const avatarUrl = bakeCharacterAvatarDataUrl(built.keyed, built.frontFrameBounds, charId);
+        if (avatarUrl) {
+          characterAvatarDataUrls[charId] = avatarUrl;
+        }
+        characterCompactAtlasCache.delete(charId);
+        notifySpriteSheetsReady();
+      } catch {
+        // Ignored if canvas cross-origin or security restriction
+      }
+    };
+    img.onload = processChar;
+    img.src = url;
+    if (img.complete && img.naturalWidth > 0) {
+      processChar();
+    }
+  }
+}
+
+export function getPickupSpriteDataUrl(powerupId: PowerupId): string | null {
+  return missingPickupDataUrls[powerupId] ?? null;
+}
+
+export function getCharacterAvatarDataUrl(characterId: CharacterId): string | null {
+  return characterAvatarDataUrls[characterId] ?? null;
+}
+
+export function getBombVariantDataUrl(variant: BombVariantId): string | null {
+  return bombVariantDataUrls[variant] ?? null;
 }
 
 /**
@@ -2385,9 +2874,19 @@ export function drawAuthenticPlayerSprite(
     ctx.filter = 'brightness(2.2) contrast(1.1)';
   }
 
-  // Prefer the compact 4x4 atlas: its 48x48 cells avoid assumptions about
-  // crop offsets in the original high-resolution upload.
+  // Prefer dedicated 4x4 character sprite atlases (Ignis, Volt, Titan) when baked,
+  // falling back to the compact classic 48px atlas (with palette remap if needed).
   let drawn = false;
+  const dedicatedAtlas = characterId !== 'classic' ? dedicatedCharacterAtlases[characterId] ?? null : null;
+  if (dedicatedAtlas) {
+    ctx.drawImage(
+      dedicatedAtlas,
+      frame * 48, row * 48, 48, 48,
+      Math.round(cx - 24), Math.round(feetBaseY - 48), 48, 48
+    );
+    drawn = true;
+  }
+
   const compactSpriteSheet =
     atlas48SpriteSheet &&
     atlas48SpriteSheet.complete &&
@@ -2401,7 +2900,7 @@ export function drawAuthenticPlayerSprite(
         ? preprocessedSpriteSheet
         : null;
 
-  if (compactSpriteSheet) {
+  if (!drawn && compactSpriteSheet) {
     const sourceAtlas = getCharacterRemappedAtlas(compactSpriteSheet, characterId);
     const sourceX = frame * 48;
     const sourceY = row * 48;
@@ -2616,7 +3115,17 @@ export function drawPickup2D(ctx: CanvasRenderingContext2D, item: ItemPickup, ti
       ctx.stroke();
     }
 
-    // Oval Pet Egg shell
+    // Real pixel-art spotted egg sprite (with procedural fallback while decoding)
+    const eggCanvas = missingPickupCanvases[item.powerupId];
+    if (eggCanvas) {
+      ctx.imageSmoothingEnabled = false;
+      const size = 34;
+      ctx.drawImage(eggCanvas, Math.round(cx - size / 2), Math.round(cy - size / 2), size, size);
+      ctx.restore();
+      return;
+    }
+
+    // Oval Pet Egg shell fallback
     ctx.fillStyle = OUTLINE;
     ctx.beginPath();
     ctx.ellipse(cx, cy, 16.5, 13.5, 0, 0, Math.PI * 2);
@@ -2709,6 +3218,14 @@ function drawPickupGlyph2D(
   color: string
 ): void {
   ctx.save();
+  const bakedAtlasCanvas = missingPickupCanvases[powerupId];
+  if (bakedAtlasCanvas) {
+    ctx.imageSmoothingEnabled = false;
+    const size = 30;
+    ctx.drawImage(bakedAtlasCanvas, Math.round(cx - size / 2), Math.round(cy - size / 2), size, size);
+    ctx.restore();
+    return;
+  }
   const spriteImg = powerupImages[powerupId];
   if (spriteImg && spriteImg.complete && spriteImg.naturalWidth > 0) {
     ctx.imageSmoothingEnabled = false;
@@ -3039,29 +3556,34 @@ export function drawBomb2D(
   }
   ctx.scale(scaleX, scaleY);
 
-  if (modernBombCache) {
-    const s = targetRadiusPx / modernBombCache.sphereRadius;
-    const drawW = modernBombCache.cropW * s;
-    const drawH = modernBombCache.cropH * s;
-    const offX = -(modernBombCache.sphereCenterX - modernBombCache.cropX) * s;
-    const offY = -(modernBombCache.sphereCenterY - modernBombCache.cropY) * s;
+  const bombCache = bombVariantCaches[variant] ?? modernBombCache;
+  const usingDedicatedVariantSprite = Boolean(bombVariantCaches[variant]);
 
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
+  if (bombCache) {
+    const s = targetRadiusPx / bombCache.sphereRadius;
+    const drawW = bombCache.cropW * s;
+    const drawH = bombCache.cropH * s;
+    const offX = -(bombCache.sphereCenterX - bombCache.cropX) * s;
+    const offY = -(bombCache.sphereCenterY - bombCache.cropY) * s;
+
+    ctx.imageSmoothingEnabled = variant === 'classic';
+    if (variant === 'classic') {
+      ctx.imageSmoothingQuality = 'high';
+    }
     ctx.drawImage(
-      modernBombCache.canvas,
-      modernBombCache.cropX,
-      modernBombCache.cropY,
-      modernBombCache.cropW,
-      modernBombCache.cropH,
+      bombCache.canvas,
+      bombCache.cropX,
+      bombCache.cropY,
+      bombCache.cropW,
+      bombCache.cropH,
       offX,
       offY,
       drawW,
       drawH
     );
 
-    const relSparkX = (modernBombCache.sparkTipX - modernBombCache.sphereCenterX) * s;
-    const relSparkY = (modernBombCache.sparkTipY - modernBombCache.sphereCenterY) * s;
+    const relSparkX = (bombCache.sparkTipX - bombCache.sphereCenterX) * s;
+    const relSparkY = (bombCache.sparkTipY - bombCache.sphereCenterY) * s;
     const cosR = Math.cos(rotAngle);
     const sinR = Math.sin(rotAngle);
     sparkWorldX = drawX + (relSparkX * scaleX * cosR - relSparkY * scaleY * sinR);
@@ -3095,71 +3617,78 @@ export function drawBomb2D(
     ctx.fill();
   }
 
-  // Variant-specific tactical hardware & danger flash overlays (zero ctx.filter overhead!)
-  if (variant === 'pierce') {
-    // Crimson steel collar & diamond drill chevron
-    ctx.fillStyle = '#e11d48';
-    ctx.strokeStyle = OUTLINE;
-    ctx.lineWidth = 1.4;
-    drawRoundedRect(ctx, -8.5, -15, 17, 5, 2);
-    ctx.fill();
-    ctx.stroke();
+  // Fallback tactical hardware overlays only while dedicated variant sprite sheet is still loading
+  if (!usingDedicatedVariantSprite) {
+    if (variant === 'pierce') {
+      ctx.fillStyle = '#e11d48';
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = 1.4;
+      drawRoundedRect(ctx, -8.5, -15, 17, 5, 2);
+      ctx.fill();
+      ctx.stroke();
 
-    ctx.fillStyle = '#ffe4e6';
+      ctx.fillStyle = '#ffe4e6';
+      ctx.beginPath();
+      ctx.moveTo(0, -3.5);
+      ctx.lineTo(5, 2);
+      ctx.lineTo(0, 7.5);
+      ctx.lineTo(-5, 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (variant === 'cryo') {
+      ctx.fillStyle = '#38bdf8';
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = 1.4;
+      drawRoundedRect(ctx, -8.5, -15, 17, 5, 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#e0f2fe';
+      ctx.beginPath();
+      ctx.moveTo(0, -4);
+      ctx.lineTo(4.2, 2);
+      ctx.lineTo(0, 8);
+      ctx.lineTo(-4.2, 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (variant === 'cluster') {
+      ctx.fillStyle = '#f59e0b';
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = 1.3;
+      drawRoundedRect(ctx, -12, 0.5, 24, 5.5, 2.5);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#0b1020';
+      ctx.fillRect(-7, 2, 3, 2.5);
+      ctx.fillRect(-1.5, 2, 3, 2.5);
+      ctx.fillRect(4, 2, 3, 2.5);
+    } else if (variant === 'remote') {
+      const blinkOn = Math.floor(timeMs / 220) % 2 === 0;
+      ctx.fillStyle = '#059669';
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = 1.4;
+      drawRoundedRect(ctx, -9, -15.5, 18, 5.5, 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = blinkOn ? '#6ee7b7' : '#10b981';
+      ctx.beginPath();
+      ctx.arc(0, 3, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  } else if (variant === 'remote' && Math.floor(timeMs / 220) % 2 === 0) {
+    // Subtle pulsing LED glow synced to the real remote bomb center beacon
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = 'rgba(110, 231, 183, 0.48)';
     ctx.beginPath();
-    ctx.moveTo(0, -3.5);
-    ctx.lineTo(5, 2);
-    ctx.lineTo(0, 7.5);
-    ctx.lineTo(-5, 2);
-    ctx.closePath();
+    ctx.arc(0, 2.5, 5.2, 0, Math.PI * 2);
     ctx.fill();
-    ctx.stroke();
-  } else if (variant === 'cryo') {
-    // Frost cyan crystal collar & glowing ice core diamond
-    ctx.fillStyle = '#38bdf8';
-    ctx.strokeStyle = OUTLINE;
-    ctx.lineWidth = 1.4;
-    drawRoundedRect(ctx, -8.5, -15, 17, 5, 2);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = '#e0f2fe';
-    ctx.beginPath();
-    ctx.moveTo(0, -4);
-    ctx.lineTo(4.2, 2);
-    ctx.lineTo(0, 8);
-    ctx.lineTo(-4.2, 2);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-  } else if (variant === 'cluster') {
-    // Amber hazard stripe belt + 3 sub-charge pips
-    ctx.fillStyle = '#f59e0b';
-    ctx.strokeStyle = OUTLINE;
-    ctx.lineWidth = 1.3;
-    drawRoundedRect(ctx, -12, 0.5, 24, 5.5, 2.5);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = '#0b1020';
-    ctx.fillRect(-7, 2, 3, 2.5);
-    ctx.fillRect(-1.5, 2, 3, 2.5);
-    ctx.fillRect(4, 2, 3, 2.5);
-  } else if (variant === 'remote') {
-    // Emerald C4 receiver dish & pulsing LED beacon
-    const blinkOn = Math.floor(timeMs / 220) % 2 === 0;
-    ctx.fillStyle = '#059669';
-    ctx.strokeStyle = OUTLINE;
-    ctx.lineWidth = 1.4;
-    drawRoundedRect(ctx, -9, -15.5, 18, 5.5, 2);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = blinkOn ? '#6ee7b7' : '#10b981';
-    ctx.beginPath();
-    ctx.arc(0, 3, 4.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
+    ctx.restore();
   }
 
   // Hot detonation core flash overlay when fuse < 26%
@@ -3245,6 +3774,11 @@ export function drawExplosion2D(ctx: CanvasRenderingContext2D, exp: ExplosionEnt
     ctx.restore();
   }
 
+  const centerSprite = getExplosionVariantSprite('center', variant);
+  const beamSprite = getExplosionVariantSprite('beam', variant);
+  const tipSprite = getExplosionVariantSprite('tip', variant);
+  const cryoNovaSprite = getExplosionVariantSprite('cryoNova', 'cryo');
+
   for (const cell of exp.cells) {
     const px = cell.gx * TILE_SIZE;
     const py = cell.gy * TILE_SIZE;
@@ -3263,20 +3797,26 @@ export function drawExplosion2D(ctx: CanvasRenderingContext2D, exp: ExplosionEnt
       ctx.fill();
       ctx.restore();
 
-      ctx.fillStyle = outerColor;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fill();
+      if (centerSprite) {
+        const size = Math.max(24, Math.round(TILE_SIZE * (0.94 + beamScale * 0.28)));
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(centerSprite, Math.round(cx - size / 2), Math.round(cy - size / 2), size, size);
+      } else {
+        ctx.fillStyle = outerColor;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fill();
 
-      ctx.fillStyle = midColor;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r * 0.72, 0, Math.PI * 2);
-      ctx.fill();
+        ctx.fillStyle = midColor;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 0.72, 0, Math.PI * 2);
+        ctx.fill();
 
-      ctx.fillStyle = coreColor;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r * 0.42, 0, Math.PI * 2);
-      ctx.fill();
+        ctx.fillStyle = coreColor;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 0.42, 0, Math.PI * 2);
+        ctx.fill();
+      }
       continue;
     }
 
@@ -3284,40 +3824,61 @@ export function drawExplosion2D(ctx: CanvasRenderingContext2D, exp: ExplosionEnt
     const midT = 24 * beamScale;
     const coreT = 11.5 * beamScale;
 
-    if (cell.dir === 'left' || cell.dir === 'right') {
-      const tipTrim = cell.isTip ? 4 : 0;
-      const drawX = cell.dir === 'left' ? px + tipTrim : px - 2;
-      const drawW = TILE_SIZE + 4 - tipTrim;
-      const rRad = cell.isTip ? outerT * 0.48 : outerT * 0.26;
-      ctx.fillStyle = outerColor;
-      drawRoundedRect(ctx, drawX, cy - outerT / 2, drawW, outerT, rRad);
-      ctx.fill();
+    if (cell.dir === 'left' || cell.dir === 'right' || cell.dir === 'up' || cell.dir === 'down') {
+      const tileSprite = cell.isTip ? tipSprite : beamSprite;
+      if (tileSprite) {
+        const angle =
+          cell.dir === 'right' ? 0 : cell.dir === 'down' ? Math.PI / 2 : cell.dir === 'left' ? Math.PI : -Math.PI / 2;
+        const thickness = Math.max(20, Math.round(TILE_SIZE * Math.min(1.08, 0.72 + beamScale * 0.34)));
+        ctx.save();
+        ctx.translate(cx, cy);
+        if (angle !== 0) ctx.rotate(angle);
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(tileSprite, -TILE_SIZE / 2 - 2, -thickness / 2, TILE_SIZE + 4, thickness);
+        ctx.restore();
+      } else if (cell.dir === 'left' || cell.dir === 'right') {
+        const tipTrim = cell.isTip ? 4 : 0;
+        const drawX = cell.dir === 'left' ? px + tipTrim : px - 2;
+        const drawW = TILE_SIZE + 4 - tipTrim;
+        const rRad = cell.isTip ? outerT * 0.48 : outerT * 0.26;
+        ctx.fillStyle = outerColor;
+        drawRoundedRect(ctx, drawX, cy - outerT / 2, drawW, outerT, rRad);
+        ctx.fill();
 
-      ctx.fillStyle = midColor;
-      drawRoundedRect(ctx, drawX + 1, cy - midT / 2, Math.max(4, drawW - 2), midT, midT * 0.4);
-      ctx.fill();
+        ctx.fillStyle = midColor;
+        drawRoundedRect(ctx, drawX + 1, cy - midT / 2, Math.max(4, drawW - 2), midT, midT * 0.4);
+        ctx.fill();
 
-      ctx.fillStyle = coreColor;
-      drawRoundedRect(ctx, drawX + 2, cy - coreT / 2, Math.max(4, drawW - 4), coreT, coreT * 0.45);
-      ctx.fill();
-    } else if (cell.dir === 'up' || cell.dir === 'down') {
-      const tipTrim = cell.isTip ? 4 : 0;
-      const drawY = cell.dir === 'up' ? py + tipTrim : py - 2;
-      const drawH = TILE_SIZE + 4 - tipTrim;
-      const rRad = cell.isTip ? outerT * 0.48 : outerT * 0.26;
-      ctx.fillStyle = outerColor;
-      drawRoundedRect(ctx, cx - outerT / 2, drawY, outerT, drawH, rRad);
-      ctx.fill();
+        ctx.fillStyle = coreColor;
+        drawRoundedRect(ctx, drawX + 2, cy - coreT / 2, Math.max(4, drawW - 4), coreT, coreT * 0.45);
+        ctx.fill();
+      } else {
+        const tipTrim = cell.isTip ? 4 : 0;
+        const drawY = cell.dir === 'up' ? py + tipTrim : py - 2;
+        const drawH = TILE_SIZE + 4 - tipTrim;
+        const rRad = cell.isTip ? outerT * 0.48 : outerT * 0.26;
+        ctx.fillStyle = outerColor;
+        drawRoundedRect(ctx, cx - outerT / 2, drawY, outerT, drawH, rRad);
+        ctx.fill();
 
-      ctx.fillStyle = midColor;
-      drawRoundedRect(ctx, cx - midT / 2, drawY + 1, midT, Math.max(4, drawH - 2), midT * 0.4);
-      ctx.fill();
+        ctx.fillStyle = midColor;
+        drawRoundedRect(ctx, cx - midT / 2, drawY + 1, midT, Math.max(4, drawH - 2), midT * 0.4);
+        ctx.fill();
 
-      ctx.fillStyle = coreColor;
-      drawRoundedRect(ctx, cx - coreT / 2, drawY + 2, coreT, Math.max(4, drawH - 4), coreT * 0.45);
-      ctx.fill();
+        ctx.fillStyle = coreColor;
+        drawRoundedRect(ctx, cx - coreT / 2, drawY + 2, coreT, Math.max(4, drawH - 4), coreT * 0.45);
+        ctx.fill();
+      }
+    } else if (cryoNovaSprite && variant === 'cryo') {
+      const size = Math.max(20, Math.round(TILE_SIZE * (0.78 + beamScale * 0.25)));
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(cryoNovaSprite, Math.round(cx - size / 2), Math.round(cy - size / 2), size, size);
+    } else if (centerSprite) {
+      const size = Math.max(20, Math.round(TILE_SIZE * (0.74 + beamScale * 0.24)));
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(centerSprite, Math.round(cx - size / 2), Math.round(cy - size / 2), size, size);
     } else {
-      // Diagonal cryo nova / secondary splash tiles
+      // Diagonal cryo nova / secondary splash tiles fallback
       ctx.fillStyle = outerColor;
       ctx.beginPath();
       ctx.arc(cx, cy, 18.5 * beamScale, 0, Math.PI * 2);
@@ -3555,7 +4116,8 @@ function drawCharacterCrestOverlay(
   timeMs: number
 ): void {
   const charDef = getCharacterDef(characterId);
-  if (characterId === 'classic') return;
+  // Dedicated character sprite sheets already include each hero's flame, visor, or crown in pixel art.
+  if (characterId === 'classic' || dedicatedCharacterAtlases[characterId]) return;
 
   ctx.save();
   if (charDef.crestStyle === 'flame') {

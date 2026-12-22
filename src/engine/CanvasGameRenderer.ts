@@ -1060,15 +1060,20 @@ export class CanvasGameRenderer {
 
     // 7. Enemies & Boss (high priority: smooth silhouette floor outside visor, full brightness near bomb light or visor)
     for (const enemy of enemies) {
+      const enemyFloor = (enemy.floorLevel ?? 0) as 0 | 1;
+      const enemyGx = Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE);
+      const enemyGy = Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE);
+      if (entityIsUnderDeck(enemyFloor, enemyGx, enemyGy)) continue;
+      const enemyOffset = floorOffsetFor(enemyFloor);
       const targetAlpha = !isPlayingVision
         ? 1
         : computeEntityPriorityAlpha({
-            tiles,
+            tiles: floorTilesFor(enemyFloor),
             observers,
             lights: dynamicLights,
             priority: 'high',
             rx: enemy.x,
-            ry: enemy.y,
+            ry: enemy.y + enemyOffset,
             rw: enemy.width,
             rh: enemy.height,
           });
@@ -1078,14 +1083,11 @@ export class CanvasGameRenderer {
       if (alpha <= 0.02) continue;
       visibleEnemyCount += 1;
 
-      if (alpha < 0.995) {
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        drawEnemy2D(ctx, enemy, animTimeMs);
-        ctx.restore();
-      } else {
-        drawEnemy2D(ctx, enemy, animTimeMs);
-      }
+      ctx.save();
+      ctx.translate(0, enemyOffset);
+      ctx.globalAlpha = alpha;
+      drawEnemy2D(ctx, enemy, animTimeMs);
+      ctx.restore();
 
       if (lightBudget.enableRimTint && dynamicLights.length > 0) {
         const ex = enemy.x + enemy.width * 0.5;
@@ -1104,7 +1106,7 @@ export class CanvasGameRenderer {
       }
     }
 
-    if (boss) {
+    if (boss && !entityIsUnderDeck(0, Math.floor((boss.x + boss.width / 2) / TILE_SIZE), Math.floor((boss.y + boss.height / 2) / TILE_SIZE))) {
       const targetAlpha = !isPlayingVision
         ? 1
         : computeEntityPriorityAlpha({
@@ -1136,16 +1138,21 @@ export class CanvasGameRenderer {
     // 8. Carried & airborne thrown bombs (critical priority)
     for (const bomb of bombs) {
       if (bomb.state === 'CARRIED' || bomb.state === 'THROWN') {
+        const bombFloor = (bomb.floorLevel ?? 0) as 0 | 1;
+        const bombGx = Math.floor(bomb.px / TILE_SIZE);
+        const bombGy = Math.floor(bomb.py / TILE_SIZE);
+        if (entityIsUnderDeck(bombFloor, bombGx, bombGy)) continue;
+        const bombOffset = floorOffsetFor(bombFloor);
         const targetAlpha =
           !isPlayingVision || bomb.state === 'CARRIED'
             ? 1
             : computeEntityPriorityAlpha({
-                tiles,
+                tiles: floorTilesFor(bombFloor),
                 observers,
                 lights: dynamicLights,
                 priority: 'critical',
                 rx: bomb.px - 14,
-                ry: bomb.py - 14,
+                ry: bomb.py - 14 + bombOffset,
                 rw: 28,
                 rh: 28,
               });
@@ -1157,10 +1164,14 @@ export class CanvasGameRenderer {
           if (alpha < 0.995) {
             ctx.save();
             ctx.globalAlpha = alpha;
+            ctx.translate(0, bombOffset);
             drawBomb2D(ctx, bomb, player, animTimeMs);
             ctx.restore();
           } else {
+            ctx.save();
+            ctx.translate(0, bombOffset);
             drawBomb2D(ctx, bomb, player, animTimeMs);
+            ctx.restore();
           }
         }
       }
@@ -1326,6 +1337,11 @@ export class CanvasGameRenderer {
 
       for (const bp of sortedPlayers) {
         if (bp.isDead && !bp.isDowned) continue;
+        const bomberFloor = (bp.floorLevel ?? 0) as 0 | 1;
+        const bomberGx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
+        const bomberGy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
+        if (entityIsUnderDeck(bomberFloor, bomberGx, bomberGy)) continue;
+        const bomberOffset = floorOffsetFor(bomberFloor);
 
         const isPrimaryOrAlly =
           bp === player ||
@@ -1338,7 +1354,7 @@ export class CanvasGameRenderer {
             tiles,
             observers,
             rx: bp.x,
-            ry: bp.y,
+            ry: bp.y + bomberOffset,
             rw: bp.width,
             rh: bp.height,
           });
@@ -1353,10 +1369,9 @@ export class CanvasGameRenderer {
         if (pAlpha <= 0.02) continue;
 
         if (!bp.ridingMinecartId) {
-          if (pAlpha < 0.995) {
-            ctx.save();
-            ctx.globalAlpha = pAlpha;
-          }
+          ctx.save();
+          ctx.translate(0, bomberOffset);
+          ctx.globalAlpha = pAlpha;
 
           const showLoosePet = Boolean(bp.pet && (!bp.pet.mounted || bp.pet.status === 'injured'));
           if (showLoosePet && bp.pet && bp.pet.y < bp.y) {
@@ -1369,14 +1384,12 @@ export class CanvasGameRenderer {
             }
           }
 
-          if (pAlpha < 0.995) {
-            ctx.restore();
-          }
+          ctx.restore();
         }
 
         if (lightBudget.enableRimTint && dynamicLights.length > 0) {
           const bcx = bp.x + bp.width * 0.5;
-          const bcy = bp.y + bp.height * 0.5;
+          const bcy = bp.y + bp.height * 0.5 + bomberOffset;
           const { illumination, dominantColor } = computeLightIlluminationAt(bcx, bcy, dynamicLights);
           if (illumination > 0.22 && dominantColor) {
             ctx.save();

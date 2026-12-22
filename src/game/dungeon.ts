@@ -2,6 +2,7 @@ import { carveSafeSpawnCorners, getCornerSpawnPoints } from './modes';
 import { getReservedRailCorridorKeys } from './minecart';
 import { petVariantToPowerupId, pickPetEggVariantForLevel } from './pets';
 import { getWorldBiomeForLevel } from './powerups';
+import { generateRaisedPlatformLayer } from './platforms';
 import { isBossStage, isMiniBossStage, isOutsidePlayerSpawnSafetyZones } from './rules';
 import {
   EnemyTypeId,
@@ -776,6 +777,19 @@ export function generateArcadeStage(params: {
     trampolineSpawns.push({ gx: cell.x, gy: cell.y });
   }
 
+  const platformReservedKeys = new Set<string>([
+    ...reservedRailKeys,
+    ...safeKeys,
+    ...enemySpawns.map((enemy) => key(enemy.gx, enemy.gy)),
+    ...itemSpawns.map((item) => key(item.gx, item.gy)),
+    ...trampolineSpawns.map((trampoline) => key(trampoline.gx, trampoline.gy)),
+  ]);
+  const platform = generateRaisedPlatformLayer(tiles, () => rng.next(), {
+    reservedTileKeys: platformReservedKeys,
+    spawnZones: cornerSpawns,
+    isBoss,
+  });
+
   return {
     width,
     height,
@@ -786,6 +800,7 @@ export function generateArcadeStage(params: {
     destructibleVariant,
     wallTheme,
     tiles,
+    platform,
     playerSpawn,
     enemySpawns,
     itemSpawns,

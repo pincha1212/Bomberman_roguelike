@@ -13,6 +13,7 @@ on:
       - feat/single-bridge-30x26
       - fix/independent-secondary-board-interactions
       - feat/castle-courtyard-first-levels
+    # Keep the opening-stage branch in CI until its changes reach main.
   workflow_dispatch:
 
 permissions:

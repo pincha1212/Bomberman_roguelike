@@ -212,6 +212,7 @@ export class GameSimulation {
   private matchTimeLeftMs = 0;
   private survivalWave = 1;
   private waveBreatherMs = 0;
+  private survivalWaveSpawnPending = false;
   private teamScores: { alpha: number; beta: number } = { alpha: 0, beta: 0 };
   private teamLives: { alpha: number; beta: number } = { alpha: 4, beta: 4 };
   private currentIsBoss = false;
@@ -1199,6 +1200,7 @@ export class GameSimulation {
     this.collapse = initMapCollapse(this.currentIsBoss);
     this.enemies = [];
     this.boss = null;
+    this.survivalWaveSpawnPending = false;
 
     this.items = generated.itemSpawns.map((sp) => ({
       id: `item_${this.nextIdCounter++}`,
@@ -1222,7 +1224,10 @@ export class GameSimulation {
       this.boss = null;
     } else if (isSurvival) {
       this.boss = null;
-      this.spawnSurvivalWave(this.survivalWave, true);
+      if (this.spawnSurvivalWave(this.survivalWave, true) === 0) {
+        this.survivalWaveSpawnPending = true;
+        this.waveBreatherMs = 1000;
+      }
     } else {
       // Roguelike & Coop enemies
       const coopMult = this.gameMode === 'coop' ? 1.25 : 1;
@@ -1701,6 +1706,22 @@ export class GameSimulation {
     const aliveEnemies = this.enemies.filter((e) => !e.dying).length;
     if (aliveEnemies > 0) return;
 
+    // A wave with no legal spawn tiles is pending, not cleared. Retry without
+    // advancing the wave counter or granting its clear bonus.
+    if (this.survivalWaveSpawnPending) {
+      this.waveBreatherMs = Math.max(0, this.waveBreatherMs - dtMs);
+      if (this.waveBreatherMs <= 0) {
+        const spawned = this.spawnSurvivalWave(this.survivalWave, false);
+        if (spawned > 0) {
+          this.survivalWaveSpawnPending = false;
+        } else {
+          this.waveBreatherMs = 1000;
+        }
+        this.emitHud(true);
+      }
+      return;
+    }
+
     if (this.waveBreatherMs <= 0) {
       const prevWave = this.survivalWave;
       const buff = pickSurvivalWaveBuff(prevWave);
@@ -1735,12 +1756,15 @@ export class GameSimulation {
       this.waveBreatherMs = 0;
       this.survivalWave += 1;
       this.level = this.survivalWave;
-      this.spawnSurvivalWave(this.survivalWave, false);
+      if (this.spawnSurvivalWave(this.survivalWave, false) === 0) {
+        this.survivalWaveSpawnPending = true;
+        this.waveBreatherMs = 1000;
+      }
       this.emitHud(true);
     }
   }
 
-  private spawnSurvivalWave(wave: number, isInitial: boolean): void {
+  private spawnSurvivalWave(wave: number, isInitial: boolean): number {
     const cfg = getSurvivalWaveConfig(wave);
     const gridH = this.tiles.length;
     const gridW = this.tiles[0]?.length ?? 15;
@@ -1774,6 +1798,7 @@ export class GameSimulation {
 
     const roster = biome.enemyRoster;
     const count = Math.min(cfg.enemyCount, candidates.length);
+    let spawnedCount = 0;
     for (let idx = 0; idx < count; idx++) {
       let sp: GridPoint | undefined;
       while (candidates.length > 0 && !sp) {
@@ -1827,17 +1852,19 @@ export class GameSimulation {
       });
 
       this.renderer.spawnBurstPx((sp.x + 0.5) * TILE_SIZE, (sp.y + 0.5) * TILE_SIZE, '#c084fc', 10, 0.9);
+      spawnedCount += 1;
     }
 
-    if (!isInitial) {
+    if (!isInitial && spawnedCount > 0) {
       audioController.playSfx('bossRoar');
       this.callbacks.onToast({
         icon: '🌀',
         name: `OLEADA ${wave}`,
-        desc: `${count} enemigos · Multiplicador x${cfg.scoreMultiplier.toFixed(2)}`,
+        desc: `${spawnedCount} enemigos · Multiplicador x${cfg.scoreMultiplier.toFixed(2)}`,
         color: '#c084fc',
       });
     }
+    return spawnedCount;
   }
 
   private applyTempBuffToPlayer(p: PlayerState, buff: { id: TempBuffId; label: string; color: string; remainingMs: number; durationMs: number }): void {

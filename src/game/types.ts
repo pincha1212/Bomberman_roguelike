@@ -10,6 +10,9 @@ export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 
 export type Direction = 'up' | 'down' | 'left' | 'right';
 
+export type FloorLevel = 0 | 1;
+export type PlatformAccessKind = 'stairs' | 'bridge';
+
 export type BotPersonalityId = 'guardian' | 'hunter' | 'tactician' | 'opportunist';
 
 export type QualityLevel = 'low' | 'medium' | 'high';
@@ -116,6 +119,21 @@ export interface GridPoint {
   y: number;
 }
 
+export interface PlatformAccessConnection {
+  id: string;
+  kind: PlatformAccessKind;
+  ground: GridPoint;
+  platform: GridPoint;
+  direction: Direction;
+}
+
+export interface RaisedPlatformLayer {
+  tiles: TileType[][];
+  bounds: { x: number; y: number; width: number; height: number };
+  connections: PlatformAccessConnection[];
+  elevationPx: number;
+}
+
 export type CameraMode = 'tactical' | 'action';
 
 export type CharacterId = 'classic' | 'ignis' | 'volt' | 'titan';
@@ -186,6 +204,7 @@ export interface PlayerState {
   y: number;
   width: number;
   height: number;
+  floorLevel?: FloorLevel;
   dir: Direction;
   isMoving: boolean;
   walkCycle: number;
@@ -231,6 +250,7 @@ export interface BombEntity {
   ownerPlayerId?: string;
   ownerTeam?: TeamId;
   variant?: BombVariantId;
+  floorLevel?: FloorLevel;
   gx: number;
   gy: number;
   px: number;
@@ -270,6 +290,7 @@ export interface ExplosionEntity {
   ownerPlayerId?: string;
   ownerTeam?: TeamId;
   variant?: BombVariantId;
+  floorLevel?: FloorLevel;
   originPx?: number;
   originPy?: number;
   damage?: number;
@@ -281,6 +302,7 @@ export interface ExplosionEntity {
 
 export interface ItemPickup {
   id: string;
+  floorLevel?: FloorLevel;
   gx: number;
   gy: number;
   powerupId: PowerupId;
@@ -289,6 +311,7 @@ export interface ItemPickup {
 
 export interface EnemyEntity {
   id: string;
+  floorLevel?: FloorLevel;
   type: EnemyTypeId;
   variantTheme?: WallThemeId;
   behavior: EnemyBehaviorId;
@@ -486,6 +509,7 @@ export interface GeneratedMapData {
   destructibleVariant: number;
   wallTheme: WallThemeId;
   tiles: TileType[][];
+  platform?: RaisedPlatformLayer | null;
   playerSpawn: GridPoint;
   enemySpawns: Array<{ gx: number; gy: number; type: EnemyTypeId }>;
   itemSpawns: Array<{ gx: number; gy: number; powerupId: PowerupId }>;

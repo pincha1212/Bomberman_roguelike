@@ -2346,6 +2346,7 @@ export class GameSimulation {
         recent[0] === recent[2]
       ) {
         bot.botLoopRecoveryMs = Math.max(bot.botLoopRecoveryMs ?? 0, 1500);
+        bot.botTurnCommitMs = 0;
       }
     } else {
       bot.botNoProgressMs = (bot.botNoProgressMs ?? 0) + dtMs;
@@ -2471,23 +2472,25 @@ export class GameSimulation {
       !dangerSet.has(`${gx + forward.dx},${gy + forward.dy}`);
 
     if (inDanger) {
-      // Emergency routing prioritizes leaving every currently predicted blast cell.
-      chosenDir = findBotPathDirection(
-        { x: gx, y: gy },
-        { x: gx, y: gy },
-        gridWidth,
-        gridHeight,
-        canStep,
-        {
-          personality,
-          dangerTiles: dangerSet,
-          recentTiles: pathHistory,
-          currentDirection: bot.dir,
-          allowDanger: true,
-          seekSafeTile: true,
-        }
-      );
-      bot.botTurnCommitMs = 120;
+      // Keep a verified escape direction briefly; recalculate if blocked or its commitment expires.
+      if ((bot.botTurnCommitMs ?? 0) <= 0 || !forwardSafe) {
+        chosenDir = findBotPathDirection(
+          { x: gx, y: gy },
+          { x: gx, y: gy },
+          gridWidth,
+          gridHeight,
+          canStep,
+          {
+            personality,
+            dangerTiles: dangerSet,
+            recentTiles: pathHistory,
+            currentDirection: bot.dir,
+            allowDanger: true,
+            seekSafeTile: true,
+          }
+        );
+        bot.botTurnCommitMs = 120;
+      }
     } else {
       const nearestThreatDistance = hostiles.reduce(
         (best, hostile) => Math.min(best, Math.abs(hostile.x - gx) + Math.abs(hostile.y - gy)),
@@ -2501,7 +2504,6 @@ export class GameSimulation {
       const mustReplan =
         (bot.botTurnCommitMs ?? 0) <= 0 ||
         !forwardSafe ||
-        (bot.botLoopRecoveryMs ?? 0) > 0 ||
         (bot.botNoProgressMs ?? 0) >= 750;
 
       if (mustReplan) {

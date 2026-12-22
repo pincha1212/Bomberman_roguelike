@@ -233,8 +233,9 @@ test('classic Bomberman pillar lattice includes sensible random wall unions with
           assert.notEqual(tile, TileType.WALL, `Corridor tile (${x},${y}) on stage ${i} must not be WALL`);
         }
 
-        // Classic (even, even) pillar lattice (outside central 7x7 boss arena on boss stages)
-        if (evenX && evenY) {
+        // Classic pillar lattice leaves a two-cell escape margin on the right and bottom
+        // so even-sized 30x26 arenas retain a biconnected walkable graph.
+        if (evenX && evenY && x < map.width - 2 && y < map.height - 2) {
           const inBossCenter = isBoss && Math.abs(x - cx) <= 3 && Math.abs(y - cy) <= 3;
           if (inBossCenter) {
             assert.notEqual(tile, TileType.WALL, `Boss arena center (${x},${y}) must remain open`);

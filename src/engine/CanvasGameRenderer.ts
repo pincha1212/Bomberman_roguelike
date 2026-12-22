@@ -33,6 +33,7 @@ import {
   PlayerState,
   PressureTrap,
   QualityLevel,
+  RaisedPlatformLayer,
   RailSegment,
   SonarPing,
   TILE_SIZE,
@@ -77,6 +78,7 @@ export interface RenderFrameInput {
   gameMode?: GameModeId;
   cameraMode: CameraMode;
   tiles: TileType[][];
+  platform?: RaisedPlatformLayer | null;
   dirtTiles?: boolean[][];
   gridRevision: number;
   mapSalt?: number;
@@ -705,6 +707,7 @@ export class CanvasGameRenderer {
       gameMode = 'roguelike',
       cameraMode,
       tiles,
+      platform = null,
       dirtTiles,
       gridRevision,
       mapSalt = 0,
@@ -825,10 +828,73 @@ export class CanvasGameRenderer {
       drawTrampoline2D(ctx, t.gx * TILE_SIZE, t.gy * TILE_SIZE, t.phase, animTimeMs);
     }
 
+    const floorTilesFor = (floorLevel: 0 | 1): TileType[][] =>
+      floorLevel === 1 && platform ? platform.tiles : tiles;
+    const floorOffsetFor = (floorLevel: 0 | 1): number =>
+      floorLevel === 1 && platform ? -platform.elevationPx : 0;
+    // Raised platform is a real second deck, drawn above the base arena.
+    if (platform) {
+      const { x, y, width, height } = platform.bounds;
+      const elevation = platform.elevationPx;
+      ctx.save();
+      ctx.fillStyle = 'rgba(4, 10, 22, 0.38)';
+      ctx.fillRect(x * TILE_SIZE + 3, (y + height) * TILE_SIZE - elevation + 4, width * TILE_SIZE - 6, elevation + 8);
+
+      for (let gy = y; gy < y + height; gy++) {
+        for (let gx = x; gx < x + width; gx++) {
+          const tile = platform.tiles[gy]?.[gx] ?? TileType.WALL;
+          const px = gx * TILE_SIZE;
+          const py = gy * TILE_SIZE - elevation;
+          if (tile === TileType.EMPTY) {
+            drawFloorTile2D(ctx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
+          } else if (tile === TileType.WALL) {
+            drawFloorTile2D(ctx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
+            drawWallTile2D(ctx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, platform.tiles, wallTheme);
+          } else if (tile === TileType.BLOCK) {
+            drawFloorTile2D(ctx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
+            drawBlockTile2D(ctx, px, py, CLASSIC_ARENA_PALETTE, gx, gy, mapSalt, wallTheme);
+          }
+        }
+      }
+
+      // Exposed south edge gives the deck a visible vertical face.
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+      ctx.fillRect(x * TILE_SIZE + 2, (y + height) * TILE_SIZE - elevation, width * TILE_SIZE - 4, elevation - 2);
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x * TILE_SIZE + 3, (y + height) * TILE_SIZE - elevation);
+      ctx.lineTo((x + width) * TILE_SIZE - 3, (y + height) * TILE_SIZE - elevation);
+      ctx.stroke();
+
+      for (const connection of platform.connections) {
+        const gx = (connection.ground.x + 0.5) * TILE_SIZE;
+        const gy = (connection.ground.y + 0.5) * TILE_SIZE;
+        const px = (connection.platform.x + 0.5) * TILE_SIZE;
+        const py = (connection.platform.y + 0.5) * TILE_SIZE - elevation;
+        ctx.strokeStyle = connection.kind === 'stairs' ? '#60a5fa' : '#cbd5e1';
+        ctx.lineWidth = connection.kind === 'stairs' ? 7 : 9;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(gx, gy);
+        ctx.lineTo(px, py);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.68)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(gx, gy + 3);
+        ctx.lineTo(px, py + 3);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     const allPlayers = players && players.length > 0 ? players : [player];
     const isMultiMode = gameMode === 'ffa' || gameMode === 'teams2v2' || gameMode === 'coop' || allPlayers.length > 1;
+    const playerFloorLevel = (player.floorLevel ?? 0) as 0 | 1;
+    const playerFloorOffset = floorOffsetFor(playerFloorLevel);
     const px = player.x + player.width / 2;
-    const py = player.y + player.height / 2;
+    const py = player.y + player.height / 2 + playerFloorOffset;
     const petBonuses = getPetEffectiveBonuses(player.pet);
     const tempVisorBonus = (player.tempBuffs ?? []).some((b) => b.id === 'full_visor' && b.remainingMs > 0) ? 2.6 : 0;
     const playerVis = getPlayerVisionProfile(player.visionLevel ?? 0, petBonuses.visionTilesBonus + tempVisorBonus);
@@ -850,7 +916,7 @@ export class CanvasGameRenderer {
       const softR = isPrimary ? this.smoothedVisorRadius : pVis.softCircleRadiusPx;
       observers.push({
         x: p.x + p.width / 2,
-        y: p.y + p.height / 2,
+        y: p.y + p.height / 2 + floorOffsetFor((p.floorLevel ?? 0) as 0 | 1),
         fullRadiusPx: pVis.rangePx,
         fadeRadiusPx: softR + 72,
       });
@@ -879,16 +945,19 @@ export class CanvasGameRenderer {
 
     // 4. Revealed Powerups & Spotted Beast Eggs (priority floor >= 0.50, never abruptly hidden)
     for (const item of items) {
-      if (tiles[item.gy]?.[item.gx] === TileType.BLOCK) continue;
+      const itemFloor = (item.floorLevel ?? 0) as 0 | 1;
+      const itemTiles = floorTilesFor(itemFloor);
+      if (itemTiles[item.gy]?.[item.gx] === TileType.BLOCK) continue;
+      const itemOffset = floorOffsetFor(itemFloor);
       const targetAlpha = !isPlayingVision
         ? 1
         : computeEntityPriorityAlpha({
-            tiles,
+            tiles: itemTiles,
             observers,
             lights: dynamicLights,
             priority: 'normal',
             rx: item.gx * TILE_SIZE + 8,
-            ry: item.gy * TILE_SIZE + 8,
+            ry: item.gy * TILE_SIZE + 8 + itemOffset,
             rw: TILE_SIZE - 16,
             rh: TILE_SIZE - 16,
           });
@@ -897,29 +966,28 @@ export class CanvasGameRenderer {
         : this.resolveSmoothedAlpha(`item:${item.id}`, targetAlpha, dtSec, seenVisKeys);
       if (alpha <= 0.02) continue;
       visiblePickupCount += 1;
-      if (alpha < 0.995) {
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        drawPickup2D(ctx, item, animTimeMs);
-        ctx.restore();
-      } else {
-        drawPickup2D(ctx, item, animTimeMs);
-      }
+      ctx.save();
+      if (itemOffset !== 0) ctx.translate(0, itemOffset);
+      ctx.globalAlpha = alpha;
+      drawPickup2D(ctx, item, animTimeMs);
+      ctx.restore();
     }
 
     // 5. Grounded & sliding bombs + pre-detonation danger floor telegraphs (critical priority)
-    const visibleBombsForDraw: Array<{ bomb: BombEntity; alpha: number }> = [];
+    const visibleBombsForDraw: Array<{ bomb: BombEntity; alpha: number; floorLevel: 0 | 1 }> = [];
     for (const bomb of bombs) {
+      const bombFloor = (bomb.floorLevel ?? 0) as 0 | 1;
       if (bomb.state !== 'CARRIED' && bomb.state !== 'THROWN') {
+        const bombOffset = floorOffsetFor(bombFloor);
         const targetAlpha = !isPlayingVision
           ? 1
           : computeEntityPriorityAlpha({
-              tiles,
+              tiles: floorTilesFor(bombFloor),
               observers,
               lights: dynamicLights,
               priority: 'critical',
               rx: bomb.px - 14,
-              ry: bomb.py - 14,
+              ry: bomb.py - 14 + bombOffset,
               rw: 28,
               rh: 28,
             });
@@ -928,7 +996,7 @@ export class CanvasGameRenderer {
           : this.resolveSmoothedAlpha(`bomb:${bomb.id}`, targetAlpha, dtSec, seenVisKeys);
         if (alpha <= 0.02) continue;
         visibleBombCount += 1;
-        visibleBombsForDraw.push({ bomb, alpha });
+        visibleBombsForDraw.push({ bomb, alpha, floorLevel: bombFloor });
       }
     }
 
@@ -940,10 +1008,14 @@ export class CanvasGameRenderer {
       if (entry.alpha < 0.995) {
         ctx.save();
         ctx.globalAlpha = entry.alpha;
-        drawBombTelegraph2D(ctx, entry.bomb, tiles, animTimeMs);
+        ctx.translate(0, floorOffsetFor(entry.floorLevel));
+        drawBombTelegraph2D(ctx, entry.bomb, floorTilesFor(entry.floorLevel), animTimeMs);
         ctx.restore();
       } else {
-        drawBombTelegraph2D(ctx, entry.bomb, tiles, animTimeMs);
+        ctx.save();
+        ctx.translate(0, floorOffsetFor(entry.floorLevel));
+        drawBombTelegraph2D(ctx, entry.bomb, floorTilesFor(entry.floorLevel), animTimeMs);
+        ctx.restore();
       }
     }
 
@@ -952,31 +1024,41 @@ export class CanvasGameRenderer {
       if (entry.alpha < 0.995) {
         ctx.save();
         ctx.globalAlpha = entry.alpha;
+        ctx.translate(0, floorOffsetFor(entry.floorLevel));
         drawBomb2D(ctx, entry.bomb, player, animTimeMs);
         ctx.restore();
       } else {
+        ctx.save();
+        ctx.translate(0, floorOffsetFor(entry.floorLevel));
         drawBomb2D(ctx, entry.bomb, player, animTimeMs);
+        ctx.restore();
       }
     }
 
-    // 6. Explosions (bright dynamic fire cores)
+    // 6. Explosions stay on the floor where their bomb detonated.
     for (const exp of explosions) {
+      const expFloor = (exp.floorLevel ?? 0) as 0 | 1;
+      ctx.save();
+      ctx.translate(0, floorOffsetFor(expFloor));
       drawExplosion2D(ctx, exp);
+      ctx.restore();
     }
 
     let visibleEnemyCount = 0;
 
     // 7. Enemies & Boss (high priority: smooth silhouette floor outside visor, full brightness near bomb light or visor)
     for (const enemy of enemies) {
+      const enemyFloor = (enemy.floorLevel ?? 0) as 0 | 1;
+      const enemyOffset = floorOffsetFor(enemyFloor);
       const targetAlpha = !isPlayingVision
         ? 1
         : computeEntityPriorityAlpha({
-            tiles,
+            tiles: floorTilesFor(enemyFloor),
             observers,
             lights: dynamicLights,
             priority: 'high',
             rx: enemy.x,
-            ry: enemy.y,
+            ry: enemy.y + enemyOffset,
             rw: enemy.width,
             rh: enemy.height,
           });
@@ -986,14 +1068,11 @@ export class CanvasGameRenderer {
       if (alpha <= 0.02) continue;
       visibleEnemyCount += 1;
 
-      if (alpha < 0.995) {
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        drawEnemy2D(ctx, enemy, animTimeMs);
-        ctx.restore();
-      } else {
-        drawEnemy2D(ctx, enemy, animTimeMs);
-      }
+      ctx.save();
+      ctx.translate(0, enemyOffset);
+      ctx.globalAlpha = alpha;
+      drawEnemy2D(ctx, enemy, animTimeMs);
+      ctx.restore();
 
       if (lightBudget.enableRimTint && dynamicLights.length > 0) {
         const ex = enemy.x + enemy.width * 0.5;
@@ -1044,16 +1123,18 @@ export class CanvasGameRenderer {
     // 8. Carried & airborne thrown bombs (critical priority)
     for (const bomb of bombs) {
       if (bomb.state === 'CARRIED' || bomb.state === 'THROWN') {
+        const bombFloor = (bomb.floorLevel ?? 0) as 0 | 1;
+        const bombOffset = floorOffsetFor(bombFloor);
         const targetAlpha =
           !isPlayingVision || bomb.state === 'CARRIED'
             ? 1
             : computeEntityPriorityAlpha({
-                tiles,
+                tiles: floorTilesFor(bombFloor),
                 observers,
                 lights: dynamicLights,
                 priority: 'critical',
                 rx: bomb.px - 14,
-                ry: bomb.py - 14,
+                ry: bomb.py - 14 + bombOffset,
                 rw: 28,
                 rh: 28,
               });
@@ -1065,10 +1146,14 @@ export class CanvasGameRenderer {
           if (alpha < 0.995) {
             ctx.save();
             ctx.globalAlpha = alpha;
+            ctx.translate(0, bombOffset);
             drawBomb2D(ctx, bomb, player, animTimeMs);
             ctx.restore();
           } else {
+            ctx.save();
+            ctx.translate(0, bombOffset);
             drawBomb2D(ctx, bomb, player, animTimeMs);
+            ctx.restore();
           }
         }
       }
@@ -1234,6 +1319,10 @@ export class CanvasGameRenderer {
 
       for (const bp of sortedPlayers) {
         if (bp.isDead && !bp.isDowned) continue;
+        const bomberFloor = (bp.floorLevel ?? 0) as 0 | 1;
+        const bomberGx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
+        const bomberGy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
+        const bomberOffset = floorOffsetFor(bomberFloor);
 
         const isPrimaryOrAlly =
           bp === player ||
@@ -1246,7 +1335,7 @@ export class CanvasGameRenderer {
             tiles,
             observers,
             rx: bp.x,
-            ry: bp.y,
+            ry: bp.y + bomberOffset,
             rw: bp.width,
             rh: bp.height,
           });
@@ -1261,10 +1350,9 @@ export class CanvasGameRenderer {
         if (pAlpha <= 0.02) continue;
 
         if (!bp.ridingMinecartId) {
-          if (pAlpha < 0.995) {
-            ctx.save();
-            ctx.globalAlpha = pAlpha;
-          }
+          ctx.save();
+          ctx.translate(0, bomberOffset);
+          ctx.globalAlpha = pAlpha;
 
           const showLoosePet = Boolean(bp.pet && (!bp.pet.mounted || bp.pet.status === 'injured'));
           if (showLoosePet && bp.pet && bp.pet.y < bp.y) {
@@ -1277,14 +1365,12 @@ export class CanvasGameRenderer {
             }
           }
 
-          if (pAlpha < 0.995) {
-            ctx.restore();
-          }
+          ctx.restore();
         }
 
         if (lightBudget.enableRimTint && dynamicLights.length > 0) {
           const bcx = bp.x + bp.width * 0.5;
-          const bcy = bp.y + bp.height * 0.5;
+          const bcy = bp.y + bp.height * 0.5 + bomberOffset;
           const { illumination, dominantColor } = computeLightIlluminationAt(bcx, bcy, dynamicLights);
           if (illumination > 0.22 && dominantColor) {
             ctx.save();

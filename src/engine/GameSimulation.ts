@@ -115,6 +115,7 @@ import {
   EnemyEntity,
   ExplosionEntity,
   FloatingText,
+  FloorLevel,
   GameModeId,
   GamePhase,
   GameSummary,
@@ -131,6 +132,7 @@ import {
   PowerupId,
   PressureTrap,
   QualityLevel,
+  RaisedPlatformLayer,
   RailSegment,
   SonarPing,
   TILE_SIZE,
@@ -140,6 +142,7 @@ import {
   TrampolineEntity,
   WallThemeId,
 } from '../game/types';
+import { getPlatformConnectionAt } from '../game/platforms';
 import {
   applyDamageToMinecart,
   buildRailMap,
@@ -269,6 +272,7 @@ export class GameSimulation {
   private currentIsMiniBoss = false;
 
   private tiles: TileType[][] = [];
+  private platform: RaisedPlatformLayer | null = null;
   private dirtTiles: boolean[][] = [];
   private gridRevision = 0;
   private mapVisualSalt = 0;
@@ -361,6 +365,7 @@ export class GameSimulation {
       team,
       x: TILE_SIZE + 8,
       y: TILE_SIZE + 8,
+      floorLevel: 0,
       width: 32,
       height: 32,
       dir: 'down',
@@ -796,6 +801,9 @@ export class GameSimulation {
   private triggerActionForPlayer(p: PlayerState): void {
     if (this.phase !== 'playing' || this.deathCooldownMs > 0 || p.isJumping || p.isDead || p.isDowned) return;
     const ownerTag = p.id || 'p1';
+    const floorLevel = (p.floorLevel ?? 0) as FloorLevel;
+    const floorTiles = this.getTilesForFloorLevel(floorLevel);
+    const floorBombs = this.bombs.filter((bomb) => (bomb.floorLevel ?? 0) === floorLevel);
 
     if (p.ridingMinecartId) {
       const cart = this.minecarts.find((c) => c.id === p.ridingMinecartId);
@@ -825,7 +833,8 @@ export class GameSimulation {
         const vec = DIR_VECTOR[p.dir];
         const canThrow = p.capabilities.includes('THROW');
         if (canThrow) {
-          const dest = findThrowLandingTile(this.tiles, this.bombs, carried.gx, carried.gy, vec.dx, vec.dy, 3);
+          const dest = findThrowLandingTile(floorTiles, floorBombs, carried.gx, carried.gy, vec.dx, vec.dy, 3);
+          carried.floorLevel = floorLevel;
           carried.state = 'THROWN';
           carried.startPx = p.x + p.width / 2;
           carried.startPy = p.y + p.height / 2;
@@ -838,6 +847,7 @@ export class GameSimulation {
         } else {
           const pgx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
           const pgy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+          carried.floorLevel = floorLevel;
           carried.gx = pgx;
           carried.gy = pgy;
           carried.px = (pgx + 0.5) * TILE_SIZE;
@@ -845,7 +855,7 @@ export class GameSimulation {
           carried.state = 'IDLE';
           carried.passThroughOwners = [ownerTag];
           audioController.playBombPlaceSfx(carried.variant ?? 'classic');
-          const geyser = this.trampolines.find((t) => t.gx === pgx && t.gy === pgy);
+          const geyser = floorLevel === 0 ? this.trampolines.find((t) => t.gx === pgx && t.gy === pgy) : undefined;
           if (geyser) {
             this.launchBombFromGeyser(carried, geyser);
           }
@@ -865,6 +875,7 @@ export class GameSimulation {
       const targetBomb = this.bombs.find(
         (b) =>
           b.state === 'IDLE' &&
+          (b.floorLevel ?? 0) === floorLevel &&
           ((b.gx === pgx && b.gy === pgy) || (b.gx === pgx + facing.dx && b.gy === pgy + facing.dy))
       );
       if (targetBomb) {
@@ -996,6 +1007,9 @@ export class GameSimulation {
     const pet = p.pet;
     const curGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
     const curGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+    const floorLevel = (p.floorLevel ?? 0) as FloorLevel;
+    const floorTiles = this.getTilesForFloorLevel(floorLevel);
+    const floorBombs = this.bombs.filter((bomb) => (bomb.floorLevel ?? 0) === floorLevel);
     const vec = DIR_VECTOR[p.dir];
 
     // Healthy Pet triggers its Exclusive Variant Ability!
@@ -1011,7 +1025,7 @@ export class GameSimulation {
           pet.mounted = true;
           p.mount = 'beast';
         }
-        const dest = findMountJumpLandingTile(this.tiles, this.bombs, curGx, curGy, vec.dx, vec.dy, bonuses.leapMaxTiles);
+        const dest = findMountJumpLandingTile(floorTiles, floorBombs, curGx, curGy, vec.dx, vec.dy, bonuses.leapMaxTiles);
         p.isJumping = true;
         p.jumpProgress = 0;
         p.jumpDurationMs = 240;
@@ -1045,10 +1059,10 @@ export class GameSimulation {
 
         // Kick/launch any IDLE bomb within 1.6 tiles ahead
         let hitSomething = false;
-        for (const b of this.bombs) {
+        for (const b of floorBombs) {
           if (b.state !== 'IDLE') continue;
           const distTiles = Math.hypot(b.gx - curGx, b.gy - curGy);
-          if (distTiles <= 1.6 && canOccupyTile(this.tiles, b.gx + vec.dx, b.gy + vec.dy, { bombs: this.bombs })) {
+          if (distTiles <= 1.6 && canOccupyTile(floorTiles, b.gx + vec.dx, b.gy + vec.dy, { bombs: floorBombs })) {
             b.state = 'SLIDING';
             b.vx = vec.dx * 440;
             b.vy = vec.dy * 440;
@@ -1059,7 +1073,7 @@ export class GameSimulation {
 
         // Stun nearby enemies in front/close radius
         for (const e of this.enemies) {
-          if (e.dying) continue;
+          if (floorLevel !== 0 || e.dying || (e.floorLevel ?? 0) !== floorLevel) continue;
           const eCx = e.x + e.width / 2;
           const eCy = e.y + e.height / 2;
           const distTiles = Math.hypot(eCx - pCx, eCy - pCy) / TILE_SIZE;
@@ -1085,7 +1099,7 @@ export class GameSimulation {
         const radiusPx = bonuses.pulseRadiusTiles * TILE_SIZE;
 
         let affectedBombs = 0;
-        for (const b of this.bombs) {
+        for (const b of floorBombs) {
           if (b.state === 'CARRIED') continue;
           if (Math.hypot(b.px - originX, b.py - originY) <= radiusPx) {
             b.timerMs += bonuses.pulseFreezeMs;
@@ -1096,7 +1110,7 @@ export class GameSimulation {
         }
 
         for (const e of this.enemies) {
-          if (e.dying) continue;
+          if (floorLevel !== 0 || e.dying || (e.floorLevel ?? 0) !== floorLevel) continue;
           const ex = e.x + e.width / 2;
           const ey = e.y + e.height / 2;
           if (Math.hypot(ex - originX, ey - originY) <= radiusPx * 1.25) {
@@ -1136,7 +1150,7 @@ export class GameSimulation {
         let pulledCount = 0;
         for (let i = this.items.length - 1; i >= 0; i--) {
           const item = this.items[i];
-          if (this.tiles[item.gy]?.[item.gx] === TileType.BLOCK) continue;
+          if ((item.floorLevel ?? 0) !== floorLevel || floorTiles[item.gy]?.[item.gx] === TileType.BLOCK) continue;
           const ix = (item.gx + 0.5) * TILE_SIZE;
           const iy = (item.gy + 0.5) * TILE_SIZE;
           if (Math.hypot(ix - originX, iy - originY) <= 3.1 * TILE_SIZE) {
@@ -1148,7 +1162,7 @@ export class GameSimulation {
 
         let nearestBomb: BombEntity | null = null;
         let bestDist = Infinity;
-        for (const b of this.bombs) {
+        for (const b of floorBombs) {
           if (b.state !== 'IDLE') continue;
           const d = Math.hypot(b.gx - curGx, b.gy - curGy);
           if (d <= 1.7 && d < bestDist) {
@@ -1158,7 +1172,8 @@ export class GameSimulation {
         }
 
         if (nearestBomb) {
-          const dest = findThrowLandingTile(this.tiles, this.bombs, nearestBomb.gx, nearestBomb.gy, vec.dx, vec.dy, throwDist);
+          const dest = findThrowLandingTile(floorTiles, floorBombs, nearestBomb.gx, nearestBomb.gy, vec.dx, vec.dy, throwDist);
+          nearestBomb.floorLevel = floorLevel;
           nearestBomb.state = 'THROWN';
           nearestBomb.startPx = nearestBomb.px;
           nearestBomb.startPy = nearestBomb.py;
@@ -1249,6 +1264,10 @@ export class GameSimulation {
     this.mountEl.focus();
   }
 
+  private getTilesForFloorLevel(floorLevel: FloorLevel = 0): TileType[][] {
+    return floorLevel === 1 && this.platform ? this.platform.tiles : this.tiles;
+  }
+
   private loadLevel(level: number, seed: string): void {
     const modeDef = getGameModeDef(this.gameMode);
     const isPvpMode = this.gameMode === 'ffa' || this.gameMode === 'teams2v2';
@@ -1266,6 +1285,7 @@ export class GameSimulation {
     });
 
     this.tiles = generated.tiles;
+    this.platform = generated.platform ?? null;
     this.dirtTiles = generated.tiles.map((row) => row.map(() => false));
     this.gridRevision += 1;
     this.mapVisualSalt = generated.destructibleVariant;
@@ -1292,6 +1312,7 @@ export class GameSimulation {
       bp.botLoopRecoveryMs = 0;
       bp.botTurnCommitMs = 0;
       bp.botObjective = undefined;
+      bp.floorLevel = 0;
       bp.x = sp.x * TILE_SIZE + (TILE_SIZE - bp.width) / 2;
       bp.y = sp.y * TILE_SIZE + (TILE_SIZE - bp.height) / 2;
       bp.dir = sp.y > generated.height / 2 ? 'up' : 'down';
@@ -2521,8 +2542,10 @@ export class GameSimulation {
     const pxPerSec = effective.speed * TILE_SIZE * 1.15 * (p.isDashing ? 2.45 : 1);
     const stepPx = pxPerSec * dtSec;
 
+    const currentFloorLevel = (p.floorLevel ?? 0) as FloorLevel;
+    const movementBombs = this.bombs.filter((bomb) => (bomb.floorLevel ?? 0) === currentFloorLevel);
     const ignoreBombIds = new Set<string>();
-    for (const bomb of this.bombs) {
+    for (const bomb of movementBombs) {
       if (bomb.passThroughOwners.includes(ownerTag) || bomb.passThroughOwners.includes('player')) {
         const bx = bomb.gx * TILE_SIZE;
         const by = bomb.gy * TILE_SIZE;
@@ -2536,8 +2559,23 @@ export class GameSimulation {
       }
     }
 
+    const transitionDir = primaryDir ?? fallbackDir;
+    const startGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
+    const startGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+    const exitConnection =
+      currentFloorLevel === 1 && transitionDir
+        ? getPlatformConnectionAt(this.platform, 1, startGx, startGy, transitionDir)
+        : null;
+    if (exitConnection) {
+      p.floorLevel = 0;
+      p.x += (exitConnection.ground.x - exitConnection.platform.x) * TILE_SIZE;
+      p.y += (exitConnection.ground.y - exitConnection.platform.y) * TILE_SIZE;
+    }
+    const activeFloorLevel = (p.floorLevel ?? 0) as FloorLevel;
+    const movementTiles = this.getTilesForFloorLevel(activeFloorLevel);
+    const activeBombs = this.bombs.filter((bomb) => (bomb.floorLevel ?? 0) === activeFloorLevel);
     const assistMarginPx = 20;
-    const botEnemyBlockers = p.controlSlot === 'ai'
+    const botEnemyBlockers = activeFloorLevel === 0 && p.controlSlot === 'ai'
       ? [
           ...this.enemies
             .filter((enemy) => !enemy.dying && !enemy.isJumping)
@@ -2549,7 +2587,7 @@ export class GameSimulation {
       : [];
     const moveVec = primaryDir ? DIR_VECTOR[primaryDir] : { dx: 0, dy: 0 };
     let res = movePlayerWithCornerAssist({
-      tiles: this.tiles,
+      tiles: movementTiles,
       x: p.x,
       y: p.y,
       width: p.width,
@@ -2558,7 +2596,7 @@ export class GameSimulation {
       dy: moveVec.dy,
       stepPx,
       assistMarginPx,
-      bombs: this.bombs,
+      bombs: activeBombs,
       ignoreBombIds,
       insetPx: 2,
       blockedRects: botEnemyBlockers,
@@ -2567,7 +2605,7 @@ export class GameSimulation {
     if (!res.moved && !res.hitBomb && fallbackDir) {
       const fbVec = DIR_VECTOR[fallbackDir];
       const fbRes = movePlayerWithCornerAssist({
-        tiles: this.tiles,
+        tiles: movementTiles,
         x: p.x,
         y: p.y,
         width: p.width,
@@ -2576,7 +2614,7 @@ export class GameSimulation {
         dy: fbVec.dy,
         stepPx,
         assistMarginPx,
-        bombs: this.bombs,
+        bombs: activeBombs,
         ignoreBombIds,
         insetPx: 2,
         blockedRects: botEnemyBlockers,
@@ -2590,6 +2628,16 @@ export class GameSimulation {
 
     p.x = res.x;
     p.y = res.y;
+    const endGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
+    const endGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+    const entryConnection =
+      activeFloorLevel === 0 ? getPlatformConnectionAt(this.platform, 0, endGx, endGy, p.dir) : null;
+    if (entryConnection) {
+      p.floorLevel = 1;
+      p.x += (entryConnection.platform.x - entryConnection.ground.x) * TILE_SIZE;
+      p.y += (entryConnection.platform.y - entryConnection.ground.y) * TILE_SIZE;
+      this.spawnFloater('PLATAFORMA ELEVADA', p.x + p.width / 2, p.y - 8, '#7dd3fc');
+    }
     p.isMoving = res.moved && Boolean(primaryDir);
     if (p.isMoving) {
       p.walkCycle += dtSec * (p.isDashing ? 16 : p.mount ? 13.5 : 9.5);
@@ -2600,7 +2648,7 @@ export class GameSimulation {
       const vec = DIR_VECTOR[res.hitBombDir];
       const nextGx = b.gx + vec.dx;
       const nextGy = b.gy + vec.dy;
-      if (canOccupyTile(this.tiles, nextGx, nextGy, { bombs: this.bombs })) {
+      if (canOccupyTile(movementTiles, nextGx, nextGy, { bombs: activeBombs })) {
         b.state = 'SLIDING';
         const kickSpeed = p.mount ? 380 : 320;
         b.vx = vec.dx * kickSpeed;
@@ -2617,11 +2665,12 @@ export class GameSimulation {
   private getDangerousTileSet(): Set<string> {
     const danger = new Set<string>();
     for (const b of this.bombs) {
-      if (b.state === 'CARRIED') continue;
+      if ((b.floorLevel ?? 0) !== 0 || b.state === 'CARRIED') continue;
       const cells = computeBombExplosionCells(this.tiles, b.gx, b.gy, b.range, b.variant ?? 'classic');
       for (const c of cells) danger.add(`${c.gx},${c.gy}`);
     }
     for (const exp of this.explosions) {
+      if ((exp.floorLevel ?? 0) !== 0) continue;
       for (const c of exp.cells) danger.add(`${c.gx},${c.gy}`);
     }
     return danger;
@@ -3492,9 +3541,11 @@ export class GameSimulation {
   private checkBomberItemPickup(p: PlayerState): void {
     const curGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
     const curGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+    const floorLevel = (p.floorLevel ?? 0) as FloorLevel;
+    const floorTiles = this.getTilesForFloorLevel(floorLevel);
     for (let i = this.items.length - 1; i >= 0; i--) {
       const item = this.items[i];
-      if (item.gx === curGx && item.gy === curGy && this.tiles[item.gy]?.[item.gx] !== TileType.BLOCK) {
+      if ((item.floorLevel ?? 0) === floorLevel && item.gx === curGx && item.gy === curGy && floorTiles[item.gy]?.[item.gx] !== TileType.BLOCK) {
         this.collectItemForPlayer(p, item);
         this.items.splice(i, 1);
       }
@@ -3566,12 +3617,14 @@ export class GameSimulation {
     variantOverride?: BombVariantId,
     actingPlayer?: PlayerState
   ): BombEntity | null {
-    if (this.tiles[gy]?.[gx] === TileType.WALL || this.tiles[gy]?.[gx] === TileType.BLOCK) {
+    const bomber = actingPlayer ?? this.player;
+    const floorLevel: FloorLevel = owner === 'player' ? ((bomber.floorLevel ?? 0) as FloorLevel) : 0;
+    const bombTiles = this.getTilesForFloorLevel(floorLevel);
+    if (bombTiles[gy]?.[gx] === TileType.WALL || bombTiles[gy]?.[gx] === TileType.BLOCK) {
       return null;
     }
 
     let chosenVariant: BombVariantId = variantOverride ?? 'classic';
-    const bomber = actingPlayer ?? this.player;
     const ownerTag = owner === 'player' ? (bomber.id || 'p1') : undefined;
 
     if (owner === 'player') {
@@ -3580,7 +3633,7 @@ export class GameSimulation {
         (b) => b.owner === 'player' && (b.ownerPlayerId ?? 'p1') === ownerTag && !b.isSubMunition
       ).length;
       if (activeBombs >= effective.maxBombs) return null;
-      const occupied = this.bombs.some((b) => b.state !== 'CARRIED' && b.state !== 'THROWN' && b.gx === gx && b.gy === gy);
+      const occupied = this.bombs.some((b) => (b.floorLevel ?? 0) === floorLevel && b.state !== 'CARRIED' && b.state !== 'THROWN' && b.gx === gx && b.gy === gy);
       if (occupied) return null;
 
       const stock = (bomber.bombStock ??= createInitialBombStock());
@@ -3593,7 +3646,7 @@ export class GameSimulation {
         bomber.activeBombVariant = 'classic';
       }
     } else if (owner === 'enemy') {
-      const occupied = this.bombs.some((b) => b.state !== 'CARRIED' && b.state !== 'THROWN' && b.gx === gx && b.gy === gy);
+      const occupied = this.bombs.some((b) => (b.floorLevel ?? 0) === floorLevel && b.state !== 'CARRIED' && b.state !== 'THROWN' && b.gx === gx && b.gy === gy);
       if (occupied) return null;
     }
 
@@ -3607,6 +3660,7 @@ export class GameSimulation {
       ownerPlayerId: ownerTag,
       ownerTeam: owner === 'player' ? (bomber.team ?? 'none') : undefined,
       variant: chosenVariant,
+      floorLevel,
       gx,
       gy,
       px: (gx + 0.5) * TILE_SIZE,
@@ -3636,7 +3690,7 @@ export class GameSimulation {
       bomber.squashY = 1.15;
     }
 
-    const geyserOnTile = this.trampolines.find((t) => t.gx === gx && t.gy === gy);
+    const geyserOnTile = floorLevel === 0 ? this.trampolines.find((t) => t.gx === gx && t.gy === gy) : undefined;
     if (geyserOnTile) {
       geyserOnTile.phase = 'charging';
       geyserOnTile.phaseTimerMs = 450;
@@ -3656,10 +3710,13 @@ export class GameSimulation {
       if (!b) continue;
 
       if (b.state === 'CARRIED') {
+        const carrierNow = this.players.find((p) => p.carryingBombId === b.id);
+        if (carrierNow) b.floorLevel = (carrierNow.floorLevel ?? 0) as FloorLevel;
         if (!b.manualTrigger) {
           b.timerMs -= dtMs * 0.45;
           if (b.timerMs <= 0) {
             const carrier = this.players.find((p) => p.carryingBombId === b.id) ?? this.player;
+            b.floorLevel = (carrier.floorLevel ?? 0) as FloorLevel;
             carrier.carryingBombId = null;
             b.gx = Math.floor((carrier.x + carrier.width / 2) / TILE_SIZE);
             b.gy = Math.floor((carrier.y + carrier.height / 2) / TILE_SIZE);
@@ -3693,13 +3750,13 @@ export class GameSimulation {
             if (bp.isDead) continue;
             const pgxNow = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
             const pgyNow = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
-            if (b.gx === pgxNow && b.gy === pgyNow && bp.id) {
+            if ((bp.floorLevel ?? 0) === (b.floorLevel ?? 0) && b.gx === pgxNow && b.gy === pgyNow && bp.id) {
               overlappingOwners.push(bp.id);
             }
           }
           b.passThroughOwners = overlappingOwners;
 
-          const landingGeyser = this.trampolines.find((t) => t.gx === b.gx && t.gy === b.gy);
+          const landingGeyser = (b.floorLevel ?? 0) === 0 ? this.trampolines.find((t) => t.gx === b.gx && t.gy === b.gy) : undefined;
           if (landingGeyser) {
             this.launchBombFromGeyser(b, landingGeyser);
           }
@@ -3714,6 +3771,8 @@ export class GameSimulation {
       }
 
       if (b.state === 'SLIDING') {
+        const bombFloorLevel = (b.floorLevel ?? 0) as FloorLevel;
+        const bombTiles = this.getTilesForFloorLevel(bombFloorLevel);
         const nextPx = b.px + b.vx * dtSec;
         const nextPy = b.py + b.vy * dtSec;
         const radius = 14;
@@ -3740,18 +3799,19 @@ export class GameSimulation {
           }
         }
 
-        const blockedByTile = this.tiles[leadGy]?.[leadGx] !== TileType.EMPTY;
+        const blockedByTile = bombTiles[leadGy]?.[leadGx] !== TileType.EMPTY;
         const blockedByBomb = this.bombs.some(
-          (other) => other.id !== b.id && other.gx === leadGx && other.gy === leadGy
+          (other) => other.id !== b.id && (other.floorLevel ?? 0) === bombFloorLevel && other.gx === leadGx && other.gy === leadGy
         );
-        const blockedByEnemy = this.enemies.some(
+        const blockedByEnemy = bombFloorLevel === 0 && this.enemies.some(
           (e) =>
             !e.dying &&
+            (e.floorLevel ?? 0) === bombFloorLevel &&
             Math.floor((e.x + e.width / 2) / TILE_SIZE) === leadGx &&
             Math.floor((e.y + e.height / 2) / TILE_SIZE) === leadGy
         );
         const blockedByBoss =
-          this.boss &&
+          bombFloorLevel === 0 && this.boss &&
           !this.boss.defeated &&
           this.rectsOverlap(nextPx - 14, nextPy - 14, 28, 28, this.boss.x, this.boss.y, this.boss.width, this.boss.height);
 
@@ -3769,7 +3829,7 @@ export class GameSimulation {
           b.gx = Math.floor(b.px / TILE_SIZE);
           b.gy = Math.floor(b.py / TILE_SIZE);
         }
-      } else if (b.state === 'IDLE' && this.conveyors.length > 0) {
+      } else if (b.state === 'IDLE' && (b.floorLevel ?? 0) === 0 && this.conveyors.length > 0) {
         const pushRes = stepConveyorPushBomb({
           bomb: b,
           conveyors: this.conveyors,
@@ -3818,7 +3878,10 @@ export class GameSimulation {
       : bomb.owner === 'player'
         ? getEffectiveBombRange(bomb.range, variant)
         : bomb.range;
-    const cells = computeBombExplosionCells(this.tiles, bomb.gx, bomb.gy, effectiveRange, variant);
+    const floorLevel = (bomb.floorLevel ?? 0) as FloorLevel;
+    const explosionTiles = this.getTilesForFloorLevel(floorLevel);
+    const floorBombs = this.bombs.filter((candidate) => (candidate.floorLevel ?? 0) === floorLevel);
+    const cells = computeBombExplosionCells(explosionTiles, bomb.gx, bomb.gy, effectiveRange, variant);
     const expDuration = bomb.isSubMunition ? 300 : spec.explosionDurationMs;
 
     const exp: ExplosionEntity = {
@@ -3827,6 +3890,7 @@ export class GameSimulation {
       ownerPlayerId: bomb.ownerPlayerId,
       ownerTeam: bomb.ownerTeam,
       variant,
+      floorLevel,
       originPx: bomb.px,
       originPy: bomb.py,
       damage: bomb.isSubMunition ? 1 : spec.damage,
@@ -3864,10 +3928,10 @@ export class GameSimulation {
 
     const changedTiles: GridPoint[] = [];
     for (const cell of cells) {
-      const tile = this.tiles[cell.gy]?.[cell.gx];
+      const tile = explosionTiles[cell.gy]?.[cell.gx];
       let dirtyTile = false;
       if (tile === TileType.BLOCK) {
-        this.tiles[cell.gy][cell.gx] = TileType.EMPTY;
+        explosionTiles[cell.gy][cell.gx] = TileType.EMPTY;
         this.blocksBroken += 1;
         dirtyTile = true;
         this.addScoreForPlayer(blockScorer, 20);
@@ -3878,9 +3942,9 @@ export class GameSimulation {
           12,
           0.95
         );
-        this.maybeSpawnDropFromBlock(cell.gx, cell.gy);
+        this.maybeSpawnDropFromBlock(cell.gx, cell.gy, floorLevel);
       }
-      if (tile !== undefined && tile !== TileType.WALL && this.dirtTiles[cell.gy] && !this.dirtTiles[cell.gy][cell.gx]) {
+      if (floorLevel === 0 && tile !== undefined && tile !== TileType.WALL && this.dirtTiles[cell.gy] && !this.dirtTiles[cell.gy][cell.gx]) {
         this.dirtTiles[cell.gy][cell.gx] = true;
         dirtyTile = true;
       }
@@ -3889,11 +3953,11 @@ export class GameSimulation {
       }
     }
 
-    if (changedTiles.length > 0) {
+    if (changedTiles.length > 0 && floorLevel === 0) {
       this.gridRevision += 1;
       if (changedTiles.length <= 12) {
         for (const pt of changedTiles) {
-          this.renderer.updateTerrainTile(pt.x, pt.y, this.tiles, this.mapVisualSalt, this.dirtTiles, this.wallTheme);
+          this.renderer.updateTerrainTile(pt.x, pt.y, explosionTiles, this.mapVisualSalt, floorLevel === 0 ? this.dirtTiles : undefined, this.wallTheme);
         }
       } else {
         this.renderer.invalidateTerrain();
@@ -3902,7 +3966,7 @@ export class GameSimulation {
 
     // Cluster bomb spawns fast bouncing sub-munitions into nearby empty tiles
     if (variant === 'cluster' && !bomb.isSubMunition && bomb.owner === 'player') {
-      const targets = findClusterScatterTiles(this.tiles, bomb.gx, bomb.gy, this.bombs, spec.clusterCount);
+      const targets = findClusterScatterTiles(explosionTiles, bomb.gx, bomb.gy, floorBombs, spec.clusterCount);
       for (let idxSub = 0; idxSub < targets.length; idxSub++) {
         const pt = targets[idxSub];
         this.bombs.push({
@@ -3911,6 +3975,7 @@ export class GameSimulation {
           ownerPlayerId: bomb.ownerPlayerId,
           ownerTeam: bomb.ownerTeam,
           variant: 'cluster',
+          floorLevel,
           isSubMunition: true,
           gx: bomb.gx,
           gy: bomb.gy,
@@ -3938,7 +4003,7 @@ export class GameSimulation {
     // Staggered Chain Cascade (65ms stepping) & Cryo bomb fuse delay
     const cellKeys = new Set(cells.map((c) => `${c.gx},${c.gy}`));
     for (const other of this.bombs) {
-      if (!cellKeys.has(`${other.gx},${other.gy}`)) continue;
+      if ((other.floorLevel ?? 0) !== floorLevel || !cellKeys.has(`${other.gx},${other.gy}`)) continue;
       const reaction = shouldTriggerChainOnBomb(variant, other);
       if (reaction === 'detonate') {
         other.manualTrigger = false;
@@ -3957,8 +4022,8 @@ export class GameSimulation {
     this.emitHud(true);
   }
 
-  private maybeSpawnDropFromBlock(gx: number, gy: number): void {
-    if (this.items.some((it) => it.gx === gx && it.gy === gy)) return;
+  private maybeSpawnDropFromBlock(gx: number, gy: number, floorLevel: FloorLevel = 0): void {
+    if (this.items.some((it) => (it.floorLevel ?? 0) === floorLevel && it.gx === gx && it.gy === gy)) return;
 
     const dropChance = this.currentIsBoss ? 0.45 : 0.36;
     if (Math.random() > dropChance) return;
@@ -3985,6 +4050,7 @@ export class GameSimulation {
 
     this.items.push({
       id: `item_${this.nextIdCounter++}`,
+      floorLevel,
       gx,
       gy,
       powerupId,
@@ -4008,10 +4074,11 @@ export class GameSimulation {
     if (!exp.hitTargetIds) exp.hitTargetIds = new Set<string>();
     const hits = exp.hitTargetIds;
     const dmg = exp.damage ?? 1;
+    const floorLevel = (exp.floorLevel ?? 0) as FloorLevel;
 
     // Player & Rival hit check (respects team friendly fire & jumping over flames on beast mount)
     for (const bp of this.players) {
-      if (bp.isDead || bp.isDowned || bp.isJumping) continue;
+      if (bp.isDead || bp.isDowned || bp.isJumping || (bp.floorLevel ?? 0) !== floorLevel) continue;
       if (
         !shouldHarmTargetInMode({
           mode: this.gameMode,
@@ -4043,7 +4110,7 @@ export class GameSimulation {
     }
 
     for (const enemy of this.enemies) {
-      if (enemy.dying || enemy.isJumping || hits.has(enemy.id)) continue;
+      if (floorLevel !== 0 || enemy.dying || enemy.isJumping || (enemy.floorLevel ?? 0) !== floorLevel || hits.has(enemy.id)) continue;
       const egx = Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE);
       const egy = Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE);
       if (cellKeys.has(`${egx},${egy}`)) {
@@ -4057,7 +4124,7 @@ export class GameSimulation {
       }
     }
 
-    if (this.boss && !this.boss.defeated && exp.owner === 'player' && !hits.has(this.boss.id)) {
+    if (floorLevel === 0 && this.boss && !this.boss.defeated && exp.owner === 'player' && !hits.has(this.boss.id)) {
       const hitBoss = this.isRectTouchingCells(this.boss.x, this.boss.y, this.boss.width, this.boss.height, cellKeys);
       if (hitBoss) {
         hits.add(this.boss.id);
@@ -4078,7 +4145,7 @@ export class GameSimulation {
 
     // Ground-level destructible Minecart damage
     for (const cart of this.minecarts) {
-      if (cart.hp <= 0 || cart.isAirborne || cart.elevation > 0) continue;
+      if (floorLevel !== 0 || cart.hp <= 0 || cart.isAirborne || cart.elevation > 0) continue;
       const cartHitKey = `minecart:${cart.id}`;
       if (hits.has(cartHitKey)) continue;
       if (this.isRectTouchingCells(cart.x + 3, cart.y + 3, cart.width - 6, cart.height - 6, cellKeys)) {
@@ -4126,7 +4193,7 @@ export class GameSimulation {
     let best = this.player;
     let bestDist = Infinity;
     for (const bp of this.players) {
-      if (bp.isDead || bp.isDowned) continue;
+      if (bp.isDead || bp.isDowned || (bp.floorLevel ?? 0) !== 0) continue;
       const d = Math.hypot(bp.x + bp.width / 2 - cx, bp.y + bp.height / 2 - cy);
       if (d < bestDist) {
         bestDist = d;
@@ -4408,7 +4475,7 @@ export class GameSimulation {
 
       if (this.phase === 'playing') {
         for (const bp of this.players) {
-          if (bp.isDead || bp.isDowned || bp.isJumping || bp.ridingMinecartId) continue;
+          if (bp.isDead || bp.isDowned || bp.isJumping || bp.ridingMinecartId || (bp.floorLevel ?? 0) !== 0) continue;
           if (
             this.rectsOverlap(
               bp.x + 3,
@@ -5237,7 +5304,7 @@ export class GameSimulation {
           this.renderer.updateTerrainTile(fb.gx, fb.gy, this.tiles, this.mapVisualSalt, this.dirtTiles, this.wallTheme);
 
           for (const bp of this.players) {
-            if (bp.isDead || bp.isDowned || bp.isJumping) continue;
+            if (bp.isDead || bp.isDowned || bp.isJumping || (bp.floorLevel ?? 0) !== 0) continue;
             const pgx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
             const pgy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
             if (pgx !== fb.gx || pgy !== fb.gy) continue;
@@ -5595,6 +5662,7 @@ export class GameSimulation {
       gameMode: this.gameMode,
       cameraMode: this.cameraMode,
       tiles: this.tiles,
+      platform: this.platform,
       dirtTiles: this.dirtTiles,
       gridRevision: this.gridRevision,
       mapSalt: this.mapVisualSalt,

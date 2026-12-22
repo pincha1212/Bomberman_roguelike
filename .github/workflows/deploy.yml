@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - ci/validate-spider-only
+      - feat/raised-platform-levels
   workflow_dispatch:
 
 permissions:

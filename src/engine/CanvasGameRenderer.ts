@@ -964,60 +964,68 @@ export class CanvasGameRenderer {
         ctx.fillRect(routeX + 2, deckY + 5, routeWidth - 4, routeHeight - 10);
 
         if (connection.kind === 'bridge') {
-          // Solid deck, plank divisions and two continuous protective railings.
+          // A one-cell ramp rises from the main arena; the remaining deck is level.
+          const rampWidth = TILE_SIZE;
           const deck = ctx.createLinearGradient(0, deckY, 0, deckY + routeHeight);
           deck.addColorStop(0, '#9b8060');
           deck.addColorStop(0.5, '#80684e');
           deck.addColorStop(1, '#5c4c3b');
           ctx.fillStyle = deck;
-          ctx.fillRect(routeX + 5, deckY + 8, routeWidth - 10, routeHeight - 16);
+          ctx.beginPath();
+          ctx.moveTo(routeX + 4, routeY + 8);
+          ctx.lineTo(routeX + rampWidth, deckY + 8);
+          ctx.lineTo(routeX + rampWidth, deckY + routeHeight - 8);
+          ctx.lineTo(routeX + 4, routeY + routeHeight - 8);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillRect(routeX + rampWidth, deckY + 8, routeWidth - rampWidth - 4, routeHeight - 16);
 
+          // Plank seams follow the actual surface elevation through the entry ramp.
           ctx.strokeStyle = 'rgba(42, 32, 24, 0.9)';
           ctx.lineWidth = 2;
           for (let plank = 1; plank < 9; plank++) {
             const lineX = routeX + (routeWidth / 9) * plank;
-            const rampOffset = plank <= 3 ? connection.risePx * (1 - plank / 3) : 0;
+            const riseRatio = Math.max(0, Math.min(1, (lineX - routeX) / rampWidth));
+            const rise = connection.risePx * riseRatio;
             ctx.beginPath();
-            ctx.moveTo(lineX, routeY + 8 - rampOffset);
-            ctx.lineTo(lineX, routeY + routeHeight - 8 - rampOffset);
+            ctx.moveTo(lineX, routeY + 8 - rise);
+            ctx.lineTo(lineX, routeY + routeHeight - 8 - rise);
             ctx.stroke();
           }
 
+          // Continuous rails slope only across the first tile, then remain level.
           ctx.strokeStyle = '#d4c2a1';
           ctx.lineWidth = 7;
           for (const side of [0, 1]) {
-            const railY = side === 0 ? deckY + 5 : deckY + routeHeight - 5;
+            const baseY = side === 0 ? routeY + 5 : routeY + routeHeight - 5;
+            const deckRailY = baseY - connection.risePx;
             ctx.beginPath();
-            ctx.moveTo(routeX + 3, railY + (side === 0 ? connection.risePx : connection.risePx));
-            ctx.lineTo(routeX + routeWidth - 3, railY);
+            ctx.moveTo(routeX + 3, baseY);
+            ctx.lineTo(routeX + rampWidth, deckRailY);
+            ctx.lineTo(routeX + routeWidth - 3, deckRailY);
             ctx.stroke();
           }
-          ctx.strokeStyle = '#3b3026';
-          ctx.lineWidth = 3;
-          for (let post = 0; post <= 6; post++) {
-            const postX = routeX + (routeWidth / 6) * post;
-            for (const railY of [deckY + 5, deckY + routeHeight - 5]) {
-              ctx.fillRect(postX - 2, railY - 5, 4, 10);
+
+          // Rail posts follow the sloped rail, with vertical supports on the level span.
+          ctx.fillStyle = '#3b3026';
+          for (let post = 0; post <= 8; post++) {
+            const postX = routeX + (routeWidth / 8) * post;
+            const riseRatio = Math.max(0, Math.min(1, (postX - routeX) / rampWidth));
+            const rise = connection.risePx * riseRatio;
+            for (const baseY of [routeY + 5, routeY + routeHeight - 5]) {
+              const railY = baseY - rise;
+              ctx.fillRect(postX - 2, railY - 7, 4, 14);
             }
           }
-          // Short ramp at the main-arena end joins the original ground plane.
-          ctx.fillStyle = '#6b5844';
-          ctx.beginPath();
-          ctx.moveTo(routeX + 5, routeY + routeHeight - 8);
-          ctx.lineTo(routeX + 5, routeY + routeHeight - 8 - connection.risePx);
-          ctx.lineTo(routeX + TILE_SIZE, deckY + routeHeight - 8);
-          ctx.lineTo(routeX + TILE_SIZE, routeY + routeHeight - 8);
-          ctx.closePath();
-          ctx.fill();
         } else {
-          // Six visible stone treads ascend progressively across the whole route.
+          // Six visible stone treads ascend progressively toward the secondary deck.
           const stepCount = 6;
           for (let step = 0; step < stepCount; step++) {
             const t0 = step / stepCount;
             const t1 = (step + 1) / stepCount;
             const stepX = routeX + t0 * routeWidth;
             const stepW = routeWidth / stepCount + 1;
-            const rise = connection.risePx * (1 - (t0 + t1) * 0.5);
+            const rise = connection.risePx * ((t0 + t1) * 0.5);
             const treadGradient = ctx.createLinearGradient(0, deckY + rise, 0, deckY + rise + routeHeight);
             treadGradient.addColorStop(0, '#b7c0c9');
             treadGradient.addColorStop(0.52, '#87939f');
@@ -1030,7 +1038,7 @@ export class CanvasGameRenderer {
             ctx.fillRect(stepX + 3, routeY + 5 - rise, stepW - 5, 2);
           }
 
-          // Low stone parapets follow both sides of the stair flight.
+          // Low stone parapets rise continuously along both sides of the stair flight.
           ctx.strokeStyle = '#d0d7de';
           ctx.lineWidth = 6;
           for (const sideY of [routeY + 4, routeY + routeHeight - 4]) {

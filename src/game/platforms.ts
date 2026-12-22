@@ -82,7 +82,7 @@ function getConnectionCells(
     direction: 'right',
     width: ACCESS_WIDTH,
     length: ACCESS_LENGTH,
-    risePx: kind === 'bridge' ? 0 : PLATFORM_ELEVATION_PX,
+    risePx: PLATFORM_ELEVATION_PX,
   };
 }
 
@@ -350,7 +350,7 @@ export function validateRaisedPlatformLayer(layer: RaisedPlatformLayer): boolean
 
   const bridgeCells = new Set(bridge.route.map(pointKey));
   if (bridgeCells.size !== ACCESS_WIDTH * ACCESS_LENGTH) return false;
-  if (stairs.risePx !== layer.elevationPx || bridge.risePx !== 0) return false;
+  if (stairs.risePx !== layer.elevationPx || bridge.risePx !== layer.elevationPx) return false;
 
   const bridgeRows = bridge.route.map((point) => point.y);
   const stairsRows = stairs.route.map((point) => point.y);
@@ -387,13 +387,13 @@ export function getPlatformConnectionAt(
   );
 }
 
-export function getStaircaseProgress(
+export function getConnectionRiseProgress(
   connection: PlatformAccessConnection,
   worldX: number
 ): number {
-  if (connection.kind !== 'stairs') return 0;
   const startX = connection.route[0]?.x ?? 0;
-  const endX = startX + connection.length;
+  const rampLength = connection.kind === 'bridge' ? 1 : connection.length;
+  const endX = startX + rampLength;
   return Math.max(0, Math.min(1, (worldX - startX * 48) / Math.max(1, (endX - startX) * 48)));
 }
 

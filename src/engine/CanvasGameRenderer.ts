@@ -116,6 +116,7 @@ type ParticleKind = 'square' | 'ember' | 'shard' | 'smoke';
 interface Particle2D {
   active: boolean;
   kind: ParticleKind;
+  floorLevel: 0 | 1;
   x: number;
   y: number;
   vx: number;
@@ -165,6 +166,7 @@ export class CanvasGameRenderer {
   private particlePool: Particle2D[] = Array.from({ length: MAX_PARTICLES }, () => ({
     active: false,
     kind: 'square',
+    floorLevel: 0,
     x: 0,
     y: 0,
     vx: 0,
@@ -406,12 +408,14 @@ export class CanvasGameRenderer {
     drag: number,
     size: number,
     color: string,
-    maxLife: number
+    maxLife: number,
+    floorLevel: 0 | 1 = 0
   ): void {
     const slot = this.particlePool[this.particleCursor];
     this.particleCursor = (this.particleCursor + 1) % MAX_PARTICLES;
     slot.active = true;
     slot.kind = kind;
+    slot.floorLevel = floorLevel;
     slot.x = x;
     slot.y = y;
     slot.vx = vx;
@@ -424,7 +428,14 @@ export class CanvasGameRenderer {
     slot.maxLife = maxLife;
   }
 
-  public spawnBurstPx(px: number, py: number, colorHex: string, count: number, speedScale = 1): void {
+  public spawnBurstPx(
+    px: number,
+    py: number,
+    colorHex: string,
+    count: number,
+    speedScale = 1,
+    floorLevel: 0 | 1 = 0
+  ): void {
     for (let i = 0; i < count; i++) {
       const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
       const speed = (65 + Math.random() * 135) * speedScale;
@@ -439,12 +450,19 @@ export class CanvasGameRenderer {
         4.5,
         2.5 + Math.random() * 3.5,
         colorHex,
-        maxLife
+        maxLife,
+        floorLevel
       );
     }
   }
 
-  public spawnBombExplosionFx(px: number, py: number, variant: BombVariantId = 'classic', isBoss = false): void {
+  public spawnBombExplosionFx(
+    px: number,
+    py: number,
+    variant: BombVariantId = 'classic',
+    isBoss = false,
+    floorLevel: 0 | 1 = 0
+  ): void {
     const spec = BOMB_VARIANTS[variant] ?? BOMB_VARIANTS.classic;
     const count = isBoss ? 24 : 18;
     const emberKind: ParticleKind = variant === 'cryo' ? 'shard' : 'ember';
@@ -462,7 +480,8 @@ export class CanvasGameRenderer {
         3.2,
         2.8 + Math.random() * 3.4,
         color,
-        0.28 + Math.random() * 0.26
+        0.28 + Math.random() * 0.26,
+        floorLevel
       );
     }
     // Soft smoke plumes
@@ -479,12 +498,13 @@ export class CanvasGameRenderer {
         2.4,
         8 + Math.random() * 6,
         variant === 'cryo' ? '#bae6fd' : '#475569',
-        0.42 + Math.random() * 0.25
+        0.42 + Math.random() * 0.25,
+        floorLevel
       );
     }
   }
 
-  public spawnVentEmbersPx(px: number, py: number, count: number, intense = false): void {
+  public spawnVentEmbersPx(px: number, py: number, count: number, intense = false, floorLevel: 0 | 1 = 0): void {
     const palette = ['#fb923c', '#facc15', '#f97316', '#ffedd5'];
     for (let i = 0; i < count; i++) {
       const spreadX = (Math.random() - 0.5) * (intense ? 26 : 18);
@@ -501,7 +521,8 @@ export class CanvasGameRenderer {
         3.8,
         intense ? 2 + Math.random() * 2 : 1.6 + Math.random() * 1.4,
         palette[Math.floor(Math.random() * palette.length)],
-        maxLife
+        maxLife,
+        floorLevel
       );
     }
   }
@@ -830,18 +851,49 @@ export class CanvasGameRenderer {
     // 3a. Animated glowing sconces on the 4 corner bastions
     drawCornerBeaconGlows2D(ctx, gridW, gridH, wallTheme, animTimeMs);
 
+    // Floor-local entity transforms are shared by mechanisms and all dynamic entities.
+    const floorTilesFor = (floorLevel: 0 | 1): TileType[][] =>
+      floorLevel === 1 && platform ? platform.tiles : tiles;
+    const floorOffsetXFor = (floorLevel: 0 | 1): number =>
+      floorLevel === 1 && platform ? platform.worldOffset.x * TILE_SIZE : 0;
+    const floorOffsetYFor = (floorLevel: 0 | 1): number =>
+      floorLevel === 1 && platform ? -platform.elevationPx : 0;
+    const floorOffsetYAt = (floorLevel: 0 | 1, worldX: number, worldY: number): number => {
+      if (floorLevel === 1) return floorOffsetYFor(1);
+      if (!platform) return 0;
+      const tileY = Math.floor(worldY / TILE_SIZE);
+      const connection = platform.connections.find((candidate) =>
+        candidate.route.some((cell) => cell.y === tileY) &&
+        worldX >= candidate.route[0].x * TILE_SIZE &&
+        worldX <= (candidate.route[0].x + candidate.length) * TILE_SIZE
+      );
+      return connection ? -connection.risePx * getConnectionRiseProgress(connection, worldX) : 0;
+    };
+
     // 3b. Ground rails, pass-under lanes, conveyor belts, pressure traps, and Trampolines
     if (rails.length > 0) {
       drawGroundRailPass2D(ctx, rails, animTimeMs);
     }
     for (const belt of conveyors) {
+      const floorLevel = (belt.floorLevel ?? 0) as 0 | 1;
+      ctx.save();
+      ctx.translate(floorOffsetXFor(floorLevel), floorOffsetYFor(floorLevel));
       drawConveyorBelt2D(ctx, belt, animTimeMs);
+      ctx.restore();
     }
     for (const trap of traps) {
+      const floorLevel = (trap.floorLevel ?? 0) as 0 | 1;
+      ctx.save();
+      ctx.translate(floorOffsetXFor(floorLevel), floorOffsetYFor(floorLevel));
       drawPressureTrap2D(ctx, trap, animTimeMs);
+      ctx.restore();
     }
     for (const t of trampolines) {
+      const floorLevel = (t.floorLevel ?? 0) as 0 | 1;
+      ctx.save();
+      ctx.translate(floorOffsetXFor(floorLevel), floorOffsetYFor(floorLevel));
       drawTrampoline2D(ctx, t.gx * TILE_SIZE, t.gy * TILE_SIZE, t.phase, animTimeMs);
+      ctx.restore();
     }
 
     const floorTilesFor = (floorLevel: 0 | 1): TileType[][] =>

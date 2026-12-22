@@ -2,7 +2,7 @@ import { carveSafeSpawnCorners, getCornerSpawnPoints } from './modes';
 import { getReservedRailCorridorKeys } from './minecart';
 import { petVariantToPowerupId, pickPetEggVariantForLevel } from './pets';
 import { getWorldBiomeForLevel } from './powerups';
-import { generateRaisedPlatformLayer } from './platforms';
+import { generateRaisedPlatformLayer, getRaisedPlatformGroundAccessTiles } from './platforms';
 import { isBossStage, isMiniBossStage, isOutsidePlayerSpawnSafetyZones } from './rules';
 import {
   EnemyTypeId,
@@ -560,6 +560,10 @@ export function generateArcadeStage(params: {
   );
 
   const reservedRailKeys = getReservedRailCorridorKeys(width, height, isBoss);
+  const platformAccessKeys = (isBoss ? [] : getRaisedPlatformGroundAccessTiles(width, height)).map((point) =>
+    key(point.x, point.y)
+  );
+  const reservedOpenKeys = new Set([...reservedRailKeys, ...platformAccessKeys]);
 
   // Classic Bomberman pillar lattice + smart random wall unions (biconnected, zero dead-ends)
   buildBombermanPillarUnions({
@@ -567,11 +571,24 @@ export function generateArcadeStage(params: {
     playerSpawn,
     rng,
     isBoss,
-    reservedOpenKeys: reservedRailKeys,
+    reservedOpenKeys,
   });
 
   if (playerCount > 1) {
     carveSafeSpawnCorners(tiles, playerCount);
+  }
+
+  // Generate the upper board before random blocks and entity spawns.
+  // Its ground-side entrances are reserved so they can never be blocked later.
+  const platform = generateRaisedPlatformLayer(tiles, () => rng.next(), {
+    reservedTileKeys: reservedRailKeys,
+    spawnZones: cornerSpawns,
+    isBoss,
+  });
+  if (platform) {
+    for (const connection of platform.connections) {
+      reservedOpenKeys.add(key(connection.ground.x, connection.ground.y));
+    }
   }
 
   const reachable = getReachableNonWallTiles(tiles, playerSpawn);
@@ -581,7 +598,7 @@ export function generateArcadeStage(params: {
       if (tiles[y][x] !== TileType.EMPTY) continue;
       if (!reachable.has(key(x, y))) continue;
       if (safeKeys.has(key(x, y))) continue;
-      if (reservedRailKeys.has(key(x, y))) continue;
+      if (reservedOpenKeys.has(key(x, y))) continue;
       openCandidates.push({ x, y });
     }
   }
@@ -776,19 +793,6 @@ export function generateArcadeStage(params: {
     const cell = tPool.splice(idx, 1)[0];
     trampolineSpawns.push({ gx: cell.x, gy: cell.y });
   }
-
-  const platformReservedKeys = new Set<string>([
-    ...reservedRailKeys,
-    ...safeKeys,
-    ...enemySpawns.map((enemy) => key(enemy.gx, enemy.gy)),
-    ...itemSpawns.map((item) => key(item.gx, item.gy)),
-    ...trampolineSpawns.map((trampoline) => key(trampoline.gx, trampoline.gy)),
-  ]);
-  const platform = generateRaisedPlatformLayer(tiles, () => rng.next(), {
-    reservedTileKeys: platformReservedKeys,
-    spawnZones: cornerSpawns,
-    isBoss,
-  });
 
   return {
     width,

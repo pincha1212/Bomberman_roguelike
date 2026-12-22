@@ -29,23 +29,22 @@ function isInside(tiles: TileType[][], point: GridPoint): boolean {
   return point.y >= 0 && point.x >= 0 && point.y < tiles.length && point.x < (tiles[0]?.length ?? 0);
 }
 
-function shuffleOffsets(
-  offsets: Array<{ x: number; y: number }>,
-  next: () => number
-): Array<{ x: number; y: number }> {
-  const shuffled = [...offsets];
-  for (let i = shuffled.length - 1; i > 0; i--) {
-    const j = Math.floor(next() * (i + 1));
-    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-  }
-  return shuffled;
-}
 
 /**
- * Builds a separate, elevated collision grid. The lower map remains unchanged;
- * no entity can reach the deck except
- * through one of the explicit connections.
+ * Builds a separate, elevated 7x7 board with a 5x5 walkable interior.
+ * The lower map remains unchanged; access is only possible through its
+ * explicit stair and bridge connections.
  */
+export function getRaisedPlatformGroundAccessTiles(width: number, height: number): GridPoint[] {
+  if (width < 13 || height < 13) return [];
+  const x = Math.floor((width - 7) / 2);
+  const y = Math.floor((height - 7) / 2);
+  return [
+    { x, y: y + 3 },
+    { x: x + 6, y: y + 3 },
+  ];
+}
+
 export function generateRaisedPlatformLayer(
   groundTiles: TileType[][],
   nextRandom: () => number,
@@ -58,95 +57,63 @@ export function generateRaisedPlatformLayer(
   const height = groundTiles.length;
   const width = groundTiles[0]?.length ?? 0;
   if (options.isBoss || width < 13 || height < 13) return null;
+  void nextRandom;
 
   const reserved = options.reservedTileKeys ?? new Set<string>();
   const spawnZones = options.spawnZones ?? [];
-  const baseX = Math.floor((width - 5) / 2);
-  const baseY = Math.floor((height - 5) / 2);
-  const offsets: Array<{ x: number; y: number }> = [];
-  for (let oy = -3; oy <= 3; oy++) {
-    for (let ox = -3; ox <= 3; ox++) offsets.push({ x: ox, y: oy });
+  const x = Math.floor((width - 7) / 2);
+  const y = Math.floor((height - 7) / 2);
+  const bounds = { x, y, width: 7, height: 7 };
+  if (x < 1 || y < 1 || x + 7 >= width - 1 || y + 7 >= height - 1) return null;
+
+  // West/east access points avoid the minecart rail corridors and lead to
+  // the same raised 5x5 walkable deck.
+  const [westGround, eastGround] = getRaisedPlatformGroundAccessTiles(width, height);
+  const westPlatform = { x: x + 1, y: y + 3 };
+  const eastPlatform = { x: x + 5, y: y + 3 };
+  const groundApproaches = [westGround, eastGround];
+  const platformEntrances = [westPlatform, eastPlatform];
+
+  if ([...groundApproaches, ...platformEntrances].some((point) => !isInside(groundTiles, point))) return null;
+  if (groundApproaches.some((point) => groundTiles[point.y][point.x] !== TileType.EMPTY)) return null;
+  if (groundApproaches.some((point) => reserved.has(pointKey(point)))) return null;
+  if (
+    groundApproaches.some((point) =>
+      spawnZones.some((spawn) => Math.hypot(point.x - spawn.x, point.y - spawn.y) < 4)
+    )
+  ) return null;
+
+  const platformTiles = Array.from({ length: height }, () =>
+    Array.from({ length: width }, () => TileType.WALL)
+  );
+
+  // A spacious 5x5 walkable deck; the central west/east route stays open.
+  for (let py = y + 1; py <= y + 5; py++) {
+    for (let px = x + 1; px <= x + 5; px++) platformTiles[py][px] = TileType.EMPTY;
   }
-  const orderedOffsets = shuffleOffsets(offsets, nextRandom);
+  platformTiles[westGround.y][westGround.x] = TileType.EMPTY;
+  platformTiles[eastGround.y][eastGround.x] = TileType.EMPTY;
+  platformTiles[westPlatform.y][westPlatform.x] = TileType.EMPTY;
+  platformTiles[eastPlatform.y][eastPlatform.x] = TileType.EMPTY;
 
-  for (const offset of orderedOffsets) {
-    const x = baseX + offset.x;
-    const y = baseY + offset.y;
-    const bounds = { x, y, width: 5, height: 5 };
-    if (x < 2 || y < 2 || x + 6 >= width - 1 || y + 4 >= height - 1) continue;
+  // Solid and destructible obstacles sit beside, never across, the central route.
+  platformTiles[y + 1][x + 1] = TileType.WALL;
+  platformTiles[y + 1][x + 5] = TileType.BLOCK;
+  platformTiles[y + 5][x + 1] = TileType.BLOCK;
 
-    // Use north/south access points rather than the reserved horizontal
-    // minecart bridges at y=5 and y=9. The approaches stay on the lower map;
-    // the landing cells belong to the independent upper collision grid.
-    const upperGround = { x: x + 2, y: y - 1 };
-    const upperPlatform = { x: x + 2, y };
-    const lowerGround = { x: x + 2, y: y + 5 };
-    const lowerPlatform = { x: x + 2, y: y + 4 };
-    const groundApproaches = [upperGround, lowerGround];
-    const platformEntrances = [upperPlatform, lowerPlatform];
+  const connections: PlatformAccessConnection[] = [
+    { id: 'platform-stairs-west', kind: 'stairs', ground: westGround, platform: westPlatform, direction: 'right' },
+    { id: 'platform-bridge-east', kind: 'bridge', ground: eastGround, platform: eastPlatform, direction: 'left' },
+  ];
 
-    if ([...groundApproaches, ...platformEntrances].some((point) => !isInside(groundTiles, point))) continue;
-    // Keep the base dungeon's pillar lattice and every reserved rail corridor intact.
-    if (groundApproaches.some((point) => groundTiles[point.y][point.x] !== TileType.EMPTY)) continue;
-    if (groundApproaches.some((point) => reserved.has(pointKey(point)))) continue;
-    if (
-      groundApproaches.some((point) =>
-        spawnZones.some((spawn) => Math.hypot(point.x - spawn.x, point.y - spawn.y) < 4)
-      )
-    ) {
-      continue;
-    }
+  const layer: RaisedPlatformLayer = {
+    tiles: platformTiles,
+    bounds,
+    connections,
+    elevationPx: 24,
+  };
 
-    const platformTiles = Array.from({ length: height }, () =>
-      Array.from({ length: width }, () => TileType.WALL)
-    );
-
-    // A 3x3 walkable deck with north/south entrances. The central lane stays
-    // open so both connections remain reachable even with upper-floor walls.
-    for (let py = y + 1; py <= y + 3; py++) {
-      for (let px = x + 1; px <= x + 3; px++) {
-        platformTiles[py][px] = TileType.EMPTY;
-      }
-    }
-    platformTiles[upperPlatform.y][upperPlatform.x] = TileType.EMPTY;
-    platformTiles[lowerPlatform.y][lowerPlatform.x] = TileType.EMPTY;
-
-    // One solid wall and one destructible wall sit beside the central route.
-    platformTiles[y + 1][x + 1] = TileType.WALL;
-    platformTiles[y + 2][x + 3] = TileType.BLOCK;
-
-    const connections: PlatformAccessConnection[] = [
-      {
-        id: 'platform-stairs-north',
-        kind: 'stairs',
-        ground: upperGround,
-        platform: upperPlatform,
-        direction: 'down',
-      },
-      {
-        id: 'platform-bridge-south',
-        kind: 'bridge',
-        ground: lowerGround,
-        platform: lowerPlatform,
-        direction: 'up',
-      },
-    ];
-
-    const layer: RaisedPlatformLayer = {
-      tiles: platformTiles,
-      bounds,
-      connections,
-      elevationPx: 24,
-    };
-
-    if (!validateRaisedPlatformLayer(layer)) continue;
-
-    // The lower dungeon remains unchanged; floor transitions are handled by
-    // the explicit connector pair in the separate platform layer.
-    return layer;
-  }
-
-  return null;
+  return validateRaisedPlatformLayer(layer) ? layer : null;
 }
 
 export function validateRaisedPlatformLayer(layer: RaisedPlatformLayer): boolean {
@@ -158,8 +125,8 @@ export function validateRaisedPlatformLayer(layer: RaisedPlatformLayer): boolean
     height === 0 ||
     !Number.isInteger(x) ||
     !Number.isInteger(y) ||
-    boundsWidth !== 5 ||
-    boundsHeight !== 5 ||
+    boundsWidth !== 7 ||
+    boundsHeight !== 7 ||
     x < 1 ||
     y < 1 ||
     x + boundsWidth >= width ||

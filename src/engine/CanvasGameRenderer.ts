@@ -857,34 +857,77 @@ export class CanvasGameRenderer {
         }
       }
 
-      // Exposed south edge gives the deck a visible vertical face.
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+      // Visible 3D side face and bright outline make this read as a separate board.
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.96)';
       ctx.fillRect(x * TILE_SIZE + 2, (y + height) * TILE_SIZE - elevation, width * TILE_SIZE - 4, elevation - 2);
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
+      ctx.fillStyle = 'rgba(30, 41, 59, 0.94)';
+      ctx.fillRect(x * TILE_SIZE + 2, y * TILE_SIZE - elevation + 2, 9, height * TILE_SIZE - 4);
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.85)';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(
+        x * TILE_SIZE + 2,
+        y * TILE_SIZE - elevation + 2,
+        width * TILE_SIZE - 4,
+        height * TILE_SIZE - 4
+      );
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.72)';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(x * TILE_SIZE + 3, (y + height) * TILE_SIZE - elevation);
       ctx.lineTo((x + width) * TILE_SIZE - 3, (y + height) * TILE_SIZE - elevation);
       ctx.stroke();
 
+      ctx.save();
+      ctx.fillStyle = 'rgba(191, 219, 254, 0.9)';
+      ctx.font = 'bold 10px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('NIVEL ELEVADO', (x + width / 2) * TILE_SIZE, (y + 1) * TILE_SIZE - elevation + 12);
+      ctx.restore();
+
       for (const connection of platform.connections) {
         const gx = (connection.ground.x + 0.5) * TILE_SIZE;
         const gy = (connection.ground.y + 0.5) * TILE_SIZE;
         const px = (connection.platform.x + 0.5) * TILE_SIZE;
         const py = (connection.platform.y + 0.5) * TILE_SIZE - elevation;
-        ctx.strokeStyle = connection.kind === 'stairs' ? '#60a5fa' : '#cbd5e1';
-        ctx.lineWidth = connection.kind === 'stairs' ? 7 : 9;
-        ctx.lineCap = 'round';
+
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.95)';
+        ctx.lineWidth = 22;
+        ctx.lineCap = 'square';
         ctx.beginPath();
         ctx.moveTo(gx, gy);
         ctx.lineTo(px, py);
         ctx.stroke();
-        ctx.strokeStyle = 'rgba(15, 23, 42, 0.68)';
-        ctx.lineWidth = 1.5;
+
+        ctx.strokeStyle = connection.kind === 'stairs' ? '#60a5fa' : '#cbd5e1';
+        ctx.lineWidth = 15;
+        ctx.lineCap = 'square';
         ctx.beginPath();
-        ctx.moveTo(gx, gy + 3);
-        ctx.lineTo(px, py + 3);
+        ctx.moveTo(gx, gy);
+        ctx.lineTo(px, py);
         ctx.stroke();
+
+        if (connection.kind === 'stairs') {
+          ctx.strokeStyle = '#dbeafe';
+          ctx.lineWidth = 3;
+          for (let step = 1; step <= 3; step++) {
+            const t = step / 4;
+            const cx = gx + (px - gx) * t;
+            const cy = gy + (py - gy) * t;
+            ctx.beginPath();
+            ctx.moveTo(cx - 15, cy);
+            ctx.lineTo(cx + 15, cy);
+            ctx.stroke();
+          }
+        } else {
+          ctx.strokeStyle = 'rgba(71, 85, 105, 0.95)';
+          ctx.lineWidth = 2;
+          for (const side of [-1, 1]) {
+            ctx.beginPath();
+            ctx.moveTo(gx + side * 12, gy);
+            ctx.lineTo(px + side * 12, py);
+            ctx.stroke();
+          }
+        }
       }
       ctx.restore();
     }

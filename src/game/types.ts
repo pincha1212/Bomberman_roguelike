@@ -414,6 +414,7 @@ export interface MapCollapseState {
 export interface FloatingText {
   id: number;
   text: string;
+  floorLevel?: FloorLevel;
   x: number;
   y: number;
   color: string;

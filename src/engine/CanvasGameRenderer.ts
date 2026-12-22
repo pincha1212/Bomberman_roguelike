@@ -899,8 +899,10 @@ export class CanvasGameRenderer {
 
     const allPlayers = players && players.length > 0 ? players : [player];
     const isMultiMode = gameMode === 'ffa' || gameMode === 'teams2v2' || gameMode === 'coop' || allPlayers.length > 1;
+    const playerFloorLevel = (player.floorLevel ?? 0) as 0 | 1;
+    const playerFloorOffset = floorOffsetFor(playerFloorLevel);
     const px = player.x + player.width / 2;
-    const py = player.y + player.height / 2;
+    const py = player.y + player.height / 2 + playerFloorOffset;
     const petBonuses = getPetEffectiveBonuses(player.pet);
     const tempVisorBonus = (player.tempBuffs ?? []).some((b) => b.id === 'full_visor' && b.remainingMs > 0) ? 2.6 : 0;
     const playerVis = getPlayerVisionProfile(player.visionLevel ?? 0, petBonuses.visionTilesBonus + tempVisorBonus);
@@ -922,7 +924,7 @@ export class CanvasGameRenderer {
       const softR = isPrimary ? this.smoothedVisorRadius : pVis.softCircleRadiusPx;
       observers.push({
         x: p.x + p.width / 2,
-        y: p.y + p.height / 2,
+        y: p.y + p.height / 2 + floorOffsetFor((p.floorLevel ?? 0) as 0 | 1),
         fullRadiusPx: pVis.rangePx,
         fadeRadiusPx: softR + 72,
       });
@@ -951,16 +953,20 @@ export class CanvasGameRenderer {
 
     // 4. Revealed Powerups & Spotted Beast Eggs (priority floor >= 0.50, never abruptly hidden)
     for (const item of items) {
-      if (tiles[item.gy]?.[item.gx] === TileType.BLOCK) continue;
+      const itemFloor = (item.floorLevel ?? 0) as 0 | 1;
+      if (entityIsUnderDeck(itemFloor, item.gx, item.gy)) continue;
+      const itemTiles = floorTilesFor(itemFloor);
+      if (itemTiles[item.gy]?.[item.gx] === TileType.BLOCK) continue;
+      const itemOffset = floorOffsetFor(itemFloor);
       const targetAlpha = !isPlayingVision
         ? 1
         : computeEntityPriorityAlpha({
-            tiles,
+            tiles: itemTiles,
             observers,
             lights: dynamicLights,
             priority: 'normal',
             rx: item.gx * TILE_SIZE + 8,
-            ry: item.gy * TILE_SIZE + 8,
+            ry: item.gy * TILE_SIZE + 8 + itemOffset,
             rw: TILE_SIZE - 16,
             rh: TILE_SIZE - 16,
           });
@@ -969,29 +975,29 @@ export class CanvasGameRenderer {
         : this.resolveSmoothedAlpha(`item:${item.id}`, targetAlpha, dtSec, seenVisKeys);
       if (alpha <= 0.02) continue;
       visiblePickupCount += 1;
-      if (alpha < 0.995) {
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        drawPickup2D(ctx, item, animTimeMs);
-        ctx.restore();
-      } else {
-        drawPickup2D(ctx, item, animTimeMs);
-      }
+      ctx.save();
+      if (itemOffset !== 0) ctx.translate(0, itemOffset);
+      ctx.globalAlpha = alpha;
+      drawPickup2D(ctx, item, animTimeMs);
+      ctx.restore();
     }
 
     // 5. Grounded & sliding bombs + pre-detonation danger floor telegraphs (critical priority)
-    const visibleBombsForDraw: Array<{ bomb: BombEntity; alpha: number }> = [];
+    const visibleBombsForDraw: Array<{ bomb: BombEntity; alpha: number; floorLevel: 0 | 1 }> = [];
     for (const bomb of bombs) {
+      const bombFloor = (bomb.floorLevel ?? 0) as 0 | 1;
+      if (entityIsUnderDeck(bombFloor, bomb.gx, bomb.gy)) continue;
       if (bomb.state !== 'CARRIED' && bomb.state !== 'THROWN') {
+        const bombOffset = floorOffsetFor(bombFloor);
         const targetAlpha = !isPlayingVision
           ? 1
           : computeEntityPriorityAlpha({
-              tiles,
+              tiles: floorTilesFor(bombFloor),
               observers,
               lights: dynamicLights,
               priority: 'critical',
               rx: bomb.px - 14,
-              ry: bomb.py - 14,
+              ry: bomb.py - 14 + bombOffset,
               rw: 28,
               rh: 28,
             });
@@ -1000,7 +1006,7 @@ export class CanvasGameRenderer {
           : this.resolveSmoothedAlpha(`bomb:${bomb.id}`, targetAlpha, dtSec, seenVisKeys);
         if (alpha <= 0.02) continue;
         visibleBombCount += 1;
-        visibleBombsForDraw.push({ bomb, alpha });
+        visibleBombsForDraw.push({ bomb, alpha, floorLevel: bombFloor });
       }
     }
 
@@ -1012,10 +1018,14 @@ export class CanvasGameRenderer {
       if (entry.alpha < 0.995) {
         ctx.save();
         ctx.globalAlpha = entry.alpha;
-        drawBombTelegraph2D(ctx, entry.bomb, tiles, animTimeMs);
+        ctx.translate(0, floorOffsetFor(entry.floorLevel));
+        drawBombTelegraph2D(ctx, entry.bomb, floorTilesFor(entry.floorLevel), animTimeMs);
         ctx.restore();
       } else {
-        drawBombTelegraph2D(ctx, entry.bomb, tiles, animTimeMs);
+        ctx.save();
+        ctx.translate(0, floorOffsetFor(entry.floorLevel));
+        drawBombTelegraph2D(ctx, entry.bomb, floorTilesFor(entry.floorLevel), animTimeMs);
+        ctx.restore();
       }
     }
 
@@ -1024,16 +1034,26 @@ export class CanvasGameRenderer {
       if (entry.alpha < 0.995) {
         ctx.save();
         ctx.globalAlpha = entry.alpha;
+        ctx.translate(0, floorOffsetFor(entry.floorLevel));
         drawBomb2D(ctx, entry.bomb, player, animTimeMs);
         ctx.restore();
       } else {
+        ctx.save();
+        ctx.translate(0, floorOffsetFor(entry.floorLevel));
         drawBomb2D(ctx, entry.bomb, player, animTimeMs);
+        ctx.restore();
       }
     }
 
-    // 6. Explosions (bright dynamic fire cores)
+    // 6. Explosions stay on the floor where their bomb detonated.
     for (const exp of explosions) {
+      const expFloor = (exp.floorLevel ?? 0) as 0 | 1;
+      const firstCell = exp.cells[0];
+      if (firstCell && entityIsUnderDeck(expFloor, firstCell.gx, firstCell.gy)) continue;
+      ctx.save();
+      ctx.translate(0, floorOffsetFor(expFloor));
       drawExplosion2D(ctx, exp);
+      ctx.restore();
     }
 
     let visibleEnemyCount = 0;

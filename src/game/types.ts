@@ -11,7 +11,7 @@ export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 export type Direction = 'up' | 'down' | 'left' | 'right';
 
 export type FloorLevel = 0 | 1;
-export type PlatformAccessKind = 'stairs' | 'bridge';
+export type PlatformAccessKind = 'bridge';
 
 export type BotPersonalityId = 'guardian' | 'hunter' | 'tactician' | 'opportunist';
 
@@ -122,18 +122,19 @@ export interface GridPoint {
 export interface PlatformAccessConnection {
   id: string;
   kind: PlatformAccessKind;
-  /** Last walkable landing row inside the main arena. */
+  /** Last walkable landing tile inside the main arena. */
   ground: GridPoint;
-  /** Two real openings through the main arena's outer wall. */
+  /** The single opening through the main arena's eastern wall. */
   groundOpening: GridPoint[];
-  /** Six world-space cells: three columns by two rows. */
+  /** Three world-space cells in one horizontal row. */
   route: GridPoint[];
-  /** Two openings through the secondary board's west perimeter. */
+  /** The single opening through the secondary board's western wall. */
   platform: GridPoint;
   platformOpening: GridPoint[];
-  /** First two walkable cells immediately inside the secondary board. */
+  /** First walkable tile inside the secondary board. */
   platformApproach: GridPoint[];
   direction: Direction;
+  /** One cell wide, three cells long. */
   width: number;
   length: number;
   risePx: number;
@@ -143,9 +144,9 @@ export interface RaisedPlatformLayer {
   tiles: TileType[][];
   bounds: { x: number; y: number; width: number; height: number };
   connections: PlatformAccessConnection[];
-  /** Tile-space offset that places this board beside the main arena. */
+  /** Tile-space offset that places this 30x26 area beside the main arena. */
   worldOffset: GridPoint;
-  /** Visual deck elevation; the board remains horizontally adjacent, not overlaid. */
+  /** Visual deck elevation; both areas remain part of one continuous level. */
   elevationPx: number;
 }
 

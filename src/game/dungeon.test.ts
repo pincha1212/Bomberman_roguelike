@@ -11,6 +11,7 @@ import {
   selectLevelWallTheme,
 } from './dungeon';
 import { getWorldBiomeForLevel } from './powerups';
+import { getCornerSpawnPoints } from './modes';
 import { isMiniBossStage } from './rules';
 import { TileType } from './types';
 
@@ -296,5 +297,45 @@ test('each level selects its progressive world biome theme in fixed 4-stage orde
 
   for (const theme of WALL_THEMES) {
     assert.equal(seenThemes.has(theme), true, `Expected ${theme} wall theme across progressive worlds`);
+  }
+});
+
+
+test('four-player stages preserve safe starting corners and keep enemies and trampolines away from them', () => {
+  for (let level = 1; level <= 12; level++) {
+    const map = generateArcadeStage({
+      seed: `four-corners-${level}`,
+      level,
+      isBoss: level % 4 === 0,
+      playerCount: 4,
+    });
+    const corners = getCornerSpawnPoints(map.width, map.height);
+    const reachable = getReachableNonWallTiles(map.tiles, map.playerSpawn);
+
+    for (const corner of corners) {
+      assert.equal(map.tiles[corner.y][corner.x], TileType.EMPTY, `Corner ${corner.x},${corner.y} must be open`);
+      assert.equal(reachable.has(`${corner.x},${corner.y}`), true, `Corner ${corner.x},${corner.y} must connect to the arena`);
+      const exits = [
+        { x: corner.x - 1, y: corner.y },
+        { x: corner.x + 1, y: corner.y },
+        { x: corner.x, y: corner.y - 1 },
+        { x: corner.x, y: corner.y + 1 },
+      ].filter((pt) => map.tiles[pt.y]?.[pt.x] === TileType.EMPTY);
+      assert.ok(exits.length >= 2, `Corner ${corner.x},${corner.y} must have at least two open exits`);
+    }
+
+    for (const enemy of map.enemySpawns) {
+      for (const corner of corners) {
+        const distance = Math.abs(enemy.gx - corner.x) + Math.abs(enemy.gy - corner.y);
+        assert.ok(distance >= 4, `Enemy at ${enemy.gx},${enemy.gy} is too close to corner ${corner.x},${corner.y}`);
+      }
+    }
+
+    for (const trampoline of map.trampolines) {
+      for (const corner of corners) {
+        const distance = Math.abs(trampoline.gx - corner.x) + Math.abs(trampoline.gy - corner.y);
+        assert.ok(distance >= 3, `Trampoline at ${trampoline.gx},${trampoline.gy} is too close to corner ${corner.x},${corner.y}`);
+      }
+    }
   }
 });

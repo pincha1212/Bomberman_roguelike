@@ -2636,7 +2636,7 @@ export class GameSimulation {
       p.floorLevel = 1;
       p.x += (entryConnection.platform.x - entryConnection.ground.x) * TILE_SIZE;
       p.y += (entryConnection.platform.y - entryConnection.ground.y) * TILE_SIZE;
-      this.spawnFloater('PLATAFORMA ELEVADA', p.x + p.width / 2, p.y - 8, '#7dd3fc', 1);
+      this.spawnFloater('SEGUNDO TABLERO', p.x + p.width / 2, p.y - 8, '#7dd3fc', 1);
     }
     p.isMoving = res.moved && Boolean(primaryDir);
     if (p.isMoving) {

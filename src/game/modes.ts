@@ -26,7 +26,6 @@ export interface GameModeDef {
   hasWaves: boolean;
   matchDurationMs: number; // 0 = endless / progression
   startingLives: number;
-  respawnDelayMs: number;
 }
 
 export const GAME_MODE_ORDER: readonly GameModeId[] = [
@@ -54,14 +53,13 @@ export const GAME_MODE_DEFS: Record<GameModeId, GameModeDef> = {
     hasWaves: false,
     matchDurationMs: 0,
     startingLives: 3,
-    respawnDelayMs: 2000,
   },
   ffa: {
     id: 'ffa',
     name: 'Todos contra Todos',
     shortLabel: 'FFA 4P',
-    tagline: '4 Bombers · 2:00 · Respawn',
-    description: 'Cada jugador compite por su cuenta. 3 vidas, respawn en esquina y +100 pts por baja.',
+    tagline: '4 Bombers · 2:00 · 3 vidas totales',
+    description: 'Cada jugador compite por su cuenta. 3 vidas totales, sin reapariciones y +100 pts por baja.',
     accentColor: '#fb7185',
     maxPlayers: 4,
     hasTeams: false,
@@ -72,7 +70,6 @@ export const GAME_MODE_DEFS: Record<GameModeId, GameModeDef> = {
     hasWaves: false,
     matchDurationMs: 120_000,
     startingLives: 3,
-    respawnDelayMs: 1800,
   },
   teams2v2: {
     id: 'teams2v2',
@@ -89,8 +86,7 @@ export const GAME_MODE_DEFS: Record<GameModeId, GameModeDef> = {
     hasEnemies: false,
     hasWaves: false,
     matchDurationMs: 150_000,
-    startingLives: 4,
-    respawnDelayMs: 2000,
+    startingLives: 3,
   },
   coop: {
     id: 'coop',
@@ -108,7 +104,6 @@ export const GAME_MODE_DEFS: Record<GameModeId, GameModeDef> = {
     hasWaves: false,
     matchDurationMs: 0,
     startingLives: 3,
-    respawnDelayMs: 2200,
   },
   survival: {
     id: 'survival',
@@ -126,7 +121,6 @@ export const GAME_MODE_DEFS: Record<GameModeId, GameModeDef> = {
     hasWaves: true,
     matchDurationMs: 0,
     startingLives: 3,
-    respawnDelayMs: 2200,
   },
 };
 
@@ -137,9 +131,9 @@ export function getGameModeDef(mode?: GameModeId | null): GameModeDef {
   return GAME_MODE_DEFS.roguelike;
 }
 
-/** A player remains eligible while alive or waiting to respawn with lives left. */
+/** A player remains eligible only while still alive; remaining lives never trigger a respawn. */
 export function isPlayerStillInMatch(player: Pick<PlayerState, 'isDead' | 'livesLeft'>): boolean {
-  return !player.isDead || (player.livesLeft ?? 0) > 0;
+  return !player.isDead;
 }
 
 /** A squad is definitively defeated only after every member has no remaining life. */

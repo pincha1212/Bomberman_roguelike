@@ -6,6 +6,8 @@ import {
   generateRaisedPlatformLayer,
   getConnectionRiseProgress,
   getPlatformConnectionAt,
+  getPlatformEntryConnectionAt,
+  getPlatformExitConnectionAt,
   isInsideRaisedPlatform,
   validateRaisedPlatformLayer,
 } from './platforms';
@@ -95,9 +97,8 @@ test('player collision can physically cross the bridge, enter the secondary floo
     });
     playerX = result.x;
     playerY = result.y;
-    const gx = Math.floor((playerX + playerSize / 2) / TILE_SIZE);
     const gy = Math.floor((playerY + playerSize / 2) / TILE_SIZE);
-    const entry = getPlatformConnectionAt(platform, 0, gx, gy, 'right');
+    const entry = getPlatformEntryConnectionAt(platform, playerX, gy, 'right');
     if (entry) {
       floorLevel = 1;
       playerX -= platform.worldOffset.x * TILE_SIZE;
@@ -134,9 +135,8 @@ test('player collision can physically cross the bridge, enter the secondary floo
 
   // Return to the same opening and cross back onto the main arena.
   for (let step = 0; step < 100; step++) {
-    const gx = Math.floor((playerX + playerSize / 2) / TILE_SIZE);
     const gy = Math.floor((playerY + playerSize / 2) / TILE_SIZE);
-    const exit = getPlatformConnectionAt(platform, 1, gx, gy, 'left');
+    const exit = getPlatformExitConnectionAt(platform, playerX, playerSize, gy, 'left');
     if (exit) {
       floorLevel = 0;
       playerX += platform.worldOffset.x * TILE_SIZE;

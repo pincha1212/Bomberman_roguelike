@@ -49,7 +49,7 @@ test('player vision profile provides circular 360-degree aura that expands radiu
   assert.equal(getPlayerVisionProfile(99).level, MAX_PLAYER_VISION_LEVEL);
 });
 
-test('solid walls and destructible blocks both cut line of sight and raycasts', () => {
+test('solid walls and destructible blocks cut directional cone rays and raycasts', () => {
   const grid = makeOpenGrid(11);
   const originX = 2.5 * TILE_SIZE;
   const originY = 5.5 * TILE_SIZE;
@@ -74,7 +74,7 @@ test('solid walls and destructible blocks both cut line of sight and raycasts', 
   assert.ok(wallRay.dist <= 1.5 * TILE_SIZE + 1);
 });
 
-test('circular player vision sees all around within radius, hides beyond radius or behind walls, and expands on upgrade', () => {
+test('directional cone helper checks angular range and obstacle occlusion', () => {
   const grid = makeOpenGrid(13);
   const originX = 4.5 * TILE_SIZE;
   const originY = 6.5 * TILE_SIZE;
@@ -89,7 +89,7 @@ test('circular player vision sees all around within radius, hides beyond radius 
       originY,
       facingRight,
       base.halfAngleRad,
-      base.ambientRadiusPx,
+      base.rangePx,
       base.ambientRadiusPx,
       7.5 * TILE_SIZE,
       6.5 * TILE_SIZE
@@ -105,7 +105,7 @@ test('circular player vision sees all around within radius, hides beyond radius 
       originY,
       facingRight,
       base.halfAngleRad,
-      base.ambientRadiusPx,
+      base.rangePx,
       base.ambientRadiusPx,
       2.5 * TILE_SIZE,
       6.5 * TILE_SIZE
@@ -113,7 +113,7 @@ test('circular player vision sees all around within radius, hides beyond radius 
     true
   );
 
-  // Target behind a destructible block within circular radius: NOT visible
+  // The directional cone helper still blocks obstacle-occluded targets; this is used by enemy AI sensing.
   grid[6][3] = TileType.BLOCK;
   assert.equal(
     isPointInVisionCone(
@@ -122,7 +122,7 @@ test('circular player vision sees all around within radius, hides beyond radius 
       originY,
       facingRight,
       base.halfAngleRad,
-      base.ambientRadiusPx,
+      base.rangePx,
       base.ambientRadiusPx,
       2.5 * TILE_SIZE,
       6.5 * TILE_SIZE
@@ -130,7 +130,7 @@ test('circular player vision sees all around within radius, hides beyond radius 
     false
   );
 
-  // Target at 4.5 tiles ahead: hidden at base circular radius (~3.4 tiles LOS), visible at upgraded Lv2 (~5.0 tiles LOS)
+  // Target at 4.5 tiles ahead: visible at base circular range (4.8 tiles) and at upgraded Lv2.
   const upgraded = getPlayerVisionProfile(2);
   assert.equal(
     isPointInVisionCone(
@@ -139,12 +139,12 @@ test('circular player vision sees all around within radius, hides beyond radius 
       originY,
       facingRight,
       base.halfAngleRad,
-      base.ambientRadiusPx,
+      base.rangePx,
       base.ambientRadiusPx,
       originX + 4.5 * TILE_SIZE,
       originY
     ),
-    false
+    true
   );
   assert.equal(
     isPointInVisionCone(
@@ -153,7 +153,7 @@ test('circular player vision sees all around within radius, hides beyond radius 
       originY,
       facingRight,
       upgraded.halfAngleRad,
-      upgraded.ambientRadiusPx,
+      upgraded.rangePx,
       upgraded.ambientRadiusPx,
       originX + 4.5 * TILE_SIZE,
       originY
@@ -267,7 +267,7 @@ test('enemy vision profile & rect visibility check detect player only inside uno
   assert.ok(Math.abs(stepped - (-Math.PI + 0.1)) < 0.001);
 });
 
-test('pickups and bombs stay hidden outside circular visor or behind walls and blocks', () => {
+test('directional cone helper respects range and wall occlusion for target rectangles', () => {
   const grid = makeOpenGrid(13);
   const px = 2.5 * TILE_SIZE;
   const py = 6.5 * TILE_SIZE;
@@ -282,7 +282,7 @@ test('pickups and bombs stay hidden outside circular visor or behind walls and b
       py,
       pAngle,
       base.halfAngleRad,
-      base.ambientRadiusPx,
+      base.rangePx,
       base.ambientRadiusPx,
       4 * TILE_SIZE + 8,
       6 * TILE_SIZE + 8,
@@ -300,7 +300,7 @@ test('pickups and bombs stay hidden outside circular visor or behind walls and b
       py,
       pAngle,
       base.halfAngleRad,
-      base.ambientRadiusPx,
+      base.rangePx,
       base.ambientRadiusPx,
       8.5 * TILE_SIZE - 14,
       6.5 * TILE_SIZE - 14,
@@ -319,7 +319,7 @@ test('pickups and bombs stay hidden outside circular visor or behind walls and b
       py,
       pAngle,
       base.halfAngleRad,
-      base.ambientRadiusPx,
+      base.rangePx,
       base.ambientRadiusPx,
       4 * TILE_SIZE + 8,
       6 * TILE_SIZE + 8,
@@ -335,7 +335,7 @@ test('pickups and bombs stay hidden outside circular visor or behind walls and b
       py,
       pAngle,
       base.halfAngleRad,
-      base.ambientRadiusPx,
+      base.rangePx,
       base.ambientRadiusPx,
       4.5 * TILE_SIZE - 14,
       6.5 * TILE_SIZE - 14,
@@ -346,13 +346,13 @@ test('pickups and bombs stay hidden outside circular visor or behind walls and b
   );
 });
 
-test('circular sight alpha and temporal fade ease entities out over extra steps', () => {
+test('circular sight ignores walls and temporal fade eases entities out beyond the visor', () => {
   const grid = makeOpenGrid(15);
   const px = 2.5 * TILE_SIZE;
   const py = 7.5 * TILE_SIZE;
   const base = getPlayerVisionProfile(0);
-  const fullR = base.ambientRadiusPx; // 212 px (~4.42 tiles)
-  const fadeR = base.softCircleRadiusPx + 64; // 332 px (~6.92 tiles)
+  const fullR = base.rangePx; // Full circular vision radius from the player profile (4.8 tiles at base level)
+  const fadeR = base.softCircleRadiusPx + 72; // Gradual fade beyond the core visor radius
 
   // Inside full radius (2 tiles away) -> alpha = 1
   assert.equal(
@@ -380,11 +380,11 @@ test('circular sight alpha and temporal fade ease entities out over extra steps'
     0
   );
 
-  // Blocked by wall -> 0 target alpha, while stepVisibilityAlpha fades out smoothly
+  // A destructible block does not occlude the circular visual field.
   grid[7][4] = TileType.BLOCK;
   assert.equal(
     computeCircularSightAlpha(grid, px, py, fullR, fadeR, 8.1 * TILE_SIZE - 16, 7.5 * TILE_SIZE - 16, 32, 32),
-    0
+    midAlpha
   );
 
   const afterShortStep = stepVisibilityAlpha(1, 0, 0.2);
@@ -393,11 +393,47 @@ test('circular sight alpha and temporal fade ease entities out over extra steps'
   assert.equal(afterLongStep, 0, 'Entity should finish fading out after ~0.8s out of sight');
 });
 
-test('Bomberman sprites are visible only inside observer sight and never through walls', () => {
+test('opposing Bomberman remain fully visible around the full 360-degree core and fade only outside it', () => {
+  const grid = makeOpenGrid(19);
+  const profile = getPlayerVisionProfile(0);
+  const originX = 9.5 * TILE_SIZE;
+  const originY = 9.5 * TILE_SIZE;
+  const observers = [
+    { x: originX, y: originY, fullRadiusPx: profile.rangePx, fadeRadiusPx: profile.softCircleRadiusPx + 72 },
+  ];
+
+  // Behind the observer and behind a wall, but still inside the circular 4.8-tile core.
+  grid[9][7] = TileType.WALL;
+  const behindCenterX = originX - 4.5 * TILE_SIZE;
+  const behindAlpha = computePlayerVisibilityAlpha({
+    tiles: grid,
+    observers,
+    rx: behindCenterX - 16,
+    ry: originY - 16,
+    rw: 32,
+    rh: 32,
+  });
+  assert.equal(behindAlpha, 1, 'A character inside the 360-degree core must remain fully visible behind the observer');
+
+  // Outside the core, but inside the soft outer radius: fade instead of abruptly disappearing.
+  const outerCenterX = originX + 6 * TILE_SIZE;
+  const outerAlpha = computePlayerVisibilityAlpha({
+    tiles: grid,
+    observers,
+    rx: outerCenterX - 16,
+    ry: originY - 16,
+    rw: 32,
+    rh: 32,
+  });
+  assert.ok(outerAlpha > 0 && outerAlpha < 1, `Expected gradual outer fade, got ${outerAlpha}`);
+});
+
+test('Bomberman sprites remain visible through walls while inside the 360-degree visor', () => {
   const grid = makeOpenGrid(15);
   grid[7][5] = TileType.WALL;
+  const base = getPlayerVisionProfile(0);
   const observers = [
-    { x: 2.5 * TILE_SIZE, y: 7.5 * TILE_SIZE, fullRadiusPx: 212, fadeRadiusPx: 332 },
+    { x: 2.5 * TILE_SIZE, y: 7.5 * TILE_SIZE, fullRadiusPx: base.rangePx, fadeRadiusPx: base.softCircleRadiusPx + 72 },
   ];
 
   const visibleBomberAlpha = computePlayerVisibilityAlpha({
@@ -418,7 +454,7 @@ test('Bomberman sprites are visible only inside observer sight and never through
     rw: 32,
     rh: 32,
   });
-  assert.equal(hiddenBehindWallAlpha, 0, 'A wall must block Bomberman visibility');
+  assert.equal(hiddenBehindWallAlpha, 1, 'A wall must not block character visibility inside the circular visor');
 
   const outsideVisionAlpha = computePlayerVisibilityAlpha({
     tiles: grid,
@@ -435,8 +471,9 @@ test('priority visibility keeps bombs, enemies, and revealed items visible behin
   const grid = makeOpenGrid(15);
   grid[7][5] = TileType.WALL; // Pillar directly between observer and far side
 
+  const base = getPlayerVisionProfile(0);
   const observers = [
-    { x: 2.5 * TILE_SIZE, y: 7.5 * TILE_SIZE, fullRadiusPx: 212, fadeRadiusPx: 332 },
+    { x: 2.5 * TILE_SIZE, y: 7.5 * TILE_SIZE, fullRadiusPx: base.rangePx, fadeRadiusPx: base.softCircleRadiusPx + 72 },
   ];
 
   // Bomb far away behind a wall never drops below critical floor (0.76)
@@ -463,7 +500,21 @@ test('priority visibility keeps bombs, enemies, and revealed items visible behin
     rw: 32,
     rh: 32,
   });
-  assert.ok(enemyBehindPillarAlpha >= 0.38, `Expected enemy behind pillar >= 0.38, got ${enemyBehindPillarAlpha}`);
+  assert.equal(enemyBehindPillarAlpha, 1, 'An enemy inside the full circular visor must remain visible behind a pillar');
+  const enemyOuterFadeAlpha = computeEntityPriorityAlpha({
+    tiles: grid,
+    observers,
+    lights: [],
+    priority: 'high',
+    rx: 8.1 * TILE_SIZE - 16,
+    ry: 7.5 * TILE_SIZE - 16,
+    rw: 32,
+    rh: 32,
+  });
+  assert.ok(
+    enemyOuterFadeAlpha > 0 && enemyOuterFadeAlpha < 1,
+    `An enemy beyond the full visor radius should gradually fade, got ${enemyOuterFadeAlpha}`
+  );
 
   // Dynamic light from a nearby bomb boosts visibility of an enemy next to it
   const bomb: BombEntity = {

@@ -333,11 +333,12 @@ export function isRectVisibleInCone(
 }
 
 /**
- * Computes target visibility opacity [0..1] inside a circular visor with a soft
- * outer fade-out zone ("unos pasos más") while strictly blocking behind walls/blocks.
+ * Computes visual visibility opacity [0..1] inside a circular 360-degree visor.
+ * The player visor is distance-based: walls and destructible blocks do not hide
+ * characters or entities inside its radius. Its outer band fades smoothly.
  */
 export function computeCircularSightAlpha(
-  tiles: TileType[][],
+  _tiles: TileType[][],
   originX: number,
   originY: number,
   fullRadiusPx: number,
@@ -365,9 +366,7 @@ export function computeCircularSightAlpha(
     const [sx, sy] = samplePoints[i];
     const dist = Math.hypot(sx - originX, sy - originY);
     if (dist > fadeOutRadiusPx || dist >= bestDist) continue;
-    if (dist <= 2 || hasLineOfSight(tiles, originX, originY, sx, sy)) {
-      bestDist = dist;
-    }
+    bestDist = dist;
   }
 
   if (!Number.isFinite(bestDist) || bestDist >= fadeOutRadiusPx) return 0;
@@ -379,9 +378,8 @@ export function computeCircularSightAlpha(
 }
 
 /**
- * Computes Bomberman visibility strictly from observer sight.
- * Unlike priority visibility for hazards, this does not reveal a player through
- * nearby-wall proximity or unrelated dynamic lights.
+ * Computes opposing Bomberman visibility from the shared circular visor radius.
+ * Walls and destructible blocks do not occlude this visual field.
  */
 export function computePlayerVisibilityAlpha(params: {
   tiles: TileType[][];
@@ -444,7 +442,7 @@ export function computeEntityPriorityAlpha(params: {
     const dist = Math.hypot(cx - obs.x, cy - obs.y);
     if (dist < nearestDist) nearestDist = dist;
 
-    // Direct LOS sight alpha
+    // Circular distance-based sight alpha (not occluded by walls or blocks)
     const sight = computeCircularSightAlpha(
       tiles,
       obs.x,
@@ -458,10 +456,10 @@ export function computeEntityPriorityAlpha(params: {
     );
     if (sight > bestSight) bestSight = sight;
 
-    // Soft proximity awareness even behind a 1-tile pillar so sprites never vanish mid-step
+    // Soft proximity awareness outside the core visor radius
     if (dist <= obs.fadeRadiusPx) {
       const proxT = Math.max(0, Math.min(1, 1 - dist / Math.max(1, obs.fadeRadiusPx)));
-      const proximityFloor = priority === 'critical' ? 0.85 : priority === 'high' ? 0.42 + proxT * 0.34 : 0.48 + proxT * 0.25;
+      const proximityFloor = priority === 'critical' ? 0.85 : priority === 'high' ? 0 : 0.48 + proxT * 0.25;
       if (proximityFloor > bestSight) bestSight = proximityFloor;
     }
   }

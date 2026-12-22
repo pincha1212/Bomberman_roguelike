@@ -896,24 +896,6 @@ export class CanvasGameRenderer {
       ctx.restore();
     }
 
-    const floorTilesFor = (floorLevel: 0 | 1): TileType[][] =>
-      floorLevel === 1 && platform ? platform.tiles : tiles;
-    const floorOffsetXFor = (floorLevel: 0 | 1): number =>
-      floorLevel === 1 && platform ? platform.worldOffset.x * TILE_SIZE : 0;
-    const floorOffsetYFor = (floorLevel: 0 | 1): number =>
-      floorLevel === 1 && platform ? -platform.elevationPx : 0;
-    const floorOffsetYAt = (floorLevel: 0 | 1, worldX: number, worldY: number): number => {
-      if (floorLevel === 1) return floorOffsetYFor(1);
-      if (!platform) return 0;
-      const tileY = Math.floor(worldY / TILE_SIZE);
-      const connection = platform.connections.find((candidate) =>
-        candidate.route.some((cell) => cell.y === tileY) &&
-        worldX >= candidate.route[0].x * TILE_SIZE &&
-        worldX <= (candidate.route[0].x + candidate.length) * TILE_SIZE
-      );
-      return connection ? -connection.risePx * getConnectionRiseProgress(connection, worldX) : 0;
-    };
-
     // The secondary board is a full-size 30x26 area in the same level, beside the main arena.
     // Its sprite passes reuse the existing floor, AO, wall and destructible art.
     if (platform) {
@@ -1383,6 +1365,8 @@ export class CanvasGameRenderer {
     for (let i = 0; i < MAX_PARTICLES; i++) {
       const pt = this.particlePool[i];
       if (!pt.active) continue;
+      ctx.save();
+      ctx.translate(floorOffsetXFor(pt.floorLevel), floorOffsetYFor(pt.floorLevel));
       const ratio = Math.max(0, pt.life / pt.maxLife);
       ctx.fillStyle = pt.color;
       if (pt.kind === 'smoke') {
@@ -1409,6 +1393,7 @@ export class CanvasGameRenderer {
         ctx.globalAlpha = ratio;
         ctx.fillRect(pt.x - pt.size / 2, pt.y - pt.size / 2, pt.size, pt.size);
       }
+      ctx.restore();
     }
     ctx.restore();
 
@@ -1484,36 +1469,38 @@ export class CanvasGameRenderer {
           shouldShareVisionWith(gameMode, player, rider);
         if (isPrimaryOrAlly) return 1;
       }
+      const cartFloor = (cart.floorLevel ?? 0) as 0 | 1;
+      const cartOffsetX = floorOffsetXFor(cartFloor);
+      const cartOffsetY = floorOffsetYFor(cartFloor);
       const targetAlpha = computeEntityPriorityAlpha({
-        tiles,
+        tiles: floorTilesFor(cartFloor),
         observers,
         lights: dynamicLights,
         priority: rider ? 'high' : 'normal',
-        rx: cart.x,
-        ry: cart.y,
+        rx: cart.x + cartOffsetX,
+        ry: cart.y + cartOffsetY,
         rw: cart.width,
         rh: cart.height,
       });
       return this.resolveSmoothedAlpha(`cart:${cart.id}`, targetAlpha, dtSec, seenVisKeys);
     };
 
-    // 12. Ground Minecarts + Companion Pets + Active Bombers sorted by Y
-    const groundCarts = minecarts.filter((c) => c.hp > 0 && c.elevation === 0 && !c.isAirborne);
-    for (const cart of groundCarts) {
+    // 12. Minecarts stay in the coordinate space of their own board.
+    const drawCartOnItsBoard = (cart: MinecartEntity): void => {
       const rider = cart.riderPlayerId
         ? (allPlayers.find((p) => p.id === cart.riderPlayerId && !p.isDead && !p.isDowned) ?? null)
         : null;
       const cAlpha = resolveCartDrawAlpha(cart, rider);
-      if (cAlpha <= 0.02) continue;
-      if (cAlpha < 0.995) {
-        ctx.save();
-        ctx.globalAlpha = cAlpha;
-        drawMinecart2D(ctx, cart, rider, animTimeMs);
-        ctx.restore();
-      } else {
-        drawMinecart2D(ctx, cart, rider, animTimeMs);
-      }
-    }
+      if (cAlpha <= 0.02) return;
+      const cartFloor = (cart.floorLevel ?? 0) as 0 | 1;
+      ctx.save();
+      ctx.translate(floorOffsetXFor(cartFloor), floorOffsetYFor(cartFloor));
+      ctx.globalAlpha = cAlpha;
+      drawMinecart2D(ctx, cart, rider, animTimeMs);
+      ctx.restore();
+    };
+    const groundCarts = minecarts.filter((cart) => cart.hp > 0 && cart.elevation === 0 && !cart.isAirborne);
+    for (const cart of groundCarts) drawCartOnItsBoard(cart);
 
     if (phase !== 'title') {
       const sortedPlayers = allPlayers.length > 1
@@ -1538,7 +1525,7 @@ export class CanvasGameRenderer {
         let pAlpha = 1;
         if (isPlayingVision && !isPrimaryOrAlly) {
           const targetAlpha = computePlayerVisibilityAlpha({
-            tiles,
+            tiles: floorTilesFor(bomberFloor),
             observers,
             rx: bp.x + bomberOffsetX,
             ry: bp.y + bomberOffsetY,
@@ -1600,22 +1587,8 @@ export class CanvasGameRenderer {
         bombs,
       });
     }
-    const elevatedCarts = minecarts.filter((c) => c.hp > 0 && (c.elevation > 0 || c.isAirborne));
-    for (const cart of elevatedCarts) {
-      const rider = cart.riderPlayerId
-        ? (allPlayers.find((p) => p.id === cart.riderPlayerId && !p.isDead && !p.isDowned) ?? null)
-        : null;
-      const cAlpha = resolveCartDrawAlpha(cart, rider);
-      if (cAlpha <= 0.02) continue;
-      if (cAlpha < 0.995) {
-        ctx.save();
-        ctx.globalAlpha = cAlpha;
-        drawMinecart2D(ctx, cart, rider, animTimeMs);
-        ctx.restore();
-      } else {
-        drawMinecart2D(ctx, cart, rider, animTimeMs);
-      }
-    }
+    const elevatedCarts = minecarts.filter((cart) => cart.hp > 0 && (cart.elevation > 0 || cart.isAirborne));
+    for (const cart of elevatedCarts) drawCartOnItsBoard(cart);
 
     if (isPlayingVision) {
       for (const existingKey of this.entityVisibilityAlpha.keys()) {

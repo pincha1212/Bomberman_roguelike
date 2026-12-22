@@ -75,19 +75,22 @@ export function generateRaisedPlatformLayer(
     const bounds = { x, y, width: 5, height: 5 };
     if (x < 2 || y < 2 || x + 6 >= width - 1 || y + 4 >= height - 1) continue;
 
-    const leftGround = { x: x - 1, y: y + 2 };
-    const leftPlatform = { x, y: y + 2 };
-    const rightGround = { x: x + 5, y: y + 2 };
-    const rightPlatform = { x: x + 4, y: y + 2 };
-    const connectorPoints = [leftGround, leftPlatform, rightGround, rightPlatform];
+    // Use north/south access points rather than the reserved horizontal
+    // minecart bridges at y=5 and y=9. The approaches stay on the lower map;
+    // the landing cells belong to the independent upper collision grid.
+    const upperGround = { x: x + 2, y: y - 1 };
+    const upperPlatform = { x: x + 2, y };
+    const lowerGround = { x: x + 2, y: y + 5 };
+    const lowerPlatform = { x: x + 2, y: y + 4 };
+    const groundApproaches = [upperGround, lowerGround];
+    const platformEntrances = [upperPlatform, lowerPlatform];
 
-    if (connectorPoints.some((point) => !isInside(groundTiles, point))) continue;
-    // Keep the base dungeon's pillar lattice and reserved corridors intact:
-    // connections may only use cells that are already walkable below.
-    if (connectorPoints.some((point) => groundTiles[point.y][point.x] !== TileType.EMPTY)) continue;
-    if (connectorPoints.some((point) => reserved.has(pointKey(point)))) continue;
+    if ([...groundApproaches, ...platformEntrances].some((point) => !isInside(groundTiles, point))) continue;
+    // Keep the base dungeon's pillar lattice and every reserved rail corridor intact.
+    if (groundApproaches.some((point) => groundTiles[point.y][point.x] !== TileType.EMPTY)) continue;
+    if (groundApproaches.some((point) => reserved.has(pointKey(point)))) continue;
     if (
-      connectorPoints.some((point) =>
+      groundApproaches.some((point) =>
         spawnZones.some((spawn) => Math.hypot(point.x - spawn.x, point.y - spawn.y) < 4)
       )
     ) {
@@ -98,35 +101,34 @@ export function generateRaisedPlatformLayer(
       Array.from({ length: width }, () => TileType.WALL)
     );
 
-    // A 3x3 open deck surrounded by solid parapets. The two side openings are
-    // the only legal level transitions.
+    // A 3x3 walkable deck with north/south entrances. The central lane stays
+    // open so both connections remain reachable even with upper-floor walls.
     for (let py = y + 1; py <= y + 3; py++) {
       for (let px = x + 1; px <= x + 3; px++) {
         platformTiles[py][px] = TileType.EMPTY;
       }
     }
-    platformTiles[leftPlatform.y][leftPlatform.x] = TileType.EMPTY;
-    platformTiles[rightPlatform.y][rightPlatform.x] = TileType.EMPTY;
+    platformTiles[upperPlatform.y][upperPlatform.x] = TileType.EMPTY;
+    platformTiles[lowerPlatform.y][lowerPlatform.x] = TileType.EMPTY;
 
-    // Keep one destructible obstacle and one permanent wall on the upper deck.
-    // The open lower row always preserves a route between both entrances.
-    platformTiles[y + 2][x + 2] = TileType.BLOCK;
-    platformTiles[y + 1][x + 2] = TileType.WALL;
+    // One solid wall and one destructible wall sit beside the central route.
+    platformTiles[y + 1][x + 1] = TileType.WALL;
+    platformTiles[y + 2][x + 3] = TileType.BLOCK;
 
     const connections: PlatformAccessConnection[] = [
       {
-        id: 'platform-stairs-west',
+        id: 'platform-stairs-north',
         kind: 'stairs',
-        ground: leftGround,
-        platform: leftPlatform,
-        direction: 'right',
+        ground: upperGround,
+        platform: upperPlatform,
+        direction: 'down',
       },
       {
-        id: 'platform-bridge-east',
+        id: 'platform-bridge-south',
         kind: 'bridge',
-        ground: rightGround,
-        platform: rightPlatform,
-        direction: 'left',
+        ground: lowerGround,
+        platform: lowerPlatform,
+        direction: 'up',
       },
     ];
 
@@ -218,8 +220,8 @@ export function getPlatformConnectionAt(
     layer.connections.find((connection) => {
       if (floorLevel === 0) {
         return (
-          connection.platform.x === gx &&
-          connection.platform.y === gy &&
+          connection.ground.x === gx &&
+          connection.ground.y === gy &&
           connection.direction === direction
         );
       }

@@ -9,6 +9,7 @@ import {
   isInsideRaisedPlatform,
   validateRaisedPlatformLayer,
 } from './platforms';
+import { movePlayerWithCornerAssist } from './rules';
 import { TILE_SIZE, TileType } from './types';
 
 const MAIN_WIDTH = 30;
@@ -61,6 +62,106 @@ test('one bridge connects both 30x26 areas through exactly three horizontal cell
   assert.equal(first.tiles[bridge.platformOpening[0].y][bridge.platformOpening[0].x], TileType.EMPTY);
   assert.equal(first.tiles[bridge.platformOpening[0].y - 1][0], TileType.WALL);
   assert.equal(first.tiles[bridge.platformOpening[0].y + 1][0], TileType.WALL);
+});
+
+test('player collision can physically cross the bridge, enter the secondary floor, move inside and return', () => {
+  const ground = makeGround();
+  const platform = generate('single-bridge-physical-traversal', ground);
+  assert.ok(platform);
+  const bridge = platform.connections[0];
+  const connectedGround = createConnectedGroundLayer(ground, platform);
+  const playerSize = 32;
+  const centerY = (bridge.ground.y + 0.5) * TILE_SIZE;
+  let playerX = (bridge.ground.x + 0.5) * TILE_SIZE - playerSize / 2;
+  let playerY = centerY - playerSize / 2;
+  let floorLevel: 0 | 1 = 0;
+  const emptyBombs: never[] = [];
+  const ignoreBombIds = new Set<string>();
+
+  // Walk from the main arena through the opening and all three bridge tiles.
+  for (let step = 0; step < 80 && floorLevel === 0; step++) {
+    const result = movePlayerWithCornerAssist({
+      tiles: connectedGround,
+      x: playerX,
+      y: playerY,
+      width: playerSize,
+      height: playerSize,
+      dx: 1,
+      dy: 0,
+      stepPx: 6,
+      assistMarginPx: 0,
+      bombs: emptyBombs,
+      ignoreBombIds,
+    });
+    playerX = result.x;
+    playerY = result.y;
+    const gx = Math.floor((playerX + playerSize / 2) / TILE_SIZE);
+    const gy = Math.floor((playerY + playerSize / 2) / TILE_SIZE);
+    const entry = getPlatformConnectionAt(platform, 0, gx, gy, 'right');
+    if (entry) {
+      floorLevel = 1;
+      playerX -= platform.worldOffset.x * TILE_SIZE;
+    }
+  }
+
+  assert.equal(floorLevel, 1, 'Crossing the bridge must switch to the secondary floor');
+  assert.ok(playerX >= 0 && playerX < TILE_SIZE, 'Player must be placed inside the secondary doorway');
+
+  // Continue walking into the secondary board. This checks its independent 30x26 collision grid.
+  let movedIntoSecondary = false;
+  for (let step = 0; step < 60; step++) {
+    const result = movePlayerWithCornerAssist({
+      tiles: platform.tiles,
+      x: playerX,
+      y: playerY,
+      width: playerSize,
+      height: playerSize,
+      dx: 1,
+      dy: 0,
+      stepPx: 6,
+      assistMarginPx: 0,
+      bombs: emptyBombs,
+      ignoreBombIds,
+    });
+    playerX = result.x;
+    playerY = result.y;
+    if (Math.floor((playerX + playerSize / 2) / TILE_SIZE) >= 4) {
+      movedIntoSecondary = true;
+      break;
+    }
+  }
+  assert.equal(movedIntoSecondary, true, 'Player must be able to walk away from the secondary doorway');
+
+  // Return to the same opening and cross back onto the main arena.
+  for (let step = 0; step < 100; step++) {
+    const gx = Math.floor((playerX + playerSize / 2) / TILE_SIZE);
+    const gy = Math.floor((playerY + playerSize / 2) / TILE_SIZE);
+    const exit = getPlatformConnectionAt(platform, 1, gx, gy, 'left');
+    if (exit) {
+      floorLevel = 0;
+      playerX += platform.worldOffset.x * TILE_SIZE;
+      break;
+    }
+    const result = movePlayerWithCornerAssist({
+      tiles: platform.tiles,
+      x: playerX,
+      y: playerY,
+      width: playerSize,
+      height: playerSize,
+      dx: -1,
+      dy: 0,
+      stepPx: 6,
+      assistMarginPx: 0,
+      bombs: emptyBombs,
+      ignoreBombIds,
+    });
+    playerX = result.x;
+    playerY = result.y;
+  }
+
+  assert.equal(floorLevel, 0, 'The same bridge must return the player to the main arena');
+  const worldGX = Math.floor((playerX + playerSize / 2) / TILE_SIZE);
+  assert.ok(worldGX >= bridge.route[0].x, 'Player must return on the bridge, not teleport to a remote point');
 });
 
 test('the single bridge is bidirectional and cannot trigger from adjacent cells', () => {

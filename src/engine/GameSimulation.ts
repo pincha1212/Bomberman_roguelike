@@ -3735,8 +3735,21 @@ export class GameSimulation {
         powerupId: item.powerupId,
       });
     }
-    this.renderer.spawnBurstPx((item.gx + 0.5) * TILE_SIZE, (item.gy + 0.5) * TILE_SIZE, meta.color, 14, 0.95);
-    this.spawnFloater(meta.label, (item.gx + 0.5) * TILE_SIZE, item.gy * TILE_SIZE, meta.color);
+    this.renderer.spawnBurstPx(
+      (item.gx + 0.5) * TILE_SIZE,
+      (item.gy + 0.5) * TILE_SIZE,
+      meta.color,
+      14,
+      0.95,
+      (item.floorLevel ?? 0) as 0 | 1
+    );
+    this.spawnFloater(
+      meta.label,
+      (item.gx + 0.5) * TILE_SIZE,
+      item.gy * TILE_SIZE,
+      meta.color,
+      (item.floorLevel ?? 0) as FloorLevel
+    );
     this.emitHud(true);
   }
 
@@ -4071,7 +4084,13 @@ export class GameSimulation {
       1,
       this.shakeTrauma + (bomb.isSubMunition ? 0.16 : bomb.owner === 'boss' ? 0.52 : variant === 'pierce' ? 0.42 : 0.34)
     );
-    this.renderer.spawnBombExplosionFx(bomb.px, bomb.py, variant, bomb.owner === 'boss');
+    this.renderer.spawnBombExplosionFx(
+      bomb.px,
+      bomb.py,
+      variant,
+      bomb.owner === 'boss',
+      floorLevel
+    );
 
     const blockScorer =
       (bomb.ownerPlayerId ? this.players.find((p) => p.id === bomb.ownerPlayerId) : undefined) ?? this.player;
@@ -4093,7 +4112,8 @@ export class GameSimulation {
           (cell.gy + 0.5) * TILE_SIZE,
           getDestructibleParticleColor(cell.gx, cell.gy, this.mapVisualSalt, this.wallTheme),
           12,
-          0.95
+          0.95,
+          floorLevel
         );
         this.maybeSpawnDropFromBlock(cell.gx, cell.gy, floorLevel);
       }
@@ -4278,8 +4298,15 @@ export class GameSimulation {
         this.damageEnemy(enemy, dmg, exp.ownerPlayerId);
         if (exp.variant === 'cryo' && !enemy.dying && enemy.hp > 0) {
           enemy.stunTimerMs = Math.max(enemy.stunTimerMs, BOMB_VARIANTS.cryo.cryoFreezeMs);
-          this.renderer.spawnBurstPx(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2, '#67e8f9', 10, 0.85);
-          this.spawnFloater('CRIO', enemy.x + enemy.width / 2, enemy.y - 6, '#7dd3fc');
+          this.renderer.spawnBurstPx(
+            enemy.x + enemy.width / 2,
+            enemy.y + enemy.height / 2,
+            '#67e8f9',
+            10,
+            0.85,
+            floorLevel
+          );
+          this.spawnFloater('CRIO', enemy.x + enemy.width / 2, enemy.y - 6, '#7dd3fc', floorLevel);
         }
       }
     }
@@ -4296,9 +4323,10 @@ export class GameSimulation {
             this.boss.y + this.boss.height / 2,
             '#67e8f9',
             14,
-            1.0
+            1.0,
+            0
           );
-          this.spawnFloater('¡CRIO!', this.boss.x + this.boss.width / 2, this.boss.y - 6, '#7dd3fc');
+          this.spawnFloater('¡CRIO!', this.boss.x + this.boss.width / 2, this.boss.y - 6, '#7dd3fc', 0);
         }
       }
     }
@@ -4315,9 +4343,9 @@ export class GameSimulation {
           const cx = cart.x + cart.width / 2;
           const cy = cart.y + cart.height / 2;
           audioController.playSfx('minecartClang');
-          this.renderer.spawnBurstPx(cx, cy, '#94a3b8', 16, 1.05);
+          this.renderer.spawnBurstPx(cx, cy, '#94a3b8', 16, 1.05, (cart.floorLevel ?? 0) as 0 | 1);
           if (dmgRes.destroyed) {
-            this.spawnFloater('¡VAGÓN DESTRUIDO!', cx, cy - 12, '#fb7185');
+            this.spawnFloater('¡VAGÓN DESTRUIDO!', cx, cy - 12, '#fb7185', (cart.floorLevel ?? 0) as FloorLevel);
             if (dmgRes.prevRiderId) {
               const prevRider = this.players.find((p) => p.id === dmgRes.prevRiderId);
               if (prevRider) {
@@ -4328,7 +4356,7 @@ export class GameSimulation {
               }
             }
           } else {
-            this.spawnFloater(`VAGÓN ♥${cart.hp}/${cart.maxHp}`, cx, cy - 12, '#38bdf8');
+            this.spawnFloater(`VAGÓN ♥${cart.hp}/${cart.maxHp}`, cx, cy - 12, '#38bdf8', (cart.floorLevel ?? 0) as FloorLevel);
           }
           this.emitHud(true);
         }

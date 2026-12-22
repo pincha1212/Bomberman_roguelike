@@ -2827,7 +2827,12 @@ export class GameSimulation {
         }
         if (!minecartTarget) {
           for (const other of this.players) {
-            if (other === bot || other.isDead || other.isDowned) continue;
+            if (
+              other === bot ||
+              other.isDead ||
+              other.isDowned ||
+              !areOnSameFloor(other.floorLevel, botFloorLevel)
+            ) continue;
             if (shouldHarmTargetInMode({ mode: this.gameMode, attackerPlayerId: bot.id, attackerTeam: bot.team, targetPlayer: other })) {
               minecartTarget = {
                 x: Math.floor((other.x + other.width / 2) / TILE_SIZE),

@@ -275,7 +275,10 @@ export class GameSimulation {
   private currentIsBoss = false;
   private currentIsMiniBoss = false;
 
+  /** Original arena grid used by map layout, spawns, enemies and collapse. */
   private tiles: TileType[][] = [];
+  /** Extended collision grid used only by players and their bombs on the main floor. */
+  private connectedGroundTiles: TileType[][] | null = null;
   private platform: RaisedPlatformLayer | null = null;
   private dirtTiles: boolean[][] = [];
   private gridRevision = 0;
@@ -1269,7 +1272,8 @@ export class GameSimulation {
   }
 
   private getTilesForFloorLevel(floorLevel: FloorLevel = 0): TileType[][] {
-    return floorLevel === 1 && this.platform ? this.platform.tiles : this.tiles;
+    if (floorLevel === 1 && this.platform) return this.platform.tiles;
+    return this.connectedGroundTiles ?? this.tiles;
   }
 
   /**
@@ -1308,8 +1312,9 @@ export class GameSimulation {
       playerCount: modeDef.maxPlayers,
     });
 
+    this.tiles = generated.tiles;
     this.platform = generated.platform ?? null;
-    this.tiles = createConnectedGroundLayer(generated.tiles, this.platform);
+    this.connectedGroundTiles = createConnectedGroundLayer(this.tiles, this.platform);
     this.dirtTiles = this.tiles.map((row) => row.map(() => false));
     this.gridRevision += 1;
     this.mapVisualSalt = generated.destructibleVariant;
@@ -2304,7 +2309,7 @@ export class GameSimulation {
     const ownerSpeedPxPerSec = effective.speed * TILE_SIZE * 1.15;
     stepPetFollowMovement({
       pet,
-      tiles: this.tiles,
+      tiles: this.getTilesForFloorLevel((p.floorLevel ?? 0) as FloorLevel),
       ownerX: p.x,
       ownerY: p.y,
       ownerWidth: p.width,

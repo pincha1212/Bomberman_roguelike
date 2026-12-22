@@ -5639,6 +5639,7 @@ export class GameSimulation {
       gameMode: this.gameMode,
       cameraMode: this.cameraMode,
       tiles: this.tiles,
+      platform: this.platform,
       dirtTiles: this.dirtTiles,
       gridRevision: this.gridRevision,
       mapSalt: this.mapVisualSalt,

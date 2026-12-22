@@ -113,7 +113,7 @@ test('normal generated stages can host a raised platform without altering their 
     assert.equal(validateRaisedPlatformLayer(platform), true);
     for (const connection of platform.connections) {
       assert.equal(stage.tiles[connection.ground.y][connection.ground.x], TileType.EMPTY);
-      assert.equal(stage.tiles[connection.platform.y][connection.platform.x], TileType.EMPTY);
+      assert.equal(platform.tiles[connection.platform.y][connection.platform.x], TileType.EMPTY);
     }
   }
 });

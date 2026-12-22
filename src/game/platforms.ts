@@ -376,13 +376,11 @@ export function getPlatformConnectionAt(
 export function getPlatformEntryConnectionAt(
   layer: RaisedPlatformLayer | null | undefined,
   playerX: number,
-  playerWidth: number,
   centerGy: number,
   direction: Direction
 ): PlatformAccessConnection | null {
   if (!layer || direction !== 'right') return null;
   return layer.connections.find((connection) =>
-    direction === connection.direction &&
     centerGy === connection.platform.y &&
     playerX >= (layer.worldOffset.x + connection.platform.x) * TILE_SIZE
   ) ?? null;

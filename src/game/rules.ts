@@ -14,6 +14,148 @@ import {
   WallThemeId,
 } from './types';
 
+export type BotTargetKind = 'rescue' | 'hostile' | 'item' | 'block';
+
+export interface BotPathOptions {
+  dangerTiles?: ReadonlySet<string>;
+  recentTiles?: readonly string[];
+  currentDirection?: Direction;
+  personality?: BotPersonalityId;
+  allowDanger?: boolean;
+  seekSafeTile?: boolean;
+}
+
+const BOT_PERSONALITY_ORDER: readonly BotPersonalityId[] = [
+  'guardian',
+  'hunter',
+  'tactician',
+  'opportunist',
+];
+
+const BOT_DIRECTION_ORDER: Record<BotPersonalityId, readonly Direction[]> = {
+  guardian: ['up', 'left', 'right', 'down'],
+  hunter: ['right', 'down', 'left', 'up'],
+  tactician: ['left', 'up', 'down', 'right'],
+  opportunist: ['down', 'right', 'up', 'left'],
+};
+
+const BOT_TARGET_PRIORITIES: Record<BotPersonalityId, Record<BotTargetKind, number>> = {
+  guardian: { rescue: 0, item: 1, hostile: 2, block: 3 },
+  hunter: { hostile: 0, block: 1, rescue: 2, item: 3 },
+  tactician: { hostile: 0, block: 1, item: 2, rescue: 3 },
+  opportunist: { item: 0, hostile: 1, block: 2, rescue: 3 },
+};
+
+const OPPOSITE_BOT_DIRECTION: Record<Direction, Direction> = {
+  up: 'down',
+  down: 'up',
+  left: 'right',
+  right: 'left',
+};
+
+export function getBotPersonalityForPlayerIndex(index: number): BotPersonalityId {
+  const safeIndex = Math.abs(Math.floor(index)) % BOT_PERSONALITY_ORDER.length;
+  return BOT_PERSONALITY_ORDER[safeIndex];
+}
+
+export function getBotTargetPriority(personality: BotPersonalityId, targetKind: BotTargetKind): number {
+  return BOT_TARGET_PRIORITIES[personality][targetKind];
+}
+
+/**
+ * Finds a low-risk route to a target (or to the nearest safe tile).
+ * Recent tiles receive an extra cost so bots stop repeating short movement loops.
+ */
+export function findBotPathDirection(
+  start: GridPoint,
+  target: GridPoint,
+  gridWidth: number,
+  gridHeight: number,
+  canStep: (x: number, y: number) => boolean,
+  options: BotPathOptions = {}
+): Direction | null {
+  const dangerTiles = options.dangerTiles ?? new Set<string>();
+  const recentCounts = new Map<string, number>();
+  for (const key of options.recentTiles ?? []) {
+    recentCounts.set(key, (recentCounts.get(key) ?? 0) + 1);
+  }
+  const personality = options.personality ?? 'hunter';
+  const directionOrder = BOT_DIRECTION_ORDER[personality];
+  const directionRank = new Map(directionOrder.map((direction, index) => [direction, index]));
+  const keyOf = (x: number, y: number): string => `${x},${y}`;
+  const startKey = keyOf(start.x, start.y);
+  const targetKey = keyOf(target.x, target.y);
+  if (!options.seekSafeTile && startKey === targetKey) return null;
+
+  const recentPenalty = (key: string): number => (recentCounts.get(key) ?? 0) * 3.25;
+  const queue: Array<{ x: number; y: number; key: string; cost: number; firstDir: Direction | null }> = [
+    { x: start.x, y: start.y, key: startKey, cost: 0, firstDir: null },
+  ];
+  const bestCosts = new Map<string, number>([[startKey, 0]]);
+  let bestApproach: { score: number; firstDir: Direction | null } = {
+    score: (Math.abs(start.x - target.x) + Math.abs(start.y - target.y)) * 4,
+    firstDir: null,
+  };
+
+  while (queue.length > 0) {
+    queue.sort((a, b) => a.cost - b.cost);
+    const current = queue.shift()!;
+    if (current.cost > (bestCosts.get(current.key) ?? Infinity)) continue;
+
+    if (options.seekSafeTile && current.key !== startKey && !dangerTiles.has(current.key)) {
+      return current.firstDir;
+    }
+    if (!options.seekSafeTile && current.key === targetKey) {
+      return current.firstDir;
+    }
+
+    const remaining = Math.abs(current.x - target.x) + Math.abs(current.y - target.y);
+    const approachScore = remaining * 4 + current.cost;
+    if (approachScore < bestApproach.score && current.firstDir) {
+      bestApproach = { score: approachScore, firstDir: current.firstDir };
+    }
+
+    for (const direction of directionOrder) {
+      const vector = direction === 'up'
+        ? { dx: 0, dy: -1 }
+        : direction === 'down'
+          ? { dx: 0, dy: 1 }
+          : direction === 'left'
+            ? { dx: -1, dy: 0 }
+            : { dx: 1, dy: 0 };
+      const nx = current.x + vector.dx;
+      const ny = current.y + vector.dy;
+      if (nx < 0 || ny < 0 || nx >= gridWidth || ny >= gridHeight || !canStep(nx, ny)) continue;
+
+      const nextKey = keyOf(nx, ny);
+      const isDangerous = dangerTiles.has(nextKey);
+      if (isDangerous && !options.allowDanger) continue;
+
+      const isFirstStep = current.firstDir === null;
+      const reversePenalty =
+        isFirstStep && options.currentDirection && direction === OPPOSITE_BOT_DIRECTION[options.currentDirection]
+          ? 0.45
+          : 0;
+      const forwardBonus = isFirstStep && direction === options.currentDirection ? -0.08 : 0;
+      const tieBreak = (directionRank.get(direction) ?? 0) * 0.012;
+      const stepCost = 1 + (isDangerous ? 18 : 0) + recentPenalty(nextKey) + reversePenalty + forwardBonus + tieBreak;
+      const nextCost = current.cost + stepCost;
+      if (nextCost >= (bestCosts.get(nextKey) ?? Infinity)) continue;
+
+      bestCosts.set(nextKey, nextCost);
+      queue.push({
+        x: nx,
+        y: ny,
+        key: nextKey,
+        cost: nextCost,
+        firstDir: current.firstDir ?? direction,
+      });
+    }
+  }
+
+  return bestApproach.firstDir;
+}
+
 export const ENEMY_BASE_STATS: Record<
   EnemyTypeId,
   { speed: number; canFly: boolean; hp: number; name: string; burstColor: string }

@@ -44,6 +44,8 @@ import {
   formatRunDuration,
   getBossPhase,
   getEnemyBiomeProfile,
+  getPlayerSpawnSafetyZoneBlockedTiles,
+  isOutsidePlayerSpawnSafetyZones,
   initMapCollapse,
   isBossStage,
   isMiniBossStage,
@@ -225,6 +227,8 @@ export class GameSimulation {
 
   private player: PlayerState;
   private players: PlayerState[] = [];
+  private levelPlayerSpawnZones: GridPoint[] = [];
+  private levelPlayerSpawnBlockedTiles = new Set<string>();
 
   private bombs: BombEntity[] = [];
   private explosions: ExplosionEntity[] = [];
@@ -1173,6 +1177,17 @@ export class GameSimulation {
       }
     }
 
+    // Freeze every Bomberman's starting tile for the entire level, independent of later movement.
+    this.levelPlayerSpawnZones = this.players.map((bp) => ({
+      x: Math.floor((bp.x + bp.width / 2) / TILE_SIZE),
+      y: Math.floor((bp.y + bp.height / 2) / TILE_SIZE),
+    }));
+    this.levelPlayerSpawnBlockedTiles = getPlayerSpawnSafetyZoneBlockedTiles(
+      this.levelPlayerSpawnZones,
+      generated.width,
+      generated.height
+    );
+
     this.playerTrail = [];
     this.sonarPings = [];
     this.sonarRevealMs = 0;
@@ -1219,6 +1234,7 @@ export class GameSimulation {
             `${Math.floor((candidate.x + candidate.width / 2) / TILE_SIZE)},${Math.floor((candidate.y + candidate.height / 2) / TILE_SIZE)}`
           )
       );
+      for (const key of this.levelPlayerSpawnBlockedTiles) reservedSpawnTiles.add(key);
       this.enemies = generated.enemySpawns.flatMap((sp, idx) => {
         const base = ENEMY_BASE_STATS[sp.type];
         const profile = getEnemyBiomeProfile(sp.type, generated.wallTheme);
@@ -1234,7 +1250,12 @@ export class GameSimulation {
           size,
           { canFly: base.canFly, blockedTiles: reservedSpawnTiles }
         );
-        if (!safeSpawn) return [];
+        if (
+          !safeSpawn ||
+          !isOutsidePlayerSpawnSafetyZones(safeSpawn.x, safeSpawn.y, this.levelPlayerSpawnZones)
+        ) {
+          return [];
+        }
         reservedSpawnTiles.add(`${safeSpawn.x},${safeSpawn.y}`);
 
         const spawnDir = (['up', 'down', 'left', 'right'] as Direction[])[idx % 4];
@@ -1727,14 +1748,17 @@ export class GameSimulation {
     const livingPlayers = this.players.filter((candidate) => !candidate.isDead && !candidate.isDowned);
     const blockedSpawnTiles = this.getOccupiedEntitySpawnTiles();
     for (const key of this.getDangerousTileSet()) blockedSpawnTiles.add(key);
+    for (const key of this.levelPlayerSpawnBlockedTiles) blockedSpawnTiles.add(key);
 
-    const farEnoughFromSquad = (gx: number, gy: number, minDistance: number): boolean =>
+    const farEnoughFromSquad = (gx: number, gy: number): boolean =>
       livingPlayers.every((candidate) => {
         const px = Math.floor((candidate.x + candidate.width / 2) / TILE_SIZE);
         const py = Math.floor((candidate.y + candidate.height / 2) / TILE_SIZE);
-        return Math.abs(gx - px) + Math.abs(gy - py) >= minDistance;
+        return Math.hypot(gx - px, gy - py) >= 4;
       });
     const isValidWaveSpawn = (gx: number, gy: number): boolean =>
+      isOutsidePlayerSpawnSafetyZones(gx, gy, this.levelPlayerSpawnZones) &&
+      farEnoughFromSquad(gx, gy) &&
       isSafeEntitySpawnTile(this.tiles, gx, gy, 32, 32, {
         bombs: this.bombs,
         blockedTiles: blockedSpawnTiles,
@@ -1743,20 +1767,8 @@ export class GameSimulation {
     const candidates: GridPoint[] = [];
     for (let gy = 1; gy < gridH - 1; gy++) {
       for (let gx = 1; gx < gridW - 1; gx++) {
-        if (!farEnoughFromSquad(gx, gy, 4) || !isValidWaveSpawn(gx, gy)) continue;
+        if (!isValidWaveSpawn(gx, gy)) continue;
         candidates.push({ x: gx, y: gy });
-      }
-    }
-
-    // Fallback keeps a smaller buffer, but still rejects bombs, occupied cells and sealed tiles.
-    if (candidates.length < cfg.enemyCount) {
-      for (let gy = 1; gy < gridH - 1; gy++) {
-        for (let gx = 1; gx < gridW - 1; gx++) {
-          if (!farEnoughFromSquad(gx, gy, 2) || !isValidWaveSpawn(gx, gy)) continue;
-          if (!candidates.some((candidate) => candidate.x === gx && candidate.y === gy)) {
-            candidates.push({ x: gx, y: gy });
-          }
-        }
       }
     }
 
@@ -1769,7 +1781,7 @@ export class GameSimulation {
         const candidate = candidates.splice(pickIdx, 1)[0];
         if (candidate && isValidWaveSpawn(candidate.x, candidate.y)) sp = candidate;
       }
-      if (!sp) break;
+      if (!sp || !isOutsidePlayerSpawnSafetyZones(sp.x, sp.y, this.levelPlayerSpawnZones)) break;
       blockedSpawnTiles.add(sp.x + ',' + sp.y);
       const isMiniBoss = cfg.hasMiniBoss && idx === 0;
       const enemyType = isMiniBoss ? 'DEATH_ECHO' : roster[idx % roster.length];
@@ -3666,11 +3678,21 @@ export class GameSimulation {
   private summonBossMinions(count: number, pgx: number, pgy: number): number {
     const gridH = this.tiles.length;
     const gridW = this.tiles[0]?.length ?? 15;
+    const livingPlayers = this.players.filter((candidate) => !candidate.isDead && !candidate.isDowned);
     const blockedSpawnTiles = this.getOccupiedEntitySpawnTiles();
     for (const key of this.getDangerousTileSet()) blockedSpawnTiles.add(key);
+    for (const key of this.levelPlayerSpawnBlockedTiles) blockedSpawnTiles.add(key);
+    const farEnoughFromLivingPlayers = (gx: number, gy: number): boolean =>
+      livingPlayers.every((candidate) => {
+        const px = Math.floor((candidate.x + candidate.width / 2) / TILE_SIZE);
+        const py = Math.floor((candidate.y + candidate.height / 2) / TILE_SIZE);
+        return Math.hypot(gx - px, gy - py) >= 4;
+      });
     const candidates: GridPoint[] = [];
     for (let gy = 1; gy < gridH - 1; gy++) {
       for (let gx = 1; gx < gridW - 1; gx++) {
+        if (!isOutsidePlayerSpawnSafetyZones(gx, gy, this.levelPlayerSpawnZones)) continue;
+        if (!farEnoughFromLivingPlayers(gx, gy)) continue;
         if (Math.abs(gx - pgx) + Math.abs(gy - pgy) < 3) continue;
         if (isSafeEntitySpawnTile(this.tiles, gx, gy, 30, 30, {
           canFly: true,
@@ -3690,6 +3712,8 @@ export class GameSimulation {
         const candidate = candidates.splice(pickIdx, 1)[0];
         if (
           candidate &&
+          isOutsidePlayerSpawnSafetyZones(candidate.x, candidate.y, this.levelPlayerSpawnZones) &&
+          farEnoughFromLivingPlayers(candidate.x, candidate.y) &&
           isSafeEntitySpawnTile(this.tiles, candidate.x, candidate.y, 30, 30, {
             canFly: true,
             bombs: this.bombs,
@@ -3699,7 +3723,13 @@ export class GameSimulation {
           spawn = candidate;
         }
       }
-      if (!spawn) break;
+      if (
+        !spawn ||
+        !isOutsidePlayerSpawnSafetyZones(spawn.x, spawn.y, this.levelPlayerSpawnZones) ||
+        !farEnoughFromLivingPlayers(spawn.x, spawn.y)
+      ) {
+        break;
+      }
       const gx = spawn.x;
       const gy = spawn.y;
       blockedSpawnTiles.add(gx + ',' + gy);

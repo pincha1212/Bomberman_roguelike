@@ -566,7 +566,9 @@ export function generateArcadeStage(params: {
     key(point.x, point.y),
     key(point.x - 1, point.y),
   ]);
-  const reservedOpenKeys = new Set([...reservedRailKeys, ...platformAccessKeys, ...safeKeys]);
+  // Rail corridors and the single bridge access must stay open. Player safe
+  // zones are reserved from random blocks below, not from the classic pillar lattice.
+  const reservedOpenKeys = new Set([...reservedRailKeys, ...platformAccessKeys]);
 
   // Classic Bomberman pillar lattice + smart random wall unions (biconnected, zero dead-ends)
   buildBombermanPillarUnions({

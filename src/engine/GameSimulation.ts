@@ -1407,6 +1407,13 @@ export class GameSimulation {
       phaseTimerMs: 0,
     }));
 
+    const connectorLandingReservations = this.platform
+      ? this.platform.connections.flatMap((connection) => [
+          connection.ground,
+          { x: connection.ground.x, y: connection.ground.y + 1 },
+          ...connection.groundOpening,
+        ])
+      : [];
     const mechanics = generateArenaMechanics({
       seed,
       level,
@@ -1415,6 +1422,7 @@ export class GameSimulation {
       tiles: this.tiles,
       trampolines: this.trampolines.map((t) => ({ x: t.gx, y: t.gy })),
       spawnPoints: this.levelPlayerSpawnZones,
+      blockedTiles: connectorLandingReservations,
       isBoss: this.currentIsBoss,
     });
     this.conveyors = mechanics.conveyors;

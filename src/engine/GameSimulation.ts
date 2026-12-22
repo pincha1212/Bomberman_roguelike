@@ -801,6 +801,9 @@ export class GameSimulation {
   private triggerActionForPlayer(p: PlayerState): void {
     if (this.phase !== 'playing' || this.deathCooldownMs > 0 || p.isJumping || p.isDead || p.isDowned) return;
     const ownerTag = p.id || 'p1';
+    const floorLevel = (p.floorLevel ?? 0) as FloorLevel;
+    const floorTiles = this.getTilesForFloorLevel(floorLevel);
+    const floorBombs = this.bombs.filter((bomb) => (bomb.floorLevel ?? 0) === floorLevel);
 
     if (p.ridingMinecartId) {
       const cart = this.minecarts.find((c) => c.id === p.ridingMinecartId);
@@ -830,7 +833,8 @@ export class GameSimulation {
         const vec = DIR_VECTOR[p.dir];
         const canThrow = p.capabilities.includes('THROW');
         if (canThrow) {
-          const dest = findThrowLandingTile(this.tiles, this.bombs, carried.gx, carried.gy, vec.dx, vec.dy, 3);
+          const dest = findThrowLandingTile(floorTiles, floorBombs, carried.gx, carried.gy, vec.dx, vec.dy, 3);
+          carried.floorLevel = floorLevel;
           carried.state = 'THROWN';
           carried.startPx = p.x + p.width / 2;
           carried.startPy = p.y + p.height / 2;
@@ -843,6 +847,7 @@ export class GameSimulation {
         } else {
           const pgx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
           const pgy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+          carried.floorLevel = floorLevel;
           carried.gx = pgx;
           carried.gy = pgy;
           carried.px = (pgx + 0.5) * TILE_SIZE;
@@ -850,7 +855,7 @@ export class GameSimulation {
           carried.state = 'IDLE';
           carried.passThroughOwners = [ownerTag];
           audioController.playBombPlaceSfx(carried.variant ?? 'classic');
-          const geyser = this.trampolines.find((t) => t.gx === pgx && t.gy === pgy);
+          const geyser = floorLevel === 0 ? this.trampolines.find((t) => t.gx === pgx && t.gy === pgy) : undefined;
           if (geyser) {
             this.launchBombFromGeyser(carried, geyser);
           }
@@ -870,6 +875,7 @@ export class GameSimulation {
       const targetBomb = this.bombs.find(
         (b) =>
           b.state === 'IDLE' &&
+          (b.floorLevel ?? 0) === floorLevel &&
           ((b.gx === pgx && b.gy === pgy) || (b.gx === pgx + facing.dx && b.gy === pgy + facing.dy))
       );
       if (targetBomb) {

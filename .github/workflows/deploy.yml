@@ -8,6 +8,7 @@ on:
       - feat/raised-platform-levels
       - fix/visible-raised-platform-board
       - fix/separate-platform-board
+      - feat/physical-platform-access
   workflow_dispatch:
 
 permissions:

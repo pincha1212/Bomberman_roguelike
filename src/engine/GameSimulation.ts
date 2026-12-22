@@ -3520,9 +3520,11 @@ export class GameSimulation {
   private checkBomberItemPickup(p: PlayerState): void {
     const curGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
     const curGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+    const floorLevel = (p.floorLevel ?? 0) as FloorLevel;
+    const floorTiles = this.getTilesForFloorLevel(floorLevel);
     for (let i = this.items.length - 1; i >= 0; i--) {
       const item = this.items[i];
-      if (item.gx === curGx && item.gy === curGy && this.tiles[item.gy]?.[item.gx] !== TileType.BLOCK) {
+      if ((item.floorLevel ?? 0) === floorLevel && item.gx === curGx && item.gy === curGy && floorTiles[item.gy]?.[item.gx] !== TileType.BLOCK) {
         this.collectItemForPlayer(p, item);
         this.items.splice(i, 1);
       }
@@ -3928,7 +3930,7 @@ export class GameSimulation {
       }
     }
 
-    if (changedTiles.length > 0) {
+    if (changedTiles.length > 0 && floorLevel === 0) {
       this.gridRevision += 1;
       if (changedTiles.length <= 12) {
         for (const pt of changedTiles) {
@@ -3997,8 +3999,8 @@ export class GameSimulation {
     this.emitHud(true);
   }
 
-  private maybeSpawnDropFromBlock(gx: number, gy: number): void {
-    if (this.items.some((it) => it.gx === gx && it.gy === gy)) return;
+  private maybeSpawnDropFromBlock(gx: number, gy: number, floorLevel: FloorLevel = 0): void {
+    if (this.items.some((it) => (it.floorLevel ?? 0) === floorLevel && it.gx === gx && it.gy === gy)) return;
 
     const dropChance = this.currentIsBoss ? 0.45 : 0.36;
     if (Math.random() > dropChance) return;
@@ -4025,6 +4027,7 @@ export class GameSimulation {
 
     this.items.push({
       id: `item_${this.nextIdCounter++}`,
+      floorLevel,
       gx,
       gy,
       powerupId,
@@ -4048,10 +4051,11 @@ export class GameSimulation {
     if (!exp.hitTargetIds) exp.hitTargetIds = new Set<string>();
     const hits = exp.hitTargetIds;
     const dmg = exp.damage ?? 1;
+    const floorLevel = (exp.floorLevel ?? 0) as FloorLevel;
 
     // Player & Rival hit check (respects team friendly fire & jumping over flames on beast mount)
     for (const bp of this.players) {
-      if (bp.isDead || bp.isDowned || bp.isJumping) continue;
+      if (bp.isDead || bp.isDowned || bp.isJumping || (bp.floorLevel ?? 0) !== floorLevel) continue;
       if (
         !shouldHarmTargetInMode({
           mode: this.gameMode,
@@ -4083,7 +4087,7 @@ export class GameSimulation {
     }
 
     for (const enemy of this.enemies) {
-      if (enemy.dying || enemy.isJumping || hits.has(enemy.id)) continue;
+      if (floorLevel !== 0 || enemy.dying || enemy.isJumping || (enemy.floorLevel ?? 0) !== floorLevel || hits.has(enemy.id)) continue;
       const egx = Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE);
       const egy = Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE);
       if (cellKeys.has(`${egx},${egy}`)) {
@@ -4097,7 +4101,7 @@ export class GameSimulation {
       }
     }
 
-    if (this.boss && !this.boss.defeated && exp.owner === 'player' && !hits.has(this.boss.id)) {
+    if (floorLevel === 0 && this.boss && !this.boss.defeated && exp.owner === 'player' && !hits.has(this.boss.id)) {
       const hitBoss = this.isRectTouchingCells(this.boss.x, this.boss.y, this.boss.width, this.boss.height, cellKeys);
       if (hitBoss) {
         hits.add(this.boss.id);
@@ -4118,7 +4122,7 @@ export class GameSimulation {
 
     // Ground-level destructible Minecart damage
     for (const cart of this.minecarts) {
-      if (cart.hp <= 0 || cart.isAirborne || cart.elevation > 0) continue;
+      if (floorLevel !== 0 || cart.hp <= 0 || cart.isAirborne || cart.elevation > 0) continue;
       const cartHitKey = `minecart:${cart.id}`;
       if (hits.has(cartHitKey)) continue;
       if (this.isRectTouchingCells(cart.x + 3, cart.y + 3, cart.width - 6, cart.height - 6, cellKeys)) {
@@ -4166,7 +4170,7 @@ export class GameSimulation {
     let best = this.player;
     let bestDist = Infinity;
     for (const bp of this.players) {
-      if (bp.isDead || bp.isDowned) continue;
+      if (bp.isDead || bp.isDowned || (bp.floorLevel ?? 0) !== 0) continue;
       const d = Math.hypot(bp.x + bp.width / 2 - cx, bp.y + bp.height / 2 - cy);
       if (d < bestDist) {
         bestDist = d;
@@ -4448,7 +4452,7 @@ export class GameSimulation {
 
       if (this.phase === 'playing') {
         for (const bp of this.players) {
-          if (bp.isDead || bp.isDowned || bp.isJumping || bp.ridingMinecartId) continue;
+          if (bp.isDead || bp.isDowned || bp.isJumping || bp.ridingMinecartId || (bp.floorLevel ?? 0) !== 0) continue;
           if (
             this.rectsOverlap(
               bp.x + 3,

@@ -2708,7 +2708,13 @@ export class GameSimulation {
     const danger = new Set<string>();
     for (const b of this.bombs) {
       if ((b.floorLevel ?? 0) !== 0 || b.state === 'CARRIED') continue;
-      const cells = computeBombExplosionCells(this.tiles, b.gx, b.gy, b.range, b.variant ?? 'classic');
+      const cells = computeBombExplosionCells(
+        this.getTilesForFloorLevel(0),
+        b.gx,
+        b.gy,
+        b.range,
+        b.variant ?? 'classic'
+      );
       for (const c of cells) danger.add(`${c.gx},${c.gy}`);
     }
     for (const exp of this.explosions) {
@@ -3005,7 +3011,13 @@ export class GameSimulation {
     // Each personality keeps its role, while decisions account for route length,
     // danger, health urgency and whether another allied bot is already closer.
     if (getGameModeDef(this.gameMode).usesDownedRevive) {
-      const downedAlly = this.players.find((other) => other !== bot && other.isDowned && !other.isDead);
+      const downedAlly = this.players.find(
+        (other) =>
+          other !== bot &&
+          other.isDowned &&
+          !other.isDead &&
+          (other.floorLevel ?? 0) === (bot.floorLevel ?? 0)
+      );
       if (downedAlly) {
         addTarget(
           Math.floor((downedAlly.x + downedAlly.width / 2) / TILE_SIZE),

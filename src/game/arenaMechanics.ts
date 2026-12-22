@@ -2,6 +2,7 @@ import {
   BombEntity,
   ConveyorBelt,
   Direction,
+  FloorLevel,
   GridPoint,
   PressureTrap,
   PressureTrapKind,
@@ -62,10 +63,11 @@ function makeLocalRng(seed: string): { next(): number; int(lo: number, hi: numbe
 export function findConveyorAtTile(
   conveyors: readonly ConveyorBelt[],
   gx: number,
-  gy: number
+  gy: number,
+  floorLevel: FloorLevel = 0
 ): ConveyorBelt | null {
   for (const belt of conveyors) {
-    if (belt.gx === gx && belt.gy === gy) return belt;
+    if ((belt.floorLevel ?? 0) === floorLevel && belt.gx === gx && belt.gy === gy) return belt;
   }
   return null;
 }
@@ -73,10 +75,11 @@ export function findConveyorAtTile(
 export function findTrapAtTile(
   traps: readonly PressureTrap[],
   gx: number,
-  gy: number
+  gy: number,
+  floorLevel: FloorLevel = 0
 ): PressureTrap | null {
   for (const trap of traps) {
-    if (trap.gx === gx && trap.gy === gy) return trap;
+    if ((trap.floorLevel ?? 0) === floorLevel && trap.gx === gx && trap.gy === gy) return trap;
   }
   return null;
 }
@@ -149,6 +152,7 @@ export function generateArenaMechanics(params: {
       occupied.add(`${c.x},${c.y}`);
       conveyors.push({
         id: `belt-${level}-${conveyors.length}`,
+        floorLevel: 0,
         gx: c.x,
         gy: c.y,
         dir,
@@ -183,6 +187,7 @@ export function generateArenaMechanics(params: {
     const kind: PressureTrapKind = rng.next() < 0.55 ? 'spikes' : 'frost';
     traps.push({
       id: `trap-${level}-${traps.length}`,
+      floorLevel: 0,
       gx: pt.x,
       gy: pt.y,
       kind,
@@ -232,7 +237,7 @@ export function stepConveyorPushBomb(params: {
 
   const gx = Math.floor(bomb.px / TILE_SIZE);
   const gy = Math.floor(bomb.py / TILE_SIZE);
-  const belt = findConveyorAtTile(conveyors, gx, gy);
+  const belt = findConveyorAtTile(conveyors, gx, gy, (bomb.floorLevel ?? 0) as FloorLevel);
   if (!belt) return fallback;
 
   const { dx, dy } = directionToVector(belt.dir);

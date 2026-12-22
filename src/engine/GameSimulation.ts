@@ -867,7 +867,9 @@ export class GameSimulation {
           carried.state = 'IDLE';
           carried.passThroughOwners = [ownerTag];
           audioController.playBombPlaceSfx(carried.variant ?? 'classic');
-          const geyser = floorLevel === 0 ? this.trampolines.find((t) => t.gx === pgx && t.gy === pgy) : undefined;
+          const geyser = this.trampolines.find(
+            (t) => areOnSameFloor(t.floorLevel, floorLevel) && t.gx === pgx && t.gy === pgy
+          );
           if (geyser) {
             this.launchBombFromGeyser(carried, geyser);
           }
@@ -920,12 +922,24 @@ export class GameSimulation {
     const spec = BOMB_VARIANTS[variant];
     if (!hasBombAmmo(stock, variant)) {
       audioController.playSfx('click');
-      this.spawnFloater(`${spec.shortName} VACÍA`, this.player.x + this.player.width / 2, this.player.y - 8, '#94a3b8');
+      this.spawnFloater(
+        `${spec.shortName} VACÍA`,
+        this.player.x + this.player.width / 2,
+        this.player.y - 8,
+        '#94a3b8',
+        (this.player.floorLevel ?? 0) as FloorLevel
+      );
       return false;
     }
     this.player.activeBombVariant = variant;
     audioController.playSfx('click');
-    this.spawnFloater(spec.shortName, this.player.x + this.player.width / 2, this.player.y - 8, spec.accentColor);
+    this.spawnFloater(
+      spec.shortName,
+      this.player.x + this.player.width / 2,
+      this.player.y - 8,
+      spec.accentColor,
+      (this.player.floorLevel ?? 0) as FloorLevel
+    );
     this.emitHud(true);
     return true;
   }
@@ -946,8 +960,14 @@ export class GameSimulation {
   public detonateRemoteBombs(): number {
     if (this.phase !== 'playing' || this.deathCooldownMs > 0) return 0;
     const pId = this.player.id || 'p1';
+    const playerFloor = (this.player.floorLevel ?? 0) as FloorLevel;
     const remotes = this.bombs.filter(
-      (b) => b.owner === 'player' && (b.ownerPlayerId ?? 'p1') === pId && b.manualTrigger && b.state !== 'CARRIED'
+      (b) =>
+        b.owner === 'player' &&
+        (b.ownerPlayerId ?? 'p1') === pId &&
+        areOnSameFloor(b.floorLevel, playerFloor) &&
+        b.manualTrigger &&
+        b.state !== 'CARRIED'
     );
     if (remotes.length === 0) return 0;
 
@@ -969,7 +989,13 @@ export class GameSimulation {
     const pet = this.player.pet;
     if (!pet) return;
     if (pet.status === 'injured') {
-      this.spawnFloater('MASCOTA HERIDA', this.player.x + this.player.width / 2, this.player.y - 6, '#fb7185');
+      this.spawnFloater(
+        'MASCOTA HERIDA',
+        this.player.x + this.player.width / 2,
+        this.player.y - 6,
+        '#fb7185',
+        (this.player.floorLevel ?? 0) as FloorLevel
+      );
       return;
     }
     const res = togglePetMountedStance(pet);
@@ -988,7 +1014,8 @@ export class GameSimulation {
       res.mounted ? `${def.shortName} MONTADA` : `${def.shortName} SIGUIENDO`,
       this.player.x + this.player.width / 2,
       this.player.y - 8,
-      def.bodyColor
+      def.bodyColor,
+      (this.player.floorLevel ?? 0) as FloorLevel
     );
     this.emitHud(true);
   }
@@ -1009,8 +1036,21 @@ export class GameSimulation {
         if (p.controlSlot !== 'ai') {
           audioController.playSfx('dash');
         }
-        this.renderer.spawnBurstPx(cart.x + cart.width / 2, cart.y + cart.height / 2, '#facc15', 14, 1.0);
-        this.spawnFloater('¡TURBO!', cart.x + cart.width / 2, cart.y - 10, '#fde047');
+        this.renderer.spawnBurstPx(
+          cart.x + cart.width / 2,
+          cart.y + cart.height / 2,
+          '#facc15',
+          14,
+          1.0,
+          (cart.floorLevel ?? 0) as 0 | 1
+        );
+        this.spawnFloater(
+          '¡TURBO!',
+          cart.x + cart.width / 2,
+          cart.y - 10,
+          '#fde047',
+          (cart.floorLevel ?? 0) as FloorLevel
+        );
         this.emitHud(true);
         return;
       }
@@ -1048,8 +1088,8 @@ export class GameSimulation {
         p.squashX = 0.84;
         p.squashY = 1.24;
         audioController.playSfx('dash');
-        this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, def.bodyColor, 14, 0.95);
-        this.spawnFloater('¡SALTO!', p.x + p.width / 2, p.y - 6, def.accentColor);
+        this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, def.bodyColor, 14, 0.95, floorLevel);
+        this.spawnFloater('¡SALTO!', p.x + p.width / 2, p.y - 6, def.accentColor, floorLevel);
         this.emitHud(true);
         return;
       }
@@ -1067,7 +1107,7 @@ export class GameSimulation {
 
         const pCx = p.x + p.width / 2;
         const pCy = p.y + p.height / 2;
-        this.renderer.spawnBurstPx(pCx, pCy, def.bodyColor, 18, 1.15);
+        this.renderer.spawnBurstPx(pCx, pCy, def.bodyColor, 18, 1.15, floorLevel);
 
         // Kick/launch any IDLE bomb within 1.6 tiles ahead
         let hitSomething = false;
@@ -1093,13 +1133,13 @@ export class GameSimulation {
             e.stunTimerMs = Math.max(e.stunTimerMs, bonuses.ramStunMs);
             e.hitFlashMs = 180;
             hitSomething = true;
-            this.renderer.spawnBurstPx(eCx, eCy, def.accentColor, 10, 0.9);
+            this.renderer.spawnBurstPx(eCx, eCy, def.accentColor, 10, 0.9, floorLevel);
             if (pet.level >= 3 && !e.isMiniBoss && e.hp <= 1) {
               this.damageEnemy(e, 1, p.id);
             }
           }
         }
-        this.spawnFloater(hitSomething ? '¡ARIETE!' : '¡EMBESTIDA!', pCx, p.y - 8, def.accentColor);
+        this.spawnFloater(hitSomething ? '¡ARIETE!' : '¡EMBESTIDA!', pCx, p.y - 8, def.accentColor, floorLevel);
         this.emitHud(true);
         return;
       }
@@ -1117,7 +1157,7 @@ export class GameSimulation {
             b.timerMs += bonuses.pulseFreezeMs;
             b.fuseTotalMs += bonuses.pulseFreezeMs;
             affectedBombs += 1;
-            this.renderer.spawnBurstPx(b.px, b.py, '#a5f3fc', 8, 0.7);
+            this.renderer.spawnBurstPx(b.px, b.py, '#a5f3fc', 8, 0.7, floorLevel);
           }
         }
 
@@ -1128,7 +1168,7 @@ export class GameSimulation {
           if (Math.hypot(ex - originX, ey - originY) <= radiusPx * 1.25) {
             e.stunTimerMs = Math.max(e.stunTimerMs, pet.level >= 2 ? 1200 : 850);
             e.hitFlashMs = 160;
-            this.renderer.spawnBurstPx(ex, ey, '#67e8f9', 8, 0.8);
+            this.renderer.spawnBurstPx(ex, ey, '#67e8f9', 8, 0.8, floorLevel);
           }
         }
 
@@ -1142,12 +1182,13 @@ export class GameSimulation {
           color: def.bodyColor,
         });
         audioController.playSfx('reward');
-        this.renderer.spawnBurstPx(originX, originY, def.accentColor, 16, 1.05);
+        this.renderer.spawnBurstPx(originX, originY, def.accentColor, 16, 1.05, floorLevel);
         this.spawnFloater(
           affectedBombs > 0 ? `¡PULSO! +${affectedBombs} MECHA` : '¡SONAR CRIO!',
           originX,
           originY - 22,
-          def.accentColor
+          def.accentColor,
+          floorLevel
         );
         this.emitHud(true);
         return;
@@ -1196,12 +1237,18 @@ export class GameSimulation {
           nearestBomb.maxArcHeight = 46;
           p.actionAnim = createPlayerActionAnim('throw', p.dir);
           audioController.playSfx('dash');
-          this.renderer.spawnBurstPx(nearestBomb.px, nearestBomb.py, def.bodyColor, 14, 0.95);
-          this.spawnFloater('¡ZARPA!', originX, p.y - 8, def.accentColor);
+          this.renderer.spawnBurstPx(nearestBomb.px, nearestBomb.py, def.bodyColor, 14, 0.95, floorLevel);
+          this.spawnFloater('¡ZARPA!', originX, p.y - 8, def.accentColor, floorLevel);
         } else {
           audioController.playSfx('pickup');
-          this.renderer.spawnBurstPx(originX, originY, def.bodyColor, 12, 0.85);
-          this.spawnFloater(pulledCount > 0 ? `¡BOTÍN x${pulledCount}!` : '¡ZARPA!', originX, p.y - 8, def.accentColor);
+          this.renderer.spawnBurstPx(originX, originY, def.bodyColor, 12, 0.85, floorLevel);
+          this.spawnFloater(
+            pulledCount > 0 ? `¡BOTÍN x${pulledCount}!` : '¡ZARPA!',
+            originX,
+            p.y - 8,
+            def.accentColor,
+            floorLevel
+          );
         }
         this.emitHud(true);
         return;
@@ -1224,7 +1271,8 @@ export class GameSimulation {
       p.y + p.height / 2,
       getCharacterDef(p.characterId).palette.glow,
       10,
-      0.85
+      0.85,
+      (p.floorLevel ?? 0) as 0 | 1
     );
     this.emitHud(true);
   }

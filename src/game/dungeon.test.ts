@@ -201,6 +201,38 @@ test('random mazes vary wall layouts, stay 100% connected, and never enclose ene
   assert.ok(wallMasksSeen.size >= 10, 'Random mazes should exercise varied wall neighbor shapes (corners, runs, junctions, pillars)');
 });
 
+test('levels 1-3 use the castle courtyard with four open stairways and distinct surface zones', () => {
+  for (let level = 1; level <= 3; level++) {
+    const stage = generateArcadeStage({ seed: `castle-courtyard-${level}`, level });
+    const layout = stage.castleLayout;
+    assert.ok(layout, `Level ${level} should use the authored courtyard`);
+    assert.equal(layout.variant, level);
+    assert.equal(layout.surfaceTiles.length, stage.height);
+    assert.equal(layout.surfaceTiles[0].length, stage.width);
+    assert.equal(layout.staircases.length, 4);
+    assert.deepEqual(layout.keepBounds, { x: 9, y: 8, width: 12, height: 10 });
+
+    const reachable = getReachableNonWallTiles(stage.tiles, stage.playerSpawn);
+    for (const stair of layout.staircases) {
+      for (let dy = 0; dy < stair.length; dy++) {
+        for (let dx = 0; dx < stair.width; dx++) {
+          const gx = stair.gx + dx;
+          const gy = stair.gy + dy;
+          assert.equal(stage.tiles[gy]?.[gx], TileType.EMPTY);
+          assert.equal(reachable.has(`${gx},${gy}`), true);
+        }
+      }
+    }
+
+    const surfaces = new Set(layout.surfaceTiles.flat());
+    for (const surface of ['grass', 'cobble', 'slate', 'limestone']) {
+      assert.equal(surfaces.has(surface), true, `Level ${level} should include ${surface}`);
+    }
+    assert.equal(hasWalkableArticulationPoint(stage.tiles, stage.playerSpawn), false,
+      `Level ${level} should preserve multiple routes around the keep`);
+  }
+});
+
 test('classic Bomberman pillar lattice includes sensible random wall unions with zero dead-ends or 2x2 wall blobs', () => {
   for (let i = 0; i < 30; i++) {
     const level = (i % 8) + 1;
@@ -228,6 +260,9 @@ test('classic Bomberman pillar lattice includes sensible random wall unions with
       false,
       `Stage ${i} (level ${level}) main arena must be biconnected internally`
     );
+
+    // The first three levels use an authored castle courtyard rather than the classic pillar lattice.
+    if (map.castleLayout) continue;
 
     let unionCount = 0;
     for (let y = 1; y < map.height - 1; y++) {

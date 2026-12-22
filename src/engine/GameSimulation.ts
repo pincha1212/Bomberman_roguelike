@@ -107,6 +107,7 @@ import {
   CapabilityId,
   CharacterId,
   CharacterSkinId,
+  CastleCourtyardLayout,
   ConveyorBelt,
   Direction,
   EnemyEntity,
@@ -278,6 +279,7 @@ export class GameSimulation {
   /** Extended collision grid used only by players and their bombs on the main floor. */
   private connectedGroundTiles: TileType[][] | null = null;
   private platform: RaisedPlatformLayer | null = null;
+  private castleLayout: CastleCourtyardLayout | null = null;
   private dirtTiles: boolean[][] = [];
   private gridRevision = 0;
   private mapVisualSalt = 0;
@@ -1368,6 +1370,7 @@ export class GameSimulation {
 
     this.tiles = generated.tiles;
     this.platform = generated.platform ?? null;
+    this.castleLayout = generated.castleLayout ?? null;
     this.connectedGroundTiles = createConnectedGroundLayer(this.tiles, this.platform);
     this.dirtTiles = this.tiles.map((row) => row.map(() => false));
     this.gridRevision += 1;
@@ -4165,7 +4168,7 @@ export class GameSimulation {
       this.gridRevision += 1;
       if (changedTiles.length <= 12) {
         for (const pt of changedTiles) {
-          this.renderer.updateTerrainTile(pt.x, pt.y, this.tiles, this.mapVisualSalt, this.dirtTiles, this.wallTheme);
+          this.renderer.updateTerrainTile(pt.x, pt.y, this.tiles, this.mapVisualSalt, this.dirtTiles, this.wallTheme, this.castleLayout);
         }
       } else {
         this.renderer.invalidateTerrain();
@@ -5952,6 +5955,7 @@ export class GameSimulation {
       cameraMode: this.cameraMode,
       tiles: this.tiles,
       platform: this.platform,
+      castleLayout: this.castleLayout,
       dirtTiles: this.dirtTiles,
       gridRevision: this.gridRevision,
       mapSalt: this.mapVisualSalt,

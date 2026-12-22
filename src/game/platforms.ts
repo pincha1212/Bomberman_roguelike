@@ -1,4 +1,5 @@
 import {
+  ArenaSurfaceId,
   Direction,
   FloorLevel,
   GridPoint,
@@ -230,8 +231,19 @@ export function generateRaisedPlatformLayer(
     }
   }
 
+  const surfaceTiles: ArenaSurfaceId[][] = Array.from({ length: PLATFORM_HEIGHT }, (_, gy) =>
+    Array.from({ length: PLATFORM_WIDTH }, (_, gx): ArenaSurfaceId => {
+      if (gx >= 16 && gy <= 10) return 'slate';
+      if (gy >= 19 && gx >= 16) return 'slate';
+      if (gx >= 8 && gx <= 21 && gy >= 7 && gy <= 18) return 'limestone';
+      if (gy === centerY || gx === 14 || gx === 15) return 'cobble';
+      return 'grass';
+    })
+  );
+
   const layer: RaisedPlatformLayer = {
     tiles: platformTiles,
+    surfaceTiles,
     bounds: { x: 0, y: 0, width: PLATFORM_WIDTH, height: PLATFORM_HEIGHT },
     connections: [connection],
     worldOffset: { x: mainWidth + CONNECTOR_LENGTH, y: 0 },

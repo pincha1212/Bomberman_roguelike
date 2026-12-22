@@ -20,6 +20,7 @@ import {
 import {
   BombEntity,
   BombVariantId,
+  CastleCourtyardLayout,
   BossEntity,
   CameraMode,
   CollapseBlock,
@@ -64,7 +65,9 @@ import {
   getTerrainSpriteVersion,
 } from './sprites2d';
 import {
+  drawArenaSurfaceTile2D,
   drawBossArenaCenterMedallion2D,
+  drawCastleCourtyardDecorations2D,
   drawCornerBeaconGlows2D,
   drawFloorContactOcclusion2D,
 } from './boardSprites';
@@ -80,6 +83,7 @@ export interface RenderFrameInput {
   cameraMode: CameraMode;
   tiles: TileType[][];
   platform?: RaisedPlatformLayer | null;
+  castleLayout?: CastleCourtyardLayout | null;
   dirtTiles?: boolean[][];
   gridRevision: number;
   mapSalt?: number;
@@ -317,7 +321,8 @@ export class CanvasGameRenderer {
     tiles: TileType[][],
     mapSalt = 0,
     dirtTiles?: boolean[][],
-    wallTheme: WallThemeId = 'stone'
+    wallTheme: WallThemeId = 'stone',
+    castleLayout: CastleCourtyardLayout | null = null
   ): void {
     const tCtx = this.terrainCtx;
     const gridH = tiles.length;
@@ -351,6 +356,8 @@ export class CanvasGameRenderer {
     for (let ty = minY; ty <= maxY; ty++) {
       for (let tx = minX; tx <= maxX; tx++) {
         drawFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
+        const surface = castleLayout?.surfaceTiles[ty]?.[tx];
+        if (surface) drawArenaSurfaceTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, surface);
       }
     }
 
@@ -532,7 +539,8 @@ export class CanvasGameRenderer {
     gridRevision: number,
     mapSalt = 0,
     dirtTiles?: boolean[][],
-    wallTheme: WallThemeId = 'stone'
+    wallTheme: WallThemeId = 'stone',
+    castleLayout: CastleCourtyardLayout | null = null
   ): void {
     const gridH = tiles.length;
     const gridW = tiles[0]?.length ?? 0;
@@ -575,6 +583,10 @@ export class CanvasGameRenderer {
     for (let gy = -TERRAIN_PADDING_TILES; gy < gridH + TERRAIN_PADDING_TILES; gy++) {
       for (let gx = -TERRAIN_PADDING_TILES; gx < gridW + TERRAIN_PADDING_TILES; gx++) {
         drawFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
+        if (gx >= 0 && gy >= 0 && gx < gridW && gy < gridH) {
+          const surface = castleLayout?.surfaceTiles[gy]?.[gx];
+          if (surface) drawArenaSurfaceTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, surface);
+        }
       }
     }
 
@@ -736,6 +748,7 @@ export class CanvasGameRenderer {
       cameraMode,
       tiles,
       platform = null,
+      castleLayout = null,
       dirtTiles,
       gridRevision,
       mapSalt = 0,
@@ -778,7 +791,7 @@ export class CanvasGameRenderer {
       : groundWorldH;
     const worldH = Math.max(groundWorldH, platformWorldBottom);
 
-    this.ensureTerrainCache(tiles, gridRevision, mapSalt, dirtTiles, wallTheme);
+    this.ensureTerrainCache(tiles, gridRevision, mapSalt, dirtTiles, wallTheme, castleLayout);
     this.updateParticles(dtSec);
     const { topInset } = this.updateCamera2D(
       phase,
@@ -848,7 +861,10 @@ export class CanvasGameRenderer {
     // 3. Cached static tiles plus the surrounding architectural void apron.
     ctx.drawImage(this.terrainCanvas, -TERRAIN_PADDING_PX, -TERRAIN_PADDING_PX);
 
-    // 3a. Animated glowing sconces on the 4 corner bastions
+    // 3a. The authored courtyard's raised keep, stairways and torch brackets.
+    if (castleLayout) drawCastleCourtyardDecorations2D(ctx, castleLayout);
+
+    // 3b. Animated glowing sconces on the 4 corner bastions
     drawCornerBeaconGlows2D(ctx, gridW, gridH, wallTheme, animTimeMs);
 
     // Floor-local entity transforms are shared by mechanisms and all dynamic entities.
@@ -923,6 +939,12 @@ export class CanvasGameRenderer {
             ctx, gx, gy, gx * TILE_SIZE + boardOffsetX, gy * TILE_SIZE - platform.elevationPx,
             CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH
           );
+          const surface = platform.surfaceTiles?.[gy]?.[gx];
+          if (surface) {
+            drawArenaSurfaceTile2D(
+              ctx, gx, gy, gx * TILE_SIZE + boardOffsetX, gy * TILE_SIZE - platform.elevationPx, surface
+            );
+          }
         }
       }
 

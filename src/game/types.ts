@@ -120,6 +120,24 @@ export interface GridPoint {
   y: number;
 }
 
+export type ArenaSurfaceId = 'grass' | 'cobble' | 'slate' | 'limestone';
+
+export interface CastleStaircase {
+  gx: number;
+  gy: number;
+  orientation: 'vertical' | 'horizontal';
+  width: number;
+  length: number;
+}
+
+export interface CastleCourtyardLayout {
+  variant: number;
+  surfaceTiles: ArenaSurfaceId[][];
+  keepBounds: { x: number; y: number; width: number; height: number };
+  staircases: CastleStaircase[];
+  torchPositions: GridPoint[];
+}
+
 export interface PlatformAccessConnection {
   id: string;
   kind: PlatformAccessKind;
@@ -143,6 +161,7 @@ export interface PlatformAccessConnection {
 
 export interface RaisedPlatformLayer {
   tiles: TileType[][];
+  surfaceTiles?: ArenaSurfaceId[][];
   bounds: { x: number; y: number; width: number; height: number };
   connections: PlatformAccessConnection[];
   /** Tile-space offset that places this 30x26 area beside the main arena. */
@@ -533,6 +552,7 @@ export interface GeneratedMapData {
   destructibleVariant: number;
   wallTheme: WallThemeId;
   tiles: TileType[][];
+  castleLayout?: CastleCourtyardLayout | null;
   platform?: RaisedPlatformLayer | null;
   playerSpawn: GridPoint;
   enemySpawns: Array<{ gx: number; gy: number; type: EnemyTypeId }>;

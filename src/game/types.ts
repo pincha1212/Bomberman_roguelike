@@ -156,13 +156,15 @@ export interface PlayerState {
   botTurnCommitMs?: number;
   botPersonality?: BotPersonalityId;
   botRecentTiles?: string[];
+  botSearchVisitedTiles?: string[];
+  botState?: 'searching' | 'engaging' | 'supporting' | 'retreating';
   botLastTileKey?: string;
   botNoProgressMs?: number;
   botLoopRecoveryMs?: number;
   botObjective?: {
     gx: number;
     gy: number;
-    kind: 'rescue' | 'hostile' | 'item' | 'block' | 'support';
+    kind: 'rescue' | 'hostile' | 'item' | 'block' | 'support' | 'search';
     objectiveGx: number;
     objectiveGy: number;
   };

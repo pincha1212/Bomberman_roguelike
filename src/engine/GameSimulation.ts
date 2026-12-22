@@ -36,6 +36,7 @@ import {
   findSafeCenterTile,
   findSafeEntitySpawnTile,
   findBotPathDirection,
+  findBotSearchTile,
   getBotPersonalityForPlayerIndex,
   getBotReachableDistanceMap,
   findBotSupportTile,
@@ -1155,6 +1156,8 @@ export class GameSimulation {
       bp.spawnCornerIndex = idx;
       bp.botPersonality = getBotPersonalityForPlayerIndex(idx);
       bp.botRecentTiles = [];
+      bp.botSearchVisitedTiles = [`${sp.x},${sp.y}`];
+      bp.botState = 'searching';
       bp.botLastTileKey = `${sp.x},${sp.y}`;
       bp.botNoProgressMs = 0;
       bp.botLoopRecoveryMs = 0;
@@ -2299,7 +2302,10 @@ export class GameSimulation {
     const personality = bot.botPersonality ?? getBotPersonalityForPlayerIndex(bot.spawnCornerIndex ?? 0);
     const dangerSet = this.getDangerousTileSet();
     const inDanger = dangerSet.has(currentKey);
-    if (inDanger) bot.botObjective = undefined;
+    if (inDanger) {
+      bot.botObjective = undefined;
+      bot.botState = 'retreating';
+    }
 
     // Record tile changes. A repeated A-B-A-B pattern triggers a temporary anti-loop response.
     if (bot.botLastTileKey && bot.botLastTileKey !== currentKey) {
@@ -2319,6 +2325,13 @@ export class GameSimulation {
       bot.botNoProgressMs = (bot.botNoProgressMs ?? 0) + dtMs;
     }
     bot.botLastTileKey = currentKey;
+    const searchHistory = bot.botSearchVisitedTiles ?? [];
+    if (searchHistory[0] !== currentKey) {
+      const previousVisit = searchHistory.indexOf(currentKey);
+      if (previousVisit >= 0) searchHistory.splice(previousVisit, 1);
+      searchHistory.unshift(currentKey);
+      bot.botSearchVisitedTiles = searchHistory.slice(0, gridWidth * gridHeight);
+    }
 
     const canStep = (tx: number, ty: number): boolean => {
       const tile = this.tiles[ty]?.[tx];
@@ -2373,7 +2386,7 @@ export class GameSimulation {
     type BotTarget = {
       gx: number;
       gy: number;
-      kind: 'rescue' | 'hostile' | 'item' | 'block' | 'support';
+      kind: 'rescue' | 'hostile' | 'item' | 'block' | 'support' | 'search';
       objectiveGx: number;
       objectiveGy: number;
     };
@@ -2561,8 +2574,74 @@ export class GameSimulation {
         }
       }
 
-      // If no tactical objective is reachable, Volt and the other teammates take
-      // a concrete support position beside the human player instead of wandering.
+      // If living hostiles exist but none can currently be reached, enter a
+      // dedicated search state and sweep unexplored reachable parts of the arena.
+      // Keep a waypoint until it is reached so the bot does not reconsider it
+      // on every decision tick.
+      if (!target && hostiles.length > 0) {
+        const reservedSearchTiles = new Set<string>();
+        for (const ally of alliedTeammates) {
+          const allyX = Math.floor((ally.x + ally.width / 2) / TILE_SIZE);
+          const allyY = Math.floor((ally.y + ally.height / 2) / TILE_SIZE);
+          reservedSearchTiles.add(`${allyX},${allyY}`);
+          if (ally.botObjective?.kind === 'search') {
+            reservedSearchTiles.add(`${ally.botObjective.gx},${ally.botObjective.gy}`);
+          }
+        }
+
+        const previousSearch = bot.botObjective;
+        const previousSearchKey = previousSearch
+          ? `${previousSearch.gx},${previousSearch.gy}`
+          : '';
+        const canContinueSearch =
+          previousSearch?.kind === 'search' &&
+          previousSearchKey !== currentKey &&
+          !reservedSearchTiles.has(previousSearchKey) &&
+          !dangerSet.has(previousSearchKey) &&
+          Number.isFinite(routeDistance(previousSearch.gx, previousSearch.gy));
+
+        if (canContinueSearch) {
+          target = { ...previousSearch };
+        } else {
+          const searchOptions = {
+            blockedTiles: dangerSet,
+            reservedTiles: reservedSearchTiles,
+            visitedTiles: bot.botSearchVisitedTiles ?? [],
+          };
+          let searchTile = findBotSearchTile(
+            { x: gx, y: gy },
+            gridWidth,
+            gridHeight,
+            canStep,
+            searchOptions
+          );
+
+          // When the bot has swept its whole reachable area, start another pass
+          // while keeping the current tile excluded from the next destination.
+          if (!searchTile) {
+            bot.botSearchVisitedTiles = [currentKey];
+            searchTile = findBotSearchTile(
+              { x: gx, y: gy },
+              gridWidth,
+              gridHeight,
+              canStep,
+              { ...searchOptions, visitedTiles: [currentKey] }
+            );
+          }
+
+          if (searchTile) {
+            target = {
+              gx: searchTile.x,
+              gy: searchTile.y,
+              kind: 'search',
+              objectiveGx: searchTile.x,
+              objectiveGy: searchTile.y,
+            };
+          }
+        }
+      }
+
+      // If no enemy remains to search for, keep a concrete support position beside the human player.
       if (!target) {
         const humanAlly = alliedTeammates.find((ally) => ally.controlSlot !== 'ai');
         if (humanAlly) {
@@ -2657,6 +2736,16 @@ export class GameSimulation {
         healthRatio <= retreatHealthThreshold[personality] * shieldFactor &&
         nearestThreatDistance <= retreatDistanceThreshold[personality];
 
+      bot.botState = shouldRetreat
+        ? 'retreating'
+        : target?.kind === 'search'
+          ? 'searching'
+          : target?.kind === 'support'
+            ? 'supporting'
+            : target
+              ? 'engaging'
+              : 'searching';
+
       if (mustReplan) {
         if (shouldRetreat) {
           const retreatOptions = dirs.filter((direction) => {
@@ -2698,7 +2787,7 @@ export class GameSimulation {
 
           // Keep a reached support position. For a tactical target, a missing
           // path is not permission to wander randomly; wait for the next replan.
-          if (!chosenDir && target.kind !== 'support' && (targetGx !== gx || targetGy !== gy)) {
+          if (!chosenDir && target.kind !== 'support' && target.kind !== 'search' && (targetGx !== gx || targetGy !== gy)) {
             const alternatives = dirs.filter((direction) => {
               const vector = DIR_VECTOR[direction];
               const nx = gx + vector.dx;

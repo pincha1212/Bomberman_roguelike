@@ -281,7 +281,14 @@ export class GameSimulation {
   private mapVisualSalt = 0;
   private wallTheme: WallThemeId = 'stone';
   private lastAnnouncedWorldIndex = 0;
-  // FUTURE MECHANIC (disabled): the old map-collapse state and update routine are retained below as comments for reuse in a different mode.
+  /*
+   * FUTURE MECHANIC — MAP COLLAPSE (DISABLED)
+   * This system is intentionally inactive on the enlarged 30x26 areas.
+   * To adapt it for a future mode, restore the state and level reset below,
+   * then call the retained updateCollapse routine only from that mode.
+   *
+   * private collapse: MapCollapseState = initMapCollapse(false);
+   */
 
   private player: PlayerState;
   private players: PlayerState[] = [];

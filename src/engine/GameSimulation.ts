@@ -142,7 +142,11 @@ import {
   TrampolineEntity,
   WallThemeId,
 } from '../game/types';
-import { getPlatformConnectionAt } from '../game/platforms';
+import {
+  createConnectedGroundLayer,
+  getPlatformConnectionAt,
+  getStaircaseProgress,
+} from '../game/platforms';
 import {
   applyDamageToMinecart,
   buildRailMap,
@@ -1284,9 +1288,9 @@ export class GameSimulation {
       playerCount: modeDef.maxPlayers,
     });
 
-    this.tiles = generated.tiles;
     this.platform = generated.platform ?? null;
-    this.dirtTiles = generated.tiles.map((row) => row.map(() => false));
+    this.tiles = createConnectedGroundLayer(generated.tiles, this.platform);
+    this.dirtTiles = this.tiles.map((row) => row.map(() => false));
     this.gridRevision += 1;
     this.mapVisualSalt = generated.destructibleVariant;
     this.wallTheme = generated.wallTheme;
@@ -1313,6 +1317,7 @@ export class GameSimulation {
       bp.botTurnCommitMs = 0;
       bp.botObjective = undefined;
       bp.floorLevel = 0;
+      bp.accessVisualOffsetPx = 0;
       bp.x = sp.x * TILE_SIZE + (TILE_SIZE - bp.width) / 2;
       bp.y = sp.y * TILE_SIZE + (TILE_SIZE - bp.height) / 2;
       bp.dir = sp.y > generated.height / 2 ? 'up' : 'down';
@@ -2568,8 +2573,8 @@ export class GameSimulation {
         : null;
     if (exitConnection) {
       p.floorLevel = 0;
-      p.x += (exitConnection.ground.x - exitConnection.platform.x) * TILE_SIZE;
-      p.y += (exitConnection.ground.y - exitConnection.platform.y) * TILE_SIZE;
+      p.x += (this.platform?.worldOffset.x ?? 0) * TILE_SIZE;
+      p.accessVisualOffsetPx = exitConnection.risePx;
     }
     const activeFloorLevel = (p.floorLevel ?? 0) as FloorLevel;
     const movementTiles = this.getTilesForFloorLevel(activeFloorLevel);
@@ -2634,9 +2639,20 @@ export class GameSimulation {
       activeFloorLevel === 0 ? getPlatformConnectionAt(this.platform, 0, endGx, endGy, p.dir) : null;
     if (entryConnection) {
       p.floorLevel = 1;
-      p.x += (entryConnection.platform.x - entryConnection.ground.x) * TILE_SIZE;
-      p.y += (entryConnection.platform.y - entryConnection.ground.y) * TILE_SIZE;
+      p.x -= (this.platform?.worldOffset.x ?? 0) * TILE_SIZE;
+      p.accessVisualOffsetPx = 0;
       this.spawnFloater('SEGUNDO TABLERO', p.x + p.width / 2, p.y - 8, '#7dd3fc', 1);
+    } else if (activeFloorLevel === 0 && this.platform) {
+      const centerX = p.x + p.width / 2;
+      const centerY = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+      const stair = this.platform.connections.find(
+        (connection) =>
+          connection.kind === 'stairs' &&
+          connection.route.some((cell) => cell.y === centerY) &&
+          centerX >= connection.route[0].x * TILE_SIZE &&
+          centerX <= (connection.route[0].x + connection.length) * TILE_SIZE
+      );
+      p.accessVisualOffsetPx = stair ? stair.risePx * getStaircaseProgress(stair, centerX) : 0;
     }
     p.isMoving = res.moved && Boolean(primaryDir);
     if (p.isMoving) {

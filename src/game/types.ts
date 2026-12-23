@@ -498,12 +498,18 @@ export interface PressureTrap {
 }
 
 export type RailKind = 'straight' | 'curve' | 'fork' | 'ramp' | 'aerial' | 'boost';
+export type EditorRailKind = 'straight' | 'curve' | 'fork' | 'boost';
+export interface CustomRailTile { gx:number; gy:number; kind:EditorRailKind; rotation:0|1|2|3; }
 
 export interface RailSegment {
   gx: number;
   gy: number;
   kind: RailKind;
   connections: readonly Direction[];
+  /** Valid one-cell gaps for the cart's airborne collision arc. */
+  jumpConnections?: readonly Direction[];
+  /** Reciprocal adjacent connections on a user-authored rail piece. */
+  linkedConnections?: readonly Direction[];
   elevation: 0 | 1;
   rampDir?: Direction;
 }

@@ -150,6 +150,7 @@ import {
 import {
   applyDamageToMinecart,
   buildRailMap,
+  buildCustomMinecartTrackNetwork,
   createMinecartEntity,
   findNearbyBoardableMinecart,
   generateMinecartTrackNetwork,
@@ -1523,12 +1524,9 @@ export class GameSimulation {
 
     this.playerMinecartDesiredDir.clear();
     this.cartRamCooldownMs.clear();
-    const trackNet = generateMinecartTrackNetwork({
-      width: generated.width,
-      height: generated.height,
-      isBoss: this.currentIsBoss,
-      level,
-    });
+    const trackNet=this.activeCustomMap
+      ? buildCustomMinecartTrackNetwork(this.activeCustomMap.rails,this.activeCustomMap.tiles)
+      : generateMinecartTrackNetwork({width:generated.width,height:generated.height,isBoss:this.currentIsBoss,level});
     this.rails = trackNet.rails;
     this.railMap = buildRailMap(this.rails);
     this.minecarts = trackNet.spawnRails.map((spawnRail, idx) =>

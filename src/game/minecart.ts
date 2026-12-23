@@ -3,6 +3,8 @@ import {
   FloorLevel,
   GridPoint,
   MinecartEntity,
+  CustomRailTile,
+  TileType,
   RailKind,
   RailSegment,
   TILE_SIZE,
@@ -35,124 +37,73 @@ export function railKey(gx: number, gy: number): string {
 }
 
 export function buildRailMap(rails: readonly RailSegment[]): Map<string, RailSegment> {
-  const map = new Map<string, RailSegment>();
-  for (const r of rails) {
-    map.set(railKey(r.gx, r.gy), r);
-  }
+  const map=new Map<string,RailSegment>();
+  for(const rail of rails)map.set(railKey(rail.gx,rail.gy),rail);
   return map;
+}
+const RAIL_DIRECTIONS:readonly Direction[]=['up','right','down','left'];
+const RAIL_VECTORS:Record<Direction,{dx:number;dy:number}>={up:{dx:0,dy:-1},right:{dx:1,dy:0},down:{dx:0,dy:1},left:{dx:-1,dy:0}};
+function rotateRailDirection(d:Direction,turns:number):Direction{return RAIL_DIRECTIONS[(RAIL_DIRECTIONS.indexOf(d)+turns)%4] as Direction;}
+function getEditorRailPorts(rail:CustomRailTile):Direction[]{
+ if(rail.kind==='straight'||rail.kind==='boost')return rail.rotation%2===0?['up','down']:['left','right'];
+ const base:Direction[]=rail.kind==='curve'?['up','right']:['up','left','right'];
+ return base.map(d=>rotateRailDirection(d,rail.rotation));
+}
+/** Builds a flat track from editor pieces and leaves only intentional one-cell gaps jumpable. */
+export function buildCustomMinecartTrackNetwork(customRails:readonly CustomRailTile[],floorTiles:readonly TileType[][]):{rails:RailSegment[];gapTiles:GridPoint[];spawnRails:RailSegment[]}{
+ const byKey=new Map(customRails.map(r=>[railKey(r.gx,r.gy),r]));
+ const ports=new Map(customRails.map(r=>[railKey(r.gx,r.gy),getEditorRailPorts(r)]));
+ const gaps=new Map<string,GridPoint>();
+ const rails=customRails.map((r):RailSegment=>{
+  const own=getEditorRailPorts(r);
+  const linked=own.filter(d=>{const v=RAIL_VECTORS[d],other=byKey.get(railKey(r.gx+v.dx,r.gy+v.dy));return Boolean(other&&(ports.get(railKey(other.gx,other.gy))??[]).includes(OPPOSITE_DIR[d]));});
+  const jumps=own.filter(d=>{
+   const v=RAIL_VECTORS[d],gx=r.gx+v.dx,gy=r.gy+v.dy;
+   if(byKey.has(railKey(gx,gy))||floorTiles[gy]?.[gx]!==TileType.EMPTY)return false;
+   const other=byKey.get(railKey(r.gx+2*v.dx,r.gy+2*v.dy));
+   const connects=Boolean(other&&(ports.get(railKey(other.gx,other.gy))??[]).includes(OPPOSITE_DIR[d]));
+   if(connects)gaps.set(railKey(gx,gy),{x:gx,y:gy});return connects;
+  });
+  return {gx:r.gx,gy:r.gy,kind:r.kind,connections:own,linkedConnections:linked,jumpConnections:jumps,elevation:0};
+ });
+ const railMap=buildRailMap(rails),visited=new Set<string>(),components:RailSegment[][]=[];
+ for(const start of rails){
+  const startKey=railKey(start.gx,start.gy);if(visited.has(startKey))continue;
+  const queue=[start],component:RailSegment[]=[];visited.add(startKey);
+  while(queue.length){
+   const node=queue.shift()!;component.push(node);
+   const exits=[...(node.linkedConnections??[]),...(node.jumpConnections??[])];
+   for(const d of exits){const v=RAIL_VECTORS[d],next=railMap.get(railKey(node.gx+v.dx,node.gy+v.dy))??railMap.get(railKey(node.gx+2*v.dx,node.gy+2*v.dy));if(!next)continue;
+    const k=railKey(next.gx,next.gy);if(!visited.has(k)){visited.add(k);queue.push(next);}
+   }
+  }
+  components.push(component);
+ }
+ components.sort((a,b)=>b.length-a.length);
+ const component=components[0]??[],spawnRails:RailSegment[]=[];
+ if(component.length){const first=component[0];spawnRails.push(first);const farthest=component.reduce((best,r)=>Math.hypot(r.gx-first.gx,r.gy-first.gy)>Math.hypot(best.gx-first.gx,best.gy-first.gy)?r:best,first);if(farthest!==first)spawnRails.push(farthest);}
+ return {rails,gapTiles:[...gaps.values()],spawnRails};
 }
 
 /**
- * Generates an orderly, 100% connected, corridor-aligned Bomberman railway network.
- * - Outer perimeter loop always runs along odd corridors (x ∈ {3, 11}, y ∈ {3, 11})
- *   so it NEVER intersects the (even, even) Bomberman stone pillar lattice.
- * - Normal stages add two symmetrical elevated sky-bridges (y = 5 L→R, y = 9 R→L)
- *   featuring T-forks, launch ramps, open jump gaps, and pass-under viaduct decks.
+ * Generates the standard flat perimeter railway loop. Ramps and elevated
+ * viaduct rail pieces are removed; minecart jumping remains supported by
+ * explicitly connected empty gaps in user-authored tracks.
  */
-export function generateMinecartTrackNetwork(params: {
-  width: number;
-  height: number;
-  isBoss: boolean;
-  level?: number;
-}): {
-  rails: RailSegment[];
-  gapTiles: GridPoint[];
-  spawnRails: RailSegment[];
-} {
-  const { width, height, isBoss, level = 1 } = params;
-  if (width < 13 || height < 13) {
-    return { rails: [], gapTiles: [], spawnRails: [] };
-  }
-
-  const worldIndex = Math.floor((Math.max(1, level) - 1) / 4) % 7;
-  const minX = 3;
-  // Keep the perimeter on odd tile coordinates so even-sized arenas never
-  // reserve a classic (even, even) Bomberman pillar as a railway cell.
-  const maxX = width - 4 - (width % 2 === 0 ? 1 : 0);
-  const minY = 3;
-  const maxY = height - 4 - (height % 2 === 0 ? 1 : 0);
-
-  const upperBridgeY = minY + 2; // 5
-  const lowerBridgeY = maxY - 2; // 9
-  const includeBridges = !isBoss && width >= 15 && height >= 15;
-
-  const railMap = new Map<string, RailSegment>();
-  const setRail = (
-    gx: number,
-    gy: number,
-    kind: RailKind,
-    connections: readonly Direction[],
-    elevation: 0 | 1 = 0,
-    rampDir?: Direction
-  ): void => {
-    railMap.set(railKey(gx, gy), {
-      gx,
-      gy,
-      kind,
-      connections,
-      elevation,
-      rampDir,
-    });
-  };
-
-  // 1. Corners
-  setRail(minX, minY, 'curve', ['right', 'down']);
-  setRail(maxX, minY, 'curve', ['left', 'down']);
-  setRail(minX, maxY, 'curve', ['right', 'up']);
-  setRail(maxX, maxY, 'curve', ['left', 'up']);
-
-  // 2. Top and Bottom horizontal rails (with biome-specific boost pads)
-  for (let x = minX + 1; x < maxX; x++) {
-    const isBoostTop = (worldIndex === 2 || worldIndex === 5 || worldIndex === 2) && (x === 6 || x === 8);
-    const isBoostBot = (worldIndex === 2 || worldIndex === 5) && (x === 6 || x === 8);
-    setRail(x, minY, isBoostTop ? 'boost' : 'straight', ['left', 'right']);
-    setRail(x, maxY, isBoostBot ? 'boost' : 'straight', ['left', 'right']);
-  }
-
-  // 3. Left and Right vertical rails
-  for (let y = minY + 1; y < maxY; y++) {
-    if (includeBridges && (y === upperBridgeY || y === lowerBridgeY)) {
-      setRail(minX, y, worldIndex === 3 ? 'boost' : 'fork', ['up', 'down', 'right']);
-      setRail(maxX, y, worldIndex === 3 ? 'boost' : 'fork', ['up', 'down', 'left']);
-    } else {
-      setRail(minX, y, 'straight', ['up', 'down']);
-      setRail(maxX, y, 'straight', ['up', 'down']);
-    }
-  }
-
-  const gapTiles: GridPoint[] = [];
-
-  // 4. Symmetrical interior sky-bridges with launch ramps, jump gaps, and pass-under viaducts
-  if (includeBridges) {
-    // Upper sky-bridge (y = 5)
-    setRail(4, upperBridgeY, 'straight', ['left', 'right'], 0);
-    setRail(5, upperBridgeY, 'ramp', ['left', 'right'], 0, 'right');
-    gapTiles.push({ x: 6, y: upperBridgeY });
-    setRail(7, upperBridgeY, worldIndex === 1 ? 'boost' : 'aerial', ['left', 'right'], 1);
-    setRail(8, upperBridgeY, 'aerial', ['left', 'right'], 1);
-    setRail(9, upperBridgeY, 'ramp', ['left', 'right'], 0, 'left');
-    setRail(10, upperBridgeY, 'straight', ['left', 'right'], 0);
-
-    // Lower sky-bridge (y = 9)
-    setRail(4, lowerBridgeY, 'straight', ['left', 'right'], 0);
-    setRail(5, lowerBridgeY, 'ramp', ['left', 'right'], 0, 'right');
-    setRail(6, lowerBridgeY, 'aerial', ['left', 'right'], 1);
-    setRail(7, lowerBridgeY, worldIndex === 4 ? 'boost' : 'aerial', ['left', 'right'], 1);
-    gapTiles.push({ x: 8, y: lowerBridgeY });
-    setRail(9, lowerBridgeY, 'ramp', ['left', 'right'], 0, 'left');
-    setRail(10, lowerBridgeY, 'straight', ['left', 'right'], 0);
-  }
-
-  const rails = Array.from(railMap.values());
-  const spawnRails: RailSegment[] = [];
-  const topLeftEntry = railMap.get(railKey(4, minY));
-  if (topLeftEntry) spawnRails.push(topLeftEntry);
-  const bottomRightEntry = railMap.get(railKey(maxX - 1, maxY));
-  if (bottomRightEntry) spawnRails.push(bottomRightEntry);
-
-  return { rails, gapTiles, spawnRails };
+export function generateMinecartTrackNetwork(params:{width:number;height:number;isBoss:boolean;level?:number}):{rails:RailSegment[];gapTiles:GridPoint[];spawnRails:RailSegment[]} {
+ const {width,height,level=1}=params;if(width<13||height<13)return{rails:[],gapTiles:[],spawnRails:[]};
+ const biome=Math.floor((Math.max(1,level)-1)/4)%7;
+ const minX=3,maxX=width-4-(width%2===0?1:0),minY=3,maxY=height-4-(height%2===0?1:0);
+ if(maxX<=minX||maxY<=minY)return{rails:[],gapTiles:[],spawnRails:[]};
+ const map=new Map<string,RailSegment>();
+ const set=(gx:number,gy:number,kind:RailKind,connections:readonly Direction[])=>map.set(railKey(gx,gy),{gx,gy,kind,connections,elevation:0});
+ set(minX,minY,'curve',['right','down']);set(maxX,minY,'curve',['left','down']);
+ set(minX,maxY,'curve',['right','up']);set(maxX,maxY,'curve',['left','up']);
+ for(let x=minX+1;x<maxX;x++){const boost=(biome===2||biome===5)&&(x===6||x===8);set(x,minY,boost?'boost':'straight',['left','right']);set(x,maxY,boost?'boost':'straight',['left','right']);}
+ for(let y=minY+1;y<maxY;y++){set(minX,y,'straight',['up','down']);set(maxX,y,'straight',['up','down']);}
+ const rails=[...map.values()],spawnRails:RailSegment[]=[];const a=map.get(railKey(minX+1,minY)),b=map.get(railKey(maxX-1,maxY));if(a)spawnRails.push(a);if(b)spawnRails.push(b);
+ return{rails,gapTiles:[],spawnRails};
 }
-
 /**
  * Returns every grid key that MUST remain free of interior walls, destructible blocks,
  * and trampolines so the track network and player corner access corridors stay 100% open.
@@ -333,10 +284,11 @@ export function chooseNextRailDir(params: {
   // Check if moving forward hits a jump gap across 1 empty tile onto a landing rail (ramp <-> aerial)
   const frontExists = railMap.has(railKey(rail.gx + vec.dx, rail.gy + vec.dy));
   const landingRail = railMap.get(railKey(rail.gx + vec.dx * 2, rail.gy + vec.dy * 2));
-  const isJumpLaunch =
-    !frontExists &&
-    Boolean(landingRail) &&
-    ((rail.kind === 'ramp' && rail.rampDir === currentDir) || rail.kind === 'aerial');
+  const adjacentRail=railMap.get(railKey(rail.gx+vec.dx,rail.gy+vec.dy));
+  const adjacentConnects=Boolean(adjacentRail&&adjacentRail.connections.includes(OPPOSITE_DIR[currentDir]));
+  const customJumpConnections=rail.jumpConnections;
+  const isJumpLaunch=!adjacentConnects&&Boolean(landingRail)&&
+    (customJumpConnections?customJumpConnections.includes(currentDir):((rail.kind==='ramp'&&rail.rampDir===currentDir)||rail.kind==='aerial'));
 
   if (isJumpLaunch && landingRail) {
     return {
@@ -348,11 +300,13 @@ export function chooseNextRailDir(params: {
   }
 
   // Filter connections that actually exist on the track
-  const validOutgoing = rail.connections.filter((d) => {
-    const v = DIR_VECTORS[d];
-    const adj = railMap.has(railKey(rail.gx + v.dx, rail.gy + v.dy));
-    const jump = !adj && railMap.has(railKey(rail.gx + v.dx * 2, rail.gy + v.dy * 2)) && (rail.kind === 'ramp' || rail.kind === 'aerial');
-    return adj || jump;
+  const validOutgoing=rail.connections.filter(d=>{
+    const v=DIR_VECTORS[d],adj=railMap.get(railKey(rail.gx+v.dx,rail.gy+v.dy));
+    if(adj)return rail.linkedConnections
+      ? rail.linkedConnections.includes(d)&&adj.connections.includes(OPPOSITE_DIR[d])
+      : adj.connections.includes(OPPOSITE_DIR[d]);
+    if(rail.jumpConnections)return rail.jumpConnections.includes(d)&&Boolean(railMap.get(railKey(rail.gx+2*v.dx,rail.gy+2*v.dy)));
+    return railMap.has(railKey(rail.gx+2*v.dx,rail.gy+2*v.dy))&&(rail.kind==='ramp'||rail.kind==='aerial');
   });
 
   if (validOutgoing.length === 0) {

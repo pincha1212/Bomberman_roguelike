@@ -4,6 +4,7 @@ import { generateArcadeStage } from './dungeon';
 import {
   applyDamageToMinecart,
   buildRailMap,
+  buildCustomMinecartTrackNetwork,
   chooseNextRailDir,
   createMinecartEntity,
   findNearbyBoardableMinecart,
@@ -86,50 +87,19 @@ test('Minecart track network is 100% connected with zero blocked tiles across ge
   }
 });
 
-test('Minecart steers through fork, launches off ramp across gap, and lands on elevated aerial platform', () => {
-  const network = generateMinecartTrackNetwork({ width: 15, height: 15, isBoss: false });
-  const railMap = buildRailMap(network.rails);
-  const startRail = railMap.get(railKey(3, 4))!;
-  const cart = createMinecartEntity('mc_test', startRail, 'down');
-
-  // Verify fork at (3,5) lets rider steer right onto upper sky-bridge
-  const forkRail = railMap.get(railKey(3, 5))!;
-  const choice = chooseNextRailDir({
-    rail: forkRail,
-    currentDir: 'down',
-    desiredDir: 'right',
-    railMap,
-  });
-  assert.equal(choice.nextDir, 'right');
-
-  let sawLaunch = false;
-  let sawAirborne = false;
-  let sawAerialElevation = false;
-  let landed = false;
-
-  for (let i = 0; i < 160; i++) {
-    const step = stepMinecartMovement({
-      cart,
-      railMap,
-      desiredDir: 'right',
-      hasRider: true,
-      dtMs: 16,
-    });
-    if (step.launched) sawLaunch = true;
-    if (cart.isAirborne) sawAirborne = true;
-    if (step.landed) landed = true;
-    if (cart.elevation === 1 && !cart.isAirborne) {
-      sawAerialElevation = true;
-      break;
-    }
-  }
-
-  assert.equal(sawLaunch, true, 'Cart should launch off inclined ramp at (5,5)');
-  assert.equal(sawAirborne, true, 'Cart should enter airborne arc over gap (6,5)');
-  assert.equal(landed, true, 'Cart should land cleanly on aerial viaduct');
-  assert.equal(sawAerialElevation, true, 'Cart should reach elevation 1 on aerial deck (7,5)');
-  assert.equal(cart.gx, 7);
-  assert.equal(cart.gy, 5);
+test('generated minecart network contains only flat rails',()=>{
+ const network=generateMinecartTrackNetwork({width:30,height:26,isBoss:false});
+ assert.ok(network.rails.length>0);assert.equal(network.rails.some(r=>r.kind==='ramp'||r.kind==='aerial'),false);
+ assert.equal(network.rails.every(r=>r.elevation===0),true);assert.deepEqual(network.gapTiles,[]);
+});
+test('minecart preserves jump arc over a connected gap without a ramp tile',()=>{
+ const floor=Array.from({length:12},()=>Array.from({length:12},()=>TileType.EMPTY));
+ const network=buildCustomMinecartTrackNetwork([{gx:3,gy:5,kind:'straight',rotation:1},{gx:5,gy:5,kind:'straight',rotation:1}],floor);
+ const railMap=buildRailMap(network.rails),cart=createMinecartEntity('mc_gap',railMap.get(railKey(3,5))!,'right');
+ assert.deepEqual(network.gapTiles,[{x:4,y:5}]);
+ let launched=false,airborne=false,landed=false;
+ for(let i=0;i<160;i++){const step=stepMinecartMovement({cart,railMap,desiredDir:'right',hasRider:true,dtMs:16});launched||=step.launched;airborne||=cart.isAirborne;landed||=step.landed;if(landed)break;}
+ assert.equal(launched,true);assert.equal(airborne,true);assert.equal(landed,true);assert.equal(cart.elevation,0);
 });
 
 test('minecarts cannot be boarded across independent boards', () => {
@@ -248,9 +218,9 @@ test('Minecart is destructible (3 HP -> 0 HP) and applies 2-HP enemy K.O. + ride
   const steer = getBotMinecartInput({
     cart: botCart,
     railMap,
-    targetTile: { x: 8, y: 5 },
+    targetTile: { x: 3, y: 8 },
     dangerTiles: new Set(),
   });
-  assert.equal(steer.desiredDir, 'right');
+  assert.equal(steer.desiredDir, 'down');
   assert.equal(steer.shouldDismount, false);
 });

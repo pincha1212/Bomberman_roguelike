@@ -68,7 +68,8 @@ export function buildCustomMinecartTrackNetwork(customRails:readonly CustomRailT
  });
  const railMap=buildRailMap(rails),visited=new Set<string>(),components:RailSegment[][]=[];
  for(const start of rails){
-  const startKey=railKey(start.gx,start.gy);if(visited.has(startKey))continue;
+  const startKey=railKey(start.gx,start.gy);
+  if(visited.has(startKey)||!(start.linkedConnections?.length||start.jumpConnections?.length))continue;
   const queue=[start],component:RailSegment[]=[];visited.add(startKey);
   while(queue.length){
    const node=queue.shift()!;component.push(node);
@@ -81,7 +82,8 @@ export function buildCustomMinecartTrackNetwork(customRails:readonly CustomRailT
  }
  components.sort((a,b)=>b.length-a.length);
  const component=components[0]??[],spawnRails:RailSegment[]=[];
- if(component.length){const first=component[0];spawnRails.push(first);const farthest=component.reduce((best,r)=>Math.hypot(r.gx-first.gx,r.gy-first.gy)>Math.hypot(best.gx-first.gx,best.gy-first.gy)?r:best,first);if(farthest!==first)spawnRails.push(farthest);}
+ const spawnable=(r:RailSegment):RailSegment=>({...r,connections:[...(r.linkedConnections??[]),...(r.jumpConnections??[])]});
+ if(component.length){const first=component[0];spawnRails.push(spawnable(first));const farthest=component.reduce((best,r)=>Math.hypot(r.gx-first.gx,r.gy-first.gy)>Math.hypot(best.gx-first.gx,best.gy-first.gy)?r:best,first);if(farthest!==first)spawnRails.push(spawnable(farthest));}
  return {rails,gapTiles:[...gaps.values()],spawnRails};
 }
 

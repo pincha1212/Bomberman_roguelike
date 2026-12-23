@@ -90,13 +90,19 @@ test('Minecart track network is 100% connected with zero blocked tiles across ge
 test('generated minecart network contains only flat rails',()=>{
  const network=generateMinecartTrackNetwork({width:30,height:26,isBoss:false});
  assert.ok(network.rails.length>0);assert.equal(network.rails.some(r=>r.kind==='ramp'||r.kind==='aerial'),false);
- assert.equal(network.rails.every(r=>r.elevation===0),true);assert.deepEqual(network.gapTiles,[]);
+ assert.equal(network.rails.every(r=>r.elevation===0),true);assert.equal(network.gapTiles.length,1);
 });
 test('minecart preserves jump arc over a connected gap without a ramp tile',()=>{
  const floor=Array.from({length:12},()=>Array.from({length:12},()=>TileType.EMPTY));
  const network=buildCustomMinecartTrackNetwork([{gx:3,gy:5,kind:'straight',rotation:1},{gx:5,gy:5,kind:'straight',rotation:1}],floor);
  const isolated=buildCustomMinecartTrackNetwork([{gx:7,gy:7,kind:'straight',rotation:1}],floor);
  assert.equal(isolated.spawnRails.length,0);
+ const standard=generateMinecartTrackNetwork({width:30,height:26,isBoss:false});
+ const gap=standard.gapTiles[0],standardRails=buildRailMap(standard.rails);
+ const standardCart=createMinecartEntity('mc_default_gap',standardRails.get(railKey(gap.x-1,gap.y))!,'right');
+ let standardLaunched=false,standardAirborne=false,standardLanded=false;
+ for(let i=0;i<160;i++){const step=stepMinecartMovement({cart:standardCart,railMap:standardRails,desiredDir:'right',hasRider:true,dtMs:16});standardLaunched||=step.launched;standardAirborne||=standardCart.isAirborne;standardLanded||=step.landed;if(standardLanded)break;}
+ assert.equal(standardLaunched,true);assert.equal(standardAirborne,true);assert.equal(standardLanded,true);
  const railMap=buildRailMap(network.rails),cart=createMinecartEntity('mc_gap',network.spawnRails[0],'right');
  assert.deepEqual(network.gapTiles,[{x:4,y:5}]);
  let launched=false,airborne=false,landed=false;

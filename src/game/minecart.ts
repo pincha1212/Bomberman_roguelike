@@ -103,8 +103,13 @@ export function generateMinecartTrackNetwork(params:{width:number;height:number;
  set(minX,maxY,'curve',['right','up']);set(maxX,maxY,'curve',['left','up']);
  for(let x=minX+1;x<maxX;x++){const boost=(biome===2||biome===5)&&(x===6||x===8);set(x,minY,boost?'boost':'straight',['left','right']);set(x,maxY,boost?'boost':'straight',['left','right']);}
  for(let y=minY+1;y<maxY;y++){set(minX,y,'straight',['up','down']);set(maxX,y,'straight',['up','down']);}
+ // Keep the minecart's jump/collision mechanic active without adding a ramp or an elevated rail.
+ const gapX=Math.floor((minX+maxX)/2);
+ map.delete(railKey(gapX,minY));
+ const launchRail=map.get(railKey(gapX-1,minY)),landingRail=map.get(railKey(gapX+1,minY));
+ if(launchRail&&landingRail){launchRail.jumpConnections=['right'];landingRail.jumpConnections=['left'];}
  const rails=[...map.values()],spawnRails:RailSegment[]=[];const a=map.get(railKey(minX+1,minY)),b=map.get(railKey(maxX-1,maxY));if(a)spawnRails.push(a);if(b)spawnRails.push(b);
- return{rails,gapTiles:[],spawnRails};
+ return{rails,gapTiles:launchRail&&landingRail?[{x:gapX,y:minY}]:[],spawnRails};
 }
 /**
  * Returns every grid key that MUST remain free of interior walls, destructible blocks,

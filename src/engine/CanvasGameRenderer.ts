@@ -690,7 +690,7 @@ export class CanvasGameRenderer {
         } else if (tile === TileType.BLOCK) {
           drawAtTileRotation2D(tCtx, gx * TILE_SIZE, gy * TILE_SIZE, tileRotations?.[gy]?.[gx] ?? 0, (px, py) => {
             if (castleLayout) drawCastleBlockTile2D(tCtx, px, py, gx, gy, mapSalt);
-            else drawBlockTile2D(tCtx, px, py, gx, gy, mapSalt, wallTheme);
+            else drawBlockTile2D(tCtx, px, py, CLASSIC_ARENA_PALETTE, gx, gy, mapSalt, wallTheme);
           });
         }
       }

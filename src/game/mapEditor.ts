@@ -33,7 +33,7 @@ export function createDefaultCustomMap(requestedWidth=CUSTOM_MAP_WIDTH,requested
 }
 export function resizeCustomMap(value:CustomMapData,requestedWidth:number,requestedHeight:number):CustomMapData{
  const width=clampDimension(requestedWidth,MIN_CUSTOM_MAP_WIDTH,MAX_CUSTOM_MAP_WIDTH),height=clampDimension(requestedHeight,MIN_CUSTOM_MAP_HEIGHT,MAX_CUSTOM_MAP_HEIGHT);
- const tiles=Array.from({length:height},(_,y)=>Array.from({length:width},(_,x)=>x===0||y===0||x===width-1||y===height-1?TileType.WALL:TileType.EMPTY));
+ const tiles:TileType[][]=Array.from({length:height},(_,y)=>Array.from({length:width},(_,x)=>x===0||y===0||x===width-1||y===height-1?TileType.WALL:TileType.EMPTY));
  const rotations=Array.from({length:height},()=>Array.from({length:width},()=>0 as TileRotation));
  for(let y=0;y<Math.min(value.height,height);y++)for(let x=0;x<Math.min(value.width,width);x++){
   if(x===0||y===0||x===width-1||y===height-1)continue;
@@ -48,7 +48,7 @@ export function resizeCustomMap(value:CustomMapData,requestedWidth:number,reques
 function isEditorRailKind(v:unknown):v is EditorRailKind{return v==='straight'||v==='curve'||v==='fork'||v==='boost';}
 export function normalizeCustomMapData(value:unknown):CustomMapData|null{
  if(!value||typeof value!=='object')return null;
- const c=value as Partial<CustomMapData>&{version?:number},legacy=c.version===1,w=c.width,h=c.height;
+ const c=value as {version?:number;name?:unknown;width?:number;height?:number;tiles?:unknown;rotations?:unknown;rails?:unknown},legacy=c.version===1,w=c.width,h=c.height;
  if((!legacy&&c.version!==2)||!Number.isInteger(w)||!Number.isInteger(h)||(w as number)<MIN_CUSTOM_MAP_WIDTH||(w as number)>MAX_CUSTOM_MAP_WIDTH||
   (h as number)<MIN_CUSTOM_MAP_HEIGHT||(h as number)>MAX_CUSTOM_MAP_HEIGHT||(legacy&&(w!==CUSTOM_MAP_WIDTH||h!==CUSTOM_MAP_HEIGHT))||
   !Array.isArray(c.tiles)||!Array.isArray(c.rotations)||c.tiles.length!==h||c.rotations.length!==h)return null;

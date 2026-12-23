@@ -13,6 +13,7 @@ import charVoltActionsUrl from '../assets/images/char_volt_actions_1797943343908
 import charVoltExtraUrl from '../assets/images/char_volt_extra_1797943369217.jpg';
 import charTitanActionsUrl from '../assets/images/char_titan_actions_1797943344573.jpg';
 import charTitanExtraUrl from '../assets/images/char_titan_extra_1797943370171.jpg';
+import { drawCastleArrowTile2D } from './castleCourtyardSprites';
 import {
   AVATAR_BUST_HEIGHT,
   AVATAR_BUST_WIDTH,
@@ -5761,8 +5762,13 @@ export function drawTrampoline2D(
 export function drawConveyorBelt2D(
   ctx: CanvasRenderingContext2D,
   belt: ConveyorBelt,
-  animTimeMs: number
+  animTimeMs: number,
+  castleTheme = false
 ): void {
+  if (castleTheme) {
+    drawCastleArrowTile2D(ctx, belt, animTimeMs);
+    return;
+  }
   const px = belt.gx * TILE_SIZE;
   const py = belt.gy * TILE_SIZE;
   const cx = px + TILE_SIZE / 2;

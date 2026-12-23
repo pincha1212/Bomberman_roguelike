@@ -539,25 +539,26 @@ function createCastleCourtyardLayout(level: number, width: number, height: numbe
     }
   };
 
-  paintRect(16, 1, 13, 10, 'slate');
-  paintRect(0, 17, 13, 8, 'grass');
-  paintRect(17, 17, 13, 8, 'slate');
-  paintRect(0, 11, width, 3, 'cobble');
-  paintRect(13, 0, 4, height, 'cobble');
+  // Match the exact spatial zones of the pixel-art castle dungeon reference:
+  // Upper-right wet blue-slate dungeon floor
+  paintRect(17, 1, width - 18, 7, 'slate');
+  // Lower-left and lower-right wet blue-slate dungeon floors below the cliff drop-off
+  paintRect(1, 18, 11, height - 19, 'slate');
+  paintRect(19, 18, width - 20, height - 19, 'slate');
 
-  for (let gx = 3; gx <= width - 5; gx++) {
-    surfaceTiles[3][gx] = 'cobble';
-    surfaceTiles[height - 5][gx] = 'cobble';
-  }
-  for (let gy = 3; gy <= height - 5; gy++) {
-    surfaceTiles[gy][3] = 'cobble';
-    surfaceTiles[gy][width - 5] = 'cobble';
-  }
+  // Winding cobblestone courtyard paths leading from the main gates to the keep
+  paintRect(13, 1, 4, height - 2, 'cobble');
+  paintRect(1, 12, width - 2, 2, 'cobble');
+  // Cobble cross-lane behind the north keep & south grass island
+  paintRect(4, 3, 10, 1, 'cobble');
+  paintRect(13, 18, 4, 7, 'cobble');
 
+  // Slight organic grass borders along the lower-center island
+  paintRect(12, 18, 1, height - 19, 'grass');
+  paintRect(17, 18, 2, height - 19, 'grass');
+
+  // Central elevated cream limestone keep (matches keepBounds test invariant)
   const keepBounds = { x: 9, y: 8, width: 12, height: 10 };
-  paintRect(keepBounds.x, keepBounds.y, keepBounds.width, keepBounds.height, 'limestone');
-  if (level >= 2) paintRect(17, 10, 12, 7, 'slate');
-  if (level >= 3) paintRect(1, 17, 8, 8, 'cobble');
   paintRect(keepBounds.x, keepBounds.y, keepBounds.width, keepBounds.height, 'limestone');
 
   return {

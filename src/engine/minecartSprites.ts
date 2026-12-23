@@ -14,6 +14,12 @@ import {
   TILE_SIZE,
 } from '../game/types';
 import { computeInsetQuadRect } from './spriteManifest';
+import {
+  drawCastleMinecart2D,
+  drawCastleRailSegment2D,
+  drawCastleRampSegment2D,
+  drawCastleViaductSpan2D,
+} from './castleCourtyardSprites';
 
 const OUTLINE = '#0b1020';
 const VIADUCT_LIFT_PX = 25;
@@ -429,7 +435,8 @@ function drawRampSegment(
 export function drawGroundRailPass2D(
   ctx: CanvasRenderingContext2D,
   rails: readonly RailSegment[],
-  animTimeMs: number
+  animTimeMs: number,
+  castleTheme = false
 ): void {
   if (!rails.length) return;
   const railLookup = new Map<string, RailSegment>();
@@ -439,12 +446,17 @@ export function drawGroundRailPass2D(
     const px = rail.gx * TILE_SIZE;
     const py = rail.gy * TILE_SIZE;
 
+    if (castleTheme && rail.kind !== 'aerial' && rail.kind !== 'ramp') {
+      drawCastleRailSegment2D(ctx, rail, animTimeMs);
+      continue;
+    }
+
     if (rail.kind === 'aerial') {
-      // Ground pass-under lane shadow & glowing subtle floor chevrons underneath elevated bridge
+      // Ground pass-under lane shadow & subtle floor chevrons underneath elevated bridge
       ctx.save();
-      ctx.fillStyle = 'rgba(7, 11, 22, 0.32)';
+      ctx.fillStyle = castleTheme ? 'rgba(20, 16, 11, 0.36)' : 'rgba(7, 11, 22, 0.32)';
       ctx.fillRect(px, py + 4, TILE_SIZE, TILE_SIZE - 8);
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+      ctx.strokeStyle = castleTheme ? 'rgba(214, 180, 122, 0.32)' : 'rgba(148, 163, 184, 0.28)';
       ctx.lineWidth = 1.5;
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
@@ -454,7 +466,7 @@ export function drawGroundRailPass2D(
       ctx.setLineDash([]);
 
       // Up/down pass-under lane arrow glyph on ground floor
-      ctx.fillStyle = 'rgba(125, 211, 252, 0.34)';
+      ctx.fillStyle = castleTheme ? 'rgba(242, 223, 163, 0.42)' : 'rgba(125, 211, 252, 0.34)';
       const cx = px + TILE_SIZE / 2;
       const cy = py + TILE_SIZE / 2;
       ctx.beginPath();
@@ -576,13 +588,17 @@ export function drawGroundRailPass2D(
       const dir = rail.rampDir ?? 'right';
       const dx = dir === 'right' ? 1 : -1;
       const hasGap = !railLookup.has(`${rail.gx + dx},${rail.gy}`);
-      drawRampSegment(ctx, px, py, dir, animTimeMs, hasGap);
+      if (castleTheme) {
+        drawCastleRampSegment2D(ctx, px, py, dir, animTimeMs, hasGap);
+      } else {
+        drawRampSegment(ctx, px, py, dir, animTimeMs, hasGap);
+      }
     }
   }
 }
 
 /**
- * Pass 12b: Draws cohesive connected elevated steel viaduct decks shifted upward
+ * Pass 12b: Draws cohesive connected elevated steel (or castle timber) viaduct decks shifted upward
  * with outer-edge support legs (zero center obstruction) and auto-fades alpha
  * when any ground actor or bomb passes beneath the bridge.
  */
@@ -593,7 +609,8 @@ export function drawOverheadViaduct2D(
     players: readonly PlayerState[];
     enemies: readonly EnemyEntity[];
     bombs: readonly BombEntity[];
-  }
+  },
+  castleTheme = false
 ): void {
   const aerialRails = rails.filter((r) => r.kind === 'aerial');
   if (!aerialRails.length) return;
@@ -663,6 +680,20 @@ export function drawOverheadViaduct2D(
 
     ctx.save();
     ctx.globalAlpha = actorUnderneath ? 0.68 : 0.96;
+
+    if (castleTheme) {
+      drawCastleViaductSpan2D(
+        ctx,
+        spanPxX,
+        spanPxY,
+        spanW,
+        deckTopY,
+        VIADUCT_LIFT_PX,
+        span.tiles.length
+      );
+      ctx.restore();
+      continue;
+    }
 
     // 1. Slender outer steel support columns ONLY on the far left and far right ends
     //    so every tile underneath stays wide open for pass-under movement
@@ -779,7 +810,8 @@ export function drawMinecart2D(
   ctx: CanvasRenderingContext2D,
   cart: MinecartEntity,
   rider: PlayerState | null,
-  animTimeMs: number
+  animTimeMs: number,
+  castleTheme = false
 ): void {
   if (cart.hp <= 0) return;
 
@@ -844,7 +876,9 @@ export function drawMinecart2D(
   const cartSpriteKey = (cart.dir === 'left' || cart.dir === 'right') ? 'minecartH' : 'minecartV';
   const cartSprite = newRailSprites[cartSpriteKey];
   const destSize = 42;
-  if (cartSprite) {
+  if (castleTheme) {
+    drawCastleMinecart2D(ctx, cart.dir);
+  } else if (cartSprite) {
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(cartSprite, 0, 0, cartSprite.width, cartSprite.height, -destSize / 2, -destSize / 2 + 2, destSize, destSize);
   } else {

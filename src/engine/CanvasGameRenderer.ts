@@ -67,10 +67,20 @@ import {
 import {
   drawArenaSurfaceTile2D,
   drawBossArenaCenterMedallion2D,
-  drawCastleCourtyardDecorations2D,
   drawCornerBeaconGlows2D,
   drawFloorContactOcclusion2D,
 } from './boardSprites';
+import {
+  drawCastleBlockTile2D,
+  drawCastleCourtyardDetails2D,
+  drawCastleFloorTile2D,
+  drawCastlePlatformBridge2D,
+  drawCastlePlatformElevation2D,
+  drawCastleScorchTile2D,
+  drawCastleVoidApron2D,
+  drawCastleWallTile2D,
+  getCastleSpriteVersion,
+} from './castleCourtyardSprites';
 import {
   drawGroundRailPass2D,
   drawMinecart2D,
@@ -151,12 +161,15 @@ export class CanvasGameRenderer {
 
   private cachedTerrainRevision = -1;
   private cachedTerrainSpriteVersion = -1;
+  private cachedCastleVariant = 0;
+  private cachedCastleSpriteVersion = -1;
   private cachedMapSalt = 0;
   private cachedWallTheme: WallThemeId = 'stone';
   private cachedGridW = 0;
   private cachedGridH = 0;
   private cachedBgGrad: CanvasGradient | null = null;
   private cachedBgTheme: WallThemeId = 'stone';
+  private cachedBgIsCastle = false;
   private cachedBgW = 0;
   private cachedBgH = 0;
 
@@ -270,17 +283,17 @@ export class CanvasGameRenderer {
 
   public scheduleNextFrame(cb: (nowMs: number) => void, workMs = 0, isTitle = false): void {
     if (isTitle) {
-      // Title backdrop is dimmed behind menus; ~25-30fps keeps CPU/compositor snappy for UI interaction
+      // Title backdrop is dimmed behind menus; ~20-25fps keeps CPU/compositor snappy for UI interaction
       this.timerId = window.setTimeout(() => {
         this.timerId = null;
         this.rafId = window.requestAnimationFrame(cb);
-      }, 28);
-    } else if (workMs > 4 || navigator.webdriver) {
-      // Under heavy CPU/software rasterization (or automated browser), yield briefly so compositor & input stay responsive
+      }, 45);
+    } else if (workMs > 8 || navigator.webdriver) {
+      // Under heavy CPU/software rasterization (or automated browser), yield ~36ms so compositor & input stay responsive
       this.timerId = window.setTimeout(() => {
         this.timerId = null;
         this.rafId = window.requestAnimationFrame(cb);
-      }, 12);
+      }, 36);
     } else {
       this.rafId = window.requestAnimationFrame(cb);
     }
@@ -352,12 +365,14 @@ export class CanvasGameRenderer {
       (maxY - minY + 1) * TILE_SIZE
     );
 
-    // Pass 1: Biome floor tiles
+    // Pass 1: Biome floor tiles (or authentic pixel-art castle courtyard tiles for Levels 1-3)
     for (let ty = minY; ty <= maxY; ty++) {
       for (let tx = minX; tx <= maxX; tx++) {
-        drawFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
-        const surface = castleLayout?.surfaceTiles[ty]?.[tx];
-        if (surface) drawArenaSurfaceTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, surface);
+        if (castleLayout) {
+          drawCastleFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, castleLayout);
+        } else {
+          drawFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
+        }
       }
     }
 
@@ -370,7 +385,11 @@ export class CanvasGameRenderer {
       for (let ty = dMinY; ty <= dMaxY; ty++) {
         for (let tx = dMinX; tx <= dMaxX; tx++) {
           if (dirtTiles[ty]?.[tx] && tiles[ty][tx] !== TileType.WALL) {
-            drawDirtTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, wallTheme);
+            if (castleLayout) {
+              drawCastleScorchTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE);
+            } else {
+              drawDirtTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, wallTheme);
+            }
           }
         }
       }
@@ -388,9 +407,17 @@ export class CanvasGameRenderer {
       for (let tx = minX; tx <= maxX; tx++) {
         const tileType = tiles[ty][tx];
         if (tileType === TileType.WALL) {
-          drawWallTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
+          if (castleLayout) {
+            drawCastleWallTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, tiles, castleLayout);
+          } else {
+            drawWallTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
+          }
         } else if (tileType === TileType.BLOCK) {
-          drawBlockTile2D(tCtx, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, tx, ty, mapSalt, wallTheme);
+          if (castleLayout) {
+            drawCastleBlockTile2D(tCtx, tx * TILE_SIZE, ty * TILE_SIZE, tx, ty, mapSalt);
+          } else {
+            drawBlockTile2D(tCtx, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, tx, ty, mapSalt, wallTheme);
+          }
         }
       }
     }
@@ -547,9 +574,13 @@ export class CanvasGameRenderer {
     if (gridW === 0 || gridH === 0) return;
 
     const spriteVersion = getTerrainSpriteVersion();
+    const castleSpriteVersion = getCastleSpriteVersion();
+    const castleVariant = castleLayout?.variant ?? 0;
     if (
       this.cachedTerrainRevision === gridRevision &&
       this.cachedTerrainSpriteVersion === spriteVersion &&
+      this.cachedCastleVariant === castleVariant &&
+      this.cachedCastleSpriteVersion === castleSpriteVersion &&
       this.cachedMapSalt === mapSalt &&
       this.cachedWallTheme === wallTheme &&
       this.cachedGridW === gridW &&
@@ -560,6 +591,8 @@ export class CanvasGameRenderer {
 
     this.cachedTerrainRevision = gridRevision;
     this.cachedTerrainSpriteVersion = spriteVersion;
+    this.cachedCastleVariant = castleVariant;
+    this.cachedCastleSpriteVersion = castleSpriteVersion;
     this.cachedMapSalt = mapSalt;
     this.cachedWallTheme = wallTheme;
     this.cachedGridW = gridW;
@@ -582,23 +615,34 @@ export class CanvasGameRenderer {
     // Pass 1: Biome floor tiles inside arena + deep sunken void apron outside
     for (let gy = -TERRAIN_PADDING_TILES; gy < gridH + TERRAIN_PADDING_TILES; gy++) {
       for (let gx = -TERRAIN_PADDING_TILES; gx < gridW + TERRAIN_PADDING_TILES; gx++) {
-        drawFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
-        if (gx >= 0 && gy >= 0 && gx < gridW && gy < gridH) {
-          const surface = castleLayout?.surfaceTiles[gy]?.[gx];
-          if (surface) drawArenaSurfaceTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, surface);
+        const inside = gx >= 0 && gy >= 0 && gx < gridW && gy < gridH;
+        if (castleLayout) {
+          if (inside) {
+            drawCastleFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, castleLayout);
+          } else {
+            drawCastleVoidApron2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE);
+          }
+        } else {
+          drawFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
+          if (inside) {
+            const surface = castleLayout?.surfaceTiles[gy]?.[gx];
+            if (surface) drawArenaSurfaceTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, surface);
+          }
         }
       }
     }
 
-    // Subtle Boss Arena Center Medallion only when center 7x7 boss arena pillars (6,6)/(8,8) are open
-    const midX = Math.floor(gridW / 2);
-    const midY = Math.floor(gridH / 2);
-    if (
-      tiles[midY]?.[midX] !== TileType.WALL &&
-      tiles[midY - 1]?.[midX - 1] !== TileType.WALL &&
-      tiles[midY + 1]?.[midX + 1] !== TileType.WALL
-    ) {
-      drawBossArenaCenterMedallion2D(tCtx, gridW, gridH, wallTheme);
+    // Subtle Boss Arena Center Medallion only when non-castle center 7x7 boss arena pillars are open
+    if (!castleLayout) {
+      const midX = Math.floor(gridW / 2);
+      const midY = Math.floor(gridH / 2);
+      if (
+        tiles[midY]?.[midX] !== TileType.WALL &&
+        tiles[midY - 1]?.[midX - 1] !== TileType.WALL &&
+        tiles[midY + 1]?.[midX + 1] !== TileType.WALL
+      ) {
+        drawBossArenaCenterMedallion2D(tCtx, gridW, gridH, wallTheme);
+      }
     }
 
     // Pass 2: Explosion-scorched blast craters sit over floor tiles
@@ -606,7 +650,11 @@ export class CanvasGameRenderer {
       for (let gy = 0; gy < gridH; gy++) {
         for (let gx = 0; gx < gridW; gx++) {
           if (dirtTiles[gy]?.[gx] && tiles[gy][gx] !== TileType.WALL) {
-            drawDirtTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, wallTheme);
+            if (castleLayout) {
+              drawCastleScorchTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE);
+            } else {
+              drawDirtTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, wallTheme);
+            }
           }
         }
       }
@@ -624,9 +672,17 @@ export class CanvasGameRenderer {
       for (let gx = 0; gx < gridW; gx++) {
         const tile = tiles[gy][gx];
         if (tile === TileType.WALL) {
-          drawWallTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
+          if (castleLayout) {
+            drawCastleWallTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, tiles, castleLayout);
+          } else {
+            drawWallTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
+          }
         } else if (tile === TileType.BLOCK) {
-          drawBlockTile2D(tCtx, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, gx, gy, mapSalt, wallTheme);
+          if (castleLayout) {
+            drawCastleBlockTile2D(tCtx, gx * TILE_SIZE, gy * TILE_SIZE, gx, gy, mapSalt);
+          } else {
+            drawBlockTile2D(tCtx, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, gx, gy, mapSalt, wallTheme);
+          }
         }
       }
     }
@@ -812,13 +868,19 @@ export class CanvasGameRenderer {
     // 1. World biome deep arena backdrop (darkened seamlessly during tactical vision gameplay)
     const isPlayingVision = phase === 'playing' || phase === 'paused';
     const biome = getWorldBiomeByTheme(wallTheme);
-    ctx.fillStyle = isPlayingVision ? '#04070f' : biome.backdropColor || CLASSIC_ARENA_PALETTE.background;
+    ctx.fillStyle = isPlayingVision
+      ? '#04070f'
+      : castleLayout
+        ? '#14110c'
+        : biome.backdropColor || CLASSIC_ARENA_PALETTE.background;
     ctx.fillRect(0, 0, this.viewportW, this.viewportH);
 
     if (!isPlayingVision) {
+      const bgIsCastle = Boolean(castleLayout);
       if (
         !this.cachedBgGrad ||
         this.cachedBgTheme !== wallTheme ||
+        this.cachedBgIsCastle !== bgIsCastle ||
         this.cachedBgW !== this.viewportW ||
         this.cachedBgH !== this.viewportH
       ) {
@@ -830,10 +892,14 @@ export class CanvasGameRenderer {
           this.viewportH / 2,
           Math.max(this.viewportW, this.viewportH) * 0.7
         );
-        bgGrad.addColorStop(0, biome.backdropGlow || 'rgba(34, 197, 94, 0.10)');
+        bgGrad.addColorStop(
+          0,
+          bgIsCastle ? 'rgba(217, 155, 67, 0.14)' : biome.backdropGlow || 'rgba(34, 197, 94, 0.10)'
+        );
         bgGrad.addColorStop(1, 'rgba(0,0,0,0)');
         this.cachedBgGrad = bgGrad;
         this.cachedBgTheme = wallTheme;
+        this.cachedBgIsCastle = bgIsCastle;
         this.cachedBgW = this.viewportW;
         this.cachedBgH = this.viewportH;
       }
@@ -861,11 +927,13 @@ export class CanvasGameRenderer {
     // 3. Cached static tiles plus the surrounding architectural void apron.
     ctx.drawImage(this.terrainCanvas, -TERRAIN_PADDING_PX, -TERRAIN_PADDING_PX);
 
-    // 3a. The authored courtyard's raised keep, stairways and torch brackets.
-    if (castleLayout) drawCastleCourtyardDecorations2D(ctx, castleLayout);
-
-    // 3b. Animated glowing sconces on the 4 corner bastions
-    drawCornerBeaconGlows2D(ctx, gridW, gridH, wallTheme, animTimeMs);
+    // 3a. The authored courtyard's cliffs, staircases, ladders, bridges, tunnel portal, and flickering torches.
+    if (castleLayout) {
+      drawCastleCourtyardDetails2D(ctx, castleLayout, animTimeMs);
+    } else {
+      // 3b. Animated glowing sconces on the 4 corner bastions
+      drawCornerBeaconGlows2D(ctx, gridW, gridH, wallTheme, animTimeMs);
+    }
 
     // Floor-local entity transforms are shared by mechanisms and all dynamic entities.
     const floorTilesFor = (floorLevel: 0 | 1): TileType[][] =>
@@ -888,13 +956,13 @@ export class CanvasGameRenderer {
 
     // 3b. Ground rails, pass-under lanes, conveyor belts, pressure traps, and Trampolines
     if (rails.length > 0) {
-      drawGroundRailPass2D(ctx, rails, animTimeMs);
+      drawGroundRailPass2D(ctx, rails, animTimeMs, Boolean(castleLayout));
     }
     for (const belt of conveyors) {
       const floorLevel = (belt.floorLevel ?? 0) as 0 | 1;
       ctx.save();
       ctx.translate(floorOffsetXFor(floorLevel), floorOffsetYFor(floorLevel));
-      drawConveyorBelt2D(ctx, belt, animTimeMs);
+      drawConveyorBelt2D(ctx, belt, animTimeMs, floorLevel === 0 && Boolean(castleLayout));
       ctx.restore();
     }
     for (const trap of traps) {
@@ -922,28 +990,43 @@ export class CanvasGameRenderer {
       const boardWorldWidth = width * TILE_SIZE;
       const boardWorldHeight = height * TILE_SIZE;
 
-      // A restrained side face makes the raised deck's elevation legible without overlap.
-      ctx.fillStyle = 'rgba(9, 17, 29, 0.95)';
-      ctx.fillRect(boardX + 3, boardY + boardWorldHeight - 2, boardWorldWidth - 6, platform.elevationPx);
-      ctx.fillStyle = 'rgba(31, 47, 65, 0.9)';
-      ctx.fillRect(boardX + 5, boardY + boardWorldHeight - 2, boardWorldWidth - 10, 4);
+      // Carved ashlar stone retaining facade beneath castle platforms; flat bevel for other biomes
+      if (castleLayout) {
+        drawCastlePlatformElevation2D(ctx, boardX, boardY, boardWorldWidth, boardWorldHeight, platform.elevationPx);
+      } else {
+        ctx.fillStyle = 'rgba(9, 17, 29, 0.95)';
+        ctx.fillRect(boardX + 3, boardY + boardWorldHeight - 2, boardWorldWidth - 6, platform.elevationPx);
+        ctx.fillStyle = 'rgba(31, 47, 65, 0.9)';
+        ctx.fillRect(boardX + 5, boardY + boardWorldHeight - 2, boardWorldWidth - 10, 4);
+      }
 
       ctx.save();
       ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
       ctx.fillRect(boardX + 5, boardY + 5, boardWorldWidth - 10, boardWorldHeight - 10);
 
-      // Pass 1: matching biome floor sprites.
+      const platformCastleLayout: CastleCourtyardLayout | null = castleLayout
+        ? {
+            variant: castleLayout.variant,
+            surfaceTiles: platform.surfaceTiles ?? castleLayout.surfaceTiles,
+            keepBounds: { x: -10, y: -10, width: 0, height: 0 },
+            staircases: [],
+            torchPositions: [],
+          }
+        : null;
+
+      // Pass 1: matching floor sprites.
       for (let gy = y; gy < y + height; gy++) {
         for (let gx = x; gx < x + width; gx++) {
-          drawFloorTile2D(
-            ctx, gx, gy, gx * TILE_SIZE + boardOffsetX, gy * TILE_SIZE - platform.elevationPx,
-            CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH
-          );
-          const surface = platform.surfaceTiles?.[gy]?.[gx];
-          if (surface) {
-            drawArenaSurfaceTile2D(
-              ctx, gx, gy, gx * TILE_SIZE + boardOffsetX, gy * TILE_SIZE - platform.elevationPx, surface
-            );
+          const fx = gx * TILE_SIZE + boardOffsetX;
+          const fy = gy * TILE_SIZE - platform.elevationPx;
+          if (platformCastleLayout) {
+            drawCastleFloorTile2D(ctx, gx, gy, fx, fy, platformCastleLayout);
+          } else {
+            drawFloorTile2D(ctx, gx, gy, fx, fy, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
+            const surface = platform.surfaceTiles?.[gy]?.[gx];
+            if (surface) {
+              drawArenaSurfaceTile2D(ctx, gx, gy, fx, fy, surface);
+            }
           }
         }
       }
@@ -964,9 +1047,17 @@ export class CanvasGameRenderer {
           const px = gx * TILE_SIZE + boardOffsetX;
           const py = gy * TILE_SIZE - platform.elevationPx;
           if (tile === TileType.WALL) {
-            drawWallTile2D(ctx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, platform.tiles, wallTheme);
+            if (platformCastleLayout) {
+              drawCastleWallTile2D(ctx, gx, gy, px, py, platform.tiles, platformCastleLayout);
+            } else {
+              drawWallTile2D(ctx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, platform.tiles, wallTheme);
+            }
           } else if (tile === TileType.BLOCK) {
-            drawBlockTile2D(ctx, px, py, CLASSIC_ARENA_PALETTE, gx, gy, mapSalt, wallTheme);
+            if (platformCastleLayout) {
+              drawCastleBlockTile2D(ctx, px, py, gx, gy, mapSalt);
+            } else {
+              drawBlockTile2D(ctx, px, py, CLASSIC_ARENA_PALETTE, gx, gy, mapSalt, wallTheme);
+            }
           }
         }
       }
@@ -984,8 +1075,8 @@ export class CanvasGameRenderer {
           bottom: (point.y + 1) * TILE_SIZE - platform.elevationPx,
         }))
         .sort((a, b) => a.top - b.top);
-      ctx.strokeStyle = 'rgba(125, 211, 252, 0.95)';
-      ctx.lineWidth = 4;
+      ctx.strokeStyle = castleLayout ? 'rgba(203, 185, 143, 0.58)' : 'rgba(125, 211, 252, 0.95)';
+      ctx.lineWidth = castleLayout ? 3 : 4;
       ctx.beginPath();
       ctx.moveTo(frameLeft, frameTop);
       ctx.lineTo(frameRight, frameTop);
@@ -1014,6 +1105,11 @@ export class CanvasGameRenderer {
         const deckY = routeY - connection.risePx;
         const rampWidth = TILE_SIZE;
 
+        const drewCastleBridge =
+          Boolean(castleLayout) &&
+          drawCastlePlatformBridge2D(ctx, routeX, routeY, routeWidth, routeHeight, connection.risePx, rampWidth);
+
+        if (!drewCastleBridge) {
         ctx.save();
         // Visible underside and support beams distinguish the raised bridge from a flat strip.
         ctx.fillStyle = 'rgba(5, 12, 22, 0.9)';
@@ -1073,6 +1169,7 @@ export class CanvasGameRenderer {
           }
         }
         ctx.restore();
+        }
       }
     }
 
@@ -1379,7 +1476,11 @@ export class CanvasGameRenderer {
       ctx.fillRect(fpx + 2, fpy + 2, TILE_SIZE - 4, TILE_SIZE - 4);
       ctx.save();
       ctx.globalAlpha = Math.min(1, 0.35 + fb.progress * 0.65);
-      drawWallTile2D(ctx, fb.gx, fb.gy, fpx, fpy - dropOffset, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
+      if (castleLayout) {
+        drawCastleWallTile2D(ctx, fb.gx, fb.gy, fpx, fpy - dropOffset, tiles, castleLayout);
+      } else {
+        drawWallTile2D(ctx, fb.gx, fb.gy, fpx, fpy - dropOffset, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
+      }
       ctx.restore();
     }
 
@@ -1523,7 +1624,7 @@ export class CanvasGameRenderer {
       ctx.save();
       ctx.translate(floorOffsetXFor(cartFloor), floorOffsetYFor(cartFloor));
       ctx.globalAlpha = cAlpha;
-      drawMinecart2D(ctx, cart, rider, animTimeMs);
+      drawMinecart2D(ctx, cart, rider, animTimeMs, cartFloor === 0 && Boolean(castleLayout));
       ctx.restore();
     };
     const groundCarts = minecarts.filter((cart) => cart.hp > 0 && cart.elevation === 0 && !cart.isAirborne);
@@ -1607,11 +1708,16 @@ export class CanvasGameRenderer {
 
     // 12b. Elevated pass-under viaduct bridge spans + elevated/airborne Minecarts
     if (rails.length > 0) {
-      drawOverheadViaduct2D(ctx, rails, {
-        players: phase === 'title' ? [] : allPlayers,
-        enemies,
-        bombs,
-      });
+      drawOverheadViaduct2D(
+        ctx,
+        rails,
+        {
+          players: phase === 'title' ? [] : allPlayers,
+          enemies,
+          bombs,
+        },
+        Boolean(castleLayout)
+      );
     }
     const elevatedCarts = minecarts.filter((cart) => cart.hp > 0 && (cart.elevation > 0 || cart.isAirborne));
     for (const cart of elevatedCarts) drawCartOnItsBoard(cart);

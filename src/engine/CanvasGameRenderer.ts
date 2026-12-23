@@ -87,11 +87,22 @@ import {
   drawOverheadViaduct2D,
 } from './minecartSprites';
 
+function drawAtTileRotation2D(ctx: CanvasRenderingContext2D, px: number, py: number, rotation: number, draw: (x: number, y: number) => void): void {
+  const turns = ((Math.trunc(rotation) % 4) + 4) % 4;
+  if (turns === 0) { draw(px, py); return; }
+  ctx.save();
+  ctx.translate(px + TILE_SIZE / 2, py + TILE_SIZE / 2);
+  ctx.rotate((turns * Math.PI) / 2);
+  draw(-TILE_SIZE / 2, -TILE_SIZE / 2);
+  ctx.restore();
+}
+
 export interface RenderFrameInput {
   phase: GamePhase;
   gameMode?: GameModeId;
   cameraMode: CameraMode;
   tiles: TileType[][];
+  tileRotations?: number[][];
   platform?: RaisedPlatformLayer | null;
   castleLayout?: CastleCourtyardLayout | null;
   dirtTiles?: boolean[][];
@@ -335,7 +346,8 @@ export class CanvasGameRenderer {
     mapSalt = 0,
     dirtTiles?: boolean[][],
     wallTheme: WallThemeId = 'stone',
-    castleLayout: CastleCourtyardLayout | null = null
+    castleLayout: CastleCourtyardLayout | null = null,
+    tileRotations?: number[][]
   ): void {
     const tCtx = this.terrainCtx;
     const gridH = tiles.length;
@@ -407,17 +419,15 @@ export class CanvasGameRenderer {
       for (let tx = minX; tx <= maxX; tx++) {
         const tileType = tiles[ty][tx];
         if (tileType === TileType.WALL) {
-          if (castleLayout) {
-            drawCastleWallTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, tiles, castleLayout);
-          } else {
-            drawWallTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
-          }
+          drawAtTileRotation2D(tCtx, tx * TILE_SIZE, ty * TILE_SIZE, tileRotations?.[ty]?.[tx] ?? 0, (px, py) => {
+            if (castleLayout) drawCastleWallTile2D(tCtx, tx, ty, px, py, tiles, castleLayout);
+            else drawWallTile2D(tCtx, tx, ty, px, py, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
+          });
         } else if (tileType === TileType.BLOCK) {
-          if (castleLayout) {
-            drawCastleBlockTile2D(tCtx, tx * TILE_SIZE, ty * TILE_SIZE, tx, ty, mapSalt);
-          } else {
-            drawBlockTile2D(tCtx, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, tx, ty, mapSalt, wallTheme);
-          }
+          drawAtTileRotation2D(tCtx, tx * TILE_SIZE, ty * TILE_SIZE, tileRotations?.[ty]?.[tx] ?? 0, (px, py) => {
+            if (castleLayout) drawCastleBlockTile2D(tCtx, px, py, tx, ty, mapSalt);
+            else drawBlockTile2D(tCtx, px, py, CLASSIC_ARENA_PALETTE, tx, ty, mapSalt, wallTheme);
+          });
         }
       }
     }
@@ -567,7 +577,8 @@ export class CanvasGameRenderer {
     mapSalt = 0,
     dirtTiles?: boolean[][],
     wallTheme: WallThemeId = 'stone',
-    castleLayout: CastleCourtyardLayout | null = null
+    castleLayout: CastleCourtyardLayout | null = null,
+    tileRotations?: number[][]
   ): void {
     const gridH = tiles.length;
     const gridW = tiles[0]?.length ?? 0;
@@ -672,17 +683,15 @@ export class CanvasGameRenderer {
       for (let gx = 0; gx < gridW; gx++) {
         const tile = tiles[gy][gx];
         if (tile === TileType.WALL) {
-          if (castleLayout) {
-            drawCastleWallTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, tiles, castleLayout);
-          } else {
-            drawWallTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
-          }
+          drawAtTileRotation2D(tCtx, gx * TILE_SIZE, gy * TILE_SIZE, tileRotations?.[gy]?.[gx] ?? 0, (px, py) => {
+            if (castleLayout) drawCastleWallTile2D(tCtx, gx, gy, px, py, tiles, castleLayout);
+            else drawWallTile2D(tCtx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
+          });
         } else if (tile === TileType.BLOCK) {
-          if (castleLayout) {
-            drawCastleBlockTile2D(tCtx, gx * TILE_SIZE, gy * TILE_SIZE, gx, gy, mapSalt);
-          } else {
-            drawBlockTile2D(tCtx, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, gx, gy, mapSalt, wallTheme);
-          }
+          drawAtTileRotation2D(tCtx, gx * TILE_SIZE, gy * TILE_SIZE, tileRotations?.[gy]?.[gx] ?? 0, (px, py) => {
+            if (castleLayout) drawCastleBlockTile2D(tCtx, px, py, gx, gy, mapSalt);
+            else drawBlockTile2D(tCtx, px, py, gx, gy, mapSalt, wallTheme);
+          });
         }
       }
     }
@@ -803,6 +812,7 @@ export class CanvasGameRenderer {
       gameMode = 'roguelike',
       cameraMode,
       tiles,
+      tileRotations,
       platform = null,
       castleLayout = null,
       dirtTiles,
@@ -847,7 +857,7 @@ export class CanvasGameRenderer {
       : groundWorldH;
     const worldH = Math.max(groundWorldH, platformWorldBottom);
 
-    this.ensureTerrainCache(tiles, gridRevision, mapSalt, dirtTiles, wallTheme, castleLayout);
+    this.ensureTerrainCache(tiles, gridRevision, mapSalt, dirtTiles, wallTheme, castleLayout, tileRotations);
     this.updateParticles(dtSec);
     const { topInset } = this.updateCamera2D(
       phase,

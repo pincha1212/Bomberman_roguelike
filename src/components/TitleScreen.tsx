@@ -26,6 +26,7 @@ interface TitleScreenProps {
   onSelectP2Character: (charId: CharacterId) => void;
   onStartGame: () => void;
   onResumeSavedGame: () => void;
+  onOpenMapEditor: () => void;
   onToggleFullscreen: () => void;
 }
 
@@ -53,6 +54,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onSelectP2Character,
   onStartGame,
   onResumeSavedGame,
+  onOpenMapEditor,
   onToggleFullscreen,
 }) => {
   const [activeTab, setActiveTab] = useState<'play' | 'leaderboard'>('play');
@@ -372,6 +374,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             style={{ backgroundColor: activeModeDef.accentColor }}
           >
             EMPEZAR {activeModeDef.name.toUpperCase()}
+          </button>
+          <button type="button" onClick={onOpenMapEditor}
+            className="w-full rounded-xl border border-sky-400/45 bg-sky-500/10 px-4 py-2.5 text-[11px] font-black tracking-wider text-sky-200 transition hover:bg-sky-500/20 cursor-pointer">
+            EDITOR DE MAPAS
           </button>
         </div>
 

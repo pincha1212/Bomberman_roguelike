@@ -10,6 +10,8 @@ import { GameOverModal, PauseModal } from './components/Modals';
 import { ArcadeScoreboardBar, PlayingHud } from './components/PlayingHud';
 import { TitleScreen } from './components/TitleScreen';
 import { BiomePizzaSelector } from './components/BiomePizzaSelector';
+import { MapEditor } from './components/MapEditor';
+import type { CustomMapData } from './game/mapEditor';
 
 function readInitialQuality(): QualityLevel {
   try {
@@ -45,6 +47,7 @@ export const App: React.FC = () => {
   const [localP2Enabled, setLocalP2Enabled] = useState(false);
   const [localP2Character, setLocalP2Character] = useState<CharacterId>('ignis');
   const [showBiomeSelector, setShowBiomeSelector] = useState(false);
+  const [showMapEditor, setShowMapEditor] = useState(false);
   const [selectedStartLevel, setSelectedStartLevel] = useState(1);
 
   const [gameSummary, setGameSummary] = useState<GameSummary | null>(null);
@@ -240,7 +243,7 @@ export const App: React.FC = () => {
         </>
       )}
 
-      {phase === 'title' && !showBiomeSelector && (
+      {phase === 'title' && !showBiomeSelector && !showMapEditor && (
         <TitleScreen
           currentUser={currentUser}
           quality={hud?.quality ?? initialQuality}
@@ -293,7 +296,22 @@ export const App: React.FC = () => {
             setGameSummary(null);
             simRef.current?.resumeSavedGame();
           }}
+          onOpenMapEditor={() => {
+            setShowBiomeSelector(false);
+            setShowMapEditor(true);
+          }}
           onToggleFullscreen={toggleFullscreen}
+        />
+      )}
+
+      {phase === 'title' && showMapEditor && (
+        <MapEditor
+          onBack={() => setShowMapEditor(false)}
+          onPlay={(customMap: CustomMapData) => {
+            setShowMapEditor(false);
+            setGameSummary(null);
+            simRef.current?.startCustomMap(customMap);
+          }}
         />
       )}
 

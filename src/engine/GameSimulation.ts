@@ -1,4 +1,5 @@
 import { createRng, generateArcadeStage } from '../game/dungeon';
+import { isCustomMapPlayable, normalizeCustomMapData, type CustomMapData } from '../game/mapEditor';
 import { getBotRosterExcluding, getCharacterDef } from '../game/characters';
 import { ExplosionAfterglow } from '../game/lighting';
 import {
@@ -276,6 +277,8 @@ export class GameSimulation {
 
   /** Original arena grid used by map layout, spawns, enemies and stage rules. */
   private tiles: TileType[][] = [];
+  private tileRotations: number[][] = [];
+  private activeCustomMap: CustomMapData | null = null;
   /** Extended collision grid used only by players and their bombs on the main floor. */
   private connectedGroundTiles: TileType[][] | null = null;
   private platform: RaisedPlatformLayer | null = null;
@@ -550,6 +553,7 @@ export class GameSimulation {
     this.clearAllInputs();
     this.level = 1;
     this.currentIsBoss = false;
+    this.activeCustomMap = null;
     this.player = this.createInitialPlayer(this.selectedCharacterId, 'p1', 'local1', 'none');
     this.players = [this.player];
     this.afterglows = [];
@@ -566,6 +570,7 @@ export class GameSimulation {
           characterId?: CharacterId;
           localP2?: boolean;
           localP2CharacterId?: CharacterId;
+          customMap?: CustomMapData;
         }
   ): void {
     this.clearAllInputs();
@@ -573,6 +578,7 @@ export class GameSimulation {
 
     const opts = typeof optionsOrLevel === 'number' ? { initialLevel: optionsOrLevel } : (optionsOrLevel ?? {});
     const startLv = Math.max(1, Math.floor(opts.initialLevel ?? 1));
+    this.activeCustomMap = opts.customMap ? normalizeCustomMapData(opts.customMap) : null;
     if (opts.gameMode) this.gameMode = opts.gameMode;
     if (opts.characterId) this.selectedCharacterId = opts.characterId;
     if (typeof opts.localP2 === 'boolean') this.localP2Enabled = opts.localP2;
@@ -628,6 +634,13 @@ export class GameSimulation {
     }
     this.emitHud(true);
     this.mountEl.focus();
+  }
+
+  public startCustomMap(value: CustomMapData): boolean {
+    const customMap = normalizeCustomMapData(value);
+    if (!customMap || !isCustomMapPlayable(customMap)) return false;
+    this.startNewGame({ initialLevel: 1, gameMode: 'roguelike', characterId: this.selectedCharacterId, customMap });
+    return true;
   }
 
   public resumeSavedGame(): boolean {
@@ -1368,6 +1381,25 @@ export class GameSimulation {
       playerCount: modeDef.maxPlayers,
     });
 
+    if (this.activeCustomMap) {
+      generated.width = this.activeCustomMap.width;
+      generated.height = this.activeCustomMap.height;
+      generated.tiles = this.activeCustomMap.tiles.map((row) => [...row]);
+      generated.platform = null;
+      generated.castleLayout = null;
+      generated.trampolines = [];
+      generated.enemySpawns = generated.enemySpawns.filter((spawn) =>
+        spawn.gx > 0 && spawn.gy > 0 && spawn.gx < generated.width - 1 && spawn.gy < generated.height - 1
+      );
+      generated.itemSpawns = generated.itemSpawns.filter((spawn) =>
+        spawn.gx > 0 && spawn.gy > 0 && spawn.gx < generated.width - 1 && spawn.gy < generated.height - 1 &&
+        generated.tiles[spawn.gy]?.[spawn.gx] === TileType.EMPTY
+      );
+    }
+
+    this.tileRotations = this.activeCustomMap
+      ? this.activeCustomMap.rotations.map((row) => [...row])
+      : generated.tiles.map((row) => row.map(() => 0));
     this.tiles = generated.tiles;
     this.platform = generated.platform ?? null;
     this.castleLayout = generated.castleLayout ?? null;
@@ -4168,7 +4200,7 @@ export class GameSimulation {
       this.gridRevision += 1;
       if (changedTiles.length <= 12) {
         for (const pt of changedTiles) {
-          this.renderer.updateTerrainTile(pt.x, pt.y, this.tiles, this.mapVisualSalt, this.dirtTiles, this.wallTheme, this.castleLayout);
+          this.renderer.updateTerrainTile(pt.x, pt.y, this.tiles, this.mapVisualSalt, this.dirtTiles, this.wallTheme, this.castleLayout, this.tileRotations);
         }
       } else {
         this.renderer.invalidateTerrain();
@@ -5954,6 +5986,7 @@ export class GameSimulation {
       gameMode: this.gameMode,
       cameraMode: this.cameraMode,
       tiles: this.tiles,
+      tileRotations: this.tileRotations,
       platform: this.platform,
       castleLayout: this.castleLayout,
       dirtTiles: this.dirtTiles,

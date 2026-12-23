@@ -15,7 +15,11 @@ import {
   getReachableNonWallTiles,
   hasWalkableArticulationPoint,
 } from './dungeon';
-import { generateMinecartTrackNetwork } from './minecart';
+import {
+  directionsToOrthoMask,
+  generateMinecartTrackNetwork,
+  getEditorRailPorts,
+} from './minecart';
 import { isBossStage } from './rules';
 import { TileType, type CustomRailTile, type Direction, type EditorRailKind, type GridPoint } from './types';
 
@@ -1427,6 +1431,79 @@ function railDirectionsToEditorPiece(
   const editorKind: EditorRailKind = kind === 'boost' ? 'boost' : 'straight';
   if (l || r) return { kind: editorKind, rotation: 1 };
   return { kind: editorKind, rotation: 0 };
+}
+
+/**
+ * Auto-connects custom minecart rails in `rails` so adjacent orthogonal tracks automatically
+ * morph into straight segments, 90° curves, or T-forks while keeping boost pads and isolated
+ * single pieces (or intentional 1-cell jump gaps) at their chosen kind/orientation.
+ */
+export function autoConnectCustomRails(
+  rails: readonly CustomRailTile[],
+  center?: GridPoint
+): CustomRailTile[] {
+  const byKey = new Map<string, CustomRailTile>();
+  for (const r of rails) {
+    byKey.set(`${r.gx},${r.gy}`, r);
+  }
+  const affectedKeys = new Set<string>();
+  if (center) {
+    for (const [dx, dy] of [
+      [0, 0],
+      [0, -1],
+      [1, 0],
+      [0, 1],
+      [-1, 0],
+    ]) {
+      const k = `${center.x + dx},${center.y + dy}`;
+      if (byKey.has(k)) affectedKeys.add(k);
+    }
+  } else {
+    for (const k of byKey.keys()) affectedKeys.add(k);
+  }
+
+  return rails.map((rail) => {
+    if (!affectedKeys.has(`${rail.gx},${rail.gy}`)) return rail;
+    const dirs: Direction[] = [];
+    if (byKey.has(`${rail.gx},${rail.gy - 1}`)) dirs.push('up');
+    if (byKey.has(`${rail.gx + 1},${rail.gy}`)) dirs.push('right');
+    if (byKey.has(`${rail.gx},${rail.gy + 1}`)) dirs.push('down');
+    if (byKey.has(`${rail.gx - 1},${rail.gy}`)) dirs.push('left');
+
+    if (dirs.length === 0) return rail;
+
+    if (rail.kind === 'boost') {
+      const hasH = dirs.includes('left') || dirs.includes('right');
+      const hasV = dirs.includes('up') || dirs.includes('down');
+      if (hasH && !hasV) return { ...rail, rotation: 1 };
+      if (hasV && !hasH) return { ...rail, rotation: 0 };
+      return rail;
+    }
+
+    const piece = railDirectionsToEditorPiece(dirs, rail.kind);
+    if (!piece) return rail;
+    if (piece.kind === rail.kind && piece.rotation === rail.rotation) return rail;
+    return { ...rail, kind: piece.kind, rotation: piece.rotation };
+  });
+}
+
+/**
+ * Computes the orthogonal visual connection mask (`ORTHO_DIR_*`) for rendering a `CustomRailTile`
+ * in the Map Editor using the exact same `pathRail_*` sprites used during gameplay.
+ */
+export function getCustomRailVisualMask(
+  rail: CustomRailTile,
+  railLookup: ReadonlyMap<string, CustomRailTile>
+): number {
+  const adjDirs: Direction[] = [];
+  if (railLookup.has(`${rail.gx},${rail.gy - 1}`)) adjDirs.push('up');
+  if (railLookup.has(`${rail.gx + 1},${rail.gy}`)) adjDirs.push('right');
+  if (railLookup.has(`${rail.gx},${rail.gy + 1}`)) adjDirs.push('down');
+  if (railLookup.has(`${rail.gx - 1},${rail.gy}`)) adjDirs.push('left');
+  if (adjDirs.length > 0) {
+    return directionsToOrthoMask(adjDirs);
+  }
+  return directionsToOrthoMask(getEditorRailPorts(rail));
 }
 
 /**

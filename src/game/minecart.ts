@@ -10,6 +10,14 @@ import {
   TILE_SIZE,
 } from './types';
 import { areOnSameFloor } from './platforms';
+import {
+  ORTHO_DIR_E,
+  ORTHO_DIR_N,
+  ORTHO_DIR_S,
+  ORTHO_DIR_W,
+  resolveOrthoAutotile,
+  type ResolvedOrthoTile,
+} from '../engine/orthogonalAutotileAtlas';
 
 export const MINECART_SIZE = 34;
 export const MINECART_MAX_HP = 3;
@@ -44,18 +52,55 @@ export function buildRailMap(rails: readonly RailSegment[]): Map<string, RailSeg
 const RAIL_DIRECTIONS:readonly Direction[]=['up','right','down','left'];
 const RAIL_VECTORS:Record<Direction,{dx:number;dy:number}>={up:{dx:0,dy:-1},right:{dx:1,dy:0},down:{dx:0,dy:1},left:{dx:-1,dy:0}};
 function rotateRailDirection(d:Direction,turns:number):Direction{return RAIL_DIRECTIONS[(RAIL_DIRECTIONS.indexOf(d)+turns)%4] as Direction;}
-function getEditorRailPorts(rail:CustomRailTile):Direction[]{
+export function getEditorRailPorts(rail:CustomRailTile):Direction[]{
  if(rail.kind==='straight'||rail.kind==='boost')return rail.rotation%2===0?['up','down']:['left','right'];
- const base:Direction[]=rail.kind==='curve'?['up','right']:['up','left','right'];
+ // Base fork matches editor glyph '┬' (down/left/right) and railDirectionsToEditorPiece rotation table.
+ const base:Direction[]=rail.kind==='curve'?['up','right']:['down','left','right'];
  return base.map(d=>rotateRailDirection(d,rail.rotation));
+}
+export function directionsToOrthoMask(directions:readonly Direction[]):number{
+ let mask=0;
+ for(const d of directions){
+  if(d==='up')mask|=ORTHO_DIR_N;
+  else if(d==='right')mask|=ORTHO_DIR_E;
+  else if(d==='down')mask|=ORTHO_DIR_S;
+  else if(d==='left')mask|=ORTHO_DIR_W;
+ }
+ return mask;
+}
+/** Resolves the visual N/E/S/W connection bitmask for a gameplay RailSegment. */
+export function resolveRailVisualMask(rail:RailSegment):number{
+ if(rail.linkedConnections!==undefined){
+  const active=[...rail.linkedConnections,...(rail.jumpConnections??[])];
+  if(active.length>0)return directionsToOrthoMask(active);
+ }
+ return directionsToOrthoMask(rail.connections);
+}
+/** Resolves a gameplay RailSegment onto a real edge-to-edge pathRail_* sprite from the orthogonal tileset. */
+export function resolveRailVisualTile(rail:RailSegment):ResolvedOrthoTile{
+ const mask=resolveRailVisualMask(rail);
+ return resolveOrthoAutotile('rail',mask,rail.gx,rail.gy);
 }
 /** Builds a flat track from editor pieces and leaves only intentional one-cell gaps jumpable. */
 export function buildCustomMinecartTrackNetwork(customRails:readonly CustomRailTile[],floorTiles:readonly TileType[][]):{rails:RailSegment[];gapTiles:GridPoint[];spawnRails:RailSegment[]}{
  const byKey=new Map(customRails.map(r=>[railKey(r.gx,r.gy),r]));
- const ports=new Map(customRails.map(r=>[railKey(r.gx,r.gy),getEditorRailPorts(r)]));
+ const basePorts=new Map(customRails.map(r=>[railKey(r.gx,r.gy),getEditorRailPorts(r)]));
+ const ports=new Map<string,Direction[]>();
+ for(const r of customRails){
+  const k=railKey(r.gx,r.gy);
+  const own=basePorts.get(k)??[];
+  if(r.kind==='fork'&&RAIL_DIRECTIONS.every(d=>{
+   const v=RAIL_VECTORS[d],nk=railKey(r.gx+v.dx,r.gy+v.dy),other=byKey.get(nk);
+   return Boolean(other&&(other.kind==='fork'||(basePorts.get(nk)??[]).includes(OPPOSITE_DIR[d])));
+  })){
+   ports.set(k,[...RAIL_DIRECTIONS]);
+  }else{
+   ports.set(k,own);
+  }
+ }
  const gaps=new Map<string,GridPoint>();
  const rails=customRails.map((r):RailSegment=>{
-  const own=getEditorRailPorts(r);
+  const own=ports.get(railKey(r.gx,r.gy))??getEditorRailPorts(r);
   const linked=own.filter(d=>{const v=RAIL_VECTORS[d],other=byKey.get(railKey(r.gx+v.dx,r.gy+v.dy));return Boolean(other&&(ports.get(railKey(other.gx,other.gy))??[]).includes(OPPOSITE_DIR[d]));});
   const jumps=own.filter(d=>{
    const v=RAIL_VECTORS[d],gx=r.gx+v.dx,gy=r.gy+v.dy;

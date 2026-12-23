@@ -17,6 +17,8 @@ import {
   ORTHO_TILESET_SHEET_HEIGHT,
   ORTHO_TILESET_SHEET_WIDTH,
   ORTHO_TILE_CATEGORIES,
+  BRIDGE_ORTHO_TILE_SPECS,
+  STAIRS_ORTHO_TILE_SPECS,
   WIDE_ORTHO_TILE_SPECS,
   computeOrthoAutotileUpdates,
   computeOrthoBoardReconnectUpdates,
@@ -28,9 +30,11 @@ import {
   getOrthoTilePorts,
   getOrthoTileRegion,
   getOrthoTileRegionsByCategory,
+  isBridgeFloorKey,
   isOrthoStraightKey,
   isOrthoTileKey,
   isOrthoTransparentOverlay,
+  isStairsFloorKey,
   pickOrthoCobbleKey,
   pickOrthoDirtKey,
   pickOrthoGrassKey,
@@ -353,3 +357,131 @@ test('wide 47-tile corner merging turns adjacent 2x2 and 3x3 paths into one larg
   assert.equal(resolveOrthoBlobAutotile('rail', 15, 15, 1, 1).key.includes('_w_'), false);
 });
 
+test('bridges and stairs support H/V, all 4 corners, T/cross, and 4+ block wide autotiling without stairs turning into wood', () => {
+  assert.ok(BRIDGE_ORTHO_TILE_SPECS.length >= 28);
+  assert.ok(STAIRS_ORTHO_TILE_SPECS.length >= 28);
+  assert.equal(getOrthoFamilyFromKey('pathBridge_0'), 'bridge');
+  assert.equal(getOrthoFamilyFromKey('pathBridge_8'), 'stairs');
+  assert.equal(getOrthoFamilyFromKey('pathBridge_9'), 'stairs');
+  assert.equal(getOrthoFamilyFromKey('pathEdge_6'), 'stairs');
+  assert.equal(getOrthoFamilyFromKey('pathEdge_7'), 'stairs');
+  assert.equal(isStairsFloorKey('pathBridge_8'), true);
+  assert.equal(isStairsFloorKey('pathBridge_0'), false);
+  assert.equal(isBridgeFloorKey('pathStairs_m_15_15'), true);
+  assert.equal(isOrthoStraightKey('pathBridge_8'), true);
+  assert.equal(isOrthoStraightKey('pathEdge_6'), true);
+  assert.equal(isOrthoStraightKey('pathEdge_7'), false);
+
+  // Every cardinal bitmask resolves validly within its own family
+  for (const family of ['bridge', 'stairs'] as const) {
+    for (let mask = 0; mask < 16; mask++) {
+      const resolved = resolveOrthoAutotile(family, mask, 2, 3);
+      assert.equal(isOrthoTileKey(resolved.key), true, `${family} mask=${mask} -> ${resolved.key}`);
+      assert.equal(getOrthoFamilyFromKey(resolved.key), family);
+      assert.equal(resolved.mask, mask);
+    }
+  }
+
+  // Horizontal & vertical straights plus L-corner for stairs stay in 'stairs' family
+  assert.equal(
+    resolveOrthoAutotile('stairs', ORTHO_DIR_N | ORTHO_DIR_S).key,
+    `pathStairs_m_${ORTHO_DIR_N | ORTHO_DIR_S}_0`
+  );
+  assert.equal(
+    resolveOrthoAutotile('stairs', ORTHO_DIR_E | ORTHO_DIR_W).key,
+    `pathStairs_m_${ORTHO_DIR_E | ORTHO_DIR_W}_0`
+  );
+  assert.equal(
+    resolveOrthoAutotile('stairs', ORTHO_DIR_E | ORTHO_DIR_S).key,
+    `pathStairs_m_${ORTHO_DIR_E | ORTHO_DIR_S}_0`
+  );
+
+  // 4x4 wide bridge cluster resolves center interiors to full deck m_15_15 and outer corners to m_card_corner
+  const bridge4x4: (string | null)[][] = Array.from({ length: 4 }, () =>
+    Array.from({ length: 4 }, () => 'pathBridge_0')
+  );
+  const bUpdates = computeOrthoBoardReconnectUpdates(bridge4x4);
+  const bMap = new Map(bUpdates.map((u) => [`${u.gx},${u.gy}`, u]));
+  assert.equal(bMap.get('1,1')?.key, 'pathBridge_m_15_15');
+  assert.equal(bMap.get('2,2')?.key, 'pathBridge_m_15_15');
+  assert.equal(bMap.get('0,0')?.key, `pathBridge_m_${ORTHO_DIR_E | ORTHO_DIR_S}_${ORTHO_CORNER_SE}`);
+  assert.equal(bMap.get('3,3')?.key, `pathBridge_m_${ORTHO_DIR_N | ORTHO_DIR_W}_${ORTHO_CORNER_NW}`);
+  assert.equal(bMap.get('1,0')?.key, `pathBridge_m_${ORTHO_DIR_E | ORTHO_DIR_S | ORTHO_DIR_W}_${ORTHO_CORNER_SE | ORTHO_CORNER_SW}`);
+
+  // 4x4 wide stone stairs cluster stays strictly in pathStairs_m_* (never replaced with wooden pathBridge_0)
+  const stairs4x4: (string | null)[][] = Array.from({ length: 4 }, () =>
+    Array.from({ length: 4 }, () => 'pathBridge_8')
+  );
+  const sUpdates = computeOrthoBoardReconnectUpdates(stairs4x4);
+  const sMap = new Map(sUpdates.map((u) => [`${u.gx},${u.gy}`, u]));
+  assert.equal(sMap.get('1,1')?.key, 'pathStairs_m_15_15');
+  assert.equal(sMap.get('0,0')?.key, `pathStairs_m_${ORTHO_DIR_E | ORTHO_DIR_S}_${ORTHO_CORNER_SE}`);
+  assert.equal(sMap.get('3,3')?.key, `pathStairs_m_${ORTHO_DIR_N | ORTHO_DIR_W}_${ORTHO_CORNER_NW}`);
+
+  // Live tile-by-tile placement of stone stairs updates orthogonal & diagonal neighbors immediately (2x2 merge)
+  const liveStairs: (string | null)[][] = [
+    ['pathStairs_m_6_0', 'pathStairs_m_12_0'],
+    ['pathStairs_m_3_0', null],
+  ];
+  const liveUpdates = computeOrthoAutotileUpdates(liveStairs, 1, 1, 'stairs');
+  const liveMap = new Map(liveUpdates.map((u) => [`${u.gx},${u.gy}`, u]));
+  assert.equal(liveMap.get('1,1')?.key, `pathStairs_m_${ORTHO_DIR_N | ORTHO_DIR_W}_${ORTHO_CORNER_NW}`);
+  assert.equal(liveMap.get('0,0')?.key, `pathStairs_m_${ORTHO_DIR_E | ORTHO_DIR_S}_${ORTHO_CORNER_SE}`);
+  assert.equal(liveMap.get('1,0')?.key, `pathStairs_m_${ORTHO_DIR_S | ORTHO_DIR_W}_${ORTHO_CORNER_SW}`);
+  assert.equal(liveMap.get('0,1')?.key, `pathStairs_m_${ORTHO_DIR_N | ORTHO_DIR_E}_${ORTHO_CORNER_NE}`);
+
+  // Bridge <-> stairs cross-connection works cleanly along shared edge
+  const mixedGrid: (string | null)[][] = [
+    [null, null, null, null],
+    ['pathBridge_0', 'pathBridge_0', 'pathBridge_8', 'pathBridge_8'],
+    [null, null, null, null],
+  ];
+  const mUpdates = computeOrthoBoardReconnectUpdates(mixedGrid);
+  const mMap = new Map(mUpdates.map((u) => [`${u.gx},${u.gy}`, u]));
+  assert.equal(mMap.get('1,1')?.key, 'pathBridge_0');
+  assert.equal(mMap.get('2,1')?.key, `pathStairs_m_${ORTHO_DIR_E | ORTHO_DIR_W}_0`);
+  assert.equal(getOrthoFamilyFromKey(mMap.get('2,1')?.key), 'stairs');
+
+  // Stone stairs placed directly over void connect cleanly to neighboring stairs/bridges AND refresh neighbors
+  const voidStairsGrid: (string | null)[][] = [
+    [null, null, null],
+    ['pathBridge_0', null, 'pathBridge_8'],
+    [null, null, null],
+  ];
+  const voidMask: boolean[][] = [
+    [false, true, false],
+    [false, true, false],
+    [false, true, false],
+  ];
+  const voidStairUpdates = computeOrthoAutotileUpdates(voidStairsGrid, 1, 1, 'stairs', voidMask);
+  const voidCenter = voidStairUpdates.find((u) => u.gx === 1 && u.gy === 1);
+  assert.equal(voidCenter?.key, `pathStairs_m_${ORTHO_DIR_E | ORTHO_DIR_W}_0`);
+  const voidRight = voidStairUpdates.find((u) => u.gx === 2 && u.gy === 1);
+  assert.equal(voidRight?.key, `pathStairs_m_${ORTHO_DIR_W}_0`);
+
+  // Rail corners, end-caps, and T-junctions match real spritesheet openings
+  assert.equal(getOrthoTilePorts('pathRail_4', 0), ORTHO_DIR_N | ORTHO_DIR_W);
+  assert.equal(getOrthoTilePorts('pathRail_9', 0), ORTHO_DIR_E);
+  assert.equal(getOrthoTilePorts('pathRail_10', 0), ORTHO_DIR_N);
+  for (const dirMask of [
+    ORTHO_DIR_N | ORTHO_DIR_E,
+    ORTHO_DIR_N | ORTHO_DIR_W,
+    ORTHO_DIR_E | ORTHO_DIR_S,
+    ORTHO_DIR_S | ORTHO_DIR_W,
+    ORTHO_DIR_N,
+    ORTHO_DIR_E,
+    ORTHO_DIR_S,
+    ORTHO_DIR_W,
+  ]) {
+    const r = resolveOrthoAutotile('rail', dirMask, 1, 2);
+    assert.equal(getOrthoTilePorts(r.key, r.rotation), dirMask);
+  }
+  assert.equal(getOrthoTilePorts('pathRail_5', 0), ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_W);
+  assert.equal(getOrthoTilePorts('pathRail_6', 0), ORTHO_DIR_E | ORTHO_DIR_S | ORTHO_DIR_W);
+  for (let i = 0; i < 6; i++) {
+    const tSouth = resolveOrthoAutotile('rail', ORTHO_DIR_E | ORTHO_DIR_S | ORTHO_DIR_W, i, 2);
+    assert.equal(getOrthoTilePorts(tSouth.key, tSouth.rotation), ORTHO_DIR_E | ORTHO_DIR_S | ORTHO_DIR_W);
+    const tNorth = resolveOrthoAutotile('rail', ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_W, i, 2);
+    assert.equal(getOrthoTilePorts(tNorth.key, tNorth.rotation), ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_W);
+  }
+});

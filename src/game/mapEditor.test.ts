@@ -11,10 +11,12 @@ import {
   LEGACY_CUSTOM_MAP_V2_STORAGE_KEY,
   MAP_SHAPE_PRESETS,
   applyMapShapePreset,
+  autoConnectCustomRails,
   connectAllMapPaths,
   createDefaultCustomMap,
   createMapFromGameLevel,
   deleteLevelOverride,
+  getCustomRailVisualMask,
   getGridLineCells,
   getOrthogonalGridLineCells,
   getMapSpawnPoints,
@@ -38,6 +40,7 @@ import {
   getMapSpawnSafeTiles,
   type MapStorage,
 } from './mapEditor';
+import { ORTHO_DIR_E, ORTHO_DIR_S, ORTHO_DIR_W } from '../engine/orthogonalAutotileAtlas';
 
 function memoryStorage(initial: Record<string, string> = {}): MapStorage {
   const values = new Map(Object.entries(initial));
@@ -642,6 +645,80 @@ test('generateRandomMapLayers selectively combines floors, walls, and blocks wit
   assert.equal(floorsOnly.tiles[9][9], TileType.BLOCK);
   assert.ok(floorsOnly.floorTiles[1][1] !== null);
 });
+
+test('autoConnectCustomRails morphs corners/forks, preserves boost kind, and leaves isolated rails or jump gaps intact', () => {
+  const connected = autoConnectCustomRails([
+    { gx: 4, gy: 5, kind: 'straight', rotation: 0 },
+    { gx: 5, gy: 5, kind: 'straight', rotation: 0 },
+    { gx: 6, gy: 5, kind: 'straight', rotation: 0 },
+    { gx: 5, gy: 6, kind: 'straight', rotation: 1 },
+    { gx: 8, gy: 5, kind: 'boost', rotation: 0 },
+    { gx: 9, gy: 5, kind: 'straight', rotation: 0 },
+    { gx: 11, gy: 5, kind: 'straight', rotation: 1 }, // across 1-cell jump gap from (9,5)
+    { gx: 3, gy: 9, kind: 'curve', rotation: 2 }, // isolated
+  ]);
+  const byKey = new Map(connected.map((r) => [`${r.gx},${r.gy}`, r]));
+  assert.deepEqual(byKey.get('4,5'), { gx: 4, gy: 5, kind: 'straight', rotation: 1 });
+  assert.deepEqual(byKey.get('5,5'), { gx: 5, gy: 5, kind: 'fork', rotation: 0 });
+  assert.deepEqual(byKey.get('6,5'), { gx: 6, gy: 5, kind: 'straight', rotation: 1 });
+  assert.deepEqual(byKey.get('5,6'), { gx: 5, gy: 6, kind: 'straight', rotation: 0 });
+  // Boost keeps kind='boost' and aligns horizontally with neighbor at (9,5)
+  assert.deepEqual(byKey.get('8,5'), { gx: 8, gy: 5, kind: 'boost', rotation: 1 });
+  // Isolated & jump-gap pieces keep chosen kind/orientation
+  assert.deepEqual(byKey.get('11,5'), { gx: 11, gy: 5, kind: 'straight', rotation: 1 });
+  assert.deepEqual(byKey.get('3,9'), { gx: 3, gy: 9, kind: 'curve', rotation: 2 });
+
+  // L-corner becomes curve
+  const corner = autoConnectCustomRails([
+    { gx: 2, gy: 2, kind: 'straight', rotation: 0 },
+    { gx: 3, gy: 2, kind: 'straight', rotation: 0 },
+    { gx: 2, gy: 3, kind: 'straight', rotation: 1 },
+  ]);
+  assert.deepEqual(corner[0], { gx: 2, gy: 2, kind: 'curve', rotation: 1 });
+
+  // Visual mask uses neighbors when adjacent and own ports when isolated
+  assert.equal(getCustomRailVisualMask(byKey.get('5,5')!, byKey), ORTHO_DIR_E | ORTHO_DIR_S | ORTHO_DIR_W);
+  assert.equal(getCustomRailVisualMask(byKey.get('3,9')!, byKey), ORTHO_DIR_S | ORTHO_DIR_W);
+});
+
+test('ensureSolidPerimeterWalls keeps bridged void cells walkable and persists bridge+rail over void', () => {
+  const storage = memoryStorage();
+  const map = createDefaultCustomMap(16, 16);
+  // Carve a vertical void moat along x=7,8
+  for (let y = 1; y < 15; y++) {
+    map.voidMask[y][7] = true;
+    map.voidMask[y][8] = true;
+    map.tiles[y][7] = TileType.WALL;
+    map.tiles[y][8] = TileType.WALL;
+  }
+  // Place bridge tiles across the void at y=5
+  map.floorTiles[5][7] = 'pathBridge_0';
+  map.floorTiles[5][8] = 'pathBridge_0';
+  map.tiles[5][7] = TileType.WALL; // simulate legacy/uncleaned tile under bridge
+  map.tiles[5][8] = TileType.EMPTY;
+  map.rails.push({ gx: 7, gy: 5, kind: 'straight', rotation: 1 });
+
+  ensureSolidPerimeterWalls(map.tiles, map.voidMask, map.floorTiles);
+
+  // Bridged void cells must be walkable (EMPTY), unbridged void cells stay WALL
+  assert.equal(map.tiles[5][7], TileType.EMPTY);
+  assert.equal(map.tiles[5][8], TileType.EMPTY);
+  assert.equal(map.tiles[4][7], TileType.WALL);
+  assert.equal(map.tiles[6][7], TileType.WALL);
+  // Land cells bordering the bridge (6,5) and (9,5) are NOT forced to WALL because adjacent void is bridged
+  assert.notEqual(map.tiles[5][6], TileType.WALL);
+  assert.notEqual(map.tiles[5][9], TileType.WALL);
+
+  // Save/load preserves bridge floorTiles and rail over void
+  assert.equal(saveCustomMap(map, storage), true);
+  const loaded = loadSavedCustomMap(storage);
+  assert.ok(loaded);
+  assert.equal(loaded.voidMask[5][7], true);
+  assert.equal(loaded.floorTiles[5][7], 'pathBridge_0');
+  assert.equal(loaded.tiles[5][7], TileType.EMPTY);
+  assert.deepEqual(loaded.rails, [{ gx: 7, gy: 5, kind: 'straight', rotation: 1 }]);
+});
+
 
 
 

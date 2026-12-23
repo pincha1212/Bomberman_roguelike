@@ -20,13 +20,21 @@ import {
   drawCastleRampSegment2D,
   drawCastleViaductSpan2D,
 } from './castleCourtyardSprites';
+import {
+  ORTHO_DIR_E,
+  ORTHO_DIR_W,
+  drawOrthoTileSprite2D,
+  getOrthoTilesetVersion,
+} from './orthogonalAutotileAtlas';
+import { resolveRailVisualTile } from '../game/minecart';
+import { getCharacterActionPoseSprite } from './sprites2d';
 
 const OUTLINE = '#0b1020';
 const VIADUCT_LIFT_PX = 25;
 
 let minecartSpriteVersion = 0;
 export function getMinecartSpriteVersion(): number {
-  return minecartSpriteVersion;
+  return minecartSpriteVersion + getOrthoTilesetVersion();
 }
 
 function keyMagentaRegion(
@@ -170,8 +178,34 @@ function keyMagentaRegion(
 }
 
 const newRailSprites: Record<string, HTMLCanvasElement> = {};
+const minecartVehicleSprites: Partial<Record<Direction, HTMLCanvasElement>> = {};
 
 if (typeof Image !== 'undefined') {
+  const vImg = new Image();
+  const bakeVehicleSheet = () => {
+    try {
+      const W = vImg.naturalWidth;
+      const H = vImg.naturalHeight;
+      if (!W || !H) return;
+      const hw = Math.floor(W / 2);
+      const hh = Math.floor(H / 2);
+      const down = keyMagentaRegion(vImg, 0, 0, hw, hh, true);
+      const up = keyMagentaRegion(vImg, hw, 0, W - hw, hh, true);
+      const left = keyMagentaRegion(vImg, 0, hh, hw, H - hh, true);
+      const right = keyMagentaRegion(vImg, hw, hh, W - hw, H - hh, true);
+      if (down) minecartVehicleSprites.down = down;
+      if (up) minecartVehicleSprites.up = up;
+      if (left) minecartVehicleSprites.left = left;
+      if (right) minecartVehicleSprites.right = right;
+      minecartSpriteVersion += 1;
+    } catch {
+      // Ignore
+    }
+  };
+  vImg.onload = bakeVehicleSheet;
+  vImg.src = minecartVehicleUrl;
+  if (vImg.complete && vImg.naturalWidth > 0) bakeVehicleSheet();
+
   const rImg = new Image();
   const bakeRailSheet = () => {
     try {
@@ -199,9 +233,6 @@ if (typeof Image !== 'undefined') {
         { key: 'endS', col: 0, row: 3 },
         { key: 'endW', col: 1, row: 3 },
         { key: 'endE', col: 2, row: 3 },
-        { key: 'minecartH', col: 3, row: 3 },
-        { key: 'minecartV', col: 0, row: 4 },
-        { key: 'cartBomb', col: 1, row: 4 },
         { key: 'switch', col: 2, row: 4 },
       ];
 
@@ -428,6 +459,52 @@ function drawRampSegment(
   ctx.restore();
 }
 
+function drawBoostRailOverlay(
+  ctx: CanvasRenderingContext2D,
+  px: number,
+  py: number,
+  horiz: boolean,
+  animTimeMs: number
+): void {
+  ctx.save();
+  const cx = px + TILE_SIZE / 2;
+  const cy = py + TILE_SIZE / 2;
+  const pulse = 0.6 + 0.4 * Math.sin(animTimeMs * 0.018);
+  ctx.fillStyle = `rgba(251, 191, 36, ${(0.38 + 0.25 * pulse).toFixed(2)})`;
+  if (horiz) {
+    ctx.fillRect(px + 6, py + 15, TILE_SIZE - 12, 18);
+    ctx.strokeStyle = `rgba(254, 249, 195, ${(0.8 + 0.2 * pulse).toFixed(2)})`;
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const ox of [-7, 5]) {
+      const shift = ((animTimeMs * 0.018) % 8) - 4;
+      const ax = cx + ox + shift;
+      ctx.beginPath();
+      ctx.moveTo(ax - 4, cy - 6);
+      ctx.lineTo(ax + 3, cy);
+      ctx.lineTo(ax - 4, cy + 6);
+      ctx.stroke();
+    }
+  } else {
+    ctx.fillRect(px + 15, py + 6, 18, TILE_SIZE - 12);
+    ctx.strokeStyle = `rgba(254, 249, 195, ${(0.8 + 0.2 * pulse).toFixed(2)})`;
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const oy of [-7, 5]) {
+      const shift = ((animTimeMs * 0.018) % 8) - 4;
+      const ay = cy + oy + shift;
+      ctx.beginPath();
+      ctx.moveTo(cx - 6, ay - 4);
+      ctx.lineTo(cx, ay + 3);
+      ctx.lineTo(cx + 6, ay - 4);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
 /**
  * Pass 3b: Renders ground rails, T-forks, launch ramps, AND pass-under floor markings
  * underneath elevated aerial viaduct spans so ground actors clearly see they can walk beneath.
@@ -445,11 +522,6 @@ export function drawGroundRailPass2D(
   for (const rail of rails) {
     const px = rail.gx * TILE_SIZE;
     const py = rail.gy * TILE_SIZE;
-
-    if (castleTheme && rail.kind !== 'aerial' && rail.kind !== 'ramp') {
-      drawCastleRailSegment2D(ctx, rail, animTimeMs);
-      continue;
-    }
 
     if (rail.kind === 'aerial') {
       // Ground pass-under lane shadow & subtle floor chevrons underneath elevated bridge
@@ -485,82 +557,44 @@ export function drawGroundRailPass2D(
       continue;
     }
 
-    if (rail.kind === 'straight' || rail.kind === 'boost') {
-      const horiz = rail.connections.includes('left') || rail.connections.includes('right');
-      drawStraightRailVector(ctx, px, py, horiz);
-      if (rail.kind === 'boost') {
-        ctx.save();
-        const cx = px + TILE_SIZE / 2;
-        const cy = py + TILE_SIZE / 2;
-        const pulse = 0.6 + 0.4 * Math.sin(animTimeMs * 0.025);
-        ctx.fillStyle = `rgba(251, 191, 36, ${0.45 + 0.25 * pulse})`;
-        if (horiz) {
-          ctx.fillRect(px + 10, py + 16, TILE_SIZE - 20, 16);
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(cx - 8, cy - 3, 16, 6);
-        } else {
-          ctx.fillRect(px + 16, py + 10, 16, TILE_SIZE - 20);
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(cx - 3, cy - 8, 6, 16);
+    if (rail.kind === 'straight' || rail.kind === 'boost' || rail.kind === 'curve' || rail.kind === 'fork') {
+      const resolved = resolveRailVisualTile(rail);
+      const drewReal = drawOrthoTileSprite2D(
+        ctx,
+        resolved.key,
+        px,
+        py,
+        resolved.rotation,
+        TILE_SIZE
+      );
+      if (drewReal) {
+        if (rail.kind === 'boost') {
+          const horiz = (resolved.mask & (ORTHO_DIR_E | ORTHO_DIR_W)) !== 0;
+          drawBoostRailOverlay(ctx, px, py, horiz, animTimeMs);
         }
-        ctx.restore();
-      }
-      continue;
-    }
-
-    if (rail.kind === 'curve') {
-      drawCurveRailVector(ctx, px, py, rail.connections);
-      continue;
-    }
-
-    if (rail.kind === 'fork' || rail.connections.length === 4 || rail.connections.length === 1) {
-      if (rail.connections.length === 4) {
-        const crossSprite = newRailSprites['cross'];
-        if (crossSprite) {
-          ctx.save();
-          ctx.imageSmoothingEnabled = false;
-          ctx.drawImage(crossSprite, 0, 0, crossSprite.width, crossSprite.height, px, py, TILE_SIZE, TILE_SIZE);
-          ctx.restore();
-          continue;
-        }
-      }
-      if (rail.connections.length === 1) {
-        const conn = rail.connections[0];
-        let endKey = 'endN';
-        if (conn === 'up') endKey = 'endS';
-        else if (conn === 'down') endKey = 'endN';
-        else if (conn === 'left') endKey = 'endE';
-        else if (conn === 'right') endKey = 'endW';
-        const endSprite = newRailSprites[endKey];
-        if (endSprite) {
-          ctx.save();
-          ctx.imageSmoothingEnabled = false;
-          ctx.drawImage(endSprite, 0, 0, endSprite.width, endSprite.height, px, py, TILE_SIZE, TILE_SIZE);
-          ctx.restore();
-          continue;
-        }
-      }
-      const branchRight = rail.connections.includes('right');
-      const branchLeft = rail.connections.includes('left');
-      const branchUp = rail.connections.includes('up');
-      const branchDown = rail.connections.includes('down');
-
-      let forkKey = 'switch';
-      if (branchRight && !branchLeft) forkKey = 'tRight';
-      else if (branchLeft && !branchRight) forkKey = 'tLeft';
-      else if (branchUp && !branchDown) forkKey = 'tUp';
-      else if (branchDown && !branchUp) forkKey = 'tDown';
-
-      const sprite = newRailSprites[forkKey] || newRailSprites['switch'];
-      if (sprite) {
-        ctx.save();
-        ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(sprite, 0, 0, sprite.width, sprite.height, px, py, TILE_SIZE, TILE_SIZE);
-        ctx.restore();
         continue;
       }
 
-      // Fallback fork vector
+      if (castleTheme) {
+        drawCastleRailSegment2D(ctx, rail, animTimeMs);
+        continue;
+      }
+
+      if (rail.kind === 'straight' || rail.kind === 'boost') {
+        const horiz = rail.connections.includes('left') || rail.connections.includes('right');
+        drawStraightRailVector(ctx, px, py, horiz);
+        if (rail.kind === 'boost') {
+          drawBoostRailOverlay(ctx, px, py, horiz, animTimeMs);
+        }
+        continue;
+      }
+
+      if (rail.kind === 'curve') {
+        drawCurveRailVector(ctx, px, py, rail.connections);
+        continue;
+      }
+
+      const branchRight = rail.connections.includes('right');
       drawStraightRailVector(ctx, px, py, false);
       ctx.save();
       ctx.fillStyle = '#78350f';
@@ -746,6 +780,12 @@ export function drawOverheadViaduct2D(
   }
 }
 
+let classicRiderAvatarImg: HTMLImageElement | null = null;
+if (typeof Image !== 'undefined') {
+  classicRiderAvatarImg = new Image();
+  classicRiderAvatarImg.src = `${import.meta.env.BASE_URL}assets/sprites/bomberman-avatar.png`;
+}
+
 function drawCartRiderBust(
   ctx: CanvasRenderingContext2D,
   rider: PlayerState,
@@ -753,9 +793,52 @@ function drawCartRiderBust(
   cy: number,
   dir: Direction
 ): void {
-  const def = getCharacterDef(rider.characterId ?? 'classic');
-  const heroColors = getEffectiveHeroColors(rider.characterId, rider.skinId);
+  const charId: CharacterId = rider.characterId ?? 'classic';
+  const def = getCharacterDef(charId);
+  const heroColors = getEffectiveHeroColors(charId, rider.skinId);
   const pal = def.palette;
+
+  const seatedSprite = getCharacterActionPoseSprite(charId, 'seated', dir);
+  if (seatedSprite) {
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    if (heroColors.canvasFilter && heroColors.canvasFilter !== 'none') {
+      ctx.filter = heroColors.canvasFilter;
+    }
+    const drawSize = 36;
+    const dx = Math.round(cx - drawSize / 2);
+    const dy = Math.round(cy - 25);
+    // Clip just below the upper torso so shoulders sit naturally tucked inside the minecart hull
+    ctx.beginPath();
+    ctx.rect(dx - 2, dy - 2, drawSize + 4, 29);
+    ctx.clip();
+    ctx.drawImage(seatedSprite, 0, 0, seatedSprite.width, seatedSprite.height, dx, dy, drawSize, drawSize);
+    ctx.restore();
+    return;
+  }
+
+  if (
+    charId === 'classic' &&
+    dir !== 'up' &&
+    classicRiderAvatarImg &&
+    classicRiderAvatarImg.complete &&
+    classicRiderAvatarImg.naturalWidth > 0
+  ) {
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    if (heroColors.canvasFilter && heroColors.canvasFilter !== 'none') {
+      ctx.filter = heroColors.canvasFilter;
+    }
+    if (dir === 'left') {
+      ctx.translate(cx, cy);
+      ctx.scale(-1, 1);
+      ctx.drawImage(classicRiderAvatarImg, -15, -24, 30, 32);
+    } else {
+      ctx.drawImage(classicRiderAvatarImg, Math.round(cx - 15), Math.round(cy - 24), 30, 32);
+    }
+    ctx.restore();
+    return;
+  }
 
   ctx.save();
   if (heroColors.canvasFilter && heroColors.canvasFilter !== 'none') {
@@ -873,14 +956,16 @@ export function drawMinecart2D(
     drawCartRiderBust(ctx, rider, 0, -5, cart.dir);
   }
 
-  const cartSpriteKey = (cart.dir === 'left' || cart.dir === 'right') ? 'minecartH' : 'minecartV';
-  const cartSprite = newRailSprites[cartSpriteKey];
-  const destSize = 42;
+  const cartSprite = minecartVehicleSprites[cart.dir];
+  const destMax = 38;
   if (castleTheme) {
     drawCastleMinecart2D(ctx, cart.dir);
   } else if (cartSprite) {
+    const scale = destMax / Math.max(cartSprite.width, cartSprite.height);
+    const dw = Math.round(cartSprite.width * scale);
+    const dh = Math.round(cartSprite.height * scale);
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(cartSprite, 0, 0, cartSprite.width, cartSprite.height, -destSize / 2, -destSize / 2 + 2, destSize, destSize);
+    ctx.drawImage(cartSprite, 0, 0, cartSprite.width, cartSprite.height, -dw / 2, -dh / 2 + 1, dw, dh);
   } else {
     ctx.fillStyle = OUTLINE;
     ctx.fillRect(-16, -12, 32, 22);
@@ -901,19 +986,19 @@ export function drawMinecart2D(
   }
 
   // Animated steel wheel spokes when rolling in left/right profile
-  if (cart.dir === 'left' || cart.dir === 'right') {
-    const wheelXs = [-10.5, 10.5];
+  if ((cart.dir === 'left' || cart.dir === 'right') && cart.speedPxPerSec > 8) {
+    const wheelXs = [-9, 9];
     for (const wx of wheelXs) {
       ctx.save();
       ctx.translate(wx, 12.5);
       ctx.rotate(cart.dir === 'left' ? -cart.wheelSpin : cart.wheelSpin);
-      ctx.strokeStyle = '#e2e8f0';
-      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.72)';
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.moveTo(-3.2, 0);
-      ctx.lineTo(3.2, 0);
-      ctx.moveTo(0, -3.2);
-      ctx.lineTo(0, 3.2);
+      ctx.moveTo(-2.8, 0);
+      ctx.lineTo(2.8, 0);
+      ctx.moveTo(0, -2.8);
+      ctx.lineTo(0, 2.8);
       ctx.stroke();
       ctx.restore();
     }

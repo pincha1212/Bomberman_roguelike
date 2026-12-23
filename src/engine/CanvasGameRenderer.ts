@@ -96,6 +96,7 @@ import {
   getCombinedFloorTilesetVersion,
   isTransparentFloorOverlayKey,
 } from './floorSpriteRegistry';
+import { isBridgeFloorKey } from './orthogonalAutotileAtlas';
 
 function drawAtTileRotation2D(ctx: CanvasRenderingContext2D, px: number, py: number, rotation: number, draw: (x: number, y: number) => void): void {
   const turns = ((Math.trunc(rotation) % 4) + 4) % 4;
@@ -377,6 +378,8 @@ export class CanvasGameRenderer {
     const maxY = Math.min(gridH - 1, gy + 1);
 
     const isVoid = (x: number, y: number) => Boolean(voidMask?.[y]?.[x]);
+    const isVoidBridged = (x: number, y: number) =>
+      isVoid(x, y) && isBridgeFloorKey(floorSprites?.[y]?.[x] ?? null);
 
     tCtx.save();
     tCtx.translate(TERRAIN_PADDING_PX, TERRAIN_PADDING_PX);
@@ -396,11 +399,16 @@ export class CanvasGameRenderer {
       (maxY - minY + 1) * TILE_SIZE
     );
 
-    // Pass 1: Biome floor tiles (skip cut-out void cells)
+    // Pass 1: Biome floor tiles (draw bridges directly over transparent void abyss)
     for (let ty = minY; ty <= maxY; ty++) {
       for (let tx = minX; tx <= maxX; tx++) {
-        if (isVoid(tx, ty)) continue;
         const customFloorKey = floorSprites?.[ty]?.[tx] ?? null;
+        if (isVoid(tx, ty)) {
+          if (isBridgeFloorKey(customFloorKey) && customFloorKey) {
+            drawAnyFloorSpriteTile2D(tCtx, customFloorKey, tx * TILE_SIZE, ty * TILE_SIZE, floorRotations?.[ty]?.[tx] ?? 0, TILE_SIZE);
+          }
+          continue;
+        }
         if (customFloorKey) {
           if (isTransparentFloorOverlayKey(customFloorKey)) {
             if (castleLayout) {
@@ -454,9 +462,10 @@ export class CanvasGameRenderer {
     // Pass 3: Walls and destructible blocks
     for (let ty = minY; ty <= maxY; ty++) {
       for (let tx = minX; tx <= maxX; tx++) {
-        if (isVoid(tx, ty)) continue;
+        const bridgedVoid = isVoidBridged(tx, ty);
+        if (isVoid(tx, ty) && !bridgedVoid) continue;
         const tileType = tiles[ty][tx];
-        if (tileType === TileType.WALL) {
+        if (!bridgedVoid && tileType === TileType.WALL) {
           drawAtTileRotation2D(tCtx, tx * TILE_SIZE, ty * TILE_SIZE, tileRotations?.[ty]?.[tx] ?? 0, (px, py) => {
             if (castleLayout) drawCastleWallTile2D(tCtx, tx, ty, px, py, tiles, castleLayout);
             else drawWallTile2D(tCtx, tx, ty, px, py, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
@@ -470,20 +479,20 @@ export class CanvasGameRenderer {
       }
     }
 
-    // Pass 3.5: Subtle 2.5D cliff skirt where an active tile drops off into carved void
+    // Pass 3.5: Subtle 2.5D cliff skirt where an active tile drops off into unbridged void
     if (voidMask) {
       for (let ty = minY; ty <= maxY; ty++) {
         for (let tx = minX; tx <= maxX; tx++) {
-          if (isVoid(tx, ty)) continue;
+          if (isVoid(tx, ty) && !isVoidBridged(tx, ty)) continue;
           const x = tx * TILE_SIZE;
           const y = ty * TILE_SIZE;
-          if (ty + 1 < gridH && isVoid(tx, ty + 1)) {
+          if (ty + 1 < gridH && isVoid(tx, ty + 1) && !isVoidBridged(tx, ty + 1)) {
             tCtx.fillStyle = '#0f172a';
             tCtx.fillRect(x, y + TILE_SIZE, TILE_SIZE, 10);
             tCtx.fillStyle = 'rgba(0,0,0,0.45)';
             tCtx.fillRect(x, y + TILE_SIZE + 10, TILE_SIZE, 6);
           }
-          if (tx + 1 < gridW && isVoid(tx + 1, ty)) {
+          if (tx + 1 < gridW && isVoid(tx + 1, ty) && !isVoidBridged(tx + 1, ty)) {
             tCtx.fillStyle = 'rgba(0,0,0,0.45)';
             tCtx.fillRect(x + TILE_SIZE, y, 5, TILE_SIZE);
           }
@@ -646,6 +655,8 @@ export class CanvasGameRenderer {
     const gridW = tiles[0]?.length ?? 0;
     if (gridW === 0 || gridH === 0) return;
     const isVoid = (x: number, y: number) => Boolean(voidMask?.[y]?.[x]);
+    const isVoidBridged = (x: number, y: number) =>
+      isVoid(x, y) && isBridgeFloorKey(floorSprites?.[y]?.[x] ?? null);
 
     const spriteVersion = getTerrainSpriteVersion();
     const castleSpriteVersion = getCastleSpriteVersion();
@@ -689,12 +700,16 @@ export class CanvasGameRenderer {
     tCtx.save();
     tCtx.translate(TERRAIN_PADDING_PX, TERRAIN_PADDING_PX);
 
-    // Pass 1: Biome floor tiles inside active arena (leave void cutouts completely empty) + outer apron
+    // Pass 1: Biome floor tiles inside active arena (draw bridges over void abyss, leave unbridged void empty)
     const hasCutouts = Boolean(voidMask?.some((row) => row.some(Boolean)));
     for (let gy = -TERRAIN_PADDING_TILES; gy < gridH + TERRAIN_PADDING_TILES; gy++) {
       for (let gx = -TERRAIN_PADDING_TILES; gx < gridW + TERRAIN_PADDING_TILES; gx++) {
         const inside = gx >= 0 && gy >= 0 && gx < gridW && gy < gridH;
         if (inside && isVoid(gx, gy)) {
+          const bridgeKey = floorSprites?.[gy]?.[gx] ?? null;
+          if (isBridgeFloorKey(bridgeKey) && bridgeKey) {
+            drawAnyFloorSpriteTile2D(tCtx, bridgeKey, gx * TILE_SIZE, gy * TILE_SIZE, floorRotations?.[gy]?.[gx] ?? 0, TILE_SIZE);
+          }
           continue;
         }
         if (inside) {
@@ -773,9 +788,10 @@ export class CanvasGameRenderer {
     // Pass 3: 2.5D Walls and destructible blocks sit cleanly on top of floor/scorch/AO
     for (let gy = 0; gy < gridH; gy++) {
       for (let gx = 0; gx < gridW; gx++) {
-        if (isVoid(gx, gy)) continue;
+        const bridgedVoid = isVoidBridged(gx, gy);
+        if (isVoid(gx, gy) && !bridgedVoid) continue;
         const tile = tiles[gy][gx];
-        if (tile === TileType.WALL) {
+        if (!bridgedVoid && tile === TileType.WALL) {
           drawAtTileRotation2D(tCtx, gx * TILE_SIZE, gy * TILE_SIZE, tileRotations?.[gy]?.[gx] ?? 0, (px, py) => {
             if (castleLayout) drawCastleWallTile2D(tCtx, gx, gy, px, py, tiles, castleLayout);
             else drawWallTile2D(tCtx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
@@ -789,15 +805,15 @@ export class CanvasGameRenderer {
       }
     }
 
-    // Pass 3.5: Sculpted 2.5D cliff edge skirt & drop shadow on any carved outer silhouette boundary
+    // Pass 3.5: Sculpted 2.5D cliff edge skirt & drop shadow on any unbridged carved outer silhouette boundary
     if (hasCutouts) {
       for (let gy = 0; gy < gridH; gy++) {
         for (let gx = 0; gx < gridW; gx++) {
-          if (isVoid(gx, gy)) continue;
+          if (isVoid(gx, gy) && !isVoidBridged(gx, gy)) continue;
           const x = gx * TILE_SIZE;
           const y = gy * TILE_SIZE;
-          const southOutside = gy + 1 >= gridH || isVoid(gx, gy + 1);
-          const eastOutside = gx + 1 >= gridW || isVoid(gx + 1, gy);
+          const southOutside = gy + 1 >= gridH || (isVoid(gx, gy + 1) && !isVoidBridged(gx, gy + 1));
+          const eastOutside = gx + 1 >= gridW || (isVoid(gx + 1, gy) && !isVoidBridged(gx + 1, gy));
           if (southOutside) {
             tCtx.fillStyle = '#0f172a';
             tCtx.fillRect(x, y + TILE_SIZE, TILE_SIZE, 10);

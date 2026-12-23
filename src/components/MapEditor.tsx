@@ -13,15 +13,21 @@ import {
 } from '../engine/floorSpriteRegistry';
 import {
   ORTHO_CATEGORY_QUICK_FILLS,
+  ORTHO_DIR_E,
+  ORTHO_DIR_W,
   ORTHO_TILE_CATEGORIES,
   areOrthoFamiliesCompatible,
   computeOrthoAutotileUpdates,
   computeOrthoNeighborsRefresh,
   getOrthoFamilyFromKey,
+  getOrthoTileDataUrl,
   getOrthoTileRegion,
   getOrthoTileRegionsByCategory,
+  isBridgeFloorKey,
   isOrthoStraightKey,
+  resolveOrthoAutotile,
   type OrthoTileCategory,
+  type OrthoTileKey,
 } from '../engine/orthogonalAutotileAtlas';
 import { APP_VERSION } from '../game/appVersion';
 import {
@@ -33,10 +39,12 @@ import {
   MIN_CUSTOM_MAP_WIDTH,
   MIN_EDITABLE_LEVEL,
   applyMapShapePreset,
+  autoConnectCustomRails,
   connectAllMapPaths,
   createDefaultCustomMap,
   createMapFromGameLevel,
   deleteLevelOverride,
+  getCustomRailVisualMask,
   getGridLineCells,
   getOrthogonalGridLineCells,
   getMapSpawnPoints,
@@ -63,6 +71,7 @@ import {
   type RandomGenerationLayers,
   type TileRotation,
 } from '../game/mapEditor';
+import { directionsToOrthoMask, getEditorRailPorts } from '../game/minecart';
 import { getWorldBiomeForLevel } from '../game/powerups';
 import { isBossStage } from '../game/rules';
 import { TileType, type EditorRailKind } from '../game/types';
@@ -185,6 +194,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
   const [selectedOrthoCategory, setSelectedOrthoCategory] = useState<OrthoTileCategory>('pathDirt');
   const [selectedFloorKey, setSelectedFloorKey] = useState<AnyFloorTileKey>('pathDirt_0');
   const [autoConnectOrtho, setAutoConnectOrtho] = useState<boolean>(true);
+  const [autoConnectRails, setAutoConnectRails] = useState<boolean>(true);
   const [genLayers, setGenLayers] = useState<RandomGenerationLayers>({
     floors: true,
     walls: true,
@@ -263,6 +273,12 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
     };
   }, [finishDrag]);
 
+  // Exclude 'pathRail' from cosmetic floor tabs so rails have ONE unified functional system (map.rails)
+  const visibleOrthoCategories = useMemo(
+    () => ORTHO_TILE_CATEGORIES.filter((cat) => cat.id !== 'pathRail'),
+    []
+  );
+
   const categoryRegions = useMemo(
     () =>
       selectedAtlas === 'ortho'
@@ -305,6 +321,18 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
     }
     return urls;
   }, [atlasVersion, categoryRegions, map.floorTiles, quickFillRegions]);
+
+  // Cache real pathRail_* sprite data URLs for the unified Rails palette & board grid
+  const railSpriteUrls = useMemo(() => {
+    const urls = new Map<OrthoTileKey, string>();
+    if (atlasVersion <= 0) return urls;
+    for (let i = 0; i < 11; i++) {
+      const key = `pathRail_${i}` as OrthoTileKey;
+      const url = getOrthoTileDataUrl(key);
+      if (url) urls.set(key, url);
+    }
+    return urls;
+  }, [atlasVersion]);
 
   const switchTargetLevel = (value: string) => {
     const nextLevel = value === 'free' ? null : Number(value);
@@ -406,11 +434,24 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
       return { next: { ...current, voidMask, tiles, rotations } };
     }
 
-    if (cellIsVoid) {
-      return { next: null, notice: 'Usá RESTAURAR para recuperar esta casilla recortada.' };
+    const cellHasBridgeOnVoid = cellIsVoid && isBridgeFloorKey(current.floorTiles[y]?.[x]);
+    const canPlaceBridgeOnVoid = mode === 'floor' && isBridgeFloorKey(selectedFloorKey);
+    const canEditBridgeOnVoid =
+      cellHasBridgeOnVoid &&
+      (mode === 'eraseFloor' || mode === 'rotate' || mode === 'rail' || mode === 'eraseRail');
+
+    if (cellIsVoid && !canPlaceBridgeOnVoid && !canEditBridgeOnVoid) {
+      return {
+        next: null,
+        notice: 'Usá RESTAURAR para recuperar esta casilla recortada o elegí un puente para cruzar el vacío.',
+      };
     }
 
     if (mode === 'floor') {
+      const placingBridgeOnVoid = cellIsVoid && isBridgeFloorKey(selectedFloorKey);
+      const isBlockedForFloor = placingBridgeOnVoid
+        ? (cx: number, cy: number) => (cx === x && cy === y ? false : current.tiles[cy]?.[cx] === TileType.WALL)
+        : isBlockedWall;
       const targetFamily = autoConnectOrtho ? getOrthoFamilyFromKey(selectedFloorKey) : null;
       if (targetFamily) {
         const isExplicitShape = !isOrthoStraightKey(selectedFloorKey);
@@ -422,7 +463,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
           current.voidMask,
           {
             floorRotations: current.floorRotations,
-            isBlockedCell: isBlockedWall,
+            isBlockedCell: isBlockedForFloor,
             preferredKey: selectedFloorKey,
             preferredRotation: rotation,
             forceExactPiece: isExplicitShape,
@@ -436,7 +477,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
               current.floorRotations[u.gy][u.gx] !== u.rotation
           );
 
-        let anyDiff = hasUpdateDiff(updates);
+        let anyDiff = hasUpdateDiff(updates) || (placingBridgeOnVoid && current.tiles[y][x] === TileType.WALL);
 
         // Permissive single-click override: clicking an existing road/cross with a straight
         // piece or rotated orientation that differs from the current cell lets you reshape it.
@@ -455,7 +496,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
             current.voidMask,
             {
               floorRotations: current.floorRotations,
-              isBlockedCell: isBlockedWall,
+              isBlockedCell: isBlockedForFloor,
               preferredKey: selectedFloorKey,
               preferredRotation: rotation,
               forceExactPiece: true,
@@ -470,6 +511,13 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
         for (const u of updates) {
           floorTiles[u.gy][u.gx] = u.key;
           floorRotations[u.gy][u.gx] = u.rotation;
+        }
+        if (placingBridgeOnVoid && current.tiles[y][x] === TileType.WALL) {
+          const tiles = current.tiles.map((row, ry) => (ry === y ? [...row] : row));
+          const rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
+          tiles[y][x] = TileType.EMPTY;
+          rotations[y][x] = 0;
+          return { next: { ...current, tiles, rotations, floorTiles, floorRotations } };
         }
         return { next: { ...current, floorTiles, floorRotations } };
       }
@@ -490,7 +538,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
           x,
           y,
           current.voidMask,
-          { floorRotations, isBlockedCell: isBlockedWall }
+          { floorRotations, isBlockedCell: isBlockedForFloor }
         );
         for (const u of updates) {
           if (floorTiles[u.gy][u.gx] !== u.key || floorRotations[u.gy][u.gx] !== u.rotation) {
@@ -501,7 +549,15 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
         }
       }
 
-      if (!changedCell && !neighborsUpdated) return { next: null };
+      const reopenedVoid = placingBridgeOnVoid && current.tiles[y][x] === TileType.WALL;
+      if (!changedCell && !neighborsUpdated && !reopenedVoid) return { next: null };
+      if (reopenedVoid) {
+        const tiles = current.tiles.map((row, ry) => (ry === y ? [...row] : row));
+        const rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
+        tiles[y][x] = TileType.EMPTY;
+        rotations[y][x] = 0;
+        return { next: { ...current, tiles, rotations, floorTiles, floorRotations } };
+      }
       return { next: { ...current, floorTiles, floorRotations } };
     }
 
@@ -513,6 +569,20 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
       floorTiles[y][x] = null;
       floorRotations[y][x] = 0;
 
+      let tiles = current.tiles;
+      let rotations = current.rotations;
+      let rails = current.rails;
+      if (cellHasBridgeOnVoid) {
+        tiles = current.tiles.map((row, ry) => (ry === y ? [...row] : row));
+        rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
+        tiles[y][x] = TileType.WALL;
+        rotations[y][x] = 0;
+        rails = current.rails.filter((r) => r.gx !== x || r.gy !== y);
+        if (autoConnectRails && rails.length !== current.rails.length) {
+          rails = autoConnectCustomRails(rails, { x, y });
+        }
+      }
+
       // Refresh neighboring orthogonal autotiles so erased junctions/bridges cap cleanly
       if (autoConnectOrtho) {
         const updates = computeOrthoNeighborsRefresh(
@@ -520,14 +590,14 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
           x,
           y,
           current.voidMask,
-          { floorRotations, isBlockedCell: isBlockedWall }
+          { floorRotations, isBlockedCell: (cx, cy) => tiles[cy]?.[cx] === TileType.WALL }
         );
         for (const u of updates) {
           floorTiles[u.gy][u.gx] = u.key;
           floorRotations[u.gy][u.gx] = u.rotation;
         }
       }
-      return { next: { ...current, floorTiles, floorRotations } };
+      return { next: { ...current, tiles, rotations, floorTiles, floorRotations, rails } };
     }
 
     if (mode === 'rail') {
@@ -535,28 +605,46 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
         return { next: null, notice: 'Las zonas de aparición deben quedar libres.' };
       }
       if (current.tiles[y][x] !== TileType.EMPTY) {
-        return { next: null, notice: 'Los rieles se colocan sobre suelo libre.' };
+        return { next: null, notice: 'Los rieles se colocan sobre suelo libre o puentes.' };
       }
-      if (existingRail && existingRail.kind === selectedRail && existingRail.rotation === rotation) {
+      if (
+        !autoConnectRails &&
+        existingRail &&
+        existingRail.kind === selectedRail &&
+        existingRail.rotation === rotation
+      ) {
         return { next: null };
       }
+      const nextRailsRaw = [
+        ...current.rails.filter((r) => r.gx !== x || r.gy !== y),
+        { gx: x, gy: y, kind: selectedRail, rotation },
+      ];
+      const nextRails = autoConnectRails
+        ? autoConnectCustomRails(nextRailsRaw, { x, y })
+        : nextRailsRaw;
+      const unchanged =
+        nextRails.length === current.rails.length &&
+        nextRails.every((nr) => {
+          const prev = current.rails.find((r) => r.gx === nr.gx && r.gy === nr.gy);
+          return prev && prev.kind === nr.kind && prev.rotation === nr.rotation;
+        });
+      if (unchanged) return { next: null };
       return {
         next: {
           ...current,
-          rails: [
-            ...current.rails.filter((r) => r.gx !== x || r.gy !== y),
-            { gx: x, gy: y, kind: selectedRail, rotation },
-          ],
+          rails: nextRails,
         },
       };
     }
 
     if (mode === 'eraseRail') {
       if (!existingRail) return { next: null };
+      const filtered = current.rails.filter((r) => r.gx !== x || r.gy !== y);
+      const nextRails = autoConnectRails ? autoConnectCustomRails(filtered, { x, y }) : filtered;
       return {
         next: {
           ...current,
-          rails: current.rails.filter((r) => r.gx !== x || r.gy !== y),
+          rails: nextRails,
         },
       };
     }
@@ -574,7 +662,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
           },
         };
       }
-      if (current.tiles[y][x] !== TileType.EMPTY) {
+      if (!cellHasBridgeOnVoid && current.tiles[y][x] !== TileType.EMPTY) {
         const rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
         rotations[y][x] = ((rotations[y][x] + 1) % 4) as TileRotation;
         return { next: { ...current, rotations } };
@@ -588,6 +676,9 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
 
         const rotFamily = autoConnectOrtho ? getOrthoFamilyFromKey(floorKey) : null;
         if (rotFamily) {
+          const isBlockedForRot = cellHasBridgeOnVoid
+            ? (cx: number, cy: number) => (cx === x && cy === y ? false : current.tiles[cy]?.[cx] === TileType.WALL)
+            : isBlockedWall;
           const updates = computeOrthoAutotileUpdates(
             current.floorTiles,
             x,
@@ -596,7 +687,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
             current.voidMask,
             {
               floorRotations: current.floorRotations,
-              isBlockedCell: isBlockedWall,
+              isBlockedCell: isBlockedForRot,
               preferredKey: floorKey,
               preferredRotation: nextRot,
               forceExactPiece: true,
@@ -707,10 +798,10 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
 
   const applySealPerimeter = () => {
     const tiles = map.tiles.map((row) => [...row]);
-    ensureSolidPerimeterWalls(tiles, map.voidMask);
+    ensureSolidPerimeterWalls(tiles, map.voidMask, map.floorTiles);
     const rails = map.rails.filter((r) => tiles[r.gy]?.[r.gx] === TileType.EMPTY);
     applyImmediate({ ...map, tiles, rails });
-    setStatus('Muros perimetrales asegurados en todos los bordes exteriores y límites con el vacío.');
+    setStatus('Muros perimetrales asegurados en todos los bordes exteriores y límites sin puente.');
   };
 
   const handleGenerateRandom = () => {
@@ -777,7 +868,8 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
     const prev = lastDragCellRef.current;
     const isSingleClickStroke = !prev && visitedDragCellsRef.current.size === 0;
     const isOrthoPathStroke =
-      mode === 'floor' && autoConnectOrtho && Boolean(getOrthoFamilyFromKey(selectedFloorKey));
+      (mode === 'floor' && autoConnectOrtho && Boolean(getOrthoFamilyFromKey(selectedFloorKey))) ||
+      (mode === 'rail' && autoConnectRails);
     const lineCells = prev
       ? isOrthoPathStroke
         ? getOrthogonalGridLineCells(prev.x, prev.y, targetX, targetY)
@@ -1178,14 +1270,14 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
               </div>
 
               <p className="mb-1 text-[9px] font-bold uppercase tracking-wider text-amber-200/90">
-                Pasto, rellenos y caminos (100)
+                Pasto, rellenos y caminos (89)
               </p>
               <div
                 className="mb-2 grid grid-cols-2 gap-1"
                 role="tablist"
                 aria-label="Categorías de pasto, rellenos y autotiles ortogonales"
               >
-                {ORTHO_TILE_CATEGORIES.map((cat) => {
+                {visibleOrthoCategories.map((cat) => {
                   const active = selectedAtlas === 'ortho' && selectedOrthoCategory === cat.id;
                   return (
                     <button
@@ -1536,14 +1628,44 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
               </div>
             </div>
 
-            {/* Rails */}
-            <div className="rounded-xl border border-slate-700 bg-[#0b1220] p-3">
-              <h2 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-300">
-                Rieles
-              </h2>
+            {/* Unified Rails (single real minecart track system using pathRail_* sprites) */}
+            <div className="rounded-xl border border-amber-400/35 bg-[#0b1220] p-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-[11px] font-bold uppercase tracking-wider text-amber-200">
+                    Rieles (Vías reales)
+                  </h2>
+                  <p className="text-[9px] text-slate-400">
+                    Único sistema: se conectan visualmente y sirven para vagonetas.
+                  </p>
+                </div>
+              </div>
+              <div className="mb-2 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-pressed={autoConnectRails}
+                  onClick={() => setAutoConnectRails((prev) => !prev)}
+                  className={
+                    'flex flex-1 items-center justify-between rounded-md border px-2 py-1 text-[10px] font-bold transition ' +
+                    (autoConnectRails
+                      ? 'border-amber-300 bg-amber-500/20 text-amber-100'
+                      : 'border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800')
+                  }
+                >
+                  <span>Auto-conectar rieles</span>
+                  <span className="text-[9px] uppercase tracking-wider">
+                    {autoConnectRails ? 'ACTIVO' : 'MANUAL'}
+                  </span>
+                </button>
+              </div>
               <div className="grid grid-cols-2 gap-1.5">
                 {RAILS.map((item) => {
                   const active = selectedRail === item.kind && mode === 'rail';
+                  const previewMask = directionsToOrthoMask(
+                    getEditorRailPorts({ gx: 0, gy: 0, kind: item.kind, rotation })
+                  );
+                  const previewResolved = resolveOrthoAutotile('rail', previewMask, 0, 0);
+                  const previewUrl = railSpriteUrls.get(previewResolved.key) ?? null;
                   return (
                     <button
                       key={item.kind}
@@ -1561,9 +1683,30 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                           : 'border-slate-700 bg-slate-900')
                       }
                     >
-                      <span className="text-base leading-none text-amber-200">
-                        {railSymbol(item.kind, rotation)}
-                      </span>
+                      {previewUrl ? (
+                        <span className="relative h-6 w-6 shrink-0 overflow-hidden rounded-[3px] bg-slate-950/70">
+                          <img
+                            src={previewUrl}
+                            alt=""
+                            aria-hidden="true"
+                            draggable={false}
+                            className="h-full w-full object-cover"
+                            style={{
+                              imageRendering: 'pixelated',
+                              transform: previewResolved.rotation
+                                ? `rotate(${previewResolved.rotation * 90}deg)`
+                                : undefined,
+                            }}
+                          />
+                          {item.kind === 'boost' && (
+                            <span className="absolute inset-0 bg-amber-400/35 ring-1 ring-inset ring-amber-200/80" />
+                          )}
+                        </span>
+                      ) : (
+                        <span className="text-base leading-none text-amber-200">
+                          {railSymbol(item.kind, rotation)}
+                        </span>
+                      )}
                       <span className="text-[10px] font-bold">{item.label}</span>
                     </button>
                   );
@@ -1695,18 +1838,28 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                 {map.tiles.map((row, y) =>
                   row.map((tile, x) => {
                     const cellVoid = isVoidCell(map.voidMask, x, y);
-                    const floorKey = cellVoid ? null : (map.floorTiles[y]?.[x] ?? null);
+                    const cellBridgedVoid = cellVoid && isBridgeFloorKey(map.floorTiles[y]?.[x]);
+                    const floorKey = cellVoid && !cellBridgedVoid ? null : (map.floorTiles[y]?.[x] ?? null);
                     const floorRot = map.floorRotations[y]?.[x] ?? 0;
                     const floorUrl = floorKey ? spriteUrls.get(floorKey) ?? null : null;
-                    const rail = cellVoid ? undefined : railMap.get(`${x},${y}`);
+                    const rail = cellVoid && !cellBridgedVoid ? undefined : railMap.get(`${x},${y}`);
+                    const railVisual = rail
+                      ? resolveOrthoAutotile('rail', getCustomRailVisualMask(rail, railMap), x, y)
+                      : null;
+                    const railUrl = railVisual ? (railSpriteUrls.get(railVisual.key) ?? null) : null;
+                    const railHoriz = railVisual
+                      ? (railVisual.mask & (ORTHO_DIR_E | ORTHO_DIR_W)) !== 0
+                      : false;
                     const spawn = cellVoid ? -1 : (spawnLookup.get(`${x},${y}`) ?? -1);
-                    const baseLabel = cellVoid
-                      ? 'Recortada (vacío)'
-                      : tile === TileType.WALL
-                        ? 'Muro'
-                        : tile === TileType.BLOCK
-                          ? 'Bloque rompible'
-                          : 'Suelo';
+                    const baseLabel = cellBridgedVoid
+                      ? 'Puente sobre vacío'
+                      : cellVoid
+                        ? 'Recortada (vacío)'
+                        : tile === TileType.WALL
+                          ? 'Muro'
+                          : tile === TileType.BLOCK
+                            ? 'Bloque rompible'
+                            : 'Suelo';
                     const floorInfo = floorKey ? getAnyFloorTileLabel(floorKey) : null;
                     const cellLabel = [
                       `Fila ${y + 1}, columna ${x + 1}: ${baseLabel}`,
@@ -1730,7 +1883,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                         className="relative aspect-square min-w-0 overflow-hidden rounded-[2px] border p-0"
                         style={cellVoid ? VOID_CELL_STYLE : tileStyle(TileType.EMPTY, Boolean(floorUrl))}
                       >
-                        {!cellVoid && floorUrl && (
+                        {(!cellVoid || cellBridgedVoid) && floorUrl && (
                           <img
                             src={floorUrl}
                             alt=""
@@ -1743,20 +1896,52 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                             }}
                           />
                         )}
-                        {!cellVoid && tile !== TileType.EMPTY && (
+                        {(!cellVoid || cellBridgedVoid) &&
+                          tile !== TileType.EMPTY &&
+                          !(cellBridgedVoid && tile === TileType.WALL) && (
                           <span
                             aria-hidden="true"
                             className="pointer-events-none absolute inset-[12%] rounded-[2px] border shadow-sm"
                             style={tileStyle(tile, false)}
                           />
                         )}
-                        {rail && (
-                          <span
-                            className="pointer-events-none absolute inset-0 flex items-center justify-center text-[17px] font-black leading-none text-amber-100 drop-shadow-[0_1px_2px_rgba(0,0,0,1)]"
-                            aria-hidden="true"
-                          >
-                            {railSymbol(rail.kind, rail.rotation)}
-                          </span>
+                        {rail && railVisual && (
+                          railUrl ? (
+                            <span
+                              className="pointer-events-none absolute inset-0"
+                              aria-hidden="true"
+                            >
+                              <img
+                                src={railUrl}
+                                alt=""
+                                draggable={false}
+                                className="h-full w-full object-cover"
+                                style={{
+                                  imageRendering: 'pixelated',
+                                  transform: railVisual.rotation
+                                    ? `rotate(${railVisual.rotation * 90}deg)`
+                                    : undefined,
+                                }}
+                              />
+                              {rail.kind === 'boost' && (
+                                <span
+                                  className={
+                                    'absolute bg-amber-400/55 ring-1 ring-amber-200/90 ' +
+                                    (railHoriz
+                                      ? 'inset-x-[12%] top-[34%] h-[32%]'
+                                      : 'inset-y-[12%] left-[34%] w-[32%]')
+                                  }
+                                />
+                              )}
+                            </span>
+                          ) : (
+                            <span
+                              className="pointer-events-none absolute inset-0 flex items-center justify-center text-[17px] font-black leading-none text-amber-100 drop-shadow-[0_1px_2px_rgba(0,0,0,1)]"
+                              aria-hidden="true"
+                            >
+                              {railSymbol(rail.kind, rail.rotation)}
+                            </span>
+                          )
                         )}
                         {spawn >= 0 && (
                           <span

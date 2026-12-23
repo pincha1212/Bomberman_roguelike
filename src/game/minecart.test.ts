@@ -10,12 +10,22 @@ import {
   findNearbyBoardableMinecart,
   generateMinecartTrackNetwork,
   getBotMinecartInput,
+  getEditorRailPorts,
   getMinecartObstacleTileKeys,
   getReservedRailCorridorKeys,
+  directionsToOrthoMask,
   railKey,
   resolveMinecartEnemyImpact,
+  resolveRailVisualTile,
   stepMinecartMovement,
 } from './minecart';
+import {
+  ORTHO_DIR_E,
+  ORTHO_DIR_N,
+  ORTHO_DIR_S,
+  ORTHO_DIR_W,
+  resolveOrthoAutotile,
+} from '../engine/orthogonalAutotileAtlas';
 import { canOccupyTile, chooseEnemyDirection } from './rules';
 import { EnemyEntity, TILE_SIZE, TileType } from './types';
 
@@ -232,3 +242,60 @@ test('Minecart is destructible (3 HP -> 0 HP) and applies 2-HP enemy K.O. + ride
   assert.equal(steer.desiredDir, 'down');
   assert.equal(steer.shouldDismount, false);
 });
+
+test('getEditorRailPorts aligns fork rotations with editor glyphs and railDirectionsToEditorPiece', () => {
+  assert.deepEqual(getEditorRailPorts({ gx: 5, gy: 5, kind: 'fork', rotation: 0 }), ['down', 'left', 'right']);
+  assert.deepEqual(getEditorRailPorts({ gx: 5, gy: 5, kind: 'fork', rotation: 1 }), ['left', 'up', 'down']);
+  assert.deepEqual(getEditorRailPorts({ gx: 5, gy: 5, kind: 'fork', rotation: 2 }), ['up', 'right', 'left']);
+  assert.deepEqual(getEditorRailPorts({ gx: 5, gy: 5, kind: 'fork', rotation: 3 }), ['right', 'down', 'up']);
+});
+
+test('resolveRailVisualTile maps straight, curve, T-fork, cross, and dead-end rails onto real pathRail_* sprites', () => {
+  const cases = [
+    { mask: ORTHO_DIR_E | ORTHO_DIR_W, rail: { gx: 2, gy: 3, kind: 'straight' as const, connections: ['left', 'right'] as const, elevation: 0 as const } },
+    { mask: ORTHO_DIR_N | ORTHO_DIR_S, rail: { gx: 2, gy: 3, kind: 'straight' as const, connections: ['up', 'down'] as const, elevation: 0 as const } },
+    { mask: ORTHO_DIR_E | ORTHO_DIR_S, rail: { gx: 3, gy: 3, kind: 'curve' as const, connections: ['right', 'down'] as const, elevation: 0 as const } },
+    { mask: ORTHO_DIR_E | ORTHO_DIR_S | ORTHO_DIR_W, rail: { gx: 4, gy: 3, kind: 'fork' as const, connections: ['right', 'down', 'left'] as const, elevation: 0 as const } },
+    { mask: ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_S | ORTHO_DIR_W, rail: { gx: 5, gy: 3, kind: 'fork' as const, connections: ['up', 'right', 'down', 'left'] as const, elevation: 0 as const } },
+    { mask: ORTHO_DIR_W, rail: { gx: 6, gy: 3, kind: 'straight' as const, connections: ['left'] as const, elevation: 0 as const } },
+  ];
+
+  for (const c of cases) {
+    assert.equal(directionsToOrthoMask(c.rail.connections), c.mask);
+    const visual = resolveRailVisualTile(c.rail);
+    const expected = resolveOrthoAutotile('rail', c.mask, c.rail.gx, c.rail.gy);
+    assert.equal(visual.key.startsWith('pathRail_'), true, `expected pathRail_* key, got ${visual.key}`);
+    assert.deepEqual(visual, expected);
+  }
+
+  // Linked/jump connections override base ports for visual fidelity on custom tracks
+  const jumpRail = resolveRailVisualTile({
+    gx: 3,
+    gy: 5,
+    kind: 'straight',
+    connections: ['left', 'right'],
+    linkedConnections: ['left'],
+    jumpConnections: ['right'],
+    elevation: 0,
+  });
+  assert.deepEqual(jumpRail, resolveOrthoAutotile('rail', ORTHO_DIR_E | ORTHO_DIR_W, 3, 5));
+});
+
+test('buildCustomMinecartTrackNetwork promotes 4-way fork crossings to all 4 directions', () => {
+  const floor = Array.from({ length: 12 }, () => Array.from({ length: 12 }, () => TileType.EMPTY));
+  const network = buildCustomMinecartTrackNetwork(
+    [
+      { gx: 4, gy: 5, kind: 'fork', rotation: 0 },
+      { gx: 4, gy: 4, kind: 'straight', rotation: 0 },
+      { gx: 4, gy: 6, kind: 'straight', rotation: 0 },
+      { gx: 3, gy: 5, kind: 'straight', rotation: 1 },
+      { gx: 5, gy: 5, kind: 'boost', rotation: 1 },
+    ],
+    floor
+  );
+  const center = network.rails.find((r) => r.gx === 4 && r.gy === 5)!;
+  assert.deepEqual([...(center.linkedConnections ?? [])].sort(), ['down', 'left', 'right', 'up']);
+  const visual = resolveRailVisualTile(center);
+  assert.ok(visual.key === 'pathRail_7' || visual.key === 'pathRail_8');
+});
+

@@ -1789,6 +1789,7 @@ function rebuildDeathEchoPhantomAtlas(): void {
     ctx.putImageData(imgData, 0, 0);
     userDeathEchoCanvas = out;
     enemyBiomeAtlasCache.clear();
+    notifySpriteSheetsReady();
   } catch {
     // Ignore canvas security restrictions
   }

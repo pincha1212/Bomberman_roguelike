@@ -180,6 +180,7 @@ const STORAGE_QUALITY = 'bombermanQualityV63';
 
 interface SavedArcadePayload {
   seed: string;
+  customMap?: CustomMapData | null;
   level: number;
   score: number;
   kills: number;
@@ -657,6 +658,8 @@ export class GameSimulation {
       this.kills = Math.max(0, saved.kills || 0);
       this.blocksBroken = Math.max(0, saved.blocksBroken || 0);
       this.elapsedMs = Math.max(0, saved.elapsedMs || 0);
+      const restoredCustomMap = saved.customMap ? normalizeCustomMapData(saved.customMap) : null;
+      this.activeCustomMap = restoredCustomMap && isCustomMapPlayable(restoredCustomMap) ? restoredCustomMap : null;
 
       this.gameMode = 'roguelike';
       this.lastWinnerBannerLabel = undefined;
@@ -5895,6 +5898,7 @@ export class GameSimulation {
     try {
       const payload: SavedArcadePayload = {
         seed: this.seed,
+        customMap: this.activeCustomMap,
         level: this.level,
         score: this.score,
         kills: this.kills,

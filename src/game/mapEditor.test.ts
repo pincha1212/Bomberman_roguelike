@@ -2,15 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TileType } from './types';
 import {
+  getReachableNonWallTiles,
+  hasWalkableArticulationPoint,
+} from './dungeon';
+import {
   CUSTOM_MAP_STORAGE_KEY,
   LEGACY_CUSTOM_MAP_STORAGE_KEY,
   LEGACY_CUSTOM_MAP_V2_STORAGE_KEY,
   MAP_SHAPE_PRESETS,
   applyMapShapePreset,
+  connectAllMapPaths,
   createDefaultCustomMap,
   createMapFromGameLevel,
   deleteLevelOverride,
   getGridLineCells,
+  getOrthogonalGridLineCells,
   getMapSpawnPoints,
   hasVoidCutouts,
   isCustomMapPlayable,
@@ -22,6 +28,14 @@ import {
   saveCustomMap,
   saveLevelOverride,
   trimMapToActiveBounds,
+  ensureSolidPerimeterWalls,
+  generateRandomDestructibleBlocks,
+  generateRandomFloors,
+  generateRandomWalls,
+  generateRandomMapContent,
+  generateRandomMapLayers,
+  isMapSpawnSafeTile,
+  getMapSpawnSafeTiles,
   type MapStorage,
 } from './mapEditor';
 
@@ -303,4 +317,331 @@ test('custom maps preserve both base floor tiles and orthogonal autotile keys', 
   assert.equal(loaded.floorTiles[4][4], 'pathRail_2');
   assert.equal(loaded.floorTiles[5][4], 'pathBridge_1');
 });
+
+test('generateRandomMapContent generates random floors, walls without blocking corridors, and destructible blocks', () => {
+  const map = createDefaultCustomMap(20, 20);
+  const randomMap = generateRandomMapContent(map, 42);
+  assert.equal(randomMap.width, 20);
+  assert.equal(randomMap.height, 20);
+  assert.equal(isCustomMapPlayable(randomMap), true);
+  // Check that floor layer and tiles contain blocks and empty cells
+  let hasBlocks = false;
+  let hasFloors = false;
+  for (let y = 0; y < randomMap.height; y++) {
+    for (let x = 0; x < randomMap.width; x++) {
+      if (randomMap.tiles[y][x] === TileType.BLOCK) hasBlocks = true;
+      if (randomMap.floorTiles[y][x] !== null) hasFloors = true;
+    }
+  }
+  assert.equal(hasBlocks, true);
+  assert.equal(hasFloors, true);
+});
+
+test('custom spawn points can be set, validated, and normalized', () => {
+  const map = createDefaultCustomMap(20, 20);
+  map.customSpawns = [
+    { x: 3, y: 3 },
+    { x: 15, y: 3 },
+    { x: 3, y: 15 },
+    { x: 15, y: 15 },
+  ];
+  const points = getMapSpawnPoints(map.tiles, map.voidMask, map.customSpawns);
+  assert.deepEqual(points[0], { x: 3, y: 3 });
+  assert.deepEqual(points[3], { x: 15, y: 15 });
+
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+  };
+  assert.equal(saveCustomMap(map, storage), true);
+  const loaded = loadSavedCustomMap(storage);
+  assert.ok(loaded);
+  assert.deepEqual(loaded.customSpawns, map.customSpawns);
+});
+
+test('perimeter walls are always solid walls across default map, random generation and presets', () => {
+  const map = createDefaultCustomMap(20, 20);
+  map.tiles[0][5] = TileType.EMPTY;
+  const rand = generateRandomMapContent(map, 123);
+  const w = rand.width;
+  const h = rand.height;
+  for (let x = 0; x < w; x++) {
+    assert.equal(rand.tiles[0][x], TileType.WALL);
+    assert.equal(rand.tiles[h - 1][x], TileType.WALL);
+  }
+  for (let y = 0; y < h; y++) {
+    assert.equal(rand.tiles[y][0], TileType.WALL);
+    assert.equal(rand.tiles[y][w - 1], TileType.WALL);
+  }
+});
+
+test('ensureSolidPerimeterWalls and generateRandomMapContent seal all cells bordering void cutouts', () => {
+  const map = createDefaultCustomMap(20, 20);
+  // Cut out a 6x6 void hole in the middle (x: 7..12, y: 7..12)
+  for (let y = 7; y <= 12; y++) {
+    for (let x = 7; x <= 12; x++) {
+      map.voidMask[y][x] = true;
+    }
+  }
+
+  // Ensure solid walls
+  ensureSolidPerimeterWalls(map.tiles, map.voidMask);
+
+  // Active cells immediately adjacent to the void must all be TileType.WALL
+  for (let y = 0; y < map.height; y++) {
+    for (let x = 0; x < map.width; x++) {
+      if (map.voidMask[y][x]) continue;
+      const touchesVoid =
+        x === 0 || y === 0 || x === map.width - 1 || y === map.height - 1 ||
+        map.voidMask[y][x - 1] || map.voidMask[y][x + 1] ||
+        map.voidMask[y - 1]?.[x] || map.voidMask[y + 1]?.[x];
+      if (touchesVoid) {
+        assert.equal(map.tiles[y][x], TileType.WALL, `Cell (${x}, ${y}) bordering void must be solid WALL`);
+      }
+    }
+  }
+
+  // Run random generator on the carved map
+  const randomCarved = generateRandomMapContent(map, 999);
+  for (let y = 0; y < randomCarved.height; y++) {
+    for (let x = 0; x < randomCarved.width; x++) {
+      if (randomCarved.voidMask[y][x]) continue;
+      const touchesVoid =
+        x === 0 || y === 0 || x === randomCarved.width - 1 || y === randomCarved.height - 1 ||
+        randomCarved.voidMask[y][x - 1] || randomCarved.voidMask[y][x + 1] ||
+        randomCarved.voidMask[y - 1]?.[x] || randomCarved.voidMask[y + 1]?.[x];
+      if (touchesVoid) {
+        assert.equal(randomCarved.tiles[y][x], TileType.WALL, `Random cell (${x}, ${y}) bordering void must be solid WALL`);
+        assert.notEqual(randomCarved.tiles[y][x], TileType.BLOCK, `Cell bordering void must never be a BLOCK`);
+      }
+    }
+  }
+});
+
+test('moving custom spawns dynamically shifts safe air and frees previous corner positions', () => {
+  const map = createDefaultCustomMap(20, 20);
+  // Default corners: (1, 1), (18, 1), (1, 18), (18, 18)
+  assert.equal(isMapSpawnSafeTile(1, 1, map.tiles, map.voidMask), true);
+
+  // Move J1 from (1, 1) to (3, 3)
+  const customSpawns = [
+    { x: 3, y: 3 },
+    { x: 18, y: 1 },
+    { x: 1, y: 18 },
+    { x: 18, y: 18 },
+  ];
+  map.customSpawns = customSpawns;
+
+  // Now (3, 3) is safe, and old corner (1, 1) is completely freed!
+  assert.equal(isMapSpawnSafeTile(3, 3, map.tiles, map.voidMask, customSpawns), true);
+  assert.equal(isMapSpawnSafeTile(1, 1, map.tiles, map.voidMask, customSpawns), false);
+
+  // We can place a block in former corner (1, 1) and map is still playable
+  map.tiles[1][1] = TileType.BLOCK;
+  assert.equal(isCustomMapPlayable(map), true);
+});
+
+test('generateRandomDestructibleBlocks changes only destructible blocks while keeping walls, floors, and spawns intact', () => {
+  const map = createDefaultCustomMap(16, 16);
+  map.floorTiles[3][3] = 'pathWater_0';
+  map.tiles[5][5] = TileType.WALL;
+  map.rails = [{ gx: 7, gy: 7, kind: 'straight', rotation: 0 }];
+
+  const blocksOnly = generateRandomDestructibleBlocks(map);
+  // Floor sprites, custom wall, and rails are preserved
+  assert.equal(blocksOnly.floorTiles[3][3], 'pathWater_0');
+  assert.equal(blocksOnly.tiles[5][5], TileType.WALL);
+  assert.equal(blocksOnly.tiles[7][7], TileType.EMPTY);
+  assert.equal(blocksOnly.rails.length, 1);
+  assert.equal(isCustomMapPlayable(blocksOnly), true);
+
+  let blockCount = 0;
+  for (let y = 0; y < blocksOnly.height; y++) {
+    for (let x = 0; x < blocksOnly.width; x++) {
+      if (blocksOnly.tiles[y][x] === TileType.BLOCK) blockCount++;
+    }
+  }
+  assert.ok(blockCount > 0);
+});
+
+test('getOrthogonalGridLineCells produces 4-connected steps and connectAllMapPaths resolves 4-way crossings', () => {
+  const ortho = getOrthogonalGridLineCells(2, 2, 5, 5);
+  for (let i = 1; i < ortho.length; i++) {
+    const manhattan = Math.abs(ortho[i].x - ortho[i - 1].x) + Math.abs(ortho[i].y - ortho[i - 1].y);
+    assert.equal(manhattan, 1, 'Every step in orthogonal drag must be 4-connected');
+  }
+
+  const map = createDefaultCustomMap(16, 16);
+  map.floorTiles[4][5] = 'pathDirt_0';
+  map.floorTiles[6][5] = 'pathDirt_0';
+  map.floorTiles[5][4] = 'pathDirt_1';
+  map.floorTiles[5][6] = 'pathDirt_1';
+  map.floorTiles[5][5] = 'pathDirt_0';
+  const connected = connectAllMapPaths(map);
+  const centerKey = connected.floorTiles[5][5];
+  assert.ok(centerKey === 'pathDirt_7' || centerKey === 'pathDirt_8');
+});
+
+test('generateRandomWalls creates fluid biconnected arenas with zero dead ends or trapped center pockets', () => {
+  const assertNoDeadEndsOrBlobs = (result: ReturnType<typeof generateRandomWalls>, label: string) => {
+    const spawns = getMapSpawnPoints(result.tiles, result.voidMask, result.customSpawns);
+    const start = spawns[0] ?? { x: 1, y: 1 };
+    const reachable = getReachableNonWallTiles(result.tiles, start);
+
+    let nonWallCount = 0;
+    for (let y = 1; y < result.height - 1; y++) {
+      for (let x = 1; x < result.width - 1; x++) {
+        if (result.voidMask[y][x]) continue;
+        if (result.tiles[y][x] !== TileType.WALL) {
+          nonWallCount += 1;
+          let exits = 0;
+          if (result.tiles[y][x + 1] !== TileType.WALL) exits += 1;
+          if (result.tiles[y][x - 1] !== TileType.WALL) exits += 1;
+          if (result.tiles[y + 1][x] !== TileType.WALL) exits += 1;
+          if (result.tiles[y - 1][x] !== TileType.WALL) exits += 1;
+          assert.ok(exits >= 2, `${label}: dead end (${exits} exit) at (${x},${y})`);
+        }
+        if (x + 1 < result.width - 1 && y + 1 < result.height - 1) {
+          const allActiveWall =
+            !result.voidMask[y][x] &&
+            !result.voidMask[y][x + 1] &&
+            !result.voidMask[y + 1][x] &&
+            !result.voidMask[y + 1][x + 1] &&
+            result.tiles[y][x] === TileType.WALL &&
+            result.tiles[y][x + 1] === TileType.WALL &&
+            result.tiles[y + 1][x] === TileType.WALL &&
+            result.tiles[y + 1][x + 1] === TileType.WALL;
+          assert.equal(allActiveWall, false, `${label}: unexpected 2x2 wall blob at (${x},${y})`);
+        }
+      }
+    }
+
+    assert.equal(reachable.size, nonWallCount, `${label}: all non-wall tiles must be reachable`);
+    assert.equal(
+      hasWalkableArticulationPoint(result.tiles, start),
+      false,
+      `${label}: walkable graph must be biconnected (zero traps or cul-de-sacs)`
+    );
+    assert.equal(isCustomMapPlayable(result), true, `${label}: map must remain playable`);
+  };
+
+  // 25 runs on default 30x26 map
+  const base = createDefaultCustomMap(30, 26);
+  for (let i = 0; i < 25; i++) {
+    assertNoDeadEndsOrBlobs(generateRandomWalls(base), `default-30x26-${i}`);
+  }
+
+  // Odd dimensions + custom spawns near center
+  const oddCustom = createDefaultCustomMap(21, 17);
+  oddCustom.customSpawns = [
+    { x: 5, y: 5 },
+    { x: 15, y: 5 },
+    { x: 5, y: 11 },
+    { x: 15, y: 11 },
+  ];
+  for (let i = 0; i < 10; i++) {
+    assertNoDeadEndsOrBlobs(generateRandomWalls(oddCustom), `odd-custom-${i}`);
+  }
+
+  // Carved shapes retain playability and zero dead-end wall pockets
+  for (const preset of MAP_SHAPE_PRESETS) {
+    const shaped = applyMapShapePreset(base, preset.id);
+    const walled = generateRandomWalls(shaped);
+    assert.equal(isCustomMapPlayable(walled), true, `shape ${preset.id} playable`);
+    const spawns = getMapSpawnPoints(walled.tiles, walled.voidMask);
+    const reachable = getReachableNonWallTiles(walled.tiles, spawns[0]);
+    for (const sp of spawns) {
+      assert.equal(reachable.has(`${sp.x},${sp.y}`), true, `shape ${preset.id} spawn connected`);
+    }
+  }
+});
+
+test('generateRandomFloors merges adjacent 2x2 open spaces into wide unified paths while respecting wall pillars', () => {
+  const map = createDefaultCustomMap(15, 15);
+  // Open a 3x3 plaza at (3..5, 3..5) by clearing pillar (4, 4)
+  map.tiles[4][4] = TileType.EMPTY;
+
+  const styled = generateRandomFloors(map, 0); // family 0 = dirt
+  assert.equal(styled.floorTiles[4][4], 'pathDirt_w_15_15');
+  assert.equal(styled.floorTiles[3][3]?.includes('_w_'), true);
+  // Narrow corridor next to solid border & pillar (x=1, y=2) stays 1-tile wide
+  assert.equal(styled.floorTiles[2][1]?.includes('_w_'), false);
+});
+
+test('generateRandomWalls creates many connected interior wall chains (>3 pillars) without enclosing blocks or enemies', () => {
+  const base = createDefaultCustomMap(30, 26);
+  // Seed some destructible blocks so we also verify existing blocks aren't sealed off
+  base.tiles[5][5] = TileType.BLOCK;
+  base.tiles[11][15] = TileType.BLOCK;
+  const walled = generateRandomWalls(base);
+
+  // Measure connected interior wall components and bridge count (tiles not on outer border or even/even pillars)
+  let interiorBridgeCount = 0;
+  let maxWallComponent = 0;
+  const seen = new Set<string>();
+  for (let y = 1; y < walled.height - 1; y++) {
+    for (let x = 1; x < walled.width - 1; x++) {
+      if (walled.tiles[y][x] !== TileType.WALL) continue;
+      if (!(x % 2 === 0 && y % 2 === 0)) interiorBridgeCount += 1;
+      const k = `${x},${y}`;
+      if (seen.has(k)) continue;
+      const q = [{ x, y }];
+      seen.add(k);
+      let size = 0;
+      while (q.length > 0) {
+        const cur = q.shift()!;
+        size += 1;
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const nx = cur.x + dx;
+          const ny = cur.y + dy;
+          if (nx <= 0 || ny <= 0 || nx >= walled.width - 1 || ny >= walled.height - 1) continue;
+          if (walled.tiles[ny][nx] === TileType.WALL && !seen.has(`${nx},${ny}`)) {
+            seen.add(`${nx},${ny}`);
+            q.push({ x: nx, y: ny });
+          }
+        }
+      }
+      if (size > maxWallComponent) maxWallComponent = size;
+    }
+  }
+
+  assert.ok(interiorBridgeCount >= 20, `Expected many connected wall bridges (>=20), got ${interiorBridgeCount}`);
+  assert.ok(maxWallComponent >= 7, `Expected wall clusters larger than 3 tiles (>=7), got ${maxWallComponent}`);
+  assert.equal(hasWalkableArticulationPoint(walled.tiles, { x: 1, y: 1 }), false);
+});
+
+test('generateRandomMapLayers selectively combines floors, walls, and blocks without altering unselected layers', () => {
+  const map = createDefaultCustomMap(20, 20);
+  map.floorTiles[5][5] = 'pathDirt_0';
+  map.tiles[7][7] = TileType.BLOCK;
+  map.tiles[9][9] = TileType.BLOCK;
+
+  // None selected -> unchanged
+  assert.equal(generateRandomMapLayers(map, { floors: false, walls: false, blocks: false }), map);
+
+  // Walls + Blocks only -> floors preserved (with autotiles reconnected if needed)
+  const wallsAndBlocks = generateRandomMapLayers(map, { floors: false, walls: true, blocks: true }, 1);
+  assert.ok(wallsAndBlocks.floorTiles[1][1] === null); // untouched grass/null stays null
+  assert.equal(isCustomMapPlayable(wallsAndBlocks), true);
+
+  // Floors + Walls without Blocks -> existing blocks on non-wall tiles remain intact, walls & floors regenerate
+  const floorsAndWalls = generateRandomMapLayers(map, { floors: true, walls: true, blocks: false }, 2);
+  assert.ok(floorsAndWalls.floorTiles[1][1] !== null);
+  assert.equal(isCustomMapPlayable(floorsAndWalls), true);
+  // Check blocks weren't wiped everywhere
+  assert.ok(
+    floorsAndWalls.tiles[7][7] === TileType.BLOCK || floorsAndWalls.tiles[9][9] === TileType.BLOCK
+  );
+
+  // Floors only -> existing custom blocks and walls untouched
+  const floorsOnly = generateRandomMapLayers(map, { floors: true, walls: false, blocks: false }, 3);
+  assert.equal(floorsOnly.tiles[7][7], TileType.BLOCK);
+  assert.equal(floorsOnly.tiles[9][9], TileType.BLOCK);
+  assert.ok(floorsOnly.floorTiles[1][1] !== null);
+});
+
+
 

@@ -1473,9 +1473,9 @@ export class GameSimulation {
     this.wallTheme = generated.wallTheme;
     this.renderer.invalidateTerrain();
 
-    // Every bomber starts inside the arena corners — adapting cleanly when corners are carved away.
-    const spawns = hasCutouts
-      ? getMapSpawnPoints(this.tiles, this.voidMask)
+    // Every bomber starts inside arena spawns — adapting cleanly to custom spawns or carved void corners.
+    const spawns = activeMap?.customSpawns || hasCutouts
+      ? getMapSpawnPoints(this.tiles, this.voidMask, activeMap?.customSpawns)
       : getCornerSpawnPoints(generated.width, generated.height);
 
     if (this.players.length === 0) {

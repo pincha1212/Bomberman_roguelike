@@ -14,12 +14,13 @@ import {
 import {
   ORTHO_CATEGORY_QUICK_FILLS,
   ORTHO_TILE_CATEGORIES,
+  areOrthoFamiliesCompatible,
   computeOrthoAutotileUpdates,
-  computeOrthoMask,
+  computeOrthoNeighborsRefresh,
   getOrthoFamilyFromKey,
   getOrthoTileRegion,
   getOrthoTileRegionsByCategory,
-  resolveOrthoAutotile,
+  isOrthoStraightKey,
   type OrthoTileCategory,
 } from '../engine/orthogonalAutotileAtlas';
 import { APP_VERSION } from '../game/appVersion';
@@ -32,10 +33,12 @@ import {
   MIN_CUSTOM_MAP_WIDTH,
   MIN_EDITABLE_LEVEL,
   applyMapShapePreset,
+  connectAllMapPaths,
   createDefaultCustomMap,
   createMapFromGameLevel,
   deleteLevelOverride,
   getGridLineCells,
+  getOrthogonalGridLineCells,
   getMapSpawnPoints,
   hasVoidCutouts,
   isCustomMapPlayable,
@@ -49,8 +52,15 @@ import {
   saveCustomMap,
   saveLevelOverride,
   trimMapToActiveBounds,
+  ensureSolidPerimeterWalls,
+  generateRandomDestructibleBlocks,
+  generateRandomFloors,
+  generateRandomWalls,
+  generateRandomMapContent,
+  generateRandomMapLayers,
   type CustomMapData,
   type MapShapePreset,
+  type RandomGenerationLayers,
   type TileRotation,
 } from '../game/mapEditor';
 import { getWorldBiomeForLevel } from '../game/powerups';
@@ -70,7 +80,11 @@ type ToolMode =
   | 'restoreVoid'
   | 'rotate'
   | 'rail'
-  | 'eraseRail';
+  | 'eraseRail'
+  | 'spawn1'
+  | 'spawn2'
+  | 'spawn3'
+  | 'spawn4';
 
 const LEVEL_OPTIONS: number[] = Array.from(
   { length: MAX_EDITABLE_LEVEL - MIN_EDITABLE_LEVEL + 1 },
@@ -171,6 +185,11 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
   const [selectedOrthoCategory, setSelectedOrthoCategory] = useState<OrthoTileCategory>('pathDirt');
   const [selectedFloorKey, setSelectedFloorKey] = useState<AnyFloorTileKey>('pathDirt_0');
   const [autoConnectOrtho, setAutoConnectOrtho] = useState<boolean>(true);
+  const [genLayers, setGenLayers] = useState<RandomGenerationLayers>({
+    floors: true,
+    walls: true,
+    blocks: true,
+  });
   const [rotation, setRotation] = useState<TileRotation>(0);
   const [mode, setMode] = useState<ToolMode>('floor');
   const [sizeDraft, setSizeDraft] = useState({ width: map.width, height: map.height });
@@ -338,24 +357,26 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
 
   const spawnLookup = useMemo(() => {
     const lookup = new Map<string, number>();
-    const points = getMapSpawnPoints(map.tiles, map.voidMask);
+    const points = getMapSpawnPoints(map.tiles, map.voidMask, map.customSpawns);
     points.forEach((pt, idx) => {
       lookup.set(`${pt.x},${pt.y}`, idx);
     });
     return lookup;
-  }, [map.tiles, map.voidMask]);
+  }, [map.tiles, map.voidMask, map.customSpawns]);
 
   const computeEditedMap = (
     current: CustomMapData,
     x: number,
-    y: number
+    y: number,
+    isInitialClick = false
   ): { next: CustomMapData | null; notice?: string } => {
     const usesCutouts = hasVoidCutouts(current.voidMask);
     const cellIsVoid = isVoidCell(current.voidMask, x, y);
-    const protectedSpawn = usesCutouts
-      ? isMapSpawnSafeTile(x, y, current.tiles, current.voidMask)
+    const protectedSpawn = usesCutouts || Boolean(current.customSpawns)
+      ? isMapSpawnSafeTile(x, y, current.tiles, current.voidMask, current.customSpawns)
       : isSpawnSafeTile(x, y, current.width, current.height);
     const existingRail = current.rails.find((r) => r.gx === x && r.gy === y);
+    const isBlockedWall = (cx: number, cy: number) => current.tiles[cy]?.[cx] === TileType.WALL;
 
     if (mode === 'void') {
       if (cellIsVoid) return { next: null };
@@ -392,16 +413,58 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
     if (mode === 'floor') {
       const targetFamily = autoConnectOrtho ? getOrthoFamilyFromKey(selectedFloorKey) : null;
       if (targetFamily) {
-        const updates = computeOrthoAutotileUpdates(current.floorTiles, x, y, targetFamily);
-        if (updates.length === 0) return { next: null };
-        let anyDiff = false;
-        for (const u of updates) {
-          if (current.floorTiles[u.gy][u.gx] !== u.key || current.floorRotations[u.gy][u.gx] !== u.rotation) {
-            anyDiff = true;
-            break;
+        const isExplicitShape = !isOrthoStraightKey(selectedFloorKey);
+        let updates = computeOrthoAutotileUpdates(
+          current.floorTiles,
+          x,
+          y,
+          targetFamily,
+          current.voidMask,
+          {
+            floorRotations: current.floorRotations,
+            isBlockedCell: isBlockedWall,
+            preferredKey: selectedFloorKey,
+            preferredRotation: rotation,
+            forceExactPiece: isExplicitShape,
           }
+        );
+
+        const hasUpdateDiff = (cand: typeof updates) =>
+          cand.some(
+            (u) =>
+              current.floorTiles[u.gy][u.gx] !== u.key ||
+              current.floorRotations[u.gy][u.gx] !== u.rotation
+          );
+
+        let anyDiff = hasUpdateDiff(updates);
+
+        // Permissive single-click override: clicking an existing road/cross with a straight
+        // piece or rotated orientation that differs from the current cell lets you reshape it.
+        if (
+          !anyDiff &&
+          !isExplicitShape &&
+          isInitialClick &&
+          areOrthoFamiliesCompatible(getOrthoFamilyFromKey(current.floorTiles[y][x]), targetFamily) &&
+          (current.floorTiles[y][x] !== selectedFloorKey || current.floorRotations[y][x] !== rotation)
+        ) {
+          updates = computeOrthoAutotileUpdates(
+            current.floorTiles,
+            x,
+            y,
+            targetFamily,
+            current.voidMask,
+            {
+              floorRotations: current.floorRotations,
+              isBlockedCell: isBlockedWall,
+              preferredKey: selectedFloorKey,
+              preferredRotation: rotation,
+              forceExactPiece: true,
+            }
+          );
+          anyDiff = hasUpdateDiff(updates);
         }
-        if (!anyDiff) return { next: null };
+
+        if (!anyDiff || updates.length === 0) return { next: null };
         const floorTiles = current.floorTiles.map((row) => [...row]);
         const floorRotations = current.floorRotations.map((row) => [...row]);
         for (const u of updates) {
@@ -413,11 +476,32 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
 
       const floorTiles = current.floorTiles.map((row, ry) => (ry === y ? [...row] : row));
       const floorRotations = current.floorRotations.map((row, ry) => (ry === y ? [...row] : row));
-      if (floorTiles[y][x] === selectedFloorKey && floorRotations[y][x] === rotation) {
-        return { next: null };
+      let changedCell = false;
+      if (floorTiles[y][x] !== selectedFloorKey || floorRotations[y][x] !== rotation) {
+        floorTiles[y][x] = selectedFloorKey;
+        floorRotations[y][x] = rotation;
+        changedCell = true;
       }
-      floorTiles[y][x] = selectedFloorKey;
-      floorRotations[y][x] = rotation;
+
+      let neighborsUpdated = false;
+      if (autoConnectOrtho) {
+        const updates = computeOrthoNeighborsRefresh(
+          floorTiles,
+          x,
+          y,
+          current.voidMask,
+          { floorRotations, isBlockedCell: isBlockedWall }
+        );
+        for (const u of updates) {
+          if (floorTiles[u.gy][u.gx] !== u.key || floorRotations[u.gy][u.gx] !== u.rotation) {
+            floorTiles[u.gy][u.gx] = u.key;
+            floorRotations[u.gy][u.gx] = u.rotation;
+            neighborsUpdated = true;
+          }
+        }
+      }
+
+      if (!changedCell && !neighborsUpdated) return { next: null };
       return { next: { ...current, floorTiles, floorRotations } };
     }
 
@@ -429,27 +513,18 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
       floorTiles[y][x] = null;
       floorRotations[y][x] = 0;
 
-      // Refresh neighboring orthogonal autotiles so erased junctions cap cleanly
-      const removedFamily = autoConnectOrtho ? getOrthoFamilyFromKey(prevKey) : null;
-      if (removedFamily) {
-        const adj = [
-          { gx: x, gy: y - 1 },
-          { gx: x + 1, gy: y },
-          { gx: x, gy: y + 1 },
-          { gx: x - 1, gy: y },
-        ];
-        for (const p of adj) {
-          if (p.gx < 0 || p.gy < 0 || p.gx >= current.width || p.gy >= current.height) continue;
-          if (getOrthoFamilyFromKey(floorTiles[p.gy]?.[p.gx]) !== removedFamily) continue;
-          const mask = computeOrthoMask({
-            north: getOrthoFamilyFromKey(floorTiles[p.gy - 1]?.[p.gx]) === removedFamily,
-            east: getOrthoFamilyFromKey(floorTiles[p.gy]?.[p.gx + 1]) === removedFamily,
-            south: getOrthoFamilyFromKey(floorTiles[p.gy + 1]?.[p.gx]) === removedFamily,
-            west: getOrthoFamilyFromKey(floorTiles[p.gy]?.[p.gx - 1]) === removedFamily,
-          });
-          const resolved = resolveOrthoAutotile(removedFamily, mask, p.gx, p.gy);
-          floorTiles[p.gy][p.gx] = resolved.key;
-          floorRotations[p.gy][p.gx] = resolved.rotation;
+      // Refresh neighboring orthogonal autotiles so erased junctions/bridges cap cleanly
+      if (autoConnectOrtho) {
+        const updates = computeOrthoNeighborsRefresh(
+          floorTiles,
+          x,
+          y,
+          current.voidMask,
+          { floorRotations, isBlockedCell: isBlockedWall }
+        );
+        for (const u of updates) {
+          floorTiles[u.gy][u.gx] = u.key;
+          floorRotations[u.gy][u.gx] = u.rotation;
         }
       }
       return { next: { ...current, floorTiles, floorRotations } };
@@ -504,12 +579,69 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
         rotations[y][x] = ((rotations[y][x] + 1) % 4) as TileRotation;
         return { next: { ...current, rotations } };
       }
-      if (current.floorTiles[y][x] !== null) {
-        const floorRotations = current.floorRotations.map((row, ry) => (ry === y ? [...row] : row));
-        floorRotations[y][x] = ((floorRotations[y][x] + 1) % 4) as TileRotation;
+      const floorKey = current.floorTiles[y][x];
+      if (floorKey !== null) {
+        const nextRot = ((current.floorRotations[y][x] + 1) % 4) as TileRotation;
+        const floorRotations = current.floorRotations.map((row) => [...row]);
+        const floorTiles = current.floorTiles.map((row) => [...row]);
+        floorRotations[y][x] = nextRot;
+
+        const rotFamily = autoConnectOrtho ? getOrthoFamilyFromKey(floorKey) : null;
+        if (rotFamily) {
+          const updates = computeOrthoAutotileUpdates(
+            current.floorTiles,
+            x,
+            y,
+            rotFamily,
+            current.voidMask,
+            {
+              floorRotations: current.floorRotations,
+              isBlockedCell: isBlockedWall,
+              preferredKey: floorKey,
+              preferredRotation: nextRot,
+              forceExactPiece: true,
+            }
+          );
+          for (const u of updates) {
+            floorTiles[u.gy][u.gx] = u.key;
+            floorRotations[u.gy][u.gx] = u.rotation;
+          }
+          return { next: { ...current, floorTiles, floorRotations } };
+        }
         return { next: { ...current, floorRotations } };
       }
       return { next: null };
+    }
+
+    if (mode === 'spawn1' || mode === 'spawn2' || mode === 'spawn3' || mode === 'spawn4') {
+      if (cellIsVoid || current.tiles[y][x] === TileType.WALL) {
+        return { next: null, notice: 'Los personajes no pueden reaparecer sobre muros sólidos o vacío.' };
+      }
+      const pIdx = mode === 'spawn1' ? 0 : mode === 'spawn2' ? 1 : mode === 'spawn3' ? 2 : 3;
+      const spawns = [...getMapSpawnPoints(current.tiles, current.voidMask, current.customSpawns)];
+      spawns[pIdx] = { x, y };
+      let tiles = current.tiles;
+      let rotations = current.rotations;
+      let rails = current.rails;
+      if (current.tiles[y][x] === TileType.BLOCK) {
+        tiles = current.tiles.map((row, ry) => (ry === y ? [...row] : row));
+        rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
+        tiles[y][x] = TileType.EMPTY;
+        rotations[y][x] = 0;
+      }
+      if (rails.some((r) => r.gx === x && r.gy === y)) {
+        rails = rails.filter((r) => r.gx !== x || r.gy !== y);
+      }
+      return {
+        next: {
+          ...current,
+          tiles,
+          rotations,
+          rails,
+          customSpawns: spawns,
+        },
+        notice: `Posición de reaparición J${pIdx + 1} ajustada a (${x + 1}, ${y + 1}).`,
+      };
     }
 
     // Paint block/wall/empty
@@ -522,6 +654,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
     ) {
       return { next: null };
     }
+    const prevTile = current.tiles[y][x];
     const tiles = current.tiles.map((row, ry) => (ry === y ? [...row] : row));
     const rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
     tiles[y][x] = selectedTile;
@@ -530,6 +663,27 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
       selectedTile === TileType.EMPTY
         ? current.rails
         : current.rails.filter((r) => r.gx !== x || r.gy !== y);
+
+    if (autoConnectOrtho && (prevTile === TileType.WALL || selectedTile === TileType.WALL)) {
+      const floorTiles = current.floorTiles.map((row) => [...row]);
+      const floorRotations = current.floorRotations.map((row) => [...row]);
+      const updates = computeOrthoNeighborsRefresh(
+        floorTiles,
+        x,
+        y,
+        current.voidMask,
+        {
+          floorRotations,
+          isBlockedCell: (cx, cy) => tiles[cy]?.[cx] === TileType.WALL,
+        }
+      );
+      for (const u of updates) {
+        floorTiles[u.gy][u.gx] = u.key;
+        floorRotations[u.gy][u.gx] = u.rotation;
+      }
+      return { next: { ...current, tiles, rotations, rails, floorTiles, floorRotations } };
+    }
+
     return { next: { ...current, tiles, rotations, rails } };
   };
 
@@ -551,6 +705,62 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
     setStatus(`Bordes ajustados a ${next.width} × ${next.height} casillas.`);
   };
 
+  const applySealPerimeter = () => {
+    const tiles = map.tiles.map((row) => [...row]);
+    ensureSolidPerimeterWalls(tiles, map.voidMask);
+    const rails = map.rails.filter((r) => tiles[r.gy]?.[r.gx] === TileType.EMPTY);
+    applyImmediate({ ...map, tiles, rails });
+    setStatus('Muros perimetrales asegurados en todos los bordes exteriores y límites con el vacío.');
+  };
+
+  const handleGenerateRandom = () => {
+    const next = generateRandomMapContent(map);
+    applyImmediate(next);
+    setStatus('¡Generación automática completa! Suelo, muros y bloques destructibles generados.');
+  };
+
+  const handleGenerateSelectedLayers = () => {
+    const names: string[] = [];
+    if (genLayers.floors) names.push('Suelo');
+    if (genLayers.walls) names.push('Muros');
+    if (genLayers.blocks) names.push('Bloques');
+    if (names.length === 0) {
+      setStatus('Elegí al menos una capa (Suelo, Muros o Bloques) para generar.');
+      return;
+    }
+    const next = generateRandomMapLayers(map, genLayers);
+    applyImmediate(next);
+    setStatus(`Generado en conjunto: ${names.join(' + ')}.`);
+  };
+
+  const handleGenerateBlocksOnly = () => {
+    const next = generateRandomDestructibleBlocks(map);
+    applyImmediate(next);
+    setStatus('Solo los bloques destructibles fueron generados automáticamente (muros y suelos intactos).');
+  };
+
+  const handleGenerateWallsOnly = () => {
+    const next = generateRandomWalls(map);
+    applyImmediate(next);
+    setStatus('Solo los muros sólidos fueron regenerados garantizando pasillos conectados.');
+  };
+
+  const handleGenerateFloorsOnly = () => {
+    const next = generateRandomFloors(map);
+    applyImmediate(next);
+    setStatus('Solo el suelo y los caminos fueron regenerados adaptándose a muros y bordes.');
+  };
+
+  const handleConnectPaths = () => {
+    const next = connectAllMapPaths(map);
+    if (next === map) {
+      setStatus('Todos los caminos e intersecciones ya están conectados.');
+      return;
+    }
+    applyImmediate(next);
+    setStatus('¡Caminos e intersecciones (incluyendo cruces de 4 vías) conectados automáticamente!');
+  };
+
   const resolveCellFromPoint = (clientX: number, clientY: number): { x: number; y: number } | null => {
     const el = document.elementFromPoint(clientX, clientY);
     const cell = el?.closest?.('[data-gx][data-gy]') as HTMLElement | null;
@@ -565,20 +775,26 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
 
   const applyStrokeTo = (targetX: number, targetY: number) => {
     const prev = lastDragCellRef.current;
+    const isSingleClickStroke = !prev && visitedDragCellsRef.current.size === 0;
+    const isOrthoPathStroke =
+      mode === 'floor' && autoConnectOrtho && Boolean(getOrthoFamilyFromKey(selectedFloorKey));
     const lineCells = prev
-      ? getGridLineCells(prev.x, prev.y, targetX, targetY)
+      ? isOrthoPathStroke
+        ? getOrthogonalGridLineCells(prev.x, prev.y, targetX, targetY)
+        : getGridLineCells(prev.x, prev.y, targetX, targetY)
       : [{ x: targetX, y: targetY }];
 
     let current = mapRef.current;
     let changed = false;
     let notice: string | undefined;
 
-    for (const pt of lineCells) {
+    for (let idx = 0; idx < lineCells.length; idx++) {
+      const pt = lineCells[idx];
       if (pt.x < 0 || pt.y < 0 || pt.x >= current.width || pt.y >= current.height) continue;
       const key = `${pt.x},${pt.y}`;
-      if (mode === 'rotate' && visitedDragCellsRef.current.has(key)) continue;
+      if ((mode === 'rotate' || mode === 'floor') && visitedDragCellsRef.current.has(key)) continue;
 
-      const result = computeEditedMap(current, pt.x, pt.y);
+      const result = computeEditedMap(current, pt.x, pt.y, isSingleClickStroke && idx === 0);
       if (result.notice) notice = result.notice;
       visitedDragCellsRef.current.add(key);
       if (result.next) {
@@ -689,7 +905,6 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
   const selectedLevelBiome = selectedLevel ? getWorldBiomeForLevel(selectedLevel) : null;
   const selectedLevelHasOverride = selectedLevel !== null && savedOverrides.includes(selectedLevel);
   const selectedFloorLabel = getAnyFloorTileLabel(selectedFloorKey);
-  const selectedOrthoCategoryMeta = ORTHO_TILE_CATEGORIES.find((c) => c.id === selectedOrthoCategory);
   const activeKeySupportsAutoConnect = Boolean(getOrthoFamilyFromKey(selectedFloorKey));
 
   return (
@@ -798,14 +1013,24 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                 <h2 className="text-[11px] font-bold uppercase tracking-wider text-rose-200">
                   Recortar y forma
                 </h2>
-                <button
-                  type="button"
-                  onClick={applyTrimBounds}
-                  className="rounded border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 text-[9px] font-bold text-amber-100 hover:bg-amber-500/25"
-                  title="Elimina filas y columnas vacías del contorno"
-                >
-                  AJUSTAR BORDES
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={applySealPerimeter}
+                    className="rounded border border-emerald-400/50 bg-emerald-500/15 px-2 py-0.5 text-[9px] font-bold text-emerald-100 hover:bg-emerald-500/25"
+                    title="Sella con muros sólidos todos los bordes exteriores y casillas límite con el vacío"
+                  >
+                    SELLAR MUROS
+                  </button>
+                  <button
+                    type="button"
+                    onClick={applyTrimBounds}
+                    className="rounded border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 text-[9px] font-bold text-amber-100 hover:bg-amber-500/25"
+                    title="Elimina filas y columnas vacías del contorno"
+                  >
+                    AJUSTAR BORDES
+                  </button>
+                </div>
               </div>
               <div className="mb-2 grid grid-cols-2 gap-1.5">
                 <button
@@ -854,6 +1079,56 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
               </p>
             </div>
 
+            {/* Player Spawns */}
+            <div className="rounded-xl border border-sky-400/35 bg-[#0b1220] p-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h2 className="text-[11px] font-bold uppercase tracking-wider text-sky-200">
+                  Reaparición (Spawns)
+                </h2>
+                {map.customSpawns && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      applyImmediate({ ...map, customSpawns: undefined });
+                      setStatus('Spawns restablecidos a las esquinas automáticas.');
+                    }}
+                    className="rounded border border-slate-600 bg-slate-800 px-2 py-0.5 text-[9px] font-bold text-slate-300 hover:bg-slate-700"
+                  >
+                    Restablecer
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {[
+                  { id: 'spawn1' as ToolMode, label: 'J1 (Rojo)', color: 'border-rose-400 bg-rose-500/20 text-rose-200' },
+                  { id: 'spawn2' as ToolMode, label: 'J2 (Azul)', color: 'border-sky-400 bg-sky-500/20 text-sky-200' },
+                  { id: 'spawn3' as ToolMode, label: 'J3 (Verde)', color: 'border-emerald-400 bg-emerald-500/20 text-emerald-200' },
+                  { id: 'spawn4' as ToolMode, label: 'J4 (Amarillo)', color: 'border-amber-400 bg-amber-500/20 text-amber-200' },
+                ].map((sp) => {
+                  const active = mode === sp.id;
+                  return (
+                    <button
+                      key={sp.id}
+                      type="button"
+                      onClick={() => setMode(sp.id)}
+                      aria-pressed={active}
+                      className={
+                        'rounded-lg border px-2 py-1.5 text-[10px] font-black transition ' +
+                        (active
+                          ? `${sp.color} ring-2 ring-white/50`
+                          : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800')
+                      }
+                    >
+                      {sp.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-1.5 text-[9px] leading-snug text-slate-400">
+                Seleccioná un jugador y tocá cualquier celda libre para ubicar exactamente su reaparición.
+              </p>
+            </div>
+
             {/* Unified Tiles, Grass & Orthogonal Autotiles Palette (196 real 16x16 sprites) */}
             <div className="rounded-xl border border-emerald-400/30 bg-[#0b1220] p-3">
               <div className="mb-2 flex items-center justify-between gap-2">
@@ -875,22 +1150,32 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                 </button>
               </div>
 
-              <button
-                type="button"
-                aria-pressed={autoConnectOrtho}
-                onClick={() => setAutoConnectOrtho((prev) => !prev)}
-                className={
-                  'mb-2 flex w-full items-center justify-between rounded-md border px-2 py-1.5 text-[10px] font-bold transition ' +
-                  (autoConnectOrtho
-                    ? 'border-sky-300 bg-sky-500/20 text-sky-100'
-                    : 'border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800')
-                }
-              >
-                <span>Auto-conectar N/E/S/O</span>
-                <span className="text-[9px] uppercase tracking-wider">
-                  {autoConnectOrtho ? 'ACTIVO' : 'MANUAL'}
-                </span>
-              </button>
+              <div className="mb-2 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-pressed={autoConnectOrtho}
+                  onClick={() => setAutoConnectOrtho((prev) => !prev)}
+                  className={
+                    'flex flex-1 items-center justify-between rounded-md border px-2 py-1.5 text-[10px] font-bold transition ' +
+                    (autoConnectOrtho
+                      ? 'border-sky-300 bg-sky-500/20 text-sky-100'
+                      : 'border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800')
+                  }
+                >
+                  <span>Auto-conectar N/E/S/O</span>
+                  <span className="text-[9px] uppercase tracking-wider">
+                    {autoConnectOrtho ? 'ACTIVO' : 'MANUAL'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConnectPaths}
+                  title="Conecta y pule automáticamente todos los caminos e intersecciones (cruces de 4 vías, T y curvas) del tablero"
+                  className="rounded-md border border-emerald-400/50 bg-emerald-500/20 px-2 py-1.5 text-[9px] font-black text-emerald-100 hover:bg-emerald-500/30 transition"
+                >
+                  CONECTAR TODO
+                </button>
+              </div>
 
               <p className="mb-1 text-[9px] font-bold uppercase tracking-wider text-amber-200/90">
                 Pasto, rellenos y caminos (100)
@@ -1057,7 +1342,9 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
               <p className="mt-2 text-[10px] leading-snug text-slate-400">
                 {mode === 'floor'
                   ? autoConnectOrtho && activeKeySupportsAutoConnect
-                    ? `Auto-conectar: ${selectedOrthoCategoryMeta?.label ?? selectedFloorLabel} (solo H/V)`
+                    ? isOrthoStraightKey(selectedFloorKey)
+                      ? `Auto-conectar inteligente: ${selectedFloorLabel} (puentes, cruces y giros; un clic sobre un cruce lo redefine)`
+                      : `Pieza exacta + auto-vecinos: ${selectedFloorLabel} (${ROTATIONS[rotation].symbol}) conserva su forma y adapta adyacentes`
                     : `Pincel: ${selectedFloorLabel} (${ROTATIONS[rotation].symbol})`
                   : mode === 'eraseFloor'
                     ? 'Modo borrar sprite de suelo'
@@ -1067,9 +1354,43 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
 
             {/* Structural Blocks */}
             <div className="rounded-xl border border-slate-700 bg-[#0b1220] p-3">
-              <h2 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-300">
-                Bloques y estructura
-              </h2>
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h2 className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                  Bloques y estructura
+                </h2>
+                <button
+                  type="button"
+                  onClick={
+                    mode === 'paint' && selectedTile === TileType.BLOCK
+                      ? handleGenerateBlocksOnly
+                      : mode === 'paint' && selectedTile === TileType.WALL
+                        ? handleGenerateWallsOnly
+                        : handleGenerateSelectedLayers
+                  }
+                  disabled={
+                    !(mode === 'paint' && (selectedTile === TileType.BLOCK || selectedTile === TileType.WALL)) &&
+                    !genLayers.floors &&
+                    !genLayers.walls &&
+                    !genLayers.blocks
+                  }
+                  className="rounded border border-amber-400/50 bg-amber-500/20 px-2 py-1 text-[9px] font-black text-amber-200 hover:bg-amber-500/30 disabled:opacity-40 transition shadow-sm"
+                  title={
+                    mode === 'paint' && selectedTile === TileType.BLOCK
+                      ? 'Regenera únicamente los bloques destruibles manteniendo suelos y muros intactos'
+                      : mode === 'paint' && selectedTile === TileType.WALL
+                        ? 'Regenera únicamente los muros sólidos sin bloquear pasillos'
+                        : 'Genera automáticamente solo las capas marcadas debajo'
+                  }
+                >
+                  {mode === 'paint' && selectedTile === TileType.BLOCK
+                    ? '⚡ GENERAR BLOQUES'
+                    : mode === 'paint' && selectedTile === TileType.WALL
+                      ? '⚡ GENERAR MUROS'
+                      : genLayers.floors && genLayers.walls && genLayers.blocks
+                        ? '⚡ GENERAR TODO'
+                        : '⚡ GENERAR CONJUNTO'}
+                </button>
+              </div>
               <div className="grid grid-cols-3 gap-2">
                 {PALETTE.map((item) => {
                   const active = selectedTile === item.tile && mode === 'paint';
@@ -1097,6 +1418,95 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                     </button>
                   );
                 })}
+              </div>
+
+              {/* Combined Selective Generator */}
+              <div className="mt-2.5 border-t border-slate-700/70 pt-2">
+                <p className="mb-1.5 text-[9px] font-bold uppercase tracking-wider text-amber-200/90">
+                  Elegir qué generar en conjunto
+                </p>
+                <div className="grid grid-cols-3 gap-1">
+                  {[
+                    { key: 'floors' as const, label: 'Suelo' },
+                    { key: 'walls' as const, label: 'Muros' },
+                    { key: 'blocks' as const, label: 'Bloques' },
+                  ].map((item) => {
+                    const checked = genLayers[item.key];
+                    return (
+                      <label
+                        key={item.key}
+                        className={
+                          'flex cursor-pointer items-center justify-center gap-1 rounded border px-1.5 py-1 text-[10px] font-bold transition select-none ' +
+                          (checked
+                            ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-100'
+                            : 'border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800')
+                        }
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setGenLayers((prev) => ({ ...prev, [item.key]: !prev[item.key] }))
+                          }
+                          aria-label={`Incluir ${item.label} al generar en conjunto`}
+                          className="h-3 w-3 accent-emerald-400"
+                        />
+                        <span>{item.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleGenerateSelectedLayers}
+                  disabled={!genLayers.floors && !genLayers.walls && !genLayers.blocks}
+                  className="mt-1.5 w-full rounded-md border border-amber-400/60 bg-amber-500/20 px-2 py-1.5 text-[10px] font-black text-amber-100 hover:bg-amber-500/30 disabled:opacity-40 transition"
+                >
+                  {(() => {
+                    const parts: string[] = [];
+                    if (genLayers.floors) parts.push('Suelo');
+                    if (genLayers.walls) parts.push('Muros');
+                    if (genLayers.blocks) parts.push('Bloques');
+                    return parts.length > 0
+                      ? `⚡ GENERAR: ${parts.join(' + ')}`
+                      : '⚡ ELEGÍ AL MENOS UNA CAPA';
+                  })()}
+                </button>
+              </div>
+
+              <div className="mt-2 grid grid-cols-4 gap-1 border-t border-slate-700/70 pt-2">
+                <button
+                  type="button"
+                  onClick={handleGenerateRandom}
+                  title="Genera mapa completo aleatorio (suelo, muros y bloques)"
+                  className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[9px] font-bold text-slate-200 hover:border-amber-400/50 hover:bg-amber-500/15"
+                >
+                  ⚡ Todo
+                </button>
+                <button
+                  type="button"
+                  onClick={handleGenerateFloorsOnly}
+                  title="Genera solo suelos y caminos según los muros actuales"
+                  className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[9px] font-bold text-emerald-200 hover:border-emerald-400/50 hover:bg-emerald-500/15"
+                >
+                  ⚡ Suelo
+                </button>
+                <button
+                  type="button"
+                  onClick={handleGenerateWallsOnly}
+                  title="Genera solo muros sólidos sin bloquear pasillos"
+                  className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[9px] font-bold text-sky-200 hover:border-sky-400/50 hover:bg-sky-500/15"
+                >
+                  ⚡ Muros
+                </button>
+                <button
+                  type="button"
+                  onClick={handleGenerateBlocksOnly}
+                  title="Genera solo bloques destruibles manteniendo suelos y muros"
+                  className="rounded border border-amber-400/40 bg-amber-500/15 px-1.5 py-1 text-[9px] font-black text-amber-200 hover:bg-amber-500/25"
+                >
+                  ⚡ Bloques
+                </button>
               </div>
             </div>
 

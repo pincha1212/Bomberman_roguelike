@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { User as FirebaseUser } from 'firebase/auth';
+import { APP_VERSION } from '../game/appVersion';
 import { CharacterId, CharacterSkinId, GameModeId, QualityLevel } from '../game/types';
 import { CHARACTER_ORDER, CHARACTER_ROSTER, getCharacterDef } from '../game/characters';
 import { CHARACTER_SKINS, CHARACTER_SKIN_ORDER, getSkinDef } from '../game/skins';
@@ -79,7 +80,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 BOMBERMAN
               </h1>
               <div className="font-mono-tabular text-[10px] tracking-widest text-slate-400">
-                ARENA &amp; SKINS EXPANSION v10.21.0
+                ARENA &amp; SKINS EXPANSION v{APP_VERSION}
               </div>
             </div>
           </div>

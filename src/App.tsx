@@ -310,7 +310,12 @@ export const App: React.FC = () => {
           onPlay={(customMap: CustomMapData) => {
             setShowMapEditor(false);
             setGameSummary(null);
-            simRef.current?.startCustomMap(customMap);
+            if (typeof customMap.targetLevel === 'number') {
+              setSelectedStartLevel(customMap.targetLevel);
+              simRef.current?.startLevelEditorMap(customMap, customMap.targetLevel);
+            } else {
+              simRef.current?.startCustomMap(customMap);
+            }
           }}
         />
       )}

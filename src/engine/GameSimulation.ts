@@ -1,5 +1,13 @@
 import { createRng, generateArcadeStage } from '../game/dungeon';
-import { isCustomMapPlayable, normalizeCustomMapData, type CustomMapData } from '../game/mapEditor';
+import {
+  getMapSpawnPoints,
+  hasVoidCutouts,
+  isCustomMapPlayable,
+  loadLevelOverride,
+  normalizeCustomMapData,
+  type CustomMapData,
+} from '../game/mapEditor';
+import type { AnyFloorTileKey } from './floorSpriteRegistry';
 import { getBotRosterExcluding, getCharacterDef } from '../game/characters';
 import { ExplosionAfterglow } from '../game/lighting';
 import {
@@ -280,6 +288,9 @@ export class GameSimulation {
   /** Original arena grid used by map layout, spawns, enemies and stage rules. */
   private tiles: TileType[][] = [];
   private tileRotations: number[][] = [];
+  private floorSprites: (AnyFloorTileKey | null)[][] = [];
+  private floorRotations: number[][] = [];
+  private voidMask: boolean[][] = [];
   private activeCustomMap: CustomMapData | null = null;
   /** Extended collision grid used only by players and their bombs on the main floor. */
   private connectedGroundTiles: TileType[][] | null = null;
@@ -641,7 +652,25 @@ export class GameSimulation {
   public startCustomMap(value: CustomMapData): boolean {
     const customMap = normalizeCustomMapData(value);
     if (!customMap || !isCustomMapPlayable(customMap)) return false;
-    this.startNewGame({ initialLevel: 1, gameMode: 'roguelike', characterId: this.selectedCharacterId, customMap });
+    this.startNewGame({
+      initialLevel: 1,
+      gameMode: 'roguelike',
+      characterId: this.selectedCharacterId,
+      customMap: { ...customMap, targetLevel: null },
+    });
+    return true;
+  }
+
+  public startLevelEditorMap(value: CustomMapData, level: number): boolean {
+    const customMap = normalizeCustomMapData(value);
+    if (!customMap || !isCustomMapPlayable(customMap)) return false;
+    const targetLevel = Math.max(1, Math.min(28, Math.floor(level)));
+    this.startNewGame({
+      initialLevel: targetLevel,
+      gameMode: 'roguelike',
+      characterId: this.selectedCharacterId,
+      customMap: { ...customMap, targetLevel },
+    });
     return true;
   }
 
@@ -1385,25 +1414,55 @@ export class GameSimulation {
       playerCount: modeDef.maxPlayers,
     });
 
-    if (this.activeCustomMap) {
-      generated.width = this.activeCustomMap.width;
-      generated.height = this.activeCustomMap.height;
-      generated.tiles = this.activeCustomMap.tiles.map((row) => [...row]);
+    const matchingCustomMap =
+      this.activeCustomMap && (!this.activeCustomMap.targetLevel || this.activeCustomMap.targetLevel === level)
+        ? this.activeCustomMap
+        : null;
+    const isCampaignOverrideMode = !matchingCustomMap && !isPvpMode && !isSurvival;
+    const activeMap = matchingCustomMap ?? (isCampaignOverrideMode ? loadLevelOverride(level) : null);
+    const hasCutouts = Boolean(activeMap && hasVoidCutouts(activeMap.voidMask));
+    const keepCastleLayout =
+      Boolean(
+        activeMap &&
+          !hasCutouts &&
+          activeMap.targetLevel === level &&
+          generated.castleLayout &&
+          activeMap.width === generated.width &&
+          activeMap.height === generated.height
+      );
+
+    if (activeMap) {
+      generated.width = activeMap.width;
+      generated.height = activeMap.height;
+      generated.tiles = activeMap.tiles.map((row) => [...row]);
       generated.platform = null;
-      generated.castleLayout = null;
+      if (!keepCastleLayout) {
+        generated.castleLayout = null;
+      }
       generated.trampolines = [];
       generated.enemySpawns = generated.enemySpawns.filter((spawn) =>
-        spawn.gx > 0 && spawn.gy > 0 && spawn.gx < generated.width - 1 && spawn.gy < generated.height - 1
+        spawn.gx > 0 &&
+        spawn.gy > 0 &&
+        spawn.gx < generated.width - 1 &&
+        spawn.gy < generated.height - 1 &&
+        !activeMap.voidMask?.[spawn.gy]?.[spawn.gx]
       );
       generated.itemSpawns = generated.itemSpawns.filter((spawn) =>
-        spawn.gx > 0 && spawn.gy > 0 && spawn.gx < generated.width - 1 && spawn.gy < generated.height - 1 &&
+        spawn.gx > 0 &&
+        spawn.gy > 0 &&
+        spawn.gx < generated.width - 1 &&
+        spawn.gy < generated.height - 1 &&
+        !activeMap.voidMask?.[spawn.gy]?.[spawn.gx] &&
         generated.tiles[spawn.gy]?.[spawn.gx] === TileType.EMPTY
       );
     }
 
-    this.tileRotations = this.activeCustomMap
-      ? this.activeCustomMap.rotations.map((row) => [...row])
+    this.tileRotations = activeMap
+      ? activeMap.rotations.map((row) => [...row])
       : generated.tiles.map((row) => row.map(() => 0));
+    this.floorSprites = activeMap ? activeMap.floorTiles.map((row) => [...row]) : [];
+    this.floorRotations = activeMap ? activeMap.floorRotations.map((row) => [...row]) : [];
+    this.voidMask = activeMap ? activeMap.voidMask.map((row) => [...row]) : [];
     this.tiles = generated.tiles;
     this.platform = generated.platform ?? null;
     this.castleLayout = generated.castleLayout ?? null;
@@ -1414,9 +1473,10 @@ export class GameSimulation {
     this.wallTheme = generated.wallTheme;
     this.renderer.invalidateTerrain();
 
-    // Every bomber starts at a dedicated arena corner in every game mode.
-    // The corner order is stable: J1 top-left, J2 top-right, J3 bottom-left, J4 bottom-right.
-    const spawns = getCornerSpawnPoints(generated.width, generated.height);
+    // Every bomber starts inside the arena corners — adapting cleanly when corners are carved away.
+    const spawns = hasCutouts
+      ? getMapSpawnPoints(this.tiles, this.voidMask)
+      : getCornerSpawnPoints(generated.width, generated.height);
 
     if (this.players.length === 0) {
       this.players = [this.player];
@@ -1524,8 +1584,8 @@ export class GameSimulation {
 
     this.playerMinecartDesiredDir.clear();
     this.cartRamCooldownMs.clear();
-    const trackNet=this.activeCustomMap
-      ? buildCustomMinecartTrackNetwork(this.activeCustomMap.rails,this.activeCustomMap.tiles)
+    const trackNet=activeMap
+      ? buildCustomMinecartTrackNetwork(activeMap.rails,activeMap.tiles)
       : generateMinecartTrackNetwork({width:generated.width,height:generated.height,isBoss:this.currentIsBoss,level});
     this.rails = trackNet.rails;
     this.railMap = buildRailMap(this.rails);
@@ -4201,7 +4261,19 @@ export class GameSimulation {
       this.gridRevision += 1;
       if (changedTiles.length <= 12) {
         for (const pt of changedTiles) {
-          this.renderer.updateTerrainTile(pt.x, pt.y, this.tiles, this.mapVisualSalt, this.dirtTiles, this.wallTheme, this.castleLayout, this.tileRotations);
+          this.renderer.updateTerrainTile(
+            pt.x,
+            pt.y,
+            this.tiles,
+            this.mapVisualSalt,
+            this.dirtTiles,
+            this.wallTheme,
+            this.castleLayout,
+            this.tileRotations,
+            this.floorSprites,
+            this.floorRotations,
+            this.voidMask
+          );
         }
       } else {
         this.renderer.invalidateTerrain();
@@ -5989,6 +6061,9 @@ export class GameSimulation {
       cameraMode: this.cameraMode,
       tiles: this.tiles,
       tileRotations: this.tileRotations,
+      floorSprites: this.floorSprites,
+      floorRotations: this.floorRotations,
+      voidMask: this.voidMask,
       platform: this.platform,
       castleLayout: this.castleLayout,
       dirtTiles: this.dirtTiles,

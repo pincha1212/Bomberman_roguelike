@@ -1,5 +1,4 @@
-import { ArenaSurfaceId, TILE_SIZE } from '../game/types';
-import { keySlateSideFromEdgeOverlayRgba } from './castleTilesetAtlas';
+import { ArenaSurfaceId } from '../game/types';
 
 export const CASTLE_GROUND_SHEET_WIDTH = 1344;
 export const CASTLE_GROUND_SHEET_HEIGHT = 756;
@@ -244,103 +243,15 @@ export function resolveCastleGroundTileLayers(
 // ---------------------------------------------------------------------------
 
 const groundSpriteCache = new Map<CastleGroundSpriteKey, HTMLCanvasElement>();
-let groundAtlasVersion = 0;
-let groundLoaderInitialized = false;
+const groundAtlasVersion = 0;
 
 export function getCastleGroundVersion(): number {
   return groundAtlasVersion;
 }
 
-function makeCanvas(w: number, h: number): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } {
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-  ctx.imageSmoothingEnabled = false;
-  return { canvas, ctx };
-}
-
-function flipHorizontalCanvas(src: HTMLCanvasElement): HTMLCanvasElement {
-  const { canvas, ctx } = makeCanvas(src.width, src.height);
-  ctx.translate(src.width, 0);
-  ctx.scale(-1, 1);
-  ctx.drawImage(src, 0, 0);
-  return canvas;
-}
-
-function createGrassOverlayFromSlateTransition(
-  src: HTMLCanvasElement,
-  slateSide: 'top' | 'bottom' | 'left' | 'right'
-): HTMLCanvasElement {
-  const { canvas, ctx } = makeCanvas(src.width, src.height);
-  ctx.drawImage(src, 0, 0);
-  const imgData = ctx.getImageData(0, 0, src.width, src.height);
-  keySlateSideFromEdgeOverlayRgba(imgData.data, src.width, src.height, slateSide);
-  ctx.putImageData(imgData, 0, 0);
-  return canvas;
-}
-
-function bakeGroundAtlasFromImage(img: HTMLImageElement): void {
-  const natW = img.naturalWidth;
-  const natH = img.naturalHeight;
-  if (!natW || !natH) return;
-
-  const scaleX = natW / CASTLE_GROUND_SHEET_WIDTH;
-  const scaleY = natH / CASTLE_GROUND_SHEET_HEIGHT;
-
-  for (const region of CASTLE_GROUND_REGIONS) {
-    const sx = Math.round(region.x * scaleX);
-    const sy = Math.round(region.y * scaleY);
-    const sw = Math.max(1, Math.round(region.w * scaleX));
-    const sh = Math.max(1, Math.round(region.h * scaleY));
-
-    const { canvas, ctx } = makeCanvas(TILE_SIZE, TILE_SIZE);
-    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, TILE_SIZE, TILE_SIZE);
-    groundSpriteCache.set(region.key, canvas);
-  }
-
-  const sandSW = groundSpriteCache.get('sandGrassSW');
-  if (sandSW) {
-    groundSpriteCache.set('sandGrassSE', flipHorizontalCanvas(sandSW));
-  }
-  const sandE = groundSpriteCache.get('sandGrassE');
-  if (sandE) {
-    groundSpriteCache.set('sandGrassW', flipHorizontalCanvas(sandE));
-  }
-
-  const slateN = groundSpriteCache.get('slateGrassN');
-  const slateS = groundSpriteCache.get('slateGrassS');
-  const slateW = groundSpriteCache.get('slateGrassW');
-  const slateE = groundSpriteCache.get('slateGrassE');
-  if (slateN) groundSpriteCache.set('overlayGrassN', createGrassOverlayFromSlateTransition(slateN, 'bottom'));
-  if (slateS) groundSpriteCache.set('overlayGrassS', createGrassOverlayFromSlateTransition(slateS, 'top'));
-  if (slateW) groundSpriteCache.set('overlayGrassW', createGrassOverlayFromSlateTransition(slateW, 'right'));
-  if (slateE) groundSpriteCache.set('overlayGrassE', createGrassOverlayFromSlateTransition(slateE, 'left'));
-
-  groundAtlasVersion += 1;
-}
-
 export function ensureCastleGroundLoaded(): void {
-  if (groundLoaderInitialized) return;
-  if (typeof Image === 'undefined' || typeof document === 'undefined') return;
-  groundLoaderInitialized = true;
-
-  const img = new Image();
-  img.onload = () => {
-    try {
-      bakeGroundAtlasFromImage(img);
-    } catch {
-      // Ignore canvas decode issues; procedural fallback remains active
-    }
-  };
-  img.src = `${import.meta.env.BASE_URL}${CASTLE_GROUND_ASSET_PATH}`;
-  if (img.complete && img.naturalWidth > 0) {
-    try {
-      bakeGroundAtlasFromImage(img);
-    } catch {
-      // Ignore
-    }
-  }
+  // Superseded by floorTilesetAtlas (1798033580803_74388c60.jpg).
+  // Kept as a no-op so missing legacy image_b0410e9d.png never triggers 404 errors.
 }
 
 export function getCastleGroundSprite(key: CastleGroundSpriteKey): HTMLCanvasElement | null {

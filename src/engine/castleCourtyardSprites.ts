@@ -21,14 +21,26 @@ import {
 import {
   getCastleTilesetSprite,
   getCastleTilesetVersion,
-  getGrassEdgeKeysForNeighbors,
   pickCastleCliffKey,
   pickCastleDestructibleKey,
-  pickCastleGrassKey,
   pickCastlePillarKey,
-  pickCastleSandstoneKey,
-  pickCastleSlateKey,
 } from './castleTilesetAtlas';
+import {
+  drawFloorSpriteTile2D,
+  getFloorTileSprite,
+  getFloorTilesetVersion,
+  mapArenaSurfaceToFloorTileKey,
+  pickFloorScorchKey,
+} from './floorTilesetAtlas';
+import {
+  computeOrthoMask,
+  drawOrthoTileSprite2D,
+  getOrthoTilesetVersion,
+  pickOrthoCobbleKey,
+  pickOrthoDirtKey,
+  pickOrthoGrassKey,
+  resolveOrthoAutotile,
+} from './orthogonalAutotileAtlas';
 
 // Authentic pixel-art palette sampled directly from /public/assets/aistudio/image_4a1705c1.png
 const P = {
@@ -160,7 +172,9 @@ export function getCastleSpriteVersion(): number {
     castleSpriteVersion +
     getCastleTilesetVersion() +
     getCastleGroundVersion() +
-    getCastleArchitectureVersion()
+    getCastleArchitectureVersion() +
+    getFloorTilesetVersion() +
+    getOrthoTilesetVersion()
   );
 }
 
@@ -476,23 +490,19 @@ export function drawCastleScorchTile2D(
 ): void {
   const x = Math.round(pxX);
   const y = Math.round(pyY);
-  const crackSprite = getCastleTilesetSprite('floorCrack');
-  const rubbleSprite = getCastleTilesetSprite('stoneRubble');
+  const scorchKey = pickFloorScorchKey(gx, gy);
+  const scorchSprite = getFloorTileSprite(scorchKey);
 
   ctx.save();
   ctx.imageSmoothingEnabled = false;
-  if (crackSprite) {
-    ctx.fillStyle = 'rgba(22, 18, 14, 0.36)';
+  if (scorchSprite) {
+    ctx.globalAlpha = 0.72;
+    ctx.drawImage(scorchSprite, x, y, S, S);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = 'rgba(20, 16, 12, 0.34)';
     ctx.beginPath();
-    ctx.ellipse(x + S / 2, y + S / 2 + 1, 17, 13, 0, 0, Math.PI * 2);
+    ctx.ellipse(x + S / 2, y + S / 2 + 1, 16, 12, 0, 0, Math.PI * 2);
     ctx.fill();
-
-    ctx.globalAlpha = 0.88;
-    ctx.drawImage(crackSprite, x + 4, y + 10, 40, 28);
-    if (rubbleSprite && (hash(gx, gy, 93) % 3) === 0) {
-      ctx.globalAlpha = 0.92;
-      ctx.drawImage(rubbleSprite, x + 10, y + 14, 28, 20);
-    }
   } else {
     if (castleScorchCache.length === 0) {
       castleScorchCache.push(bakeCastleScorch(0), bakeCastleScorch(1));
@@ -548,8 +558,8 @@ function getCourtyardGroundSurface(
 }
 
 /**
- * Draws a richly textured pixel-art courtyard floor tile using the dedicated ground
- * and autotiling sheet (`image_b0410e9d.png`), falling back seamlessly while loading.
+ * Draws a cohesive pixel-art courtyard floor tile using the unified 16x16 Castle & Dungeon
+ * Floor Tileset (`1798033580803_74388c60.jpg`), keeping clutter low so entities pop clearly.
  */
 export function drawCastleFloorTile2D(
   ctx: CanvasRenderingContext2D,
@@ -572,87 +582,39 @@ export function drawCastleFloorTile2D(
   ctx.save();
   ctx.imageSmoothingEnabled = false;
 
-  const groundLayers = resolveCastleGroundTileLayers(surface, gx, gy, {
-    north: nSurf,
-    south: sSurf,
-    west: wSurf,
-    east: eSurf,
-  });
+  // Primary cohesive 16x16 floor sprite selection
+  let floorKey = mapArenaSurfaceToFloorTileKey(surface, gx, gy);
 
-  // Prefer the dedicated ground & autotiling sprite sheet (`image_b0410e9d.png`) once loaded
-  const fullTransitionSprite = groundLayers.fullTransitionKey
-    ? getCastleGroundSprite(groundLayers.fullTransitionKey)
-    : null;
-  const dedicatedBaseSprite = groundLayers.baseKey
-    ? getCastleGroundSprite(groundLayers.baseKey)
-    : null;
-
-  // Legacy fallback from image_d12985ce.png only while dedicated ground sheet is still loading
-  const grassFallback = surface === 'grass' ? getCastleTilesetSprite(pickCastleGrassKey(gx, gy)) : null;
-  const slateFallback = surface === 'slate' ? getCastleTilesetSprite(pickCastleSlateKey(gx, gy)) : null;
-  const sandFallback = surface === 'limestone' ? getCastleTilesetSprite(pickCastleSandstoneKey(gx, gy)) : null;
-
-  const primaryGroundSprite =
-    fullTransitionSprite ??
-    dedicatedBaseSprite ??
-    (surface === 'grass'
-      ? grassFallback
-      : surface === 'slate'
-        ? slateFallback
-        : surface === 'limestone'
-          ? sandFallback
-          : null);
-
-  let drewDedicatedOverlays = false;
-  if (primaryGroundSprite) {
-    ctx.drawImage(primaryGroundSprite, x, y, S, S);
-    for (const overlayKey of groundLayers.overlayKeys) {
-      const overlaySprite = getCastleGroundSprite(overlayKey);
-      if (overlaySprite) {
-        ctx.drawImage(overlaySprite, x, y, S, S);
-        drewDedicatedOverlays = true;
-      }
-    }
-  } else {
-    // Cobblestone courtyard paths (or procedural fallback while sheet loads)
-    let tile: HTMLCanvasElement;
-    if (surface === 'grass') {
-      const roll = h % 12;
-      const v = roll < 5 ? 0 : roll < 8 ? 1 : roll < 10 ? 2 : roll === 10 ? 4 : 3;
-      tile = getSurfaceTile('grass', v);
-    } else if (surface === 'dirt') {
-      tile = getSurfaceTile('dirt', h % 3);
-    } else if (surface === 'cobble') {
-      tile = getSurfaceTile('cobble', h % 3);
-    } else if (surface === 'slate') {
-      const roll = h % 32;
-      tile = getSurfaceTile('slate', roll % 3);
-    } else {
-      tile = getSurfaceTile('limestone', h % 3);
-    }
-    ctx.drawImage(tile, x, y);
-
-    for (const overlayKey of groundLayers.overlayKeys) {
-      const overlaySprite = getCastleGroundSprite(overlayKey);
-      if (overlaySprite) {
-        ctx.drawImage(overlaySprite, x, y, S, S);
-        drewDedicatedOverlays = true;
-      }
-    }
+  // Real orthogonal path connectors (N/E/S/W, zero diagonals) when paths border grass,
+  // plus exact matching grass & interior fills sampled from the same sheet so colors stay seamless.
+  let drewNewSprite = false;
+  const touchesGrass =
+    nSurf === 'grass' || sSurf === 'grass' || wSurf === 'grass' || eSurf === 'grass';
+  if (surface === 'grass') {
+    drewNewSprite = drawOrthoTileSprite2D(ctx, pickOrthoGrassKey(gx, gy), x, y, 0, S);
+  } else if (touchesGrass && (surface === 'dirt' || surface === 'cobble')) {
+    const isSameOrPath = (s: GroundSurfaceKind | undefined) =>
+      s === 'dirt' || s === 'cobble' || s === 'limestone';
+    const mask = computeOrthoMask({
+      north: isSameOrPath(nSurf),
+      east: isSameOrPath(eSurf),
+      south: isSameOrPath(sSurf),
+      west: isSameOrPath(wSurf),
+    });
+    const isDirtToCobble =
+      surface === 'dirt' &&
+      (nSurf === 'cobble' || sSurf === 'cobble' || wSurf === 'cobble' || eSurf === 'cobble');
+    const orthoFamily = isDirtToCobble ? 'blend' : surface === 'dirt' ? 'dirt' : 'cobble';
+    const resolved = resolveOrthoAutotile(orthoFamily, mask, gx, gy);
+    drewNewSprite = drawOrthoTileSprite2D(ctx, resolved.key, x, y, resolved.rotation, S);
+  } else if (surface === 'dirt') {
+    drewNewSprite = drawOrthoTileSprite2D(ctx, pickOrthoDirtKey(gx, gy), x, y, 0, S);
+  } else if (surface === 'cobble') {
+    drewNewSprite = drawOrthoTileSprite2D(ctx, pickOrthoCobbleKey(gx, gy), x, y, 0, S);
   }
 
-  // Surface-specific atmospheric props & decals (rubble, grass tufts, grates, puddles, cracks)
-  if (surface === 'dirt') {
-    const rubble = getCastleTilesetSprite('stoneRubble');
-    if (rubble && (h % 4) === 0) {
-      ctx.drawImage(rubble, x + 11, y + 15, 26, 18);
-    }
-  } else if (surface === 'grass') {
-    const tuft = getCastleTilesetSprite('mossTuft');
-    if (tuft && (h % 9) === 0) {
-      ctx.drawImage(tuft, x + 13, y + 16, 22, 17);
-    }
-  } else if (surface === 'slate') {
+  // Subtle intentional landmarks on the slate dungeon zones (instead of noisy random spam)
+  if (!drewNewSprite && surface === 'slate') {
     const isFixedGrate =
       (gx === 23 && gy === 3) ||
       (gx === 27 && gy === 2) ||
@@ -661,88 +623,80 @@ export function drawCastleFloorTile2D(
       (gx === 6 && gy === 22) ||
       (gx === 23 && gy === 22) ||
       (gx === 27 && gy === 23);
-    const isFixedMedallion =
+    const isFixedDrain =
       (gx === 24 && gy === 5) ||
       (gx === 5 && gy === 19) ||
       (gx === 24 && gy === 19);
-    const roll = h % 32;
 
     if (isFixedGrate) {
-      const grate = getCastleTilesetSprite('ironGrate');
-      if (grate) {
-        ctx.drawImage(grate, x + 8, y + 8, 32, 32);
-      }
-    } else if (isFixedMedallion) {
-      ctx.drawImage(getSurfaceTile('slate', 5), x, y);
-    } else if (!fullTransitionSprite && roll < 2) {
-      const puddle = getCastleTilesetSprite('puddle');
-      if (puddle) {
-        ctx.drawImage(puddle, x + 6, y + 13, 36, 21);
-      }
-    } else if (!fullTransitionSprite && (roll === 2 || roll === 3)) {
-      const crack = getCastleTilesetSprite('floorCrack');
-      if (crack) {
-        ctx.globalAlpha = 0.8;
-        ctx.drawImage(crack, x + 6, y + 11, 36, 24);
-        ctx.globalAlpha = 1;
-      }
-    } else if (!fullTransitionSprite && roll === 4) {
-      const tuft = getCastleTilesetSprite('mossTuft');
-      if (tuft) {
-        ctx.drawImage(tuft, x + 15, y + 17, 18, 14);
-      }
+      floorKey = (gx + gy) % 2 === 0 ? 'grate_1' : 'grate_4';
+    } else if (isFixedDrain) {
+      floorKey = 'grate_6';
+    } else if (h % 37 === 0) {
+      floorKey = 'debris_9';
     }
-  } else if (surface === 'limestone') {
-    if (!fullTransitionSprite) {
-      const crack = getCastleTilesetSprite('floorCrack');
-      if (crack && (h % 19) === 0) {
-        ctx.globalAlpha = 0.42;
-        ctx.drawImage(crack, x + 8, y + 12, 32, 22);
-        ctx.globalAlpha = 1;
-      }
+  } else if (!drewNewSprite && surface === 'limestone') {
+    // Occasional subtle cracked fortress slab for aged character
+    if (h % 23 === 0) {
+      floorKey = 'debris_6';
+    } else if (h % 37 === 0) {
+      floorKey = 'debris_9';
     }
-  } else if (surface === 'cobble') {
-    const rubble = getCastleTilesetSprite('stoneRubble');
-    if (rubble && (h % 17) === 0) {
-      ctx.globalAlpha = 0.85;
-      ctx.drawImage(rubble, x + 14, y + 18, 20, 14);
-      ctx.globalAlpha = 1;
+  } else if (!drewNewSprite && surface === 'cobble') {
+    if (h % 24 === 0) {
+      floorKey = 'cobble_9';
     }
+  } else if (!drewNewSprite && surface === 'dirt' && sSurf === 'grass' && nSurf === 'grass') {
+    floorKey = 'grass_7';
   }
 
-  // Fallback legacy edge transitions only when dedicated ground sheet has not loaded yet
-  if (!fullTransitionSprite && !drewDedicatedOverlays && (surface === 'slate' || surface === 'cobble')) {
-    const edgeKeys = getGrassEdgeKeysForNeighbors({
-      north: nSurf === 'dirt' ? 'grass' : nSurf,
-      south: sSurf === 'dirt' ? 'grass' : sSurf,
-      west: wSurf === 'dirt' ? 'grass' : wSurf,
-      east: eSurf === 'dirt' ? 'grass' : eSurf,
+  if (!drewNewSprite) {
+    drewNewSprite = drawFloorSpriteTile2D(ctx, floorKey, x, y, 0, S);
+  }
+
+  if (!drewNewSprite) {
+    // Clean procedural fallback only while the 16x16 sheet is still loading
+    const groundLayers = resolveCastleGroundTileLayers(surface, gx, gy, {
+      north: nSurf,
+      south: sSurf,
+      west: wSurf,
+      east: eSurf,
     });
-    let drewRealEdge = false;
-    for (const ek of edgeKeys) {
-      const edgeSprite = getCastleTilesetSprite(ek);
-      if (edgeSprite) {
-        ctx.drawImage(edgeSprite, x, y, S, S);
-        drewRealEdge = true;
-      }
+    const fullTransitionSprite = groundLayers.fullTransitionKey
+      ? getCastleGroundSprite(groundLayers.fullTransitionKey)
+      : null;
+    const dedicatedBaseSprite = groundLayers.baseKey
+      ? getCastleGroundSprite(groundLayers.baseKey)
+      : null;
+
+    if (fullTransitionSprite ?? dedicatedBaseSprite) {
+      ctx.drawImage((fullTransitionSprite ?? dedicatedBaseSprite)!, x, y, S, S);
+    } else {
+      let tile: HTMLCanvasElement;
+      if (surface === 'grass') tile = getSurfaceTile('grass', h % 3);
+      else if (surface === 'dirt') tile = getSurfaceTile('dirt', h % 3);
+      else if (surface === 'cobble') tile = getSurfaceTile('cobble', h % 3);
+      else if (surface === 'slate') tile = getSurfaceTile('slate', h % 3);
+      else tile = getSurfaceTile('limestone', h % 3);
+      ctx.drawImage(tile, x, y);
     }
-    if (!drewRealEdge && surface === 'cobble') {
-      if (nSurf === 'grass') {
-        for (let i = 0; i < 6; i++) {
-          if ((hash(gx + i, gy, 801) & 1) === 0) {
-            rawPx(ctx, x + i * 8, y, 6, 4, P.grassDark);
-            rawPx(ctx, x + i * 8 + 2, y + 2, 2, 3, P.grassMid);
-          }
-        }
-      }
-      if (sSurf === 'grass') {
-        for (let i = 0; i < 6; i++) {
-          if ((hash(gx + i, gy, 802) & 1) === 0) {
-            rawPx(ctx, x + i * 8, y + S - 4, 6, 4, P.grassDark);
-            rawPx(ctx, x + i * 8 + 2, y + S - 5, 2, 3, P.grassLit);
-          }
-        }
-      }
+  } else {
+    // Crisp, restrained 2px edge shading between distinct floor zones so layouts read effortlessly
+    if (nSurf && nSurf !== surface && surface !== 'grass') {
+      ctx.fillStyle = 'rgba(20, 24, 16, 0.22)';
+      ctx.fillRect(x, y, S, 3);
+    }
+    if (sSurf && sSurf !== surface && surface !== 'grass') {
+      ctx.fillStyle = 'rgba(20, 24, 16, 0.18)';
+      ctx.fillRect(x, y + S - 2, S, 2);
+    }
+    if (wSurf && wSurf !== surface && surface !== 'grass') {
+      ctx.fillStyle = 'rgba(20, 24, 16, 0.16)';
+      ctx.fillRect(x, y, 2, S);
+    }
+    if (eSurf && eSurf !== surface && surface !== 'grass') {
+      ctx.fillStyle = 'rgba(20, 24, 16, 0.16)';
+      ctx.fillRect(x + S - 2, y, 2, S);
     }
   }
 
@@ -1503,6 +1457,12 @@ function drawCarvedStaircase(
 }
 
 function drawWoodenBridge(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
+  const floorWood = getFloorTileSprite('wood_1');
+  if (floorWood) {
+    rawPx(ctx, x - 2, y + 2, w + 4, h + 4, 'rgba(10, 9, 7, 0.48)');
+    ctx.drawImage(floorWood, x, y, w, h);
+    return;
+  }
   const planks = getCastleArchitectureSprite('woodPlanks');
   if (planks) {
     rawPx(ctx, x - 2, y + 2, w + 4, h + 4, 'rgba(10, 9, 7, 0.52)');
@@ -1991,6 +1951,24 @@ export function drawCastleArrowTile2D(
           : -Math.PI / 2;
 
   const pulse = Math.sin(animTimeMs * 0.008) > 0;
+
+  const arrowSprite = getFloorTileSprite('arrow_3');
+  if (arrowSprite) {
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.translate(cx, cy);
+    ctx.rotate(angle);
+    ctx.fillStyle = 'rgba(18, 14, 9, 0.34)';
+    ctx.fillRect(-20, -18, 40, 38);
+    ctx.drawImage(arrowSprite, -21, -21, 42, 42);
+    if (pulse) {
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.16)';
+      ctx.fillRect(-16, -16, 32, 32);
+    }
+    ctx.restore();
+    return;
+  }
 
   ctx.save();
   ctx.imageSmoothingEnabled = false;

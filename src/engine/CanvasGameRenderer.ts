@@ -100,14 +100,13 @@ import {
 import { getOrthoTileSprite, isBridgeFloorKey, isCliffFloorKey, type OrthoTileKey } from './orthogonalAutotileAtlas';
 import {
   buildCliffGeometry,
-  getCliffFaceDepthPx,
   getCliffMaterialBase,
   getCliffMaterialTint,
-  selectCliffTextureKey,
+  selectCliffWallTextureKey,
   type CliffCornerPatch,
   type CliffDirection,
-  type CliffFaceRun,
   type CliffMaterial,
+  type CliffWallStack,
 } from './terrainCliffs';
 
 function drawAtTileRotation2D(ctx: CanvasRenderingContext2D, px: number, py: number, rotation: number, draw: (x: number, y: number) => void): void {
@@ -122,6 +121,32 @@ function drawAtTileRotation2D(ctx: CanvasRenderingContext2D, px: number, py: num
 
 
 type CliffDrawPoint = { x: number; y: number };
+
+const cliffRockTextureCache = new Map<string, HTMLCanvasElement>();
+
+function getCliffRockTexture(key: OrthoTileKey): HTMLCanvasElement | null {
+  const cached = cliffRockTextureCache.get(key);
+  if (cached) return cached;
+  const source = getOrthoTileSprite(key);
+  if (!source) return null;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = TILE_SIZE;
+  canvas.height = TILE_SIZE;
+  const textureCtx = canvas.getContext('2d');
+  if (!textureCtx) return null;
+  textureCtx.imageSmoothingEnabled = false;
+
+  // Remove the source sprite's grass/parapet lip. Mid-wall texture must be rock only.
+  const sourceY = key === 'pathCliff_4' ? 24 : key === 'pathCliff_5' ? 19 : 18;
+  textureCtx.drawImage(
+    source,
+    0, sourceY, TILE_SIZE, TILE_SIZE - sourceY,
+    0, 0, TILE_SIZE, TILE_SIZE
+  );
+  cliffRockTextureCache.set(key, canvas);
+  return canvas;
+}
 
 function drawCliffTexturedPolygon(
   ctx: CanvasRenderingContext2D,
@@ -142,8 +167,8 @@ function drawCliffTexturedPolygon(
   const bottom = Math.max(...ys);
   const width = Math.max(1, right - left);
   const height = Math.max(1, bottom - top);
-  const textureKey = selectCliffTextureKey(material, delta, seed);
-  const texture = getOrthoTileSprite(textureKey);
+  const textureKey = selectCliffWallTextureKey(material, delta, seed);
+  const texture = getCliffRockTexture(textureKey);
 
   ctx.save();
   ctx.beginPath();
@@ -173,81 +198,185 @@ function drawCliffTexturedPolygon(
   ctx.globalCompositeOperation = 'source-over';
   ctx.globalAlpha = 1;
 
-  if (delta >= 2) {
-    const bands = Math.max(1, Math.round(delta));
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.36)';
-    ctx.lineWidth = 1;
-    for (let band = 1; band < bands; band++) {
-      const ratio = band / bands;
-      ctx.beginPath();
-      if (direction === 'east' || direction === 'west') {
-        const x = left + width * ratio;
-        ctx.moveTo(x, top);
-        ctx.lineTo(x, bottom);
-      } else {
-        const y = top + height * ratio;
-        ctx.moveTo(left, y);
-        ctx.lineTo(right, y);
+  // No per-row mortar bands: the whole wall polygon is textured as one continuous face.
+  ctx.restore();
+}
+
+
+function drawCliffWallStackBody(
+  ctx: CanvasRenderingContext2D,
+  stack: CliffWallStack
+): { left: number; top: number; right: number; bottom: number } {
+  const startX = stack.startX * TILE_SIZE;
+  const startY = stack.startY * TILE_SIZE;
+  const baseX = stack.baseX * TILE_SIZE;
+  const baseY = stack.baseY * TILE_SIZE;
+  let left = 0;
+  let top = 0;
+  let right = 0;
+  let bottom = 0;
+
+  const spanLength = Math.max(1, stack.spanLength);
+  switch (stack.direction) {
+    case 'south':
+      left = startX;
+      top = startY + TILE_SIZE;
+      right = startX + spanLength * TILE_SIZE;
+      bottom = baseY + TILE_SIZE;
+      break;
+    case 'north':
+      left = startX;
+      top = baseY;
+      right = startX + spanLength * TILE_SIZE;
+      bottom = startY;
+      break;
+    case 'east':
+      left = startX + TILE_SIZE;
+      top = startY;
+      right = baseX + TILE_SIZE;
+      bottom = startY + spanLength * TILE_SIZE;
+      break;
+    case 'west':
+      left = baseX;
+      top = startY;
+      right = startX;
+      bottom = startY + spanLength * TILE_SIZE;
+      break;
+  }
+
+  // A direct one-cell drop still needs a visible rock face.
+  if (right - left < 1) right = left + Math.max(5, getCliffMinimumFaceDepth(TILE_SIZE, stack.delta));
+  if (bottom - top < 1) bottom = top + Math.max(5, getCliffMinimumFaceDepth(TILE_SIZE, stack.delta));
+
+  const points: CliffDrawPoint[] = [
+    { x: left, y: top },
+    { x: right, y: top },
+    { x: right, y: bottom },
+    { x: left, y: bottom },
+  ];
+  drawCliffTexturedPolygon(
+    ctx,
+    points,
+    stack.material,
+    stack.lowerMaterial,
+    stack.delta,
+    stack.seed,
+    stack.direction,
+    TILE_SIZE
+  );
+  return { left, top, right, bottom };
+}
+
+function getCliffMinimumFaceDepth(tileSize: number, delta: number): number {
+  return Math.round(tileSize * (0.22 + Math.max(0, delta - 1) * 0.14));
+}
+
+const cliffGrassCapCache = new Map<string, HTMLCanvasElement>();
+
+function getCliffGrassCapTexture(key: OrthoTileKey): HTMLCanvasElement | null {
+  const cached = cliffGrassCapCache.get(key);
+  if (cached) return cached;
+  const source = getOrthoTileSprite(key);
+  if (!source) return null;
+
+  const cap = document.createElement('canvas');
+  cap.width = TILE_SIZE;
+  cap.height = 9;
+  const capCtx = cap.getContext('2d');
+  if (!capCtx) return null;
+  capCtx.imageSmoothingEnabled = false;
+  capCtx.drawImage(source, 0, 0, TILE_SIZE, 13, 0, 0, TILE_SIZE, 9);
+  cliffGrassCapCache.set(key, cap);
+  return cap;
+}
+
+function drawCliffTopGrassEdge(
+  ctx: CanvasRenderingContext2D,
+  stack: CliffWallStack,
+  bounds: { left: number; top: number; right: number; bottom: number }
+): void {
+  const horizontal = stack.direction === 'north' || stack.direction === 'south';
+  const spanStart = horizontal ? bounds.left : bounds.top;
+  const spanEnd = horizontal ? bounds.right : bounds.bottom;
+  const span = Math.max(1, spanEnd - spanStart);
+  const edge = stack.direction === 'south' ? bounds.top
+    : stack.direction === 'north' ? bounds.bottom
+      : stack.direction === 'east' ? bounds.left : bounds.right;
+  const isGrass = stack.material === 'earth' || stack.material === 'moss' || stack.material === 'sand';
+  const capSeed = Math.abs(Math.imul(stack.seed ^ 0x45d9f3b, 0x119de1f3));
+  const capKey: OrthoTileKey = isGrass
+    ? (capSeed % 2 === 0 ? 'pathCliff_0' : 'pathCliff_1')
+    : (capSeed % 2 === 0 ? 'pathCliff_2' : 'pathCliff_3');
+  const cap = getCliffGrassCapTexture(capKey);
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = isGrass ? '#496936' : getCliffMaterialTint(stack.material);
+  if (horizontal) {
+    ctx.fillRect(spanStart, edge - 4, span, 9);
+    if (cap) {
+      const pattern = ctx.createPattern(cap, 'repeat-x');
+      if (pattern) {
+        ctx.fillStyle = pattern;
+        ctx.fillRect(spanStart, edge - 4, span, 9);
       }
-      ctx.stroke();
     }
-    ctx.fillStyle = 'rgba(2, 6, 23, 0.28)';
-    if (direction === 'east' || direction === 'west') {
-      ctx.fillRect(right - Math.max(2, tileSize * 0.035), top, Math.max(2, tileSize * 0.035), height);
-    } else {
-      ctx.fillRect(left, bottom - Math.max(2, tileSize * 0.035), width, Math.max(2, tileSize * 0.035));
-    }
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.18)';
+    ctx.fillRect(spanStart, edge + 4, span, 1);
   } else {
-    ctx.fillStyle = 'rgba(2, 6, 23, 0.16)';
-    if (direction === 'east' || direction === 'west') ctx.fillRect(right - 1, top, 1, height);
-    else ctx.fillRect(left, bottom - 1, width, 1);
+    ctx.fillRect(edge - 4, spanStart, 9, span);
+    if (cap) {
+      ctx.save();
+      ctx.translate(edge + 4, spanStart);
+      ctx.rotate(Math.PI / 2);
+      const pattern = ctx.createPattern(cap, 'repeat-x');
+      if (pattern) {
+        ctx.fillStyle = pattern;
+        ctx.fillRect(0, 0, span, 9);
+      }
+      ctx.restore();
+    }
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.18)';
+    ctx.fillRect(edge + 4, spanStart, 1, span);
   }
   ctx.restore();
 }
 
-function drawCliffFaceRun(ctx: CanvasRenderingContext2D, run: CliffFaceRun): void {
-  const depth = getCliffFaceDepthPx(run.delta, TILE_SIZE);
-  const x = run.startX * TILE_SIZE;
-  const y = run.startY * TILE_SIZE;
-  let points: CliffDrawPoint[];
-  const right = x + run.length * TILE_SIZE;
-  const bottom = y + run.length * TILE_SIZE;
-  if (run.direction === 'south') {
-    const edgeY = y + TILE_SIZE;
-    points = [
-      { x, y: edgeY - 1 },
-      { x: right, y: edgeY - 1 },
-      { x: right, y: edgeY + depth },
-      { x, y: edgeY + depth },
-    ];
-  } else if (run.direction === 'north') {
-    const edgeY = y;
-    points = [
-      { x, y: edgeY + 1 },
-      { x: right, y: edgeY + 1 },
-      { x: right, y: edgeY - depth },
-      { x, y: edgeY - depth },
-    ];
-  } else if (run.direction === 'east') {
-    const edgeX = x + TILE_SIZE;
-    points = [
-      { x: edgeX - 1, y },
-      { x: edgeX + depth, y },
-      { x: edgeX + depth, y: bottom },
-      { x: edgeX - 1, y: bottom },
-    ];
+function drawCliffBottomContact(
+  ctx: CanvasRenderingContext2D,
+  stack: CliffWallStack,
+  bounds: { left: number; top: number; right: number; bottom: number }
+): void {
+  const horizontal = stack.direction === 'north' || stack.direction === 'south';
+  const spanStart = horizontal ? bounds.left : bounds.top;
+  const spanEnd = horizontal ? bounds.right : bounds.bottom;
+  const span = Math.max(1, spanEnd - spanStart);
+  const edge = stack.direction === 'south' ? bounds.bottom
+    : stack.direction === 'north' ? bounds.top
+      : stack.direction === 'east' ? bounds.right : bounds.left;
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.42)';
+  if (horizontal) {
+    ctx.fillRect(spanStart, edge - 2, span, 3);
+    ctx.fillStyle = getCliffMaterialBase(stack.lowerMaterial);
+    ctx.globalAlpha = 0.48;
+    ctx.fillRect(spanStart, edge + 1, span, 3);
   } else {
-    const edgeX = x;
-    points = [
-      { x: edgeX + 1, y },
-      { x: edgeX - depth, y },
-      { x: edgeX - depth, y: bottom },
-      { x: edgeX + 1, y: bottom },
-    ];
+    ctx.fillRect(edge - 2, spanStart, 3, span);
+    ctx.fillStyle = getCliffMaterialBase(stack.lowerMaterial);
+    ctx.globalAlpha = 0.48;
+    ctx.fillRect(edge + 1, spanStart, 3, span);
   }
-  drawCliffTexturedPolygon(
-    ctx, points, run.material, run.lowerMaterial, run.delta, run.seed, run.direction, TILE_SIZE
-  );
+  ctx.restore();
+}
+
+function drawCliffWallStack(ctx: CanvasRenderingContext2D, stack: CliffWallStack): void {
+  const bounds = drawCliffWallStackBody(ctx, stack);
+  // top_edge: grass cap only on the first exposed row of the profile.
+  drawCliffTopGrassEdge(ctx, stack, bounds);
+  // bottom_base: contact shade only where the continuous rock face meets lower ground.
+  drawCliffBottomContact(ctx, stack, bounds);
 }
 
 function drawCliffCornerPatch(ctx: CanvasRenderingContext2D, patch: CliffCornerPatch): void {
@@ -271,32 +400,6 @@ function drawCliffCornerPatch(ctx: CanvasRenderingContext2D, patch: CliffCornerP
   );
 }
 
-function drawCliffTopRims(ctx: CanvasRenderingContext2D, runs: readonly CliffFaceRun[]): void {
-  ctx.save();
-  ctx.lineCap = 'butt';
-  ctx.lineJoin = 'miter';
-  for (const run of runs) {
-    const x = run.startX * TILE_SIZE;
-    const y = run.startY * TILE_SIZE;
-    ctx.beginPath();
-    if (run.direction === 'north' || run.direction === 'south') {
-      const edgeY = run.direction === 'south' ? y + TILE_SIZE : y;
-      ctx.moveTo(x, edgeY);
-      ctx.lineTo(x + run.length * TILE_SIZE, edgeY);
-    } else {
-      const edgeX = run.direction === 'east' ? x + TILE_SIZE : x;
-      ctx.moveTo(edgeX, y);
-      ctx.lineTo(edgeX, y + run.length * TILE_SIZE);
-    }
-    ctx.lineWidth = run.delta >= 2 ? 2 : 1;
-    ctx.strokeStyle = run.delta >= 2
-      ? 'rgba(241, 245, 249, 0.66)'
-      : 'rgba(226, 232, 240, 0.50)';
-    ctx.stroke();
-  }
-  ctx.restore();
-}
-
 function drawDynamicTerrainCliffs2D(
   ctx: CanvasRenderingContext2D,
   elevationMap?: number[][],
@@ -311,11 +414,10 @@ function drawDynamicTerrainCliffs2D(
     voidMask,
     fallbackTheme: wallTheme,
   });
-  if (geometry.faces.length === 0 && geometry.corners.length === 0) return;
+  if (geometry.stacks.length === 0 && geometry.corners.length === 0) return;
 
-  for (const face of geometry.faces) drawCliffFaceRun(ctx, face);
+  for (const stack of geometry.stacks) drawCliffWallStack(ctx, stack);
   for (const corner of geometry.corners) drawCliffCornerPatch(ctx, corner);
-  drawCliffTopRims(ctx, geometry.rims);
 }
 
 export interface RenderFrameInput {

@@ -4,6 +4,7 @@ import {
   CLIFF_NEIGHBOR_BIT,
   analyzeCliffNeighbors,
   buildCliffGeometry,
+  classifyCliffProfile,
   getCliffFaceDepthPx,
   resolveCliffMaterial,
   selectCliffTextureKey,
@@ -125,4 +126,44 @@ test('void cells do not create false cliffs or corner geometry', () => {
   const geometry = buildCliffGeometry({ elevationMap: elevations, voidMask });
   assert.ok(geometry.faces.every((face) => face.lowElevation >= 0));
   assert.ok(geometry.rims.every((run) => run.delta > 0));
+});
+
+
+test('a height-3 fall has one top edge, continuous mid wall rows, and one bottom base', () => {
+  assert.deepEqual(
+    classifyCliffProfile([3, 2, 1, 0]),
+    ['top_edge', 'mid_wall', 'mid_wall', 'bottom_base']
+  );
+});
+
+test('equal intermediate rows stay inside the same rock wall and never restart grass edges', () => {
+  assert.deepEqual(
+    classifyCliffProfile([3, 2, 2, 1, 1, 0, 0]),
+    ['top_edge', 'mid_wall', 'mid_wall', 'mid_wall', 'mid_wall', 'bottom_base', null]
+  );
+});
+
+test('separate descending profiles create separate top edges only after the previous base', () => {
+  assert.deepEqual(
+    classifyCliffProfile([3, 1, 2, 0]),
+    ['top_edge', 'bottom_base', 'top_edge', 'bottom_base']
+  );
+});
+
+test('cliff stack geometry keeps a multi-row descent as one renderable wall stack', () => {
+  const elevations = [
+    [3, 3],
+    [2, 2],
+    [1, 1],
+    [0, 0],
+  ];
+  const geometry = buildCliffGeometry({ elevationMap: elevations, fallbackTheme: 'stone' });
+  const southStacks = geometry.stacks.filter((stack) => stack.direction === 'south');
+
+  assert.equal(southStacks.length, 1);
+  assert.equal(southStacks[0].spanLength, 2);
+  assert.equal(southStacks[0].delta, 3);
+  assert.equal(southStacks[0].roles[0], 'top_edge');
+  assert.equal(southStacks[0].roles.at(-1), 'bottom_base');
+  assert.equal(southStacks[0].roles.filter((role) => role === 'top_edge').length, 1);
 });

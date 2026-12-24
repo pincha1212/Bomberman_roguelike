@@ -47,6 +47,26 @@ export interface CliffFaceRun {
   seed: number;
 }
 
+export type CliffSurfaceRole = 'top_edge' | 'mid_wall' | 'bottom_base';
+
+export interface CliffWallStack {
+  direction: CliffDirection;
+  startX: number;
+  startY: number;
+  baseX: number;
+  baseY: number;
+  topElevation: number;
+  bottomElevation: number;
+  delta: number;
+  material: CliffMaterial;
+  lowerMaterial: CliffMaterial;
+  neighborMask: number;
+  diagonalMask: number;
+  seed: number;
+  roles: CliffSurfaceRole[];
+  spanLength: number;
+}
+
 export interface CliffCornerPatch {
   x: number;
   y: number;
@@ -68,6 +88,7 @@ export interface CliffCornerPatch {
 export interface CliffGeometry {
   faces: CliffFaceRun[];
   rims: CliffFaceRun[];
+  stacks: CliffWallStack[];
   corners: CliffCornerPatch[];
 }
 
@@ -381,16 +402,224 @@ function buildCornerPatches(input: CliffGridInput, width: number, height: number
   return patches;
 }
 
+
+/**
+ * Classifies one profile from the high side toward the lower side.
+ * A fall is consumed as one unit: one top edge, zero or more wall rows,
+ * and one base row. Equal-height rows inside the fall remain rock, not
+ * new grass-topped steps.
+ */
+export function classifyCliffProfile(
+  profile: readonly (number | null)[]
+): (CliffSurfaceRole | null)[] {
+  const roles: (CliffSurfaceRole | null)[] = Array.from({ length: profile.length }, () => null);
+  let index = 0;
+
+  while (index < profile.length - 1) {
+    const current = profile[index];
+    const above = index > 0 ? profile[index - 1] : null;
+    const below = profile[index + 1];
+
+    if (current === null || below === null) {
+      index += 1;
+      continue;
+    }
+
+    // Only the first high row of a descending profile receives grass.
+    if (current > below && (above === null || current >= above)) {
+      roles[index] = 'top_edge';
+
+      let cursor = index + 1;
+      let lowestIndex = cursor;
+      let lowestHeight = profile[cursor] ?? current;
+
+      // Follow a non-increasing profile. Equal rows stay in the same wall.
+      // Keep the first row of the lowest plateau as the single base row.
+      while (cursor + 1 < profile.length) {
+        const rowHeight = profile[cursor];
+        const nextHeight = profile[cursor + 1];
+        if (rowHeight === null || nextHeight === null || nextHeight > rowHeight) break;
+
+        cursor += 1;
+        if (nextHeight < lowestHeight) {
+          lowestHeight = nextHeight;
+          lowestIndex = cursor;
+        }
+      }
+
+      for (let wallIndex = index + 1; wallIndex < lowestIndex; wallIndex += 1) {
+        roles[wallIndex] = 'mid_wall';
+      }
+      roles[lowestIndex] = 'bottom_base';
+      index = lowestIndex + 1;
+      continue;
+    }
+
+    // A profile clipped at the map boundary may begin inside an existing wall.
+    if (above !== null && above > current && current > below) {
+      roles[index] = 'mid_wall';
+    } else if (above !== null && above > current && current === below) {
+      let cursor = index;
+      let hasFurtherDrop = false;
+      while (cursor + 1 < profile.length) {
+        const rowHeight = profile[cursor];
+        const nextHeight = profile[cursor + 1];
+        if (rowHeight === null || nextHeight === null || nextHeight > rowHeight) break;
+        if (nextHeight < current) {
+          hasFurtherDrop = true;
+          break;
+        }
+        cursor += 1;
+      }
+      roles[index] = hasFurtherDrop ? 'mid_wall' : 'bottom_base';
+    }
+
+    index += 1;
+  }
+
+  return roles;
+}
+
+
+function mergeAdjacentCliffWallStacks(stacks: readonly CliffWallStack[]): CliffWallStack[] {
+  const groups = new Map<string, CliffWallStack[]>();
+
+  for (const stack of stacks) {
+    const horizontalSpan = stack.direction === 'north' || stack.direction === 'south';
+    const key = [
+      stack.direction,
+      horizontalSpan ? stack.startY : stack.startX,
+      horizontalSpan ? stack.baseY : stack.baseX,
+      stack.topElevation,
+      stack.bottomElevation,
+      stack.material,
+      stack.lowerMaterial,
+      stack.delta,
+      stack.roles.join(','),
+    ].join('|');
+
+    const bucket = groups.get(key) ?? [];
+    const last = bucket[bucket.length - 1];
+    const nextLine = horizontalSpan ? stack.startX : stack.startY;
+    const previousLine = last
+      ? (horizontalSpan ? last.startX : last.startY) + last.spanLength
+      : -1;
+
+    if (last && nextLine === previousLine) {
+      last.spanLength += 1;
+      last.neighborMask |= stack.neighborMask;
+      last.diagonalMask |= stack.diagonalMask;
+    } else {
+      bucket.push({ ...stack, spanLength: 1 });
+    }
+    groups.set(key, bucket);
+  }
+
+  return [...groups.values()].flat();
+}
+
+function pointForProfile(
+  direction: CliffDirection,
+  line: number,
+  position: number,
+  width: number,
+  height: number
+): { x: number; y: number } {
+  switch (direction) {
+    case 'south': return { x: line, y: position };
+    case 'north': return { x: line, y: height - 1 - position };
+    case 'east': return { x: position, y: line };
+    case 'west': return { x: width - 1 - position, y: line };
+  }
+}
+
+function buildCliffWallStacks(
+  input: CliffGridInput,
+  direction: CliffDirection,
+  width: number,
+  height: number
+): CliffWallStack[] {
+  const verticalProfile = direction === 'south' || direction === 'north';
+  const lineCount = verticalProfile ? width : height;
+  const profileLength = verticalProfile ? height : width;
+  const stacks: CliffWallStack[] = [];
+
+  for (let line = 0; line < lineCount; line += 1) {
+    const points = Array.from({ length: profileLength }, (_, position) =>
+      pointForProfile(direction, line, position, width, height)
+    );
+    const profile = points.map((point) => readElevation(input, point.x, point.y));
+    const roles = classifyCliffProfile(profile);
+
+    for (let position = 0; position < roles.length; position += 1) {
+      if (roles[position] !== 'top_edge') continue;
+      let basePosition = position + 1;
+      while (basePosition < roles.length && roles[basePosition] !== 'bottom_base') {
+        basePosition += 1;
+      }
+      if (basePosition >= roles.length) continue;
+
+      const start = points[position];
+      const base = points[basePosition];
+      const topElevation = profile[position] ?? 0;
+      const bottomElevation = profile[basePosition] ?? 0;
+      const delta = Math.max(1, topElevation - bottomElevation);
+      const masks = analyzeCliffNeighbors(input, start.x, start.y);
+      const directionSalt =
+        direction === 'north' ? 11 :
+        direction === 'east' ? 23 :
+        direction === 'south' ? 37 : 47;
+
+      stacks.push({
+        direction,
+        startX: start.x,
+        startY: start.y,
+        baseX: base.x,
+        baseY: base.y,
+        topElevation,
+        bottomElevation,
+        delta,
+        material: materialAt(input, start.x, start.y),
+        lowerMaterial: materialAt(input, base.x, base.y),
+        neighborMask: masks.lowerMask,
+        diagonalMask: masks.diagonalLowerMask,
+        seed: (position * 73856093) ^ (delta * 19349663) ^ directionSalt,
+        roles: roles.slice(position, basePosition + 1).filter(
+          (role): role is CliffSurfaceRole => role !== null
+        ),
+        spanLength: 1,
+      });
+    }
+  }
+
+  return stacks;
+}
+
+export function selectCliffWallTextureKey(
+  material: CliffMaterial,
+  delta: number,
+  seed: number
+): 'pathCliff_2' | 'pathCliff_3' | 'pathCliff_4' | 'pathCliff_5' {
+  const hash = Math.abs(Math.imul(seed ^ (delta * 2654435761), 1597334677));
+  const variant = hash % 2;
+  if (delta >= 3) return variant === 0 ? 'pathCliff_4' : 'pathCliff_5';
+  if (delta === 2) return 'pathCliff_4';
+  return variant === 0 ? 'pathCliff_2' : 'pathCliff_3';
+}
+
 export function buildCliffGeometry(input: CliffGridInput): CliffGeometry {
   const height = input.elevationMap.length;
   const width = input.elevationMap[0]?.length ?? 0;
-  if (width === 0 || height === 0) return { faces: [], rims: [], corners: [] };
+  if (width === 0 || height === 0) return { faces: [], rims: [], stacks: [], corners: [] };
 
   const rims = CARDINAL_NEIGHBORS.flatMap((n) =>
     buildEdgeRuns(input, n.direction, width, height)
   );
   const faces = rims;
-  return { faces, rims, corners: buildCornerPatches(input, width, height) };
+  const stacks = mergeAdjacentCliffWallStacks(CARDINAL_NEIGHBORS.flatMap((n) =>
+    buildCliffWallStacks(input, n.direction, width, height)
+  ));
+  return { faces, rims, stacks, corners: buildCornerPatches(input, width, height) };
 }
 
 export function getCliffFaceDepthPx(delta: number, tileSize: number): number {

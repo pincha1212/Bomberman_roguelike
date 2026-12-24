@@ -88,6 +88,7 @@ import {
   drawModernWallTile2D,
   getBoardSpriteVersion,
   getModernDestructibleParticleColor,
+  registerBiomeWallAtlas,
 } from './boardSprites';
 export { DESTRUCTIBLE_VARIANT_COUNT };
 
@@ -534,6 +535,7 @@ const WALL_THEME_STYLES: Record<WallThemeId, WallThemeStyle> = {
 interface WallSpriteAtlas {
   connectedVariants: HTMLCanvasElement[]; // Unified seamless brick base textures + crack/rock texturizer variants
   soloVariants: HTMLCanvasElement[];      // Full 1x1 stone/ice/volcanic/moss/coral brick pillar variants
+  southFaceVariants: HTMLCanvasElement[]; // Exposed 2.5D south lip & bottom masonry/icicles/vines band
 }
 
 const wallAtlases: Partial<Record<WallThemeId, WallSpriteAtlas>> = {};
@@ -917,9 +919,17 @@ function buildWallAtlasFromImage(rawImage: HTMLImageElement): WallSpriteAtlas | 
     resizeCanvasUniform(topRightSq, tileRes, tileRes),
   ];
 
+  const southFaceVariants: HTMLCanvasElement[] = horizSlices.map((slice) => {
+    const sy = Math.round(slice.height * 0.62);
+    const sh = Math.max(1, slice.height - sy);
+    const cropped = sliceCanvasRegion(slice, 0, sy, slice.width, sh);
+    return resizeCanvasUniform(cropped, tileRes, 32);
+  });
+
   return {
     connectedVariants,
     soloVariants,
+    southFaceVariants,
   };
 }
 
@@ -940,6 +950,7 @@ function buildTintedWallAtlas(base: WallSpriteAtlas, filter: string): WallSprite
   return {
     connectedVariants: base.connectedVariants.map((c) => tintCanvasWithFilter(c, filter)),
     soloVariants: base.soloVariants.map((c) => tintCanvasWithFilter(c, filter)),
+    southFaceVariants: base.southFaceVariants.map((c) => tintCanvasWithFilter(c, filter)),
   };
 }
 
@@ -949,16 +960,21 @@ function processWallSpriteImage(theme: WallThemeId, rawImage: HTMLImageElement |
     const atlas = buildWallAtlasFromImage(rawImage);
     if (!atlas) return;
     wallAtlases[theme] = atlas;
+    registerBiomeWallAtlas(theme, atlas);
     if (theme === 'volcanic') {
-      wallAtlases.obsidian = buildTintedWallAtlas(
+      const obsidianAtlas = buildTintedWallAtlas(
         atlas,
         'hue-rotate(248deg) saturate(1.45) brightness(0.86) contrast(1.2)'
       );
+      wallAtlases.obsidian = obsidianAtlas;
+      registerBiomeWallAtlas('obsidian', obsidianAtlas);
     } else if (theme === 'stone') {
-      wallAtlases.sandstone = buildTintedWallAtlas(
+      const sandstoneAtlas = buildTintedWallAtlas(
         atlas,
         'sepia(0.85) saturate(1.65) hue-rotate(-6deg) brightness(1.08)'
       );
+      wallAtlases.sandstone = sandstoneAtlas;
+      registerBiomeWallAtlas('sandstone', sandstoneAtlas);
     }
   } catch {
     // Ignored if canvas cross-origin or security restriction

@@ -11,8 +11,70 @@ const OUTLINE = '#0b1020';
 const TEX_RES = 96; // 2x TILE_SIZE (48px) internal bake resolution for razor-sharp action zoom
 
 let boardSpriteVersion = 0;
+const boardSpriteListeners = new Set<() => void>();
+
 export function getBoardSpriteVersion(): number {
   return boardSpriteVersion;
+}
+
+export function subscribeBoardSpritesLoaded(listener: () => void): () => void {
+  boardSpriteListeners.add(listener);
+  return () => {
+    boardSpriteListeners.delete(listener);
+  };
+}
+
+function bumpBoardSpriteVersion(): void {
+  boardSpriteVersion += 1;
+  for (const listener of boardSpriteListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+}
+
+export const WALL_THEME_IDS: readonly WallThemeId[] = [
+  'stone',
+  'ice',
+  'volcanic',
+  'moss',
+  'coral',
+  'obsidian',
+  'sandstone',
+] as const;
+
+export interface WallThemeMeta {
+  readonly id: WallThemeId;
+  readonly label: string;
+  readonly accentHex: string;
+}
+
+export const WALL_THEME_META: readonly WallThemeMeta[] = [
+  { id: 'stone', label: 'Piedra', accentHex: '#94a3b8' },
+  { id: 'ice', label: 'Hielo', accentHex: '#7dd3fc' },
+  { id: 'volcanic', label: 'Volcán', accentHex: '#fb923c' },
+  { id: 'moss', label: 'Musgo', accentHex: '#4ade80' },
+  { id: 'coral', label: 'Coral', accentHex: '#2dd4bf' },
+  { id: 'obsidian', label: 'Obsidiana', accentHex: '#c084fc' },
+  { id: 'sandstone', label: 'Arena', accentHex: '#fbbf24' },
+] as const;
+
+export interface BiomeWallSpriteAtlas {
+  connectedVariants: HTMLCanvasElement[];
+  soloVariants: HTMLCanvasElement[];
+  southFaceVariants?: HTMLCanvasElement[];
+}
+
+const biomeWallAtlases: Partial<Record<WallThemeId, BiomeWallSpriteAtlas>> = {};
+
+export function registerBiomeWallAtlas(
+  theme: WallThemeId,
+  atlas: BiomeWallSpriteAtlas
+): void {
+  biomeWallAtlases[theme] = atlas;
+  bumpBoardSpriteVersion();
 }
 
 function tileHash(gx: number, gy: number, salt = 0): number {
@@ -236,23 +298,81 @@ const DESTRUCTIBLE_HERO_URLS: Record<WallThemeId, string> = {
 
 const bakedDestructibleVariants: Partial<Record<WallThemeId, HTMLCanvasElement[]>> = {};
 
+function recolorCrateCanvas(
+  base96: HTMLCanvasElement,
+  theme: WallThemeId
+): HTMLCanvasElement {
+  if (theme !== 'obsidian' && theme !== 'sandstone') return base96;
+  const out = document.createElement('canvas');
+  out.width = base96.width;
+  out.height = base96.height;
+  const ctx = out.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return base96;
+  ctx.drawImage(base96, 0, 0);
+  const imgData = ctx.getImageData(0, 0, out.width, out.height);
+  const d = imgData.data;
+
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] === 0) continue;
+    const r = d[i];
+    const g = d[i + 1];
+    const b = d[i + 2];
+    if (theme === 'obsidian') {
+      // Shift volcanic orange/amber embers into luminous purple/violet arcane fissures + dark basalt
+      const isEmber = r > g + 22 && r > b + 28;
+      if (isEmber) {
+        d[i] = Math.min(255, Math.round(r * 0.78 + 42));
+        d[i + 1] = Math.round(g * 0.52);
+        d[i + 2] = Math.min(255, Math.round(r * 0.96 + 48));
+      } else {
+        d[i] = Math.round(r * 0.76 + 10);
+        d[i + 1] = Math.round(g * 0.64 + 4);
+        d[i + 2] = Math.min(255, Math.round(b * 0.95 + 26));
+      }
+    } else {
+      // Warm golden sandstone desert tint preserving crisp stone contrast
+      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+      d[i] = Math.min(255, Math.round(r * 0.58 + 118 * (0.42 + lum * 0.72)));
+      d[i + 1] = Math.min(255, Math.round(g * 0.56 + 88 * (0.4 + lum * 0.68)));
+      d[i + 2] = Math.max(0, Math.round(b * 0.48 + 38 * (0.35 + lum * 0.52)));
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+  return out;
+}
+
 function buildDestructibleSubVariants(
   base96: HTMLCanvasElement,
   theme: WallThemeId
 ): HTMLCanvasElement[] {
-  // Variant 0: Crisp primary hero crate (with subtle warm basalt rim lift on volcanic for visor readability)
+  const sourceBase = recolorCrateCanvas(base96, theme);
+  // Variant 0: Crisp primary hero crate (with subtle warm basalt rim lift on volcanic/obsidian/sandstone)
   const v0 = document.createElement('canvas');
   v0.width = TEX_RES;
   v0.height = TEX_RES;
   const c0 = v0.getContext('2d');
   if (c0) {
-    c0.drawImage(base96, 0, 0);
-    if (theme === 'volcanic') {
+    c0.drawImage(sourceBase, 0, 0);
+    if (theme === 'volcanic' || theme === 'obsidian' || theme === 'sandstone') {
       c0.save();
       c0.globalCompositeOperation = 'source-atop';
       const rim = c0.createLinearGradient(0, 0, 0, TEX_RES);
-      rim.addColorStop(0, 'rgba(251, 146, 60, 0.24)');
-      rim.addColorStop(0.55, 'rgba(234, 88, 12, 0.08)');
+      rim.addColorStop(
+        0,
+        theme === 'obsidian'
+          ? 'rgba(192, 132, 252, 0.24)'
+          : theme === 'sandstone'
+            ? 'rgba(253, 224, 71, 0.22)'
+            : 'rgba(251, 146, 60, 0.24)'
+      );
+      rim.addColorStop(
+        0.55,
+        theme === 'obsidian'
+          ? 'rgba(126, 34, 206, 0.10)'
+          : theme === 'sandstone'
+            ? 'rgba(217, 119, 6, 0.08)'
+            : 'rgba(234, 88, 12, 0.08)'
+      );
       rim.addColorStop(1, 'rgba(0, 0, 0, 0)');
       c0.fillStyle = rim;
       c0.fillRect(0, 0, TEX_RES, TEX_RES);
@@ -338,7 +458,7 @@ if (typeof Image !== 'undefined') {
         const pad = theme === 'ice' || theme === 'volcanic' || theme === 'coral' ? 2 : 4;
         const baked = bakeScaledSquareSprite(trimmed, TEX_RES, pad);
         bakedDestructibleVariants[theme] = buildDestructibleSubVariants(baked, theme);
-        boardSpriteVersion += 1;
+        bumpBoardSpriteVersion();
       } catch {
         // Ignore cross-origin or canvas errors
       }
@@ -464,7 +584,7 @@ function processJumpPadStrip(img: HTMLImageElement): void {
     }
 
     jumpPadFrames = frames;
-    boardSpriteVersion += 1;
+    bumpBoardSpriteVersion();
   } catch {
     // Ignore errors
   }
@@ -1383,8 +1503,28 @@ export function drawModernWallTile2D(
     ctx.fillRect(x0 + (hasW ? 0 : 2), y0 + s - 1, s - (hasW ? 0 : 2) - (hasE ? 0 : 2), 5);
   }
 
-  // 1. Isolated 1x1 Classic Bomberman Pillar (Monumental Sculpted Pedestal)
+  const atlas = biomeWallAtlases[wallTheme];
+  const hasRealAtlas = Boolean(
+    atlas && atlas.connectedVariants.length > 0 && atlas.soloVariants.length > 0
+  );
+
+  // 1. Isolated 1x1 Classic Bomberman Pillar (Real spritesheet pillar when decoded, procedural fallback otherwise)
   if (mask === 0) {
+    if (hasRealAtlas && atlas) {
+      const solo = atlas.soloVariants[seed % atlas.soloVariants.length];
+      ctx.save();
+      ctx.fillStyle = 'rgba(4, 7, 15, 0.40)';
+      ctx.beginPath();
+      ctx.ellipse(x0 + s / 2, y0 + s - 2, s * 0.44, 4.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(solo, 0, 0, solo.width, solo.height, x0, y0, s, s);
+      ctx.restore();
+      return;
+    }
+
     // Top cap
     drawBrickMasonryTexture(ctx, x0 + 2, y0 + 2, s - 4, capH - 2, pal, seed, false);
     // Shaded 2.5D front face
@@ -1429,13 +1569,54 @@ export function drawModernWallTile2D(
   }
 
   // 2. Connected Wall / Perimeter Battlement / Corner Bastion
-  drawBrickMasonryTexture(ctx, x0, y0, s, capH, pal, seed, false);
-  if (!hasS) {
-    drawBrickMasonryTexture(ctx, x0, y0 + capH, s, frontFaceH, pal, seed + 3, true);
-    ctx.fillStyle = pal.wallLipHighlight;
-    ctx.fillRect(x0, y0 + capH - 2, s, 2);
-    ctx.fillStyle = OUTLINE;
-    ctx.fillRect(x0, y0 + capH, s, 1.5);
+  if (hasRealAtlas && atlas) {
+    const tex = atlas.connectedVariants[seed % atlas.connectedVariants.length];
+    const capSrcH = Math.max(1, Math.round(tex.height * (capH / s)));
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(tex, 0, 0, tex.width, capSrcH, x0, y0, s, capH);
+
+    if (!hasS) {
+      const southArr = atlas.southFaceVariants;
+      const southTex = southArr && southArr.length > 0 ? southArr[seed % southArr.length] : null;
+      if (southTex) {
+        ctx.drawImage(southTex, 0, 0, southTex.width, southTex.height, x0, y0 + capH, s, frontFaceH);
+        ctx.fillStyle = 'rgba(6, 10, 20, 0.24)';
+        ctx.fillRect(x0, y0 + capH, s, frontFaceH);
+      } else {
+        const southSrcY = Math.max(0, tex.height - Math.round(tex.height * (frontFaceH / s)));
+        ctx.drawImage(
+          tex,
+          0,
+          southSrcY,
+          tex.width,
+          tex.height - southSrcY,
+          x0,
+          y0 + capH,
+          s,
+          frontFaceH
+        );
+        ctx.fillStyle = 'rgba(6, 10, 20, 0.38)';
+        ctx.fillRect(x0, y0 + capH, s, frontFaceH);
+      }
+      ctx.fillStyle = pal.wallLipHighlight;
+      ctx.globalAlpha = 0.65;
+      ctx.fillRect(x0, y0 + capH - 2, s, 2);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = OUTLINE;
+      ctx.fillRect(x0, y0 + capH, s, 1.5);
+    }
+    ctx.restore();
+  } else {
+    drawBrickMasonryTexture(ctx, x0, y0, s, capH, pal, seed, false);
+    if (!hasS) {
+      drawBrickMasonryTexture(ctx, x0, y0 + capH, s, frontFaceH, pal, seed + 3, true);
+      ctx.fillStyle = pal.wallLipHighlight;
+      ctx.fillRect(x0, y0 + capH - 2, s, 2);
+      ctx.fillStyle = OUTLINE;
+      ctx.fillRect(x0, y0 + capH, s, 1.5);
+    }
   }
 
   // Perimeter parapet accent trim
@@ -1472,7 +1653,7 @@ export function drawModernWallTile2D(
     ctx.beginPath();
     ctx.arc(x0 + s / 2, y0 + capH / 2 + 1, 6, 0, Math.PI * 2);
     ctx.fill();
-  } else {
+  } else if (!hasRealAtlas) {
     drawBiomeWallOrnament(ctx, wallTheme, x0, y0, s, capH, hasS, seed);
   }
 
@@ -1782,3 +1963,54 @@ export function getBiomeSpritePreviewDataUrl(theme: WallThemeId): string | null 
     return null;
   }
 }
+
+const biomeWallPreviewUrlCache = new Map<WallThemeId, { version: number; dataUrl: string }>();
+const biomeBlockPreviewUrlCache = new Map<WallThemeId, { version: number; dataUrl: string }>();
+
+export function getBiomeWallPreviewDataUrl(theme: WallThemeId): string | null {
+  if (typeof document === 'undefined') return null;
+  const cached = biomeWallPreviewUrlCache.get(theme);
+  if (cached && cached.version === boardSpriteVersion) {
+    return cached.dataUrl;
+  }
+  try {
+    const oc = document.createElement('canvas');
+    oc.width = TILE_SIZE;
+    oc.height = TILE_SIZE;
+    const ctx = oc.getContext('2d');
+    if (!ctx) return null;
+    const soloGrid: TileType[][] = [
+      [TileType.EMPTY, TileType.EMPTY, TileType.EMPTY],
+      [TileType.EMPTY, TileType.WALL, TileType.EMPTY],
+      [TileType.EMPTY, TileType.EMPTY, TileType.EMPTY],
+    ];
+    drawModernWallTile2D(ctx, 1, 1, 0, 0, soloGrid, theme);
+    const dataUrl = oc.toDataURL('image/png');
+    biomeWallPreviewUrlCache.set(theme, { version: boardSpriteVersion, dataUrl });
+    return dataUrl;
+  } catch {
+    return null;
+  }
+}
+
+export function getBiomeBlockPreviewDataUrl(theme: WallThemeId): string | null {
+  if (typeof document === 'undefined') return null;
+  const cached = biomeBlockPreviewUrlCache.get(theme);
+  if (cached && cached.version === boardSpriteVersion) {
+    return cached.dataUrl;
+  }
+  try {
+    const oc = document.createElement('canvas');
+    oc.width = TILE_SIZE;
+    oc.height = TILE_SIZE;
+    const ctx = oc.getContext('2d');
+    if (!ctx) return null;
+    drawModernBlockTile2D(ctx, 0, 0, 1, 1, 0, theme);
+    const dataUrl = oc.toDataURL('image/png');
+    biomeBlockPreviewUrlCache.set(theme, { version: boardSpriteVersion, dataUrl });
+    return dataUrl;
+  } catch {
+    return null;
+  }
+}
+

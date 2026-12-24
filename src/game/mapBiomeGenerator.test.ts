@@ -1,0 +1,232 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  getOrthoFamilyFromKey,
+  isBridgeFloorKey,
+  isEdgeAutotileFamily,
+  isPreservableEdgeKey,
+  isWoodStairsFloorKey,
+} from '../engine/orthogonalAutotileAtlas';
+import {
+  MAP_GENERATION_STYLES,
+  generateBiomeFloorLayers,
+  generateBiomeWallThemes,
+  getLandmarkCourtyardPillars,
+} from './mapBiomeGenerator';
+import {
+  connectAllMapPaths,
+  createDefaultCustomMap,
+  generateRandomMapContent,
+  isCustomMapPlayable,
+} from './mapEditor';
+import { getReachableNonWallTiles, hasWalkableArticulationPoint } from './dungeon';
+import { TileType } from './types';
+
+test('generateBiomeFloorLayers is deterministic and creates distinct zones, borders, and connectors in mixed mode', () => {
+  const base = createDefaultCustomMap(30, 26);
+  // Open central landmark space like generateRandomWalls does
+  for (const k of getLandmarkCourtyardPillars(30, 26, 'mixed', 777)) {
+    const [x, y] = k.split(',').map(Number);
+    base.tiles[y][x] = TileType.EMPTY;
+  }
+
+  const a = generateBiomeFloorLayers(base.tiles, base.voidMask, 'mixed', 'zona-alfa-42');
+  const b = generateBiomeFloorLayers(base.tiles, base.voidMask, 'mixed', 'zona-alfa-42');
+
+  assert.deepEqual(a.floorTiles, b.floorTiles);
+  assert.deepEqual(a.platformOverlays, b.platformOverlays);
+  assert.ok(a.summary.floorFamilies.length >= 3, `Expected >=3 floor families, got ${a.summary.floorFamilies}`);
+  assert.ok(a.summary.edgeFamilies.length >= 2, `Expected >=2 edge families, got ${a.summary.edgeFamilies}`);
+  assert.ok(a.summary.landmarkCount >= 2, `Expected >=2 landmarks, got ${a.summary.landmarkCount}`);
+  assert.ok(a.summary.connectorCount >= 1, `Expected >=1 stair/bridge connectors, got ${a.summary.connectorCount}`);
+
+  // Every overlay must keep a valid base floor sprite underneath
+  for (let y = 0; y < base.height; y += 1) {
+    for (let x = 0; x < base.width; x += 1) {
+      if (a.platformOverlays[y][x] !== null) {
+        assert.ok(
+          a.floorTiles[y][x] !== null,
+          `Missing underlying base floor under overlay ${a.platformOverlays[y][x]} at (${x},${y})`
+        );
+      }
+    }
+  }
+});
+
+test('all MAP_GENERATION_STYLES produce playable, biconnected multi-zone maps with zero blocks on stairs/spawns', () => {
+  const base = createDefaultCustomMap(30, 26);
+
+  for (const style of MAP_GENERATION_STYLES) {
+    const generated = generateRandomMapContent(base, `seed-${style.id}`, style.id);
+    assert.equal(isCustomMapPlayable(generated), true, `${style.id} must be playable`);
+    assert.equal(
+      hasWalkableArticulationPoint(generated.tiles, { x: 1, y: 1 }),
+      false,
+      `${style.id} must remain biconnected`
+    );
+    const reachable = getReachableNonWallTiles(generated.tiles, { x: 1, y: 1 });
+    let nonWall = 0;
+    for (let y = 1; y < generated.height - 1; y += 1) {
+      for (let x = 1; x < generated.width - 1; x += 1) {
+        if (generated.tiles[y][x] !== TileType.WALL) nonWall += 1;
+        const overlay = generated.platformOverlays?.[y]?.[x] ?? null;
+        if (isWoodStairsFloorKey(overlay) || isBridgeFloorKey(overlay)) {
+          assert.notEqual(
+            generated.tiles[y][x],
+            TileType.BLOCK,
+            `${style.id}: stair/bridge at (${x},${y}) should stay clear of destructible blocks`
+          );
+        }
+      }
+    }
+    assert.equal(reachable.size, nonWall, `${style.id}: all open tiles must be reachable`);
+  }
+});
+
+test('structured block generation keeps framed plaza interiors significantly airier than wall pockets', () => {
+  const base = createDefaultCustomMap(30, 26);
+
+  let interiorTotal = 0;
+  let interiorBlocks = 0;
+  let wallPocketTotal = 0;
+  let wallPocketBlocks = 0;
+
+  for (let i = 0; i < 5; i += 1) {
+    const generated = generateRandomMapContent(base, `plaza-contrast-2026-${i}`, 'terrace_garden');
+    for (let y = 2; y < generated.height - 2; y += 1) {
+      for (let x = 2; x < generated.width - 2; x += 1) {
+        if (generated.tiles[y][x] === TileType.WALL) continue;
+        const overlay = generated.platformOverlays?.[y]?.[x] ?? null;
+        const fam = getOrthoFamilyFromKey(overlay);
+        const isFramedInterior =
+          fam !== null &&
+          isEdgeAutotileFamily(fam) &&
+          isPreservableEdgeKey(generated.platformOverlays?.[y - 1]?.[x]) &&
+          isPreservableEdgeKey(generated.platformOverlays?.[y + 1]?.[x]) &&
+          isPreservableEdgeKey(generated.platformOverlays?.[y]?.[x - 1]) &&
+          isPreservableEdgeKey(generated.platformOverlays?.[y]?.[x + 1]);
+
+        if (isFramedInterior) {
+          interiorTotal += 1;
+          if (generated.tiles[y][x] === TileType.BLOCK) interiorBlocks += 1;
+          continue;
+        }
+
+        let wallAdj = 0;
+        if (generated.tiles[y - 1]?.[x] === TileType.WALL) wallAdj += 1;
+        if (generated.tiles[y + 1]?.[x] === TileType.WALL) wallAdj += 1;
+        if (generated.tiles[y]?.[x - 1] === TileType.WALL) wallAdj += 1;
+        if (generated.tiles[y]?.[x + 1] === TileType.WALL) wallAdj += 1;
+        if (wallAdj >= 2 && overlay === null) {
+          wallPocketTotal += 1;
+          if (generated.tiles[y][x] === TileType.BLOCK) wallPocketBlocks += 1;
+        }
+      }
+    }
+  }
+
+  assert.ok(interiorTotal >= 15, `Expected framed plaza interior cells, got ${interiorTotal}`);
+  assert.ok(wallPocketTotal >= 50, `Expected wall pockets, got ${wallPocketTotal}`);
+  const interiorRate = interiorBlocks / interiorTotal;
+  const pocketRate = wallPocketBlocks / wallPocketTotal;
+  assert.ok(
+    interiorRate < pocketRate * 0.65,
+    `Expected plaza interior density (${interiorRate.toFixed(2)}) << wall pocket density (${pocketRate.toFixed(2)})`
+  );
+});
+
+test('connectAllMapPaths preserves and reconnects mixed edge overlays without stripping base floors', () => {
+  const base = createDefaultCustomMap(20, 20);
+  const generated = generateRandomMapContent(base, 'reconnect-edge-9', 'mixed');
+  // Manually drop a plain single border next to the hub to confirm reconnect promotes it cleanly
+  generated.platformOverlays = generated.platformOverlays?.map((r) => [...r]);
+  const cy = 10;
+  const cx = 10;
+  // Find an existing edge overlay cell and verify base floor survives connectAllMapPaths
+  let sampleCoord: { x: number; y: number } | null = null;
+  for (let y = cy - 4; y <= cy + 4 && !sampleCoord; y += 1) {
+    for (let x = cx - 4; x <= cx + 4 && !sampleCoord; x += 1) {
+      if (isPreservableEdgeKey(generated.platformOverlays?.[y]?.[x])) {
+        sampleCoord = { x, y };
+      }
+    }
+  }
+  assert.ok(sampleCoord, 'Expected at least one edge overlay near center');
+  const prevFam = getOrthoFamilyFromKey(generated.floorTiles[sampleCoord.y][sampleCoord.x]);
+
+  const reconnected = connectAllMapPaths(generated);
+  assert.equal(getOrthoFamilyFromKey(reconnected.floorTiles[sampleCoord.y][sampleCoord.x]), prevFam);
+  assert.ok(
+    isPreservableEdgeKey(reconnected.platformOverlays?.[sampleCoord.y]?.[sampleCoord.x]),
+    'Expected edge overlay to remain preserved after connectAllMapPaths'
+  );
+});
+
+test('generateBiomeWallThemes assigns distinct zone biomes in mixed/ruins/oasis styles and uniform wallTheme in classic', () => {
+  const base = createDefaultCustomMap(26, 22);
+
+  // Mixed style populates multiple distinct wall/block biomes only on WALL and BLOCK cells
+  const mixed = generateRandomMapContent(base, 'biome-walls-seed-99', 'mixed');
+  assert.ok(mixed.wallTheme);
+  assert.ok(mixed.wallThemes);
+  const usedThemes = new Set<string>();
+  for (let y = 0; y < mixed.height; y += 1) {
+    for (let x = 0; x < mixed.width; x += 1) {
+      const t = mixed.tiles[y][x];
+      const cellTheme = mixed.wallThemes[y][x];
+      if (t === TileType.WALL || t === TileType.BLOCK) {
+        assert.ok(cellTheme !== null, `Expected theme on wall/block at (${x},${y})`);
+        usedThemes.add(cellTheme);
+      } else {
+        assert.equal(cellTheme, null, `Empty tile at (${x},${y}) should not carry a wallTheme`);
+      }
+    }
+  }
+  assert.ok(usedThemes.size >= 2, `Expected >=2 distinct wall/block biomes in mixed map, got ${[...usedThemes]}`);
+
+  // Classic style returns a single uniform wallTheme with wallThemes: undefined
+  const classicWalls = generateBiomeWallThemes(
+    base.tiles,
+    base.voidMask,
+    base.floorTiles,
+    base.platformOverlays,
+    'classic',
+    42
+  );
+  assert.ok(classicWalls.wallTheme);
+  assert.equal(classicWalls.wallThemes, undefined);
+});
+
+test('generateBiomeFloorLayers carves compact water/lava divider pockets that never split open paths', () => {
+  const base = createDefaultCustomMap(25, 21);
+  for (const k of getLandmarkCourtyardPillars(25, 21, 'oasis_bridges', 11)) {
+    const [x, y] = k.split(',').map(Number);
+    base.tiles[y][x] = TileType.EMPTY;
+  }
+  const lavaLayers = generateBiomeFloorLayers(base.tiles, base.voidMask, 'oasis_bridges', 'lava-oasis-11', {
+    hazardKind: 'lava',
+  });
+  let lavaCount = 0;
+  for (let y = 1; y < base.height - 1; y += 1) {
+    for (let x = 1; x < base.width - 1; x += 1) {
+      if (lavaLayers.floorTiles[y][x]?.startsWith('pathLava_')) {
+        lavaCount += 1;
+      }
+    }
+  }
+  assert.ok(lavaCount >= 2 && lavaCount <= 18, `Expected compact lava divider tiles (2..18), got ${lavaCount}`);
+
+  const wallResult = generateBiomeWallThemes(
+    base.tiles,
+    base.voidMask,
+    lavaLayers.floorTiles,
+    lavaLayers.platformOverlays,
+    'oasis_bridges',
+    'lava-oasis-11',
+    'volcanic'
+  );
+  assert.equal(wallResult.wallTheme, 'volcanic');
+  assert.ok(wallResult.wallThemes);
+});
+
+

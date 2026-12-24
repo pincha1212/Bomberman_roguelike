@@ -12,12 +12,13 @@ import {
   MAP_SHAPE_PRESETS,
   applyMapEditorCellAction,
   applyMapShapePreset,
+  applyWallThemeToLayer,
   autoConnectCustomRails,
   connectAllMapPaths,
   createDefaultCustomMap,
+  createEmptyWallThemeGrid,
   createMapFromGameLevel,
   deleteLevelOverride,
-  getCellElevation,
   getCustomRailVisualMask,
   getGridLineCells,
   getOrthogonalGridLineCells,
@@ -25,7 +26,6 @@ import {
   hasVoidCutouts,
   isAnyStairsCell,
   isCellVoidBridged,
-  isCliffBlockedCell,
   isCustomMapPlayable,
   isWoodStairsCell,
   listSavedLevelOverrideNumbers,
@@ -192,20 +192,22 @@ test('level overrides save, list, load, reset and createMapFromGameLevel populat
   assert.equal(lvl1.targetLevel, 1);
   assert.equal(lvl1.name, 'Nivel 1');
   assert.equal(isCustomMapPlayable(lvl1), true);
-  // Castle courtyard level 1 pre-populates floor tiles from the 16x16 sheet
-  assert.ok(lvl1.floorTiles[1][1] !== null);
-  assert.ok(lvl1.floorTiles[12][15] !== null);
+  // Unsaved Level 1 populates varied single-arena autotile floor tiles (checking active interior spawn & center)
+  const sp1 = getMapSpawnPoints(lvl1.tiles, lvl1.voidMask, lvl1.customSpawns)[0];
+  assert.ok(lvl1.floorTiles[sp1.y][sp1.x] !== null);
+  assert.ok(lvl1.floorTiles[Math.floor(lvl1.height / 2)][Math.floor(lvl1.width / 2)] !== null);
 
-  lvl1.floorTiles[3][3] = 'grate_5';
+  lvl1.floorTiles[sp1.y][sp1.x] = 'grate_5';
   assert.equal(saveLevelOverride(1, lvl1, storage), true);
   const lvl5 = createMapFromGameLevel(5);
-  lvl5.tiles[7][7] = TileType.BLOCK;
+  const sp5 = getMapSpawnPoints(lvl5.tiles, lvl5.voidMask, lvl5.customSpawns)[0];
+  lvl5.tiles[sp5.y][sp5.x + 1] = TileType.BLOCK;
   assert.equal(saveLevelOverride(5, lvl5, storage), true);
 
   assert.deepEqual(listSavedLevelOverrideNumbers(storage), [1, 5]);
   const loaded1 = loadLevelOverride(1, storage);
   assert.ok(loaded1);
-  assert.equal(loaded1.floorTiles[3][3], 'grate_5');
+  assert.equal(loaded1.floorTiles[sp1.y][sp1.x], 'grate_5');
   assert.equal(loaded1.targetLevel, 1);
 
   assert.equal(deleteLevelOverride(1, storage), true);
@@ -880,7 +882,7 @@ test('custom interior floors inside stone stairs & wooden bridges preserve raili
   assert.equal(overwriteNoKeep.next.platformOverlays?.[4]?.[5] ?? null, null);
 });
 
-test('precipicios, bordes terreno preservation, escaleras madera, and 3-tier elevation persist across resize and save/load', () => {
+test('legacy pathCliff_* sprites and elevationMap strip cleanly to a single-level map while wooden stairs persist', () => {
   const storage = memoryStorage();
   let map = createDefaultCustomMap(15, 13);
   for (let y = 1; y < 12; y++) {
@@ -888,24 +890,6 @@ test('precipicios, bordes terreno preservation, escaleras madera, and 3-tier ele
       map.tiles[y][x] = TileType.EMPTY;
     }
   }
-
-  // Paint a stone cliff at (4, 4) -> non-walkable; paint custom floor cobble_0 over it with preserveRailings: true -> cliff kept!
-  map = applyMapEditorCellAction(map, 4, 4, {
-    mode: 'floor',
-    selectedFloorKey: 'pathCliff_2',
-    preserveRailings: true,
-  }).next!;
-  assert.equal(isCliffBlockedCell(map.floorTiles, map.platformOverlays, 4, 4), true);
-
-  map = applyMapEditorCellAction(map, 4, 4, {
-    mode: 'floor',
-    selectedFloorKey: 'cobble_0',
-    preserveRailings: true,
-    isInitialClick: true,
-  }).next!;
-  assert.equal(map.floorTiles[4][4], 'cobble_0');
-  assert.equal(map.platformOverlays?.[4]?.[4], 'pathCliff_2');
-  assert.equal(isCliffBlockedCell(map.floorTiles, map.platformOverlays, 4, 4), true);
 
   // Paint wooden stairs at (5, 4) -> recognized as wood stairs & stairs
   map = applyMapEditorCellAction(map, 5, 4, {
@@ -916,26 +900,418 @@ test('precipicios, bordes terreno preservation, escaleras madera, and 3-tier ele
   assert.equal(isWoodStairsCell(map.floorTiles, map.platformOverlays, 5, 4), true);
   assert.equal(isAnyStairsCell(map.floorTiles, map.platformOverlays, 5, 4), true);
 
-  // Paint 3-tier elevation: elevated (1) at (5, 3) and upper terrace (2) at (5, 2)
-  map = applyMapEditorCellAction(map, 5, 3, { mode: 'elevation', selectedElevation: 1 }).next!;
-  map = applyMapEditorCellAction(map, 5, 2, { mode: 'elevation', selectedElevation: 2 }).next!;
-  assert.equal(getCellElevation(map, 5, 3), 1);
-  assert.equal(getCellElevation(map, 5, 2), 2);
-  assert.equal(getCellElevation(map, 5, 4), 0);
+  // Paint decorative terrain border pathEdge_4 at (4, 4) and preserve border under cobble_0
+  map = applyMapEditorCellAction(map, 4, 4, {
+    mode: 'floor',
+    selectedFloorKey: 'pathEdge_4',
+    preserveRailings: true,
+  }).next!;
+  map = applyMapEditorCellAction(map, 4, 4, {
+    mode: 'floor',
+    selectedFloorKey: 'cobble_0',
+    preserveRailings: true,
+    isInitialClick: true,
+  }).next!;
+  // (4,4) auto-connects East (`pathEdge_r_2_0`) to the adjacent wooden stairs at (5,4)!
+  assert.equal(map.floorTiles[4][4], 'cobble_0');
+  assert.equal(map.platformOverlays?.[4]?.[4], 'pathEdge_r_2_0');
 
-  // Save/load and resize preserve platformOverlays (cliff) & elevationMap (0/1/2)
-  assert.equal(saveCustomMap(map, storage), true);
+  // Legacy saved map with pathCliff_* and elevationMap loads cleanly with both stripped
+  const legacyRaw = {
+    ...map,
+    floorTiles: map.floorTiles.map((row, y) => row.map((v, x) => (x === 3 && y === 3 ? 'pathCliff_0' : v))),
+    platformOverlays: Array.from({ length: map.height }, (_, y) =>
+      Array.from({ length: map.width }, (_, x) => (x === 3 && y === 4 ? 'pathCliff_4' : map.platformOverlays?.[y]?.[x] ?? null))
+    ),
+    elevationMap: Array.from({ length: map.height }, (_, y) =>
+      Array.from({ length: map.width }, (_, x) => (x === 5 && y === 3 ? 2 : 0))
+    ),
+  };
+  const normalized = normalizeCustomMapData(legacyRaw);
+  assert.ok(normalized);
+  assert.equal(normalized.floorTiles[3][3], null);
+  assert.equal(normalized.platformOverlays?.[4]?.[3] ?? null, null);
+  assert.equal(normalized.platformOverlays?.[4]?.[4], 'pathEdge_r_2_0');
+  assert.equal('elevationMap' in normalized, false);
+
+  assert.equal(saveCustomMap(normalized, storage), true);
   const loaded = loadSavedCustomMap(storage);
   assert.ok(loaded);
-  assert.equal(loaded.platformOverlays?.[4]?.[4], 'pathCliff_2');
-  assert.equal(getCellElevation(loaded, 5, 3), 1);
-  assert.equal(getCellElevation(loaded, 5, 2), 2);
+  assert.equal(isWoodStairsCell(loaded.floorTiles, loaded.platformOverlays, 5, 4), true);
 
   const resized = resizeCustomMap(loaded, 18, 16);
-  assert.equal(getCellElevation(resized, 5, 3), 1);
-  assert.equal(getCellElevation(resized, 5, 2), 2);
-  assert.equal(isCliffBlockedCell(resized.floorTiles, resized.platformOverlays, 4, 4), true);
+  assert.equal(resized.platformOverlays?.[4]?.[4], 'pathEdge_r_2_0');
+  assert.equal(isWoodStairsCell(resized.floorTiles, resized.platformOverlays, 5, 4), true);
 });
+
+test('Patio piedra (pathPaving_*) preserves custom base floors in both painting orders', () => {
+  let map = createDefaultCustomMap();
+  // Paint custom non-road floor at (6, 4) and (7, 4)
+  map = applyMapEditorCellAction(map, 6, 4, {
+    mode: 'floor',
+    selectedFloorKey: 'cobble_0',
+    preserveRailings: true,
+    isInitialClick: true,
+  }).next!;
+  map = applyMapEditorCellAction(map, 7, 4, {
+    mode: 'floor',
+    selectedFloorKey: 'cobble_0',
+    preserveRailings: true,
+    isInitialClick: true,
+  }).next!;
+  // Paint pathPaving_0 on top of cobble_0 -> cobble_0 stays underneath, paving goes to platformOverlays
+  map = applyMapEditorCellAction(map, 6, 4, {
+    mode: 'floor',
+    selectedFloorKey: 'pathPaving_0',
+    preserveRailings: true,
+    isInitialClick: true,
+  }).next!;
+  assert.equal(map.floorTiles[4][6], 'cobble_0');
+  assert.ok(map.platformOverlays?.[4]?.[6]?.startsWith('pathPaving_'));
+
+  // Paint a second paving tile next to it -> both stay layered over cobble_0 and connect cleanly
+  map = applyMapEditorCellAction(map, 7, 4, {
+    mode: 'floor',
+    selectedFloorKey: 'pathPaving_0',
+    preserveRailings: true,
+    isInitialClick: true,
+  }).next!;
+  assert.equal(map.floorTiles[4][7], 'cobble_0');
+  assert.ok(map.platformOverlays?.[4]?.[7]?.startsWith('pathPaving_'));
+
+  // Reverse order: place paving on empty cell (8, 4), then paint cobble_0 underneath with preserveRailings: true
+  map = applyMapEditorCellAction(map, 8, 4, {
+    mode: 'floor',
+    selectedFloorKey: 'pathPaving_0',
+    preserveRailings: true,
+    isInitialClick: true,
+  }).next!;
+  assert.ok(map.floorTiles[4][8]?.startsWith('pathPaving_'));
+  map = applyMapEditorCellAction(map, 8, 4, {
+    mode: 'floor',
+    selectedFloorKey: 'cobble_0',
+    preserveRailings: true,
+    isInitialClick: true,
+  }).next!;
+  assert.equal(map.floorTiles[4][8], 'cobble_0');
+  assert.ok(map.platformOverlays?.[4]?.[8]?.startsWith('pathPaving_'));
+});
+
+test('Bordes terreno (pathEdge_0..5, pathEdge_8) preserve any underlying floor sprite and auto-connect across 4+ tiles', () => {
+  let map = createDefaultCustomMap();
+  // Ensure test rows are open (non-wall) floor cells
+  for (let x = 2; x <= 9; x++) {
+    for (let y = 3; y <= 7; y++) {
+      map.tiles[y][x] = TileType.EMPTY;
+    }
+  }
+  const baseCases = [
+    { x: 2, base: 'cobble_0', edge: 'pathEdge_0', prefix: 'pathEdge_d_' },
+    { x: 3, base: 'pathFill_4', edge: 'pathEdge_2', prefix: 'pathEdge_s_' },
+    { x: 4, base: 'pathWater_0', edge: 'pathEdge_4', prefix: 'pathEdge_r_' },
+    { x: 5, base: 'pathFill_6', edge: 'pathEdge_8', prefix: 'pathEdge_t_' },
+  ] as const;
+  for (const c of baseCases) {
+    map = applyMapEditorCellAction(map, c.x, 3, {
+      mode: 'floor',
+      selectedFloorKey: c.base,
+      preserveRailings: true,
+      isInitialClick: true,
+    }).next!;
+    map = applyMapEditorCellAction(map, c.x, 3, {
+      mode: 'floor',
+      selectedFloorKey: c.edge,
+      preserveRailings: true,
+      isInitialClick: true,
+    }).next!;
+  }
+  // Every custom floor stays intact underneath while all 4 adjacent borders cross-connect cleanly
+  for (const c of baseCases) {
+    assert.equal(map.floorTiles[3][c.x], c.base);
+    assert.ok(
+      map.platformOverlays?.[3]?.[c.x]?.startsWith(c.prefix),
+      `Expected ${c.prefix}* at (${c.x},3), got ${map.platformOverlays?.[3]?.[c.x]}`
+    );
+  }
+  // 2nd adjacent cell (3,3) connects E+W (mask 10) to neighbors (2,3) and (4,3)
+  assert.equal(map.platformOverlays?.[3]?.[3], 'pathEdge_s_10_0');
+
+  // Build a 2x2+ block (rows 6..7, cols 6..8 = 6 tiles) mixing rim, stone & terrace borders -> full corner masks resolved
+  for (const [cx, cy, key] of [
+    [6, 6, 'pathEdge_4'],
+    [7, 6, 'pathEdge_4'],
+    [8, 6, 'pathEdge_2'],
+    [6, 7, 'pathEdge_4'],
+    [7, 7, 'pathEdge_4'],
+    [8, 7, 'pathEdge_8'],
+  ] as const) {
+    map = applyMapEditorCellAction(map, cx, cy, {
+      mode: 'floor',
+      selectedFloorKey: key,
+      preserveRailings: true,
+      isInitialClick: true,
+    }).next!;
+  }
+  // Interior-top tile (7,6) has W,E,S + SW,SE corners -> cardMask = 2|4|8 = 14, cornerMask = SE|SW = 2|4 = 6
+  assert.equal(map.floorTiles[6][7], 'pathEdge_r_14_6');
+  // Bottom-right terrace tile (8,7) connects N & W + NW corner -> cardMask = 1|8 = 9, cornerMask = NW = 8
+  assert.equal(map.floorTiles[7][8], 'pathEdge_t_9_8');
+});
+
+test('MapEditLayerScope isolates Solo Suelo, Solo Paredes, and Solo Bloques edits safely', () => {
+  let map = createDefaultCustomMap(16, 16);
+  // Seed interior cells: wall at (4,4), block at (5,4), empty at (6,4)
+  map.tiles[4][4] = TileType.WALL;
+  map.tiles[4][5] = TileType.BLOCK;
+  map.tiles[4][6] = TileType.EMPTY;
+  map.floorTiles[4][5] = 'cobble_0';
+
+  // 1. Solo Suelo: rejects wall/block paint, allows painting floor even under walls/blocks, rotates floor not block
+  const rejectWallInFloor = applyMapEditorCellAction(map, 6, 4, {
+    editScope: 'floor',
+    mode: 'paint',
+    selectedTile: TileType.WALL,
+  });
+  assert.equal(rejectWallInFloor.next, null);
+  assert.ok(rejectWallInFloor.notice);
+
+  const floorUnderBlock = applyMapEditorCellAction(map, 5, 4, {
+    editScope: 'floor',
+    mode: 'floor',
+    selectedFloorKey: 'water_0',
+    preserveRailings: true,
+    isInitialClick: true,
+  });
+  assert.ok(floorUnderBlock.next);
+  assert.equal(floorUnderBlock.next.floorTiles[4][5], 'water_0');
+  assert.equal(floorUnderBlock.next.tiles[4][5], TileType.BLOCK);
+  map = floorUnderBlock.next;
+
+  const rotateFloorUnderBlock = applyMapEditorCellAction(map, 5, 4, {
+    editScope: 'floor',
+    mode: 'rotate',
+  });
+  assert.ok(rotateFloorUnderBlock.next);
+  assert.equal(rotateFloorUnderBlock.next.floorRotations[4][5], 1);
+  assert.equal(rotateFloorUnderBlock.next.rotations[4][5], 0);
+  map = rotateFloorUnderBlock.next;
+
+  // 2. Solo Paredes: rejects floors and blocks, places themed wall on empty, re-themes perimeter wall,
+  //    protects existing BLOCK, and erases ONLY interior WALLs (protecting perimeter and blocks)
+  const rejectFloorInWall = applyMapEditorCellAction(map, 6, 4, {
+    editScope: 'wall',
+    mode: 'floor',
+    selectedFloorKey: 'cobble_0',
+  });
+  assert.equal(rejectFloorInWall.next, null);
+
+  const rejectBlockInWall = applyMapEditorCellAction(map, 6, 4, {
+    editScope: 'wall',
+    mode: 'paint',
+    selectedTile: TileType.BLOCK,
+  });
+  assert.equal(rejectBlockInWall.next, null);
+
+  const wallOnBlockBlocked = applyMapEditorCellAction(map, 5, 4, {
+    editScope: 'wall',
+    mode: 'paint',
+    selectedTile: TileType.WALL,
+    selectedWallTheme: 'ice',
+  });
+  assert.equal(wallOnBlockBlocked.next, null);
+  assert.ok(wallOnBlockBlocked.notice);
+
+  const placeIceWall = applyMapEditorCellAction(map, 6, 4, {
+    editScope: 'wall',
+    mode: 'paint',
+    selectedTile: TileType.WALL,
+    selectedWallTheme: 'ice',
+  });
+  assert.ok(placeIceWall.next);
+  assert.equal(placeIceWall.next.tiles[4][6], TileType.WALL);
+  assert.equal(placeIceWall.next.wallThemes?.[4]?.[6], 'ice');
+  map = placeIceWall.next;
+
+  // Re-theme outer perimeter wall (0,0) -> succeeds with new theme
+  const rethemePerimeter = applyMapEditorCellAction(map, 0, 0, {
+    editScope: 'wall',
+    mode: 'paint',
+    selectedTile: TileType.WALL,
+    selectedWallTheme: 'volcanic',
+  });
+  assert.ok(rethemePerimeter.next);
+  assert.equal(rethemePerimeter.next.tiles[0][0], TileType.WALL);
+  assert.equal(rethemePerimeter.next.wallThemes?.[0]?.[0], 'volcanic');
+  map = rethemePerimeter.next;
+
+  // Erase on outer perimeter in Solo Paredes -> protected
+  const erasePerimeterBlocked = applyMapEditorCellAction(map, 0, 0, {
+    editScope: 'wall',
+    mode: 'paint',
+    selectedTile: TileType.EMPTY,
+  });
+  assert.equal(erasePerimeterBlocked.next, null);
+
+  // Erase on BLOCK in Solo Paredes -> untouched
+  const eraseBlockBlockedInWall = applyMapEditorCellAction(map, 5, 4, {
+    editScope: 'wall',
+    mode: 'paint',
+    selectedTile: TileType.EMPTY,
+  });
+  assert.equal(eraseBlockBlockedInWall.next, null);
+  assert.equal(map.tiles[4][5], TileType.BLOCK);
+
+  // Erase interior WALL in Solo Paredes -> clears wall and its per-cell theme
+  const eraseInteriorWall = applyMapEditorCellAction(map, 6, 4, {
+    editScope: 'wall',
+    mode: 'paint',
+    selectedTile: TileType.EMPTY,
+  });
+  assert.ok(eraseInteriorWall.next);
+  assert.equal(eraseInteriorWall.next.tiles[4][6], TileType.EMPTY);
+  assert.equal(eraseInteriorWall.next.wallThemes?.[4]?.[6] ?? null, null);
+  map = eraseInteriorWall.next;
+
+  // 3. Solo Bloques: rejects floors & walls, refuses overwriting WALL, places themed BLOCK, erases ONLY BLOCKs
+  const rejectWallInBlock = applyMapEditorCellAction(map, 6, 4, {
+    editScope: 'block',
+    mode: 'paint',
+    selectedTile: TileType.WALL,
+  });
+  assert.equal(rejectWallInBlock.next, null);
+
+  const blockOnWallBlocked = applyMapEditorCellAction(map, 4, 4, {
+    editScope: 'block',
+    mode: 'paint',
+    selectedTile: TileType.BLOCK,
+    selectedWallTheme: 'obsidian',
+  });
+  assert.equal(blockOnWallBlocked.next, null);
+
+  const placeObsidianBlock = applyMapEditorCellAction(map, 6, 4, {
+    editScope: 'block',
+    mode: 'paint',
+    selectedTile: TileType.BLOCK,
+    selectedWallTheme: 'obsidian',
+  });
+  assert.ok(placeObsidianBlock.next);
+  assert.equal(placeObsidianBlock.next.tiles[4][6], TileType.BLOCK);
+  assert.equal(placeObsidianBlock.next.wallThemes?.[4]?.[6], 'obsidian');
+  map = placeObsidianBlock.next;
+
+  // Erase on WALL in Solo Bloques -> ignored
+  const eraseWallIgnoredInBlock = applyMapEditorCellAction(map, 4, 4, {
+    editScope: 'block',
+    mode: 'paint',
+    selectedTile: TileType.EMPTY,
+  });
+  assert.equal(eraseWallIgnoredInBlock.next, null);
+
+  // Erase BLOCK in Solo Bloques -> cleared cleanly
+  const eraseBlockOk = applyMapEditorCellAction(map, 6, 4, {
+    editScope: 'block',
+    mode: 'paint',
+    selectedTile: TileType.EMPTY,
+  });
+  assert.ok(eraseBlockOk.next);
+  assert.equal(eraseBlockOk.next.tiles[4][6], TileType.EMPTY);
+  assert.equal(eraseBlockOk.next.wallThemes?.[4]?.[6] ?? null, null);
+});
+
+test('wallTheme, wallThemes, applyWallThemeToLayer, save/load and resize preserve per-cell biome walls and blocks', () => {
+  const storage = memoryStorage();
+  let map = createDefaultCustomMap(18, 16);
+  map.wallTheme = 'stone';
+  map.tiles[4][4] = TileType.WALL;
+  map.tiles[5][5] = TileType.BLOCK;
+  const wallThemes = createEmptyWallThemeGrid(18, 16);
+  wallThemes[4][4] = 'coral';
+  wallThemes[5][5] = 'sandstone';
+  map.wallThemes = wallThemes;
+
+  // applyWallThemeToLayer('wall', 'moss') updates WALLs without touching BLOCKs
+  const mossWalls = applyWallThemeToLayer(map, 'wall', 'moss');
+  assert.equal(mossWalls.wallThemes?.[4]?.[4], 'moss');
+  assert.equal(mossWalls.wallThemes?.[0]?.[0], 'moss');
+  assert.equal(mossWalls.wallThemes?.[5]?.[5], 'sandstone');
+
+  // applyWallThemeToLayer('block', 'obsidian') updates BLOCKs without touching WALLs
+  const obsidianBlocks = applyWallThemeToLayer(mossWalls, 'block', 'obsidian');
+  assert.equal(obsidianBlocks.wallThemes?.[4]?.[4], 'moss');
+  assert.equal(obsidianBlocks.wallThemes?.[5]?.[5], 'obsidian');
+
+  // Persist & reload
+  assert.equal(saveCustomMap(obsidianBlocks, storage), true);
+  const loaded = loadSavedCustomMap(storage);
+  assert.ok(loaded);
+  assert.equal(loaded.wallTheme, 'stone');
+  assert.equal(loaded.wallThemes?.[4]?.[4], 'moss');
+  assert.equal(loaded.wallThemes?.[5]?.[5], 'obsidian');
+
+  // Resize preserves interior cell biomes and strips invalid theme entries cleanly
+  const resized = resizeCustomMap(loaded, 22, 20);
+  assert.equal(resized.wallTheme, 'stone');
+  assert.equal(resized.wallThemes?.[4]?.[4], 'moss');
+  assert.equal(resized.wallThemes?.[5]?.[5], 'obsidian');
+
+  // Invalid biome IDs in untrusted raw data are rejected safely during normalization
+  assert.equal(
+    normalizeCustomMapData({ ...loaded, wallTheme: 'plasma_invalid' }),
+    null
+  );
+  assert.equal(
+    normalizeCustomMapData({
+      ...loaded,
+      wallThemes: loaded.wallThemes?.map((row, y) => row.map((v, x) => (x === 4 && y === 4 ? 'bogus_theme' : v))),
+    }),
+    null
+  );
+});
+
+test('createMapFromGameLevel mirrors campaign dimensions, carved shapes, biome walls, and playable spawns', () => {
+  const dims = new Set<string>();
+  for (let lv = 1; lv <= 8; lv += 1) {
+    const editorMap = createMapFromGameLevel(lv);
+    dims.add(`${editorMap.width}x${editorMap.height}`);
+    assert.equal(editorMap.targetLevel, lv);
+    assert.equal(isCustomMapPlayable(editorMap), true, `Level ${lv} snapshot must be playable in editor`);
+    assert.ok(editorMap.floorTiles.some((row) => row.some((c) => c !== null)), `Level ${lv} has autotile floors`);
+  }
+  assert.ok(dims.size >= 3, `Expected varied campaign dimensions in createMapFromGameLevel, got ${[...dims]}`);
+});
+
+test('generateRandomMapLayers with shapeAndSize varies dimensions/voidMask cleanly and spawn placement rejects unbridged water/lava', () => {
+  const base = createDefaultCustomMap(24, 20);
+  const varied = generateRandomMapLayers(
+    base,
+    { floors: true, walls: true, blocks: true, shapeAndSize: true },
+    'shape-size-seed-77',
+    'mixed'
+  );
+  assert.equal(isCustomMapPlayable(varied), true);
+  assert.ok(varied.width >= 19 && varied.height >= 17);
+
+  // Moving J1 spawn onto unbridged water or lava is rejected; bridged water succeeds
+  const pondMap = createDefaultCustomMap(16, 16);
+  pondMap.tiles[4][4] = TileType.EMPTY;
+  pondMap.tiles[4][5] = TileType.EMPTY;
+  pondMap.floorTiles[4][4] = 'pathWater_0';
+  pondMap.floorTiles[4][5] = 'pathLava_0';
+  const rejectWater = applyMapEditorCellAction(pondMap, 4, 4, { mode: 'spawn1' });
+  assert.equal(rejectWater.next, null);
+  assert.ok(rejectWater.notice);
+
+  const rejectLava = applyMapEditorCellAction(pondMap, 5, 4, { mode: 'spawn2' });
+  assert.equal(rejectLava.next, null);
+  assert.ok(rejectLava.notice);
+
+  pondMap.platformOverlays = Array.from({ length: 16 }, () => Array.from({ length: 16 }, () => null));
+  pondMap.platformOverlays[4][4] = 'pathBridge_0';
+  const allowBridged = applyMapEditorCellAction(pondMap, 4, 4, { mode: 'spawn1' });
+  assert.ok(allowBridged.next);
+});
+
+
 
 
 

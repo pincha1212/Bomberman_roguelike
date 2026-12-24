@@ -222,8 +222,9 @@ export function stepConveyorPushBomb(params: {
   tiles: TileType[][];
   otherBombs: readonly Pick<BombEntity, 'id' | 'gx' | 'gy' | 'state'>[];
   dtSec: number;
+  blockedTileKeys?: ReadonlySet<string>;
 }): ConveyorBombStepResult {
-  const { bomb, conveyors, tiles, otherBombs, dtSec } = params;
+  const { bomb, conveyors, tiles, otherBombs, dtSec, blockedTileKeys } = params;
   const fallback: ConveyorBombStepResult = {
     moved: false,
     blocked: false,
@@ -264,6 +265,7 @@ export function stepConveyorPushBomb(params: {
   if (lookAheadX !== gx || lookAheadY !== gy) {
     const nextTile = tiles[lookAheadY]?.[lookAheadX];
     const isWallOrBlock = nextTile === undefined || nextTile !== TileType.EMPTY;
+    const isBlockedTile = blockedTileKeys?.has(`${lookAheadX},${lookAheadY}`) ?? false;
     const isOccupiedByBomb = otherBombs.some(
       (b) =>
         b.id !== bomb.id &&
@@ -272,7 +274,7 @@ export function stepConveyorPushBomb(params: {
         b.gx === lookAheadX &&
         b.gy === lookAheadY
     );
-    if (isWallOrBlock || isOccupiedByBomb) {
+    if (isWallOrBlock || isBlockedTile || isOccupiedByBomb) {
       // Stop cleanly at center of the belt tile without penetrating the obstacle
       const clampedPx = dx > 0 ? Math.min(nextPx, tileCenterX) : dx < 0 ? Math.max(nextPx, tileCenterX) : nextPx;
       const clampedPy = dy > 0 ? Math.min(nextPy, tileCenterY) : dy < 0 ? Math.max(nextPy, tileCenterY) : nextPy;

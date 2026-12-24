@@ -1,3 +1,6 @@
+import type { AnyFloorTileKey } from '../engine/floorSpriteRegistry';
+import type { OrthoTileKey } from '../engine/orthogonalAutotileAtlas';
+
 export const TILE_SIZE = 48;
 
 export enum TileType {
@@ -557,7 +560,15 @@ export interface GeneratedMapData {
   bossType: BossTypeId;
   destructibleVariant: number;
   wallTheme: WallThemeId;
+  wallThemes?: (WallThemeId | null)[][];
+  shape?: 'rect' | 'cross' | 'octagon' | 'diamond' | 'lShape' | 'tShape' | 'uShape' | 'ring';
   tiles: TileType[][];
+  voidMask?: boolean[][];
+  floorTiles?: (AnyFloorTileKey | null)[][];
+  floorRotations?: (0 | 1 | 2 | 3)[][];
+  platformOverlays?: (OrthoTileKey | null)[][];
+  rails?: CustomRailTile[];
+  spawnPoints?: GridPoint[];
   castleLayout?: CastleCourtyardLayout | null;
   platform?: RaisedPlatformLayer | null;
   playerSpawn: GridPoint;

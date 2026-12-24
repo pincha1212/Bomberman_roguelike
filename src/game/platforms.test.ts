@@ -330,11 +330,12 @@ test('boss stages, protected spawn areas and undersized arenas do not generate a
   );
 });
 
-test('every normal generated stage uses 30x26 for both areas and has exactly one clear bridge', () => {
-  const stages = Array.from({ length: 48 }, (_, index) => {
+test('campaign stages eliminate legacy twin boards and generate single autotiled arenas with varied sizes', () => {
+  const sizes = new Set<string>();
+  const stages = Array.from({ length: 28 }, (_, index) => {
     const level = index + 1;
     return generateArcadeStage({
-      seed: `single-bridge-stage-${level}`,
+      seed: `single-arena-stage-${level}`,
       level,
       playerCount: level % 2 === 0 ? 4 : 1,
       isBoss: level % 4 === 0,
@@ -343,40 +344,14 @@ test('every normal generated stage uses 30x26 for both areas and has exactly one
 
   for (const [index, stage] of stages.entries()) {
     const level = index + 1;
-    assert.equal(stage.width, 30);
-    assert.equal(stage.height, 26);
-    assert.equal(stage.tiles.length, 26);
-    assert.equal(stage.tiles[0].length, 30);
-
-    if (level % 4 === 0) {
-      assert.equal(stage.platform, null, `Boss level ${level} must not receive a secondary board`);
-      continue;
-    }
-
-    assert.ok(stage.platform, `Normal level ${level} must always receive a secondary board`);
-    const platform = stage.platform!;
-    assert.equal(validateRaisedPlatformLayer(platform), true);
-    assert.equal(platform.bounds.width, 30);
-    assert.equal(platform.bounds.height, 26);
-    assert.equal(platform.worldOffset.x + platform.bounds.width, 63);
-    assert.equal(platform.connections.length, 1);
-
-    const bridge = platform.connections[0];
-    assert.equal(bridge.width, 1);
-    assert.equal(bridge.length, 3);
-    assert.equal(stage.tiles[bridge.ground.y][bridge.ground.x], TileType.EMPTY);
-    assert.ok(bridge.groundOpening.every((cell) => stage.tiles[cell.y][cell.x] === TileType.EMPTY));
-    assert.ok(bridge.platformOpening.every((cell) => platform.tiles[cell.y][cell.x] === TileType.EMPTY));
-
-    const reservedMainTiles = [
-      bridge.ground,
-      { x: bridge.ground.x - 1, y: bridge.ground.y },
-      ...bridge.groundOpening,
-    ];
-    for (const reserved of reservedMainTiles) {
-      assert.equal(stage.enemySpawns.some((spawn) => spawn.gx === reserved.x && spawn.gy === reserved.y), false);
-      assert.equal(stage.itemSpawns.some((spawn) => spawn.gx === reserved.x && spawn.gy === reserved.y), false);
-      assert.equal(stage.trampolines.some((spawn) => spawn.gx === reserved.x && spawn.gy === reserved.y), false);
-    }
+    assert.equal(stage.platform, null, `Level ${level} must not generate a legacy secondary twin board`);
+    assert.equal(stage.castleLayout, null, `Level ${level} must not use legacy castleLayout`);
+    assert.ok(stage.width >= 21 && stage.width <= 29, `Level ${level} width ${stage.width} out of range`);
+    assert.ok(stage.height >= 19 && stage.height <= 23, `Level ${level} height ${stage.height} out of range`);
+    assert.equal(stage.tiles.length, stage.height);
+    assert.equal(stage.tiles[0].length, stage.width);
+    sizes.add(`${stage.width}x${stage.height}`);
   }
+
+  assert.ok(sizes.size >= 4, `Expected varied campaign stage dimensions, got ${[...sizes]}`);
 });

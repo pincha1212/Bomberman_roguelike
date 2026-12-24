@@ -16,13 +16,24 @@ import {
   getOrthoTileRegion,
   getOrthoTileSprite,
   getOrthoTilesetVersion,
-  isCliffFloorKey,
+  isHazardousFloorKey,
+  isLavaSurfaceKey,
   isOrthoTileKey,
   isOrthoTransparentOverlay,
+  isPreservableEdgeKey,
+  isWalkableCrossingKey,
+  isWaterSurfaceKey,
   subscribeOrthoTilesetLoaded,
 } from './orthogonalAutotileAtlas';
 
 export type AnyFloorTileKey = FloorTileKey | OrthoTileKey;
+
+export {
+  isHazardousFloorKey,
+  isLavaSurfaceKey,
+  isWalkableCrossingKey,
+  isWaterSurfaceKey,
+};
 
 export function isAnyFloorTileKey(value: unknown): value is AnyFloorTileKey {
   return isFloorTileKey(value) || isOrthoTileKey(value);
@@ -117,6 +128,11 @@ export function drawRailedFloorComposite2D(
   if (!baseFloorKey) {
     return drawOrthoTileSprite2D(ctx, railingKey, pxX, pyY, railingRot, size);
   }
+  if (railingKey.startsWith('pathPaving_')) {
+    const drewFloor = drawAnyFloorSpriteTile2D(ctx, baseFloorKey, pxX, pyY, baseFloorRot, size);
+    const drewOverlay = drawOrthoTileSprite2D(ctx, railingKey, pxX, pyY, railingRot, size);
+    return drewFloor || drewOverlay;
+  }
   const railingSprite = getOrthoTileSprite(railingKey);
   const railingFrame = getOrthoTileRailingFrame(railingKey);
   if (!railingSprite || !railingFrame || typeof document === 'undefined') {
@@ -138,22 +154,10 @@ export function drawRailedFloorComposite2D(
   sCtx.setTransform(1, 0, 0, 1, 0, 0);
   sCtx.clearRect(0, 0, TILE_SIZE, TILE_SIZE);
   sCtx.imageSmoothingEnabled = false;
-  const isTerraceRimOverlay =
-    railingKey === 'pathEdge_4' ||
-    railingKey === 'pathEdge_5' ||
-    railingKey === 'pathCliff_6' ||
-    railingKey === 'pathCliff_7';
-
-  const isWoodStairsOnCliff =
-    (baseFloorKey && typeof baseFloorKey === 'string' && baseFloorKey.startsWith('pathWoodStairs_')) &&
-    (isCliffFloorKey(railingKey) || railingKey.startsWith('pathCliff_') || railingKey.startsWith('pathEdge_'));
+  const isTerraceRimOverlay = isPreservableEdgeKey(railingKey);
 
   sCtx.globalCompositeOperation = 'source-over';
-  if (isWoodStairsOnCliff) {
-    drawOrthoTileSprite2D(sCtx, 'pathCliff_2' as OrthoTileKey, 0, 0, railingRot, TILE_SIZE);
-    sCtx.globalCompositeOperation = 'source-over';
-    drawOrthoTileSprite2D(sCtx, 'pathEdge_7' as OrthoTileKey, 0, 0, railingRot, TILE_SIZE);
-  } else if (isTerraceRimOverlay) {
+  if (isTerraceRimOverlay) {
     drawAnyFloorSpriteTile2D(sCtx, baseFloorKey, 0, 0, baseFloorRot, TILE_SIZE);
     drawCanvasRotatedAtOrigin(sCtx, railingFrame, railingRot, TILE_SIZE);
   } else {
@@ -205,9 +209,10 @@ export function getRailedFloorDataUrl(
   const existing = railedDataUrlCache.get(cacheKey);
   if (existing) return existing;
 
+  const isDirectOverlay = railingKey.startsWith('pathPaving_');
   const railingSprite = getOrthoTileSprite(railingKey);
   const railingFrame = getOrthoTileRailingFrame(railingKey);
-  if (!railingSprite || !railingFrame) return null;
+  if (!railingSprite || (!isDirectOverlay && !railingFrame)) return null;
 
   if (!railedExportCanvas) {
     railedExportCanvas = document.createElement('canvas');
@@ -218,7 +223,16 @@ export function getRailedFloorDataUrl(
   if (!railedExportCtx) return null;
 
   railedExportCtx.clearRect(0, 0, TILE_SIZE, TILE_SIZE);
-  drawRailedFloorComposite2D(railedExportCtx, baseFloorKey, bRot, railingKey, rRot, 0, 0, TILE_SIZE);
+  drawRailedFloorComposite2D(
+    railedExportCtx,
+    baseFloorKey,
+    bRot,
+    railingKey,
+    rRot,
+    0,
+    0,
+    TILE_SIZE
+  );
   try {
     const url = railedExportCanvas.toDataURL('image/png');
     railedDataUrlCache.set(cacheKey, url);

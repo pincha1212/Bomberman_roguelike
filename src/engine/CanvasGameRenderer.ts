@@ -7,7 +7,6 @@ import {
   QUALITY_LIGHT_BUDGET,
 } from '../game/lighting';
 import { isBombTelegraphVisibleTo, shouldShareVisionWith } from '../game/modes';
-import { getConnectionRiseProgress } from '../game/platforms';
 import { getPetEffectiveBonuses } from '../game/pets';
 import { CLASSIC_ARENA_PALETTE, getWorldBiomeByTheme } from '../game/powerups';
 import {
@@ -35,7 +34,6 @@ import {
   PlayerState,
   PressureTrap,
   QualityLevel,
-  RaisedPlatformLayer,
   RailSegment,
   SonarPing,
   TILE_SIZE,
@@ -74,8 +72,6 @@ import {
   drawCastleBlockTile2D,
   drawCastleCourtyardDetails2D,
   drawCastleFloorTile2D,
-  drawCastlePlatformBridge2D,
-  drawCastlePlatformElevation2D,
   drawCastleScorchTile2D,
   drawCastleVoidApron2D,
   drawCastleWallTile2D,
@@ -97,17 +93,10 @@ import {
   getCombinedFloorTilesetVersion,
   isTransparentFloorOverlayKey,
 } from './floorSpriteRegistry';
-import { getOrthoTileSprite, isBridgeFloorKey, isCliffFloorKey, type OrthoTileKey } from './orthogonalAutotileAtlas';
 import {
-  buildCliffGeometry,
-  getCliffMaterialBase,
-  getCliffMaterialTint,
-  selectCliffWallTextureKey,
-  type CliffCornerPatch,
-  type CliffDirection,
-  type CliffMaterial,
-  type CliffWallStack,
-} from './terrainCliffs';
+  isBridgeFloorKey,
+  type OrthoTileKey,
+} from './orthogonalAutotileAtlas';
 
 function drawAtTileRotation2D(ctx: CanvasRenderingContext2D, px: number, py: number, rotation: number, draw: (x: number, y: number) => void): void {
   const turns = ((Math.trunc(rotation) % 4) + 4) % 4;
@@ -120,305 +109,6 @@ function drawAtTileRotation2D(ctx: CanvasRenderingContext2D, px: number, py: num
 }
 
 
-type CliffDrawPoint = { x: number; y: number };
-
-const cliffRockTextureCache = new Map<string, HTMLCanvasElement>();
-
-function getCliffRockTexture(key: OrthoTileKey): HTMLCanvasElement | null {
-  const cached = cliffRockTextureCache.get(key);
-  if (cached) return cached;
-  const source = getOrthoTileSprite(key);
-  if (!source) return null;
-
-  const canvas = document.createElement('canvas');
-  canvas.width = TILE_SIZE;
-  canvas.height = TILE_SIZE;
-  const textureCtx = canvas.getContext('2d');
-  if (!textureCtx) return null;
-  textureCtx.imageSmoothingEnabled = false;
-
-  // Remove the source sprite's grass/parapet lip. Mid-wall texture must be rock only.
-  const sourceY = key === 'pathCliff_4' ? 24 : key === 'pathCliff_5' ? 19 : 18;
-  textureCtx.drawImage(
-    source,
-    0, sourceY, TILE_SIZE, TILE_SIZE - sourceY,
-    0, 0, TILE_SIZE, TILE_SIZE
-  );
-  cliffRockTextureCache.set(key, canvas);
-  return canvas;
-}
-
-function drawCliffTexturedPolygon(
-  ctx: CanvasRenderingContext2D,
-  points: readonly CliffDrawPoint[],
-  material: CliffMaterial,
-  lowerMaterial: CliffMaterial,
-  delta: number,
-  seed: number,
-  direction: CliffDirection | 'corner',
-  tileSize: number
-): void {
-  if (points.length < 3) return;
-  const xs = points.map((p) => p.x);
-  const ys = points.map((p) => p.y);
-  const left = Math.min(...xs);
-  const top = Math.min(...ys);
-  const right = Math.max(...xs);
-  const bottom = Math.max(...ys);
-  const width = Math.max(1, right - left);
-  const height = Math.max(1, bottom - top);
-  const textureKey = selectCliffWallTextureKey(material, delta, seed);
-  const texture = getCliffRockTexture(textureKey);
-
-  ctx.save();
-  ctx.beginPath();
-  ctx.moveTo(points[0].x, points[0].y);
-  for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
-  ctx.closePath();
-  ctx.clip();
-
-  ctx.fillStyle = getCliffMaterialBase(material);
-  ctx.fillRect(left, top, width, height);
-  if (texture) {
-    const pattern = ctx.createPattern(texture, 'repeat');
-    if (pattern) {
-      ctx.globalAlpha = 0.58;
-      ctx.fillStyle = pattern;
-      ctx.fillRect(left, top, width, height);
-    }
-  }
-
-  ctx.globalAlpha = 0.24;
-  ctx.globalCompositeOperation = 'multiply';
-  ctx.fillStyle = getCliffMaterialTint(material);
-  ctx.fillRect(left, top, width, height);
-  ctx.globalAlpha = 0.12;
-  ctx.fillStyle = getCliffMaterialTint(lowerMaterial);
-  ctx.fillRect(left, top, width, height);
-  ctx.globalCompositeOperation = 'source-over';
-  ctx.globalAlpha = 1;
-
-  // No per-row mortar bands: the whole wall polygon is textured as one continuous face.
-  ctx.restore();
-}
-
-
-function drawCliffWallStackBody(
-  ctx: CanvasRenderingContext2D,
-  stack: CliffWallStack
-): { left: number; top: number; right: number; bottom: number } {
-  const startX = stack.startX * TILE_SIZE;
-  const startY = stack.startY * TILE_SIZE;
-  const baseX = stack.baseX * TILE_SIZE;
-  const baseY = stack.baseY * TILE_SIZE;
-  let left = 0;
-  let top = 0;
-  let right = 0;
-  let bottom = 0;
-
-  const spanLength = Math.max(1, stack.spanLength);
-  switch (stack.direction) {
-    case 'south':
-      left = startX;
-      top = startY + TILE_SIZE;
-      right = startX + spanLength * TILE_SIZE;
-      bottom = baseY + TILE_SIZE;
-      break;
-    case 'north':
-      left = startX;
-      top = baseY;
-      right = startX + spanLength * TILE_SIZE;
-      bottom = startY;
-      break;
-    case 'east':
-      left = startX + TILE_SIZE;
-      top = startY;
-      right = baseX + TILE_SIZE;
-      bottom = startY + spanLength * TILE_SIZE;
-      break;
-    case 'west':
-      left = baseX;
-      top = startY;
-      right = startX;
-      bottom = startY + spanLength * TILE_SIZE;
-      break;
-  }
-
-  // A direct one-cell drop still needs a visible rock face.
-  if (right - left < 1) right = left + Math.max(5, getCliffMinimumFaceDepth(TILE_SIZE, stack.delta));
-  if (bottom - top < 1) bottom = top + Math.max(5, getCliffMinimumFaceDepth(TILE_SIZE, stack.delta));
-
-  const points: CliffDrawPoint[] = [
-    { x: left, y: top },
-    { x: right, y: top },
-    { x: right, y: bottom },
-    { x: left, y: bottom },
-  ];
-  drawCliffTexturedPolygon(
-    ctx,
-    points,
-    stack.material,
-    stack.lowerMaterial,
-    stack.delta,
-    stack.seed,
-    stack.direction,
-    TILE_SIZE
-  );
-  return { left, top, right, bottom };
-}
-
-function getCliffMinimumFaceDepth(tileSize: number, delta: number): number {
-  return Math.round(tileSize * (0.22 + Math.max(0, delta - 1) * 0.14));
-}
-
-const cliffGrassCapCache = new Map<string, HTMLCanvasElement>();
-
-function getCliffGrassCapTexture(key: OrthoTileKey): HTMLCanvasElement | null {
-  const cached = cliffGrassCapCache.get(key);
-  if (cached) return cached;
-  const source = getOrthoTileSprite(key);
-  if (!source) return null;
-
-  const cap = document.createElement('canvas');
-  cap.width = TILE_SIZE;
-  cap.height = 9;
-  const capCtx = cap.getContext('2d');
-  if (!capCtx) return null;
-  capCtx.imageSmoothingEnabled = false;
-  capCtx.drawImage(source, 0, 0, TILE_SIZE, 13, 0, 0, TILE_SIZE, 9);
-  cliffGrassCapCache.set(key, cap);
-  return cap;
-}
-
-function drawCliffTopGrassEdge(
-  ctx: CanvasRenderingContext2D,
-  stack: CliffWallStack,
-  bounds: { left: number; top: number; right: number; bottom: number }
-): void {
-  const horizontal = stack.direction === 'north' || stack.direction === 'south';
-  const spanStart = horizontal ? bounds.left : bounds.top;
-  const spanEnd = horizontal ? bounds.right : bounds.bottom;
-  const span = Math.max(1, spanEnd - spanStart);
-  const edge = stack.direction === 'south' ? bounds.top
-    : stack.direction === 'north' ? bounds.bottom
-      : stack.direction === 'east' ? bounds.left : bounds.right;
-  const isGrass = stack.material === 'earth' || stack.material === 'moss' || stack.material === 'sand';
-  const capSeed = Math.abs(Math.imul(stack.seed ^ 0x45d9f3b, 0x119de1f3));
-  const capKey: OrthoTileKey = isGrass
-    ? (capSeed % 2 === 0 ? 'pathCliff_0' : 'pathCliff_1')
-    : (capSeed % 2 === 0 ? 'pathCliff_2' : 'pathCliff_3');
-  const cap = getCliffGrassCapTexture(capKey);
-
-  ctx.save();
-  ctx.imageSmoothingEnabled = false;
-  ctx.fillStyle = isGrass ? '#496936' : getCliffMaterialTint(stack.material);
-  if (horizontal) {
-    ctx.fillRect(spanStart, edge - 4, span, 9);
-    if (cap) {
-      const pattern = ctx.createPattern(cap, 'repeat-x');
-      if (pattern) {
-        ctx.fillStyle = pattern;
-        ctx.fillRect(spanStart, edge - 4, span, 9);
-      }
-    }
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.18)';
-    ctx.fillRect(spanStart, edge + 4, span, 1);
-  } else {
-    ctx.fillRect(edge - 4, spanStart, 9, span);
-    if (cap) {
-      ctx.save();
-      ctx.translate(edge + 4, spanStart);
-      ctx.rotate(Math.PI / 2);
-      const pattern = ctx.createPattern(cap, 'repeat-x');
-      if (pattern) {
-        ctx.fillStyle = pattern;
-        ctx.fillRect(0, 0, span, 9);
-      }
-      ctx.restore();
-    }
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.18)';
-    ctx.fillRect(edge + 4, spanStart, 1, span);
-  }
-  ctx.restore();
-}
-
-function drawCliffBottomContact(
-  ctx: CanvasRenderingContext2D,
-  stack: CliffWallStack,
-  bounds: { left: number; top: number; right: number; bottom: number }
-): void {
-  const horizontal = stack.direction === 'north' || stack.direction === 'south';
-  const spanStart = horizontal ? bounds.left : bounds.top;
-  const spanEnd = horizontal ? bounds.right : bounds.bottom;
-  const span = Math.max(1, spanEnd - spanStart);
-  const edge = stack.direction === 'south' ? bounds.bottom
-    : stack.direction === 'north' ? bounds.top
-      : stack.direction === 'east' ? bounds.right : bounds.left;
-
-  ctx.save();
-  ctx.fillStyle = 'rgba(2, 6, 23, 0.42)';
-  if (horizontal) {
-    ctx.fillRect(spanStart, edge - 2, span, 3);
-    ctx.fillStyle = getCliffMaterialBase(stack.lowerMaterial);
-    ctx.globalAlpha = 0.48;
-    ctx.fillRect(spanStart, edge + 1, span, 3);
-  } else {
-    ctx.fillRect(edge - 2, spanStart, 3, span);
-    ctx.fillStyle = getCliffMaterialBase(stack.lowerMaterial);
-    ctx.globalAlpha = 0.48;
-    ctx.fillRect(edge + 1, spanStart, 3, span);
-  }
-  ctx.restore();
-}
-
-function drawCliffWallStack(ctx: CanvasRenderingContext2D, stack: CliffWallStack): void {
-  const bounds = drawCliffWallStackBody(ctx, stack);
-  // top_edge: grass cap only on the first exposed row of the profile.
-  drawCliffTopGrassEdge(ctx, stack, bounds);
-  // bottom_base: contact shade only where the continuous rock face meets lower ground.
-  drawCliffBottomContact(ctx, stack, bounds);
-}
-
-function drawCliffCornerPatch(ctx: CanvasRenderingContext2D, patch: CliffCornerPatch): void {
-  const vx = patch.x * TILE_SIZE;
-  const vy = patch.y * TILE_SIZE;
-  const width = Math.max(3, Math.round(patch.depthX * TILE_SIZE));
-  const height = Math.max(3, Math.round(patch.depthY * TILE_SIZE));
-  let left = vx;
-  let top = vy;
-  if (patch.quadrant === 'northWest' || patch.quadrant === 'southWest') left -= width;
-  if (patch.quadrant === 'northWest' || patch.quadrant === 'northEast') top -= height;
-  const points: CliffDrawPoint[] = [
-    { x: left, y: top },
-    { x: left + width, y: top },
-    { x: left + width, y: top + height },
-    { x: left, y: top + height },
-  ];
-  const seed = (patch.x * 73856093) ^ (patch.y * 19349663) ^ patch.highMask ^ (patch.lowMask << 4);
-  drawCliffTexturedPolygon(
-    ctx, points, patch.material, patch.lowerMaterial, patch.delta, seed, 'corner', TILE_SIZE
-  );
-}
-
-function drawDynamicTerrainCliffs2D(
-  ctx: CanvasRenderingContext2D,
-  elevationMap?: number[][],
-  floorSprites?: (AnyFloorTileKey | null)[][],
-  voidMask?: boolean[][],
-  wallTheme: WallThemeId = 'stone'
-): void {
-  if (!elevationMap || elevationMap.length === 0) return;
-  const geometry = buildCliffGeometry({
-    elevationMap,
-    materialMap: floorSprites,
-    voidMask,
-    fallbackTheme: wallTheme,
-  });
-  if (geometry.stacks.length === 0 && geometry.corners.length === 0) return;
-
-  for (const stack of geometry.stacks) drawCliffWallStack(ctx, stack);
-  for (const corner of geometry.corners) drawCliffCornerPatch(ctx, corner);
-}
 
 export interface RenderFrameInput {
   phase: GamePhase;
@@ -429,14 +119,14 @@ export interface RenderFrameInput {
   floorSprites?: (AnyFloorTileKey | null)[][];
   floorRotations?: number[][];
   platformOverlays?: (OrthoTileKey | null)[][];
-  elevationMap?: number[][];
   voidMask?: boolean[][];
-  platform?: RaisedPlatformLayer | null;
+  platform?: null;
   castleLayout?: CastleCourtyardLayout | null;
   dirtTiles?: boolean[][];
   gridRevision: number;
   mapSalt?: number;
   wallTheme?: WallThemeId;
+  wallThemes?: (WallThemeId | null)[][];
   bombs: BombEntity[];
   explosions: ExplosionEntity[];
   afterglows?: ExplosionAfterglow[];
@@ -505,6 +195,7 @@ export class CanvasGameRenderer {
   private cachedFloorSpriteVersion = -1;
   private cachedMapSalt = 0;
   private cachedWallTheme: WallThemeId = 'stone';
+  private cachedWallThemesRef: (WallThemeId | null)[][] | undefined = undefined;
   private cachedGridW = 0;
   private cachedGridH = 0;
   private cachedBgGrad: CanvasGradient | null = null;
@@ -681,7 +372,7 @@ export class CanvasGameRenderer {
     floorRotations?: number[][],
     voidMask?: boolean[][],
     platformOverlays?: (OrthoTileKey | null)[][],
-    elevationMap?: number[][]
+    wallThemes?: (WallThemeId | null)[][]
   ): void {
     const tCtx = this.terrainCtx;
     const gridH = tiles.length;
@@ -720,8 +411,7 @@ export class CanvasGameRenderer {
     // Pass 1: Biome floor tiles (draw bridges & railed custom floors directly over ground or void abyss)
     for (let ty = minY; ty <= maxY; ty++) {
       for (let tx = minX; tx <= maxX; tx++) {
-        const storedFloorKey = floorSprites?.[ty]?.[tx] ?? null;
-        const customFloorKey = elevationMap?.length && isCliffFloorKey(storedFloorKey) ? null : storedFloorKey;
+        const customFloorKey = floorSprites?.[ty]?.[tx] ?? null;
         const railingKey = platformOverlays?.[ty]?.[tx] ?? null;
         if (isVoid(tx, ty)) {
           if (railingKey) {
@@ -822,15 +512,16 @@ export class CanvasGameRenderer {
         const bridgedVoid = isVoidBridged(tx, ty);
         if (isVoid(tx, ty) && !bridgedVoid) continue;
         const tileType = tiles[ty][tx];
+        const cellTheme = wallThemes?.[ty]?.[tx] ?? wallTheme;
         if (!bridgedVoid && tileType === TileType.WALL) {
           drawAtTileRotation2D(tCtx, tx * TILE_SIZE, ty * TILE_SIZE, tileRotations?.[ty]?.[tx] ?? 0, (px, py) => {
             if (castleLayout) drawCastleWallTile2D(tCtx, tx, ty, px, py, tiles, castleLayout);
-            else drawWallTile2D(tCtx, tx, ty, px, py, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
+            else drawWallTile2D(tCtx, tx, ty, px, py, CLASSIC_ARENA_PALETTE, tiles, cellTheme);
           });
         } else if (tileType === TileType.BLOCK) {
           drawAtTileRotation2D(tCtx, tx * TILE_SIZE, ty * TILE_SIZE, tileRotations?.[ty]?.[tx] ?? 0, (px, py) => {
             if (castleLayout) drawCastleBlockTile2D(tCtx, px, py, tx, ty, mapSalt);
-            else drawBlockTile2D(tCtx, px, py, CLASSIC_ARENA_PALETTE, tx, ty, mapSalt, wallTheme);
+            else drawBlockTile2D(tCtx, px, py, CLASSIC_ARENA_PALETTE, tx, ty, mapSalt, cellTheme);
           });
         }
       }
@@ -856,9 +547,6 @@ export class CanvasGameRenderer {
         }
       }
     }
-
-    // Pass 3.6: merged, material-aware cliffs generated from the elevation field.
-    drawDynamicTerrainCliffs2D(tCtx, elevationMap, floorSprites, voidMask, wallTheme);
 
     tCtx.restore();
   }
@@ -1011,7 +699,7 @@ export class CanvasGameRenderer {
     floorRotations?: number[][],
     voidMask?: boolean[][],
     platformOverlays?: (OrthoTileKey | null)[][],
-    elevationMap?: number[][]
+    wallThemes?: (WallThemeId | null)[][]
   ): void {
     const gridH = tiles.length;
     const gridW = tiles[0]?.length ?? 0;
@@ -1034,6 +722,7 @@ export class CanvasGameRenderer {
       this.cachedFloorSpriteVersion === floorSpriteVersion &&
       this.cachedMapSalt === mapSalt &&
       this.cachedWallTheme === wallTheme &&
+      this.cachedWallThemesRef === wallThemes &&
       this.cachedGridW === gridW &&
       this.cachedGridH === gridH
     ) {
@@ -1047,6 +736,7 @@ export class CanvasGameRenderer {
     this.cachedFloorSpriteVersion = floorSpriteVersion;
     this.cachedMapSalt = mapSalt;
     this.cachedWallTheme = wallTheme;
+    this.cachedWallThemesRef = wallThemes;
     this.cachedGridW = gridW;
     this.cachedGridH = gridH;
 
@@ -1070,8 +760,7 @@ export class CanvasGameRenderer {
       for (let gx = -TERRAIN_PADDING_TILES; gx < gridW + TERRAIN_PADDING_TILES; gx++) {
         const inside = gx >= 0 && gy >= 0 && gx < gridW && gy < gridH;
         if (inside && isVoid(gx, gy)) {
-          const storedFloorKey = floorSprites?.[gy]?.[gx] ?? null;
-          const customFloorKey = elevationMap?.length && isCliffFloorKey(storedFloorKey) ? null : storedFloorKey;
+          const customFloorKey = floorSprites?.[gy]?.[gx] ?? null;
           const railingKey = platformOverlays?.[gy]?.[gx] ?? null;
           if (railingKey) {
             if (
@@ -1195,15 +884,16 @@ export class CanvasGameRenderer {
         const bridgedVoid = isVoidBridged(gx, gy);
         if (isVoid(gx, gy) && !bridgedVoid) continue;
         const tile = tiles[gy][gx];
+        const cellTheme = wallThemes?.[gy]?.[gx] ?? wallTheme;
         if (!bridgedVoid && tile === TileType.WALL) {
           drawAtTileRotation2D(tCtx, gx * TILE_SIZE, gy * TILE_SIZE, tileRotations?.[gy]?.[gx] ?? 0, (px, py) => {
             if (castleLayout) drawCastleWallTile2D(tCtx, gx, gy, px, py, tiles, castleLayout);
-            else drawWallTile2D(tCtx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
+            else drawWallTile2D(tCtx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, tiles, cellTheme);
           });
         } else if (tile === TileType.BLOCK) {
           drawAtTileRotation2D(tCtx, gx * TILE_SIZE, gy * TILE_SIZE, tileRotations?.[gy]?.[gx] ?? 0, (px, py) => {
             if (castleLayout) drawCastleBlockTile2D(tCtx, px, py, gx, gy, mapSalt);
-            else drawBlockTile2D(tCtx, px, py, CLASSIC_ARENA_PALETTE, gx, gy, mapSalt, wallTheme);
+            else drawBlockTile2D(tCtx, px, py, CLASSIC_ARENA_PALETTE, gx, gy, mapSalt, cellTheme);
           });
         }
       }
@@ -1231,9 +921,6 @@ export class CanvasGameRenderer {
         }
       }
     }
-
-    // Pass 3.6: merged, material-aware cliffs generated from the elevation field.
-    drawDynamicTerrainCliffs2D(tCtx, elevationMap, floorSprites, voidMask, wallTheme);
 
     tCtx.restore();
   }
@@ -1265,7 +952,6 @@ export class CanvasGameRenderer {
     players: PlayerState[] | undefined,
     worldW: number,
     worldH: number,
-    platform: RaisedPlatformLayer | null,
     dtSec: number,
     hasBossHud: boolean
   ): { topInset: number } {
@@ -1280,7 +966,6 @@ export class CanvasGameRenderer {
     const availW = Math.max(200, this.viewportW - sidePad * 2);
     const availH = Math.max(200, this.viewportH - topHudMargin - bottomPad);
     const fitZoom = Math.min(availW / worldW, availH / worldH);
-    const platformOffsetX = platform ? platform.worldOffset.x * TILE_SIZE : 0;
     const clampedDt = Math.min(0.05, Math.max(0.001, dtSec));
     const expLerp = (rate: number) => 1 - Math.exp(-rate * clampedDt);
 
@@ -1303,11 +988,8 @@ export class CanvasGameRenderer {
       let minY = Infinity;
       let maxY = -Infinity;
       for (const fp of focusPlayers) {
-        const floorOffsetX = (fp.floorLevel ?? 0) === 1 ? platformOffsetX : 0;
-        const floorOffsetY = (fp.floorLevel ?? 0) === 1
-          ? -(platform?.elevationPx ?? 0)
-          : -(fp.accessVisualOffsetPx ?? 0);
-        const fx = fp.x + fp.width / 2 + floorOffsetX;
+        const floorOffsetY = -(fp.accessVisualOffsetPx ?? 0);
+        const fx = fp.x + fp.width / 2;
         const fy = fp.y + fp.height / 2 + floorOffsetY;
         sumX += fx;
         sumY += fy;
@@ -1356,14 +1038,13 @@ export class CanvasGameRenderer {
       floorSprites,
       floorRotations,
       platformOverlays,
-      elevationMap,
       voidMask,
-      platform = null,
       castleLayout = null,
       dirtTiles,
       gridRevision,
       mapSalt = 0,
       wallTheme = 'stone',
+      wallThemes,
       bombs,
       explosions,
       afterglows = [],
@@ -1391,18 +1072,10 @@ export class CanvasGameRenderer {
     const gridW = tiles[0]?.length ?? 0;
     if (gridW === 0 || gridH === 0) return;
 
-    const groundWorldW = gridW * TILE_SIZE;
-    const platformWorldRight = platform
-      ? (platform.worldOffset.x + platform.bounds.x + platform.bounds.width) * TILE_SIZE
-      : groundWorldW;
-    const worldW = Math.max(groundWorldW, platformWorldRight);
-    const groundWorldH = gridH * TILE_SIZE;
-    const platformWorldBottom = platform
-      ? (platform.worldOffset.y + platform.bounds.y + platform.bounds.height) * TILE_SIZE + platform.elevationPx
-      : groundWorldH;
-    const worldH = Math.max(groundWorldH, platformWorldBottom);
+    const worldW = gridW * TILE_SIZE;
+    const worldH = gridH * TILE_SIZE;
 
-    this.ensureTerrainCache(tiles, gridRevision, mapSalt, dirtTiles, wallTheme, castleLayout, tileRotations, floorSprites, floorRotations, voidMask, platformOverlays, elevationMap);
+    this.ensureTerrainCache(tiles, gridRevision, mapSalt, dirtTiles, wallTheme, castleLayout, tileRotations, floorSprites, floorRotations, voidMask, platformOverlays, wallThemes);
     this.updateParticles(dtSec);
     const { topInset } = this.updateCamera2D(
       phase,
@@ -1411,7 +1084,6 @@ export class CanvasGameRenderer {
       players,
       worldW,
       worldH,
-      platform,
       dtSec,
       Boolean(boss && !boss.defeated)
     );
@@ -1490,242 +1162,24 @@ export class CanvasGameRenderer {
       drawCornerBeaconGlows2D(ctx, gridW, gridH, wallTheme, animTimeMs);
     }
 
-    // Floor-local entity transforms are shared by mechanisms and all dynamic entities.
-    const floorTilesFor = (floorLevel: 0 | 1): TileType[][] =>
-      floorLevel === 1 && platform ? platform.tiles : tiles;
-    const floorOffsetXFor = (floorLevel: 0 | 1): number =>
-      floorLevel === 1 && platform ? platform.worldOffset.x * TILE_SIZE : 0;
-    const floorOffsetYFor = (floorLevel: 0 | 1): number =>
-      floorLevel === 1 && platform ? -platform.elevationPx : 0;
-    const floorOffsetYAt = (floorLevel: 0 | 1, worldX: number, worldY: number): number => {
-      if (floorLevel === 1) return floorOffsetYFor(1);
-      if (!platform) return 0;
-      const tileY = Math.floor(worldY / TILE_SIZE);
-      const connection = platform.connections.find((candidate) =>
-        candidate.route.some((cell) => cell.y === tileY) &&
-        worldX >= candidate.route[0].x * TILE_SIZE &&
-        worldX <= (candidate.route[0].x + candidate.length) * TILE_SIZE
-      );
-      return connection ? -connection.risePx * getConnectionRiseProgress(connection, worldX) : 0;
-    };
+    // Floor-local entity helpers (single unified arena board).
+    const floorTilesFor = (_floorLevel: 0 | 1): TileType[][] => tiles;
+    const floorOffsetXFor = (_floorLevel: 0 | 1): number => 0;
+    const floorOffsetYFor = (_floorLevel: 0 | 1): number => 0;
+    const floorOffsetYAt = (_floorLevel: 0 | 1, _worldX: number, _worldY: number): number => 0;
 
     // 3b. Ground rails, pass-under lanes, conveyor belts, pressure traps, and Trampolines
     if (rails.length > 0) {
       drawGroundRailPass2D(ctx, rails, animTimeMs, Boolean(castleLayout));
     }
     for (const belt of conveyors) {
-      const floorLevel = (belt.floorLevel ?? 0) as 0 | 1;
-      ctx.save();
-      ctx.translate(floorOffsetXFor(floorLevel), floorOffsetYFor(floorLevel));
-      drawConveyorBelt2D(ctx, belt, animTimeMs, floorLevel === 0 && Boolean(castleLayout));
-      ctx.restore();
+      drawConveyorBelt2D(ctx, belt, animTimeMs, Boolean(castleLayout));
     }
     for (const trap of traps) {
-      const floorLevel = (trap.floorLevel ?? 0) as 0 | 1;
-      ctx.save();
-      ctx.translate(floorOffsetXFor(floorLevel), floorOffsetYFor(floorLevel));
       drawPressureTrap2D(ctx, trap, animTimeMs);
-      ctx.restore();
     }
     for (const t of trampolines) {
-      const floorLevel = (t.floorLevel ?? 0) as 0 | 1;
-      ctx.save();
-      ctx.translate(floorOffsetXFor(floorLevel), floorOffsetYFor(floorLevel));
       drawTrampoline2D(ctx, t.gx * TILE_SIZE, t.gy * TILE_SIZE, t.phase, animTimeMs);
-      ctx.restore();
-    }
-
-    // The secondary board is a full-size 30x26 area in the same level, beside the main arena.
-    // Its sprite passes reuse the existing floor, AO, wall and destructible art.
-    if (platform) {
-      const { x, y, width, height } = platform.bounds;
-      const boardOffsetX = platform.worldOffset.x * TILE_SIZE;
-      const boardX = x * TILE_SIZE + boardOffsetX;
-      const boardY = y * TILE_SIZE - platform.elevationPx;
-      const boardWorldWidth = width * TILE_SIZE;
-      const boardWorldHeight = height * TILE_SIZE;
-
-      // Carved ashlar stone retaining facade beneath castle platforms; flat bevel for other biomes
-      if (castleLayout) {
-        drawCastlePlatformElevation2D(ctx, boardX, boardY, boardWorldWidth, boardWorldHeight, platform.elevationPx);
-      } else {
-        ctx.fillStyle = 'rgba(9, 17, 29, 0.95)';
-        ctx.fillRect(boardX + 3, boardY + boardWorldHeight - 2, boardWorldWidth - 6, platform.elevationPx);
-        ctx.fillStyle = 'rgba(31, 47, 65, 0.9)';
-        ctx.fillRect(boardX + 5, boardY + boardWorldHeight - 2, boardWorldWidth - 10, 4);
-      }
-
-      ctx.save();
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
-      ctx.fillRect(boardX + 5, boardY + 5, boardWorldWidth - 10, boardWorldHeight - 10);
-
-      const platformCastleLayout: CastleCourtyardLayout | null = castleLayout
-        ? {
-            variant: castleLayout.variant,
-            surfaceTiles: platform.surfaceTiles ?? castleLayout.surfaceTiles,
-            keepBounds: { x: -10, y: -10, width: 0, height: 0 },
-            staircases: [],
-            torchPositions: [],
-          }
-        : null;
-
-      // Pass 1: matching floor sprites.
-      for (let gy = y; gy < y + height; gy++) {
-        for (let gx = x; gx < x + width; gx++) {
-          const fx = gx * TILE_SIZE + boardOffsetX;
-          const fy = gy * TILE_SIZE - platform.elevationPx;
-          if (platformCastleLayout) {
-            drawCastleFloorTile2D(ctx, gx, gy, fx, fy, platformCastleLayout);
-          } else {
-            drawFloorTile2D(ctx, gx, gy, fx, fy, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
-            const surface = platform.surfaceTiles?.[gy]?.[gx];
-            if (surface) {
-              drawArenaSurfaceTile2D(ctx, gx, gy, fx, fy, surface);
-            }
-          }
-        }
-      }
-
-      // Pass 2: matching floor contact shadows and ambient occlusion.
-      for (let gy = y; gy < y + height; gy++) {
-        for (let gx = x; gx < x + width; gx++) {
-          drawFloorContactOcclusion2D(
-            ctx, gx, gy, gx * TILE_SIZE + boardOffsetX, gy * TILE_SIZE - platform.elevationPx, platform.tiles
-          );
-        }
-      }
-
-      // Pass 3: same 2.5D wall and destructible-block sprites, theme and salt.
-      for (let gy = y; gy < y + height; gy++) {
-        for (let gx = x; gx < x + width; gx++) {
-          const tile = platform.tiles[gy]?.[gx] ?? TileType.WALL;
-          const px = gx * TILE_SIZE + boardOffsetX;
-          const py = gy * TILE_SIZE - platform.elevationPx;
-          if (tile === TileType.WALL) {
-            if (platformCastleLayout) {
-              drawCastleWallTile2D(ctx, gx, gy, px, py, platform.tiles, platformCastleLayout);
-            } else {
-              drawWallTile2D(ctx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, platform.tiles, wallTheme);
-            }
-          } else if (tile === TileType.BLOCK) {
-            if (platformCastleLayout) {
-              drawCastleBlockTile2D(ctx, px, py, gx, gy, mapSalt);
-            } else {
-              drawBlockTile2D(ctx, px, py, CLASSIC_ARENA_PALETTE, gx, gy, mapSalt, wallTheme);
-            }
-          }
-        }
-      }
-
-      // The perimeter frame is broken at the single real west-wall entrance.
-      const frameLeft = boardX + 2;
-      const frameRight = boardX + boardWorldWidth - 2;
-      const frameTop = boardY + 2;
-      const frameBottom = boardY + boardWorldHeight - 2;
-      const doorRanges = platform.connections
-        .flatMap((connection) => connection.platformOpening)
-        .filter((point, index, all) => all.findIndex((candidate) => candidate.y === point.y) === index)
-        .map((point) => ({
-          top: point.y * TILE_SIZE - platform.elevationPx,
-          bottom: (point.y + 1) * TILE_SIZE - platform.elevationPx,
-        }))
-        .sort((a, b) => a.top - b.top);
-      ctx.strokeStyle = castleLayout ? 'rgba(203, 185, 143, 0.58)' : 'rgba(125, 211, 252, 0.95)';
-      ctx.lineWidth = castleLayout ? 3 : 4;
-      ctx.beginPath();
-      ctx.moveTo(frameLeft, frameTop);
-      ctx.lineTo(frameRight, frameTop);
-      ctx.lineTo(frameRight, frameBottom);
-      ctx.lineTo(frameLeft, frameBottom);
-      let frameCursorY = frameBottom;
-      for (let i = doorRanges.length - 1; i >= 0; i--) {
-        const door = doorRanges[i];
-        ctx.moveTo(frameLeft, frameCursorY);
-        ctx.lineTo(frameLeft, door.bottom);
-        frameCursorY = door.top;
-      }
-      ctx.moveTo(frameLeft, frameCursorY);
-      ctx.lineTo(frameLeft, frameTop);
-      ctx.stroke();
-
-      ctx.restore();
-
-      // The only connector is a one-cell-wide, three-cell-long bridge.
-      const connection = platform.connections[0];
-      if (connection) {
-        const routeX = connection.route[0].x * TILE_SIZE;
-        const routeY = connection.route[0].y * TILE_SIZE;
-        const routeWidth = connection.length * TILE_SIZE;
-        const routeHeight = TILE_SIZE;
-        const deckY = routeY - connection.risePx;
-        const rampWidth = TILE_SIZE;
-
-        const drewCastleBridge =
-          Boolean(castleLayout) &&
-          drawCastlePlatformBridge2D(ctx, routeX, routeY, routeWidth, routeHeight, connection.risePx, rampWidth);
-
-        if (!drewCastleBridge) {
-        ctx.save();
-        // Visible underside and support beams distinguish the raised bridge from a flat strip.
-        ctx.fillStyle = 'rgba(5, 12, 22, 0.9)';
-        ctx.fillRect(routeX + 3, deckY + routeHeight - 2, routeWidth - 6, connection.risePx + 12);
-        ctx.fillStyle = '#34495a';
-        ctx.fillRect(routeX + 2, deckY + 5, routeWidth - 4, routeHeight - 10);
-        ctx.fillStyle = '#202e3a';
-        for (let support = 1; support <= 2; support++) {
-          const supportX = routeX + support * TILE_SIZE - 4;
-          ctx.fillRect(supportX, deckY + routeHeight - 1, 8, connection.risePx + 10);
-        }
-
-        // Solid wooden deck with a short ramp at the main-arena end.
-        const deck = ctx.createLinearGradient(0, deckY, 0, deckY + routeHeight);
-        deck.addColorStop(0, '#a88b67');
-        deck.addColorStop(0.5, '#876d50');
-        deck.addColorStop(1, '#68533f');
-        ctx.fillStyle = deck;
-        ctx.beginPath();
-        ctx.moveTo(routeX + 3, routeY + 6);
-        ctx.lineTo(routeX + rampWidth, deckY + 6);
-        ctx.lineTo(routeX + rampWidth, deckY + routeHeight - 6);
-        ctx.lineTo(routeX + 3, routeY + routeHeight - 6);
-        ctx.closePath();
-        ctx.fill();
-        ctx.fillRect(routeX + rampWidth, deckY + 6, routeWidth - rampWidth - 3, routeHeight - 12);
-
-        // Plank seams follow the ramp and continue across the level deck.
-        ctx.strokeStyle = 'rgba(48, 36, 27, 0.9)';
-        ctx.lineWidth = 2;
-        for (let plank = 1; plank < 9; plank++) {
-          const lineX = routeX + (routeWidth / 9) * plank;
-          const rise = connection.risePx * Math.max(0, Math.min(1, (lineX - routeX) / rampWidth));
-          ctx.beginPath();
-          ctx.moveTo(lineX, routeY + 6 - rise);
-          ctx.lineTo(lineX, routeY + routeHeight - 6 - rise);
-          ctx.stroke();
-        }
-
-        // Low side rails stay on the outermost pixels, leaving room for the player.
-        ctx.strokeStyle = '#d4c2a1';
-        ctx.lineWidth = 5;
-        for (const baseY of [routeY + 3, routeY + routeHeight - 3]) {
-          ctx.beginPath();
-          ctx.moveTo(routeX + 2, baseY);
-          ctx.lineTo(routeX + rampWidth, baseY - connection.risePx);
-          ctx.lineTo(routeX + routeWidth - 2, baseY - connection.risePx);
-          ctx.stroke();
-        }
-
-        ctx.fillStyle = '#3b3026';
-        for (let post = 0; post <= 8; post++) {
-          const postX = routeX + (routeWidth / 8) * post;
-          const rise = connection.risePx * Math.max(0, Math.min(1, (postX - routeX) / rampWidth));
-          for (const baseY of [routeY + 3, routeY + routeHeight - 3]) {
-            ctx.fillRect(postX - 1.5, baseY - rise - 5, 3, 10);
-          }
-        }
-        ctx.restore();
-        }
-      }
     }
 
     const allPlayers = players && players.length > 0 ? players : [player];
@@ -2031,10 +1485,11 @@ export class CanvasGameRenderer {
       ctx.fillRect(fpx + 2, fpy + 2, TILE_SIZE - 4, TILE_SIZE - 4);
       ctx.save();
       ctx.globalAlpha = Math.min(1, 0.35 + fb.progress * 0.65);
+      const fbTheme = wallThemes?.[fb.gy]?.[fb.gx] ?? wallTheme;
       if (castleLayout) {
         drawCastleWallTile2D(ctx, fb.gx, fb.gy, fpx, fpy - dropOffset, tiles, castleLayout);
       } else {
-        drawWallTile2D(ctx, fb.gx, fb.gy, fpx, fpy - dropOffset, CLASSIC_ARENA_PALETTE, tiles, wallTheme);
+        drawWallTile2D(ctx, fb.gx, fb.gy, fpx, fpy - dropOffset, CLASSIC_ARENA_PALETTE, tiles, fbTheme);
       }
       ctx.restore();
     }
@@ -2193,16 +1648,10 @@ export class CanvasGameRenderer {
       for (const bp of sortedPlayers) {
         if (bp.isDead && !bp.isDowned) continue;
         const bomberFloor = (bp.floorLevel ?? 0) as 0 | 1;
-        const bomberGx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
-        const bomberGy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
         const bomberOffsetX = floorOffsetXFor(bomberFloor);
-        const bomberElev =
-          bomberFloor === 0 && elevationMap?.[bomberGy]?.[bomberGx]
-            ? (elevationMap[bomberGy][bomberGx] === 2 ? 2 : elevationMap[bomberGy][bomberGx] === 1 ? 1 : 0)
-            : 0;
         const bomberOffsetY = bomberFloor === 1
           ? floorOffsetYFor(1)
-          : -(bp.accessVisualOffsetPx ?? 0) - bomberElev * 5;
+          : -(bp.accessVisualOffsetPx ?? 0);
 
         const isPrimaryOrAlly =
           bomberFloor === playerFloorLevel &&

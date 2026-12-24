@@ -675,3 +675,68 @@ test('bots retreat sooner at low health and under pressure, regardless of person
     personality: 'opportunist',
   }), true);
 });
+
+test('non-walkable water/lava blockedTileKeys halt grounded movement & landings while flyers can cross them', () => {
+  const grid = makeOpenGrid(9);
+  const hazardKeys = new Set(['3,4', '4,4']);
+
+  // Grounded player moving right from tile (2,4) stops cleanly before hazard tile (3,4)
+  const groundedMove = movePlayerWithCornerAssist({
+    tiles: grid,
+    x: 2 * 48 + 8,
+    y: 4 * 48 + 8,
+    width: 32,
+    height: 32,
+    dx: 1,
+    dy: 0,
+    stepPx: 140,
+    assistMarginPx: 8,
+    bombs: [],
+    ignoreBombIds: new Set(),
+    blockedTileKeys: hazardKeys,
+  });
+  const groundedTileX = Math.floor((groundedMove.x + 16) / 48);
+  assert.ok(groundedTileX < 3, `Grounded player must stop before hazard tile x=3, stopped at x=${groundedTileX}`);
+
+  // Flying entity (canFly: true) crosses over hazard tiles freely when blockedTileKeys is omitted
+  const flyerMove = movePlayerWithCornerAssist({
+    tiles: grid,
+    x: 2 * 48 + 8,
+    y: 4 * 48 + 8,
+    width: 32,
+    height: 32,
+    dx: 1,
+    dy: 0,
+    stepPx: 100,
+    assistMarginPx: 0,
+    bombs: [],
+    ignoreBombIds: new Set(),
+  });
+  assert.ok(flyerMove.x > 3 * 48, 'Flying entity can cross water/lava hazard channel');
+
+  // Grounded mount jump skips over unbridged water/lava (3,4)-(4,4) and lands safely on (5,4)
+  const jumpLanding = findMountJumpLandingTile(grid, [], 2, 4, 1, 0, 3, hazardKeys);
+  assert.deepEqual(jumpLanding, { x: 5, y: 4 });
+
+  // Trampoline & geyser landings also skip blockedTileKeys
+  const trampolineLanding = findTrampolineLandingTile(grid, [], 2, 4, 1, 0, 2, hazardKeys);
+  assert.equal(hazardKeys.has(`${trampolineLanding.x},${trampolineLanding.y}`), false);
+
+  for (let i = 0; i < 20; i++) {
+    const geyserLand = findGeyserBombRandomLandingTile(
+      grid,
+      [],
+      [{ gx: 2, gy: 4 }],
+      [],
+      2,
+      4,
+      () => (i * 0.049) % 1,
+      hazardKeys
+    );
+    assert.ok(geyserLand);
+    assert.equal(hazardKeys.has(`${geyserLand!.x},${geyserLand!.y}`), false);
+  }
+
+  assert.equal(isSafeEntitySpawnTile(grid, 3, 4, 30, 30, { blockedTiles: hazardKeys }), false);
+});
+

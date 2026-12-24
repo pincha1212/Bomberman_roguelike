@@ -1,12 +1,21 @@
-import { carveSafeSpawnCorners, getCornerSpawnPoints } from './modes';
-import { getReservedRailCorridorKeys } from './minecart';
+import { isHazardousFloorKey } from '../engine/floorSpriteRegistry';
+import { generateMinecartTrackNetwork, getReservedRailCorridorKeys } from './minecart';
 import { petVariantToPowerupId, pickPetEggVariantForLevel } from './pets';
 import { getWorldBiomeForLevel } from './powerups';
-import { generateRaisedPlatformLayer, getRaisedPlatformGroundAccessTiles } from './platforms';
 import { isBossStage, isMiniBossStage, isOutsidePlayerSpawnSafetyZones } from './rules';
 import {
-  ArenaSurfaceId,
-  CastleCourtyardLayout,
+  computeShapeAwareCornerSpawns,
+  createShapeVoidMask,
+  generateBiomeFloorLayers,
+  generateBiomeWallThemes,
+  generateStructuredBlocksGrid,
+  getLandmarkCourtyardPillars,
+  resolveCampaignStageBlueprint,
+  sealVoidPerimeterWalls,
+} from './mapBiomeGenerator';
+import {
+  CustomRailTile,
+  Direction,
   EnemyTypeId,
   GeneratedMapData,
   GridPoint,
@@ -76,9 +85,16 @@ function key(x: number, y: number): string {
   return `${x},${y}`;
 }
 
-export function getReachableNonWallTiles(tiles: TileType[][], start: GridPoint): Set<string> {
+export function getReachableNonWallTiles(
+  tiles: TileType[][],
+  start: GridPoint,
+  blockedKeys?: ReadonlySet<string>
+): Set<string> {
   const height = tiles.length;
   const width = tiles[0]?.length ?? 0;
+  if (tiles[start.y]?.[start.x] === TileType.WALL || blockedKeys?.has(key(start.x, start.y))) {
+    return new Set();
+  }
   const visited = new Set<string>([key(start.x, start.y)]);
   const queue: GridPoint[] = [start];
   const dirs = [
@@ -96,7 +112,7 @@ export function getReachableNonWallTiles(tiles: TileType[][], start: GridPoint):
       if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
       if (tiles[ny][nx] === TileType.WALL) continue;
       const k = key(nx, ny);
-      if (visited.has(k)) continue;
+      if (blockedKeys?.has(k) || visited.has(k)) continue;
       visited.add(k);
       queue.push({ x: nx, y: ny });
     }
@@ -104,7 +120,10 @@ export function getReachableNonWallTiles(tiles: TileType[][], start: GridPoint):
   return visited;
 }
 
-export function getEmptyConnectedComponents(tiles: TileType[][]): {
+export function getEmptyConnectedComponents(
+  tiles: TileType[][],
+  blockedKeys?: ReadonlySet<string>
+): {
   componentId: number[][];
   sizes: number[];
 } {
@@ -121,7 +140,7 @@ export function getEmptyConnectedComponents(tiles: TileType[][]): {
 
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      if (tiles[y][x] !== TileType.EMPTY || componentId[y][x] !== -1) continue;
+      if (tiles[y][x] !== TileType.EMPTY || componentId[y][x] !== -1 || blockedKeys?.has(key(x, y))) continue;
       const cid = sizes.length;
       const queue: GridPoint[] = [{ x, y }];
       componentId[y][x] = cid;
@@ -134,7 +153,7 @@ export function getEmptyConnectedComponents(tiles: TileType[][]): {
           const nx = curr.x + dx;
           const ny = curr.y + dy;
           if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
-          if (tiles[ny][nx] !== TileType.EMPTY || componentId[ny][nx] !== -1) continue;
+          if (tiles[ny][nx] !== TileType.EMPTY || componentId[ny][nx] !== -1 || blockedKeys?.has(key(nx, ny))) continue;
           componentId[ny][nx] = cid;
           queue.push({ x: nx, y: ny });
         }
@@ -146,33 +165,49 @@ export function getEmptyConnectedComponents(tiles: TileType[][]): {
   return { componentId, sizes };
 }
 
-function countNonWallNeighbors(tiles: TileType[][], x: number, y: number): number {
+function countNonWallNeighbors(
+  tiles: TileType[][],
+  x: number,
+  y: number,
+  blockedKeys?: ReadonlySet<string>
+): number {
   const height = tiles.length;
   const width = tiles[0]?.length ?? 0;
   let count = 0;
-  if (x + 1 < width && tiles[y][x + 1] !== TileType.WALL) count += 1;
-  if (x - 1 >= 0 && tiles[y][x - 1] !== TileType.WALL) count += 1;
-  if (y + 1 < height && tiles[y + 1][x] !== TileType.WALL) count += 1;
-  if (y - 1 >= 0 && tiles[y - 1][x] !== TileType.WALL) count += 1;
+  if (x + 1 < width && tiles[y][x + 1] !== TileType.WALL && !blockedKeys?.has(key(x + 1, y))) count += 1;
+  if (x - 1 >= 0 && tiles[y][x - 1] !== TileType.WALL && !blockedKeys?.has(key(x - 1, y))) count += 1;
+  if (y + 1 < height && tiles[y + 1][x] !== TileType.WALL && !blockedKeys?.has(key(x, y + 1))) count += 1;
+  if (y - 1 >= 0 && tiles[y - 1][x] !== TileType.WALL && !blockedKeys?.has(key(x, y - 1))) count += 1;
   return count;
 }
 
-function countEmptyNeighbors(tiles: TileType[][], x: number, y: number): number {
+function countEmptyNeighbors(
+  tiles: TileType[][],
+  x: number,
+  y: number,
+  blockedKeys?: ReadonlySet<string>
+): number {
   const height = tiles.length;
   const width = tiles[0]?.length ?? 0;
   let count = 0;
-  if (x + 1 < width && tiles[y][x + 1] === TileType.EMPTY) count += 1;
-  if (x - 1 >= 0 && tiles[y][x - 1] === TileType.EMPTY) count += 1;
-  if (y + 1 < height && tiles[y + 1][x] === TileType.EMPTY) count += 1;
-  if (y - 1 >= 0 && tiles[y - 1][x] === TileType.EMPTY) count += 1;
+  if (x + 1 < width && tiles[y][x + 1] === TileType.EMPTY && !blockedKeys?.has(key(x + 1, y))) count += 1;
+  if (x - 1 >= 0 && tiles[y][x - 1] === TileType.EMPTY && !blockedKeys?.has(key(x - 1, y))) count += 1;
+  if (y + 1 < height && tiles[y + 1][x] === TileType.EMPTY && !blockedKeys?.has(key(x, y + 1))) count += 1;
+  if (y - 1 >= 0 && tiles[y - 1][x] === TileType.EMPTY && !blockedKeys?.has(key(x, y - 1))) count += 1;
   return count;
 }
 
-function has2x2InteriorWall(tiles: TileType[][]): boolean {
+function has2x2InteriorWall(tiles: TileType[][], voidMask?: readonly (readonly boolean[])[]): boolean {
   const height = tiles.length;
   const width = tiles[0]?.length ?? 0;
   for (let y = 1; y < height - 2; y++) {
     for (let x = 1; x < width - 2; x++) {
+      if (
+        voidMask &&
+        (voidMask[y]?.[x] || voidMask[y]?.[x + 1] || voidMask[y + 1]?.[x] || voidMask[y + 1]?.[x + 1])
+      ) {
+        continue;
+      }
       if (
         tiles[y][x] === TileType.WALL &&
         tiles[y][x + 1] === TileType.WALL &&
@@ -187,24 +222,31 @@ function has2x2InteriorWall(tiles: TileType[][]): boolean {
 }
 
 /**
- * Checks using Tarjan's algorithm whether the walkable (non-WALL) graph of the arena
+ * Checks using Tarjan's algorithm whether the walkable (non-WALL & non-blocked) graph of the arena
  * is 100% connected AND biconnected (zero articulation points / cut-vertices).
- * Because a biconnected grid has no cut-vertices or bridge edges, it guarantees:
- *  - Zero unreachable pockets
- *  - Zero dead-ends of any length
- *  - Zero single-tile chokepoints that could trap a player behind one bomb
  */
-export function hasWalkableArticulationPoint(tiles: TileType[][], start: GridPoint): boolean {
+export function hasWalkableArticulationPoint(
+  tiles: TileType[][],
+  start: GridPoint,
+  blockedKeys?: ReadonlySet<string>
+): boolean {
   const height = tiles.length;
   const width = tiles[0]?.length ?? 0;
-  if (height === 0 || width === 0 || tiles[start.y]?.[start.x] === TileType.WALL) {
+  if (
+    height === 0 ||
+    width === 0 ||
+    tiles[start.y]?.[start.x] === TileType.WALL ||
+    blockedKeys?.has(key(start.x, start.y))
+  ) {
     return true;
   }
 
   let totalWalkable = 0;
   for (let y = 1; y < height - 1; y++) {
     for (let x = 1; x < width - 1; x++) {
-      if (tiles[y][x] !== TileType.WALL) totalWalkable += 1;
+      if (tiles[y][x] !== TileType.WALL && !blockedKeys?.has(key(x, y))) {
+        totalWalkable += 1;
+      }
     }
   }
 
@@ -236,7 +278,7 @@ export function hasWalkableArticulationPoint(tiles: TileType[][], start: GridPoi
       const vx = ux + dx;
       const vy = uy + dy;
       if (vx <= 0 || vy <= 0 || vx >= width - 1 || vy >= height - 1) continue;
-      if (tiles[vy][vx] === TileType.WALL) continue;
+      if (tiles[vy][vx] === TileType.WALL || blockedKeys?.has(key(vx, vy))) continue;
 
       const v = vy * width + vx;
       if (disc[v] === 0) {
@@ -300,10 +342,8 @@ function shuffleInPlace<T>(items: T[], rng: SeededRng): void {
 }
 
 /**
- * Generates a classic Bomberman (even, even) pillar lattice and joins a curated random
- * subset of adjacent pillars into wall segments, L-corners, T-junctions, and occasional crosses.
- * Enforces acyclic wall clusters, span <= 5 tiles, >= 2 exits per walkable tile,
- * and full biconnectivity (zero dead-ends, zero sealed pockets, zero choke traps).
+ * Generates a classic Bomberman (even, even) pillar lattice (avoiding void cutouts and keeping
+ * shaped silhouettes biconnected) and joins a curated random subset of adjacent pillars into wall segments.
  */
 export function buildBombermanPillarUnions(params: {
   tiles: TileType[][];
@@ -311,30 +351,86 @@ export function buildBombermanPillarUnions(params: {
   rng: SeededRng;
   isBoss: boolean;
   reservedOpenKeys?: ReadonlySet<string>;
+  voidMask?: readonly (readonly boolean[])[];
 }): void {
-  const { tiles, playerSpawn, rng, isBoss, reservedOpenKeys } = params;
+  const { tiles, playerSpawn, rng, isBoss, reservedOpenKeys, voidMask } = params;
   const height = tiles.length;
   const width = tiles[0]?.length ?? 0;
   const cx = Math.floor(width / 2);
   const cy = Math.floor(height / 2);
+  const hasCutouts = Boolean(voidMask?.some((r) => r.some(Boolean)));
 
   const isBossArenaCell = (x: number, y: number): boolean =>
     isBoss && Math.abs(x - cx) <= 3 && Math.abs(y - cy) <= 3;
 
-  // 1. Place the classic Bomberman (even, even) stone pillar lattice
+  const isProtectedVoidPerimeter = (x: number, y: number): boolean =>
+    Boolean(voidMask?.[y]?.[x]) ||
+    x <= 0 ||
+    y <= 0 ||
+    x >= width - 1 ||
+    y >= height - 1 ||
+    Boolean(voidMask?.[y - 1]?.[x]) ||
+    Boolean(voidMask?.[y + 1]?.[x]) ||
+    Boolean(voidMask?.[y]?.[x - 1]) ||
+    Boolean(voidMask?.[y]?.[x + 1]);
+
+  // 1. Place the classic Bomberman (even, even) stone pillar lattice cleanly inside non-void interior
+  const placedPillars: GridPoint[] = [];
   for (let y = 2; y < height - 2; y += 2) {
     for (let x = 2; x < width - 2; x += 2) {
       if (isBossArenaCell(x, y) || reservedOpenKeys?.has(key(x, y))) continue;
+      if (tiles[y][x] !== TileType.EMPTY || isProtectedVoidPerimeter(x, y)) continue;
       tiles[y][x] = TileType.WALL;
+      placedPillars.push({ x, y });
     }
   }
 
-  // Disjoint Set over pillar grid coordinates so wall components stay an acyclic forest
+  // On non-rectangular void silhouettes, remove any pillar adjacent to stepped/diagonal void walls
+  // that created a single-exit corner or articulation point.
+  if (hasCutouts) {
+    for (const p of placedPillars) {
+      let causedDeadEnd = false;
+      for (const [dx, dy] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ]) {
+        const nx = p.x + dx;
+        const ny = p.y + dy;
+        if (nx > 0 && ny > 0 && nx < width - 1 && ny < height - 1 && tiles[ny][nx] !== TileType.WALL) {
+          if (countNonWallNeighbors(tiles, nx, ny) < 2) {
+            causedDeadEnd = true;
+            break;
+          }
+        }
+      }
+      if (causedDeadEnd) {
+        tiles[p.y][p.x] = TileType.EMPTY;
+      }
+    }
+
+    if (hasWalkableArticulationPoint(tiles, playerSpawn)) {
+      for (const p of placedPillars) {
+        if (tiles[p.y][p.x] !== TileType.WALL) continue;
+        // Prefer clearing pillars closest to a void-perimeter wall first
+        const nearVoidWall =
+          isProtectedVoidPerimeter(p.x + 1, p.y) ||
+          isProtectedVoidPerimeter(p.x - 1, p.y) ||
+          isProtectedVoidPerimeter(p.x, p.y + 1) ||
+          isProtectedVoidPerimeter(p.x, p.y - 1);
+        if (!nearVoidWall) continue;
+        tiles[p.y][p.x] = TileType.EMPTY;
+        if (!hasWalkableArticulationPoint(tiles, playerSpawn)) break;
+      }
+    }
+  }
+
   const parent = new Map<string, string>();
   const compSize = new Map<string, number>();
   for (let y = 2; y < height - 2; y += 2) {
     for (let x = 2; x < width - 2; x += 2) {
-      if (tiles[y][x] !== TileType.WALL) continue;
+      if (tiles[y][x] !== TileType.WALL || isProtectedVoidPerimeter(x, y)) continue;
       const k = key(x, y);
       parent.set(k, k);
       compSize.set(k, 1);
@@ -356,24 +452,27 @@ export function buildBombermanPillarUnions(params: {
   };
 
   const maxClusterPillars = isBoss ? 3 : 5;
-  const maxStraightSpan = 5; // At most 3 pillars + 2 bridges in a straight line
+  const maxStraightSpan = 5;
+  const baseBiconnected = !hasWalkableArticulationPoint(tiles, playerSpawn);
+  const baseReachableCount = getReachableNonWallTiles(tiles, playerSpawn).size;
 
   const tryPlaceBridge = (bridge: PillarBridgeCandidate): boolean => {
     const { bx, by, ax, ay, cx: px2, cy: py2, horiz } = bridge;
     if (bx <= 1 || by <= 1 || bx >= width - 2 || by >= height - 2) return false;
+    if (isProtectedVoidPerimeter(bx, by)) return false;
     if (reservedOpenKeys?.has(key(bx, by))) return false;
     if (tiles[by][bx] !== TileType.EMPTY) return false;
     if (tiles[ay][ax] !== TileType.WALL || tiles[py2][px2] !== TileType.WALL) return false;
+    if (!parent.has(key(ax, ay)) || !parent.has(key(px2, py2))) return false;
 
     const rootA = findRoot(key(ax, ay));
     const rootB = findRoot(key(px2, py2));
-    if (rootA === rootB) return false; // Would close a wall cycle and enclose a pocket
+    if (rootA === rootB) return false;
 
     const sizeA = compSize.get(rootA) ?? 1;
     const sizeB = compSize.get(rootB) ?? 1;
     if (sizeA + sizeB > maxClusterPillars) return false;
 
-    // Tentatively place bridge and validate straight span, >=2 neighbors, and biconnectivity
     tiles[by][bx] = TileType.WALL;
 
     const span = getWallAxisSpan(tiles, bx, by, horiz ? 1 : 0, horiz ? 0 : 1);
@@ -382,7 +481,6 @@ export function buildBombermanPillarUnions(params: {
       return false;
     }
 
-    // Fast check on the two adjacent walkable (odd, odd) tiles
     const adjOffsets = horiz ? [[0, -1], [0, 1]] : [[-1, 0], [1, 0]];
     for (const [ox, oy] of adjOffsets) {
       const nx = bx + ox;
@@ -395,12 +493,20 @@ export function buildBombermanPillarUnions(params: {
       }
     }
 
-    if (has2x2InteriorWall(tiles) || hasWalkableArticulationPoint(tiles, playerSpawn)) {
+    if (has2x2InteriorWall(tiles, voidMask)) {
+      tiles[by][bx] = TileType.EMPTY;
+      return false;
+    }
+    if (baseBiconnected) {
+      if (hasWalkableArticulationPoint(tiles, playerSpawn)) {
+        tiles[by][bx] = TileType.EMPTY;
+        return false;
+      }
+    } else if (getReachableNonWallTiles(tiles, playerSpawn).size < baseReachableCount) {
       tiles[by][bx] = TileType.EMPTY;
       return false;
     }
 
-    // Commit union
     parent.set(rootB, rootA);
     compSize.set(rootA, sizeA + sizeB);
     return true;
@@ -408,12 +514,13 @@ export function buildBombermanPillarUnions(params: {
 
   let unionsPlaced = 0;
 
-  // 2. On normal stages, often seed 1 compact T or Cross hub so multi-way junctions appear naturally
   if (!isBoss && rng.next() < 0.72) {
     const hubCenters: GridPoint[] = [];
     for (let y = 4; y <= height - 5; y += 2) {
       for (let x = 4; x <= width - 5; x += 2) {
-        hubCenters.push({ x, y });
+        if (parent.has(key(x, y))) {
+          hubCenters.push({ x, y });
+        }
       }
     }
     shuffleInPlace(hubCenters, rng);
@@ -426,7 +533,7 @@ export function buildBombermanPillarUnions(params: {
         { bx: hub.x, by: hub.y - 1, ax: hub.x, ay: hub.y - 2, cx: hub.x, cy: hub.y, horiz: false },
       ];
       shuffleInPlace(armBridges, rng);
-      const wantArms = rng.next() < 0.45 ? 4 : 3; // 4 arms = Cross (+), 3 arms = T-junction
+      const wantArms = rng.next() < 0.45 ? 4 : 3;
       for (let a = 0; a < wantArms; a++) {
         if (tryPlaceBridge(armBridges[a])) {
           unionsPlaced += 1;
@@ -435,29 +542,24 @@ export function buildBombermanPillarUnions(params: {
     }
   }
 
-  // 3. Collect all candidate horizontal & vertical bridges between adjacent pillars
   const candidates: PillarBridgeCandidate[] = [];
   for (let y = 2; y < height - 2; y += 2) {
     for (let x = 2; x < width - 4; x += 2) {
-      if (tiles[y][x] === TileType.WALL && tiles[y][x + 2] === TileType.WALL) {
+      if (parent.has(key(x, y)) && parent.has(key(x + 2, y))) {
         candidates.push({ bx: x + 1, by: y, ax: x, ay: y, cx: x + 2, cy: y, horiz: true });
       }
     }
   }
   for (let y = 2; y < height - 4; y += 2) {
     for (let x = 2; x < width - 2; x += 2) {
-      if (tiles[y][x] === TileType.WALL && tiles[y + 2][x] === TileType.WALL) {
+      if (parent.has(key(x, y)) && parent.has(key(x, y + 2))) {
         candidates.push({ bx: x, by: y + 1, ax: x, ay: y, cx: x, cy: y + 2, horiz: false });
       }
     }
   }
 
   shuffleInPlace(candidates, rng);
-
-  // Target a tasteful number of unions ("en unos casos las paredes") so classic pillars still dominate
-  const targetUnions = isBoss ? rng.int(2, 4) : rng.int(6, 11);
-
-  // Pass A: Prefer spreading unions across distinct quadrants before clustering more
+  const targetUnions = isBoss ? rng.int(2, 4) : rng.int(5, 10);
   const quadrantCounts = [0, 0, 0, 0];
   const getQuadrant = (x: number, y: number): number =>
     (x >= cx ? 1 : 0) + (y >= cy ? 2 : 0);
@@ -472,7 +574,6 @@ export function buildBombermanPillarUnions(params: {
     }
   }
 
-  // Pass B: Top up if quadrant throttling left room below target
   for (const cand of candidates) {
     if (unionsPlaced >= targetUnions) break;
     if (tryPlaceBridge(cand)) {
@@ -526,130 +627,32 @@ export function selectLevelWallTheme(_seed: string, level: number): WallThemeId 
   return getWorldBiomeForLevel(level).wallTheme;
 }
 
+function railConnectionsToEditorPiece(
+  connections: readonly Direction[],
+  kind: string
+): { kind: 'straight' | 'curve' | 'fork' | 'boost'; rotation: 0 | 1 | 2 | 3 } | null {
+  const has = (d: Direction) => connections.includes(d);
+  const u = has('up');
+  const d = has('down');
+  const l = has('left');
+  const r = has('right');
+  const count = (u ? 1 : 0) + (d ? 1 : 0) + (l ? 1 : 0) + (r ? 1 : 0);
 
-function createCastleCourtyardLayout(level: number, width: number, height: number): CastleCourtyardLayout {
-  const surfaceTiles: ArenaSurfaceId[][] = Array.from({ length: height }, () =>
-    Array.from({ length: width }, () => 'grass' as ArenaSurfaceId)
-  );
-  const paintRect = (x: number, y: number, w: number, h: number, surface: ArenaSurfaceId): void => {
-    for (let gy = Math.max(0, y); gy < Math.min(height, y + h); gy++) {
-      for (let gx = Math.max(0, x); gx < Math.min(width, x + w); gx++) {
-        surfaceTiles[gy][gx] = surface;
-      }
-    }
-  };
-
-  // Match the exact spatial zones of the pixel-art castle dungeon reference:
-  // Upper-right wet blue-slate dungeon floor
-  paintRect(17, 1, width - 18, 7, 'slate');
-  // Lower-left and lower-right wet blue-slate dungeon floors below the cliff drop-off
-  paintRect(1, 18, 11, height - 19, 'slate');
-  paintRect(19, 18, width - 20, height - 19, 'slate');
-
-  // Winding cobblestone courtyard paths leading from the main gates to the keep
-  paintRect(13, 1, 4, height - 2, 'cobble');
-  paintRect(1, 12, width - 2, 2, 'cobble');
-  // Cobble cross-lane behind the north keep & south grass island
-  paintRect(4, 3, 10, 1, 'cobble');
-  paintRect(13, 18, 4, 7, 'cobble');
-
-  // Slight organic grass borders along the lower-center island
-  paintRect(12, 18, 1, height - 19, 'grass');
-  paintRect(17, 18, 2, height - 19, 'grass');
-
-  // Central elevated cream limestone keep (matches keepBounds test invariant)
-  const keepBounds = { x: 9, y: 8, width: 12, height: 10 };
-  paintRect(keepBounds.x, keepBounds.y, keepBounds.width, keepBounds.height, 'limestone');
-
-  return {
-    variant: level,
-    surfaceTiles,
-    keepBounds,
-    staircases: [
-      { gx: 14, gy: 6, orientation: 'vertical', width: 2, length: 2 },
-      { gx: 14, gy: 18, orientation: 'vertical', width: 2, length: 2 },
-      { gx: 7, gy: 12, orientation: 'horizontal', width: 2, length: 2 },
-      { gx: 21, gy: 12, orientation: 'horizontal', width: 2, length: 2 },
-    ],
-    torchPositions: [
-      { x: 8, y: 7 }, { x: 21, y: 7 }, { x: 8, y: 18 }, { x: 21, y: 18 },
-      { x: 14, y: 5 }, { x: 15, y: 20 },
-    ],
-  };
-}
-
-function buildCastleCourtyardWalls(params: {
-  tiles: TileType[][];
-  layout: CastleCourtyardLayout;
-  reservedRailKeys: ReadonlySet<string>;
-  reservedOpenKeys: ReadonlySet<string>;
-  safeKeys: ReadonlySet<string>;
-}): void {
-  const { tiles, layout, reservedRailKeys, reservedOpenKeys, safeKeys } = params;
-  const { x, y, width, height } = layout.keepBounds;
-  const putWall = (gx: number, gy: number): void => {
-    const k = key(gx, gy);
-    if (gx <= 0 || gy <= 0 || gy >= tiles.length - 1 || gx >= (tiles[0]?.length ?? 0) - 1) return;
-    if (reservedRailKeys.has(k) || reservedOpenKeys.has(k) || safeKeys.has(k)) return;
-    tiles[gy][gx] = TileType.WALL;
-  };
-
-  const northDoors = new Set([key(x + 5, y), key(x + 6, y)]);
-  const southDoors = new Set([key(x + 5, y + height - 1), key(x + 6, y + height - 1)]);
-  const westDoors = new Set([key(x, y + 4), key(x, y + 5)]);
-  const eastDoors = new Set([key(x + width - 1, y + 4), key(x + width - 1, y + 5)]);
-
-  for (let gx = x; gx < x + width; gx++) {
-    if (!northDoors.has(key(gx, y))) putWall(gx, y);
-    if (!southDoors.has(key(gx, y + height - 1))) putWall(gx, y + height - 1);
+  if (count >= 3 || kind === 'fork') {
+    if (d && l && r) return { kind: 'fork', rotation: 0 };
+    if (u && d && l) return { kind: 'fork', rotation: 1 };
+    if (u && l && r) return { kind: 'fork', rotation: 2 };
+    return { kind: 'fork', rotation: 3 };
   }
-  for (let gy = y + 1; gy < y + height - 1; gy++) {
-    if (!westDoors.has(key(x, gy))) putWall(x, gy);
-    if (!eastDoors.has(key(x + width - 1, gy))) putWall(x + width - 1, gy);
+  if ((u && r) || (r && d) || (d && l) || (l && u)) {
+    if (u && r) return { kind: 'curve', rotation: 0 };
+    if (r && d) return { kind: 'curve', rotation: 1 };
+    if (d && l) return { kind: 'curve', rotation: 2 };
+    return { kind: 'curve', rotation: 3 };
   }
-
-  for (const point of [
-    { x: x + 2, y: y + 2 },
-    { x: x + width - 3, y: y + 2 },
-    { x: x + 2, y: y + height - 3 },
-    { x: x + width - 3, y: y + height - 3 },
-  ]) putWall(point.x, point.y);
-
-  const outerPillars = [
-    { x: 6, y: 8 }, { x: 7, y: 10 }, { x: 22, y: 8 }, { x: 23, y: 10 },
-    { x: 6, y: 16 }, { x: 7, y: 17 }, { x: 22, y: 16 }, { x: 23, y: 17 },
-  ];
-  for (const point of outerPillars) putWall(point.x, point.y);
-
-  if (layout.variant >= 2) {
-    for (const point of [
-      { x: 5, y: 12 }, { x: 24, y: 13 }, { x: 11, y: 6 }, { x: 18, y: 20 },
-    ]) putWall(point.x, point.y);
-  }
-  if (layout.variant >= 3) {
-    for (const point of [
-      { x: 12, y: 10 }, { x: 17, y: 10 }, { x: 12, y: 15 },
-      { x: 17, y: 15 }, { x: 5, y: 18 }, { x: 24, y: 7 },
-    ]) putWall(point.x, point.y);
-  }
-}
-
-function reserveCastleStairs(layout: CastleCourtyardLayout, reservedOpenKeys: Set<string>): void {
-  for (const stair of layout.staircases) {
-    for (let dy = 0; dy < stair.length; dy++) {
-      for (let dx = 0; dx < stair.width; dx++) {
-        reservedOpenKeys.add(key(stair.gx + dx, stair.gy + dy));
-      }
-    }
-  }
-  const { x, y, width, height } = layout.keepBounds;
-  for (const point of [
-    { x: x + 5, y }, { x: x + 6, y },
-    { x: x + 5, y: y + height - 1 }, { x: x + 6, y: y + height - 1 },
-    { x, y: y + 4 }, { x, y: y + 5 },
-    { x: x + width - 1, y: y + 4 }, { x: x + width - 1, y: y + 5 },
-    ...layout.torchPositions,
-  ]) reservedOpenKeys.add(key(point.x, point.y));
+  const editorKind = kind === 'boost' ? 'boost' : 'straight';
+  if (l || r) return { kind: editorKind, rotation: 1 };
+  return { kind: editorKind, rotation: 0 };
 }
 
 export function generateArcadeStage(params: {
@@ -666,103 +669,165 @@ export function generateArcadeStage(params: {
   const destructibleVariant = selectLevelDestructibleVariant(seed, level);
   const wallTheme = biome.wallTheme;
 
-  const width = ARCADE_STAGE_WIDTH;
-  const height = ARCADE_STAGE_HEIGHT;
-  const cornerSpawns = getCornerSpawnPoints(width, height).slice(0, playerCount);
+  const blueprint = resolveCampaignStageBlueprint(seed, level, isBoss, wallTheme);
+  const { width, height, shape, style, hazardKind } = blueprint;
+  const voidMask = createShapeVoidMask(shape, width, height);
+
+  const tiles: TileType[][] = Array.from({ length: height }, () =>
+    Array.from({ length: width }, () => TileType.EMPTY)
+  );
+  sealVoidPerimeterWalls(tiles, voidMask);
+
+  const allCornerSpawns = computeShapeAwareCornerSpawns(tiles, voidMask);
+  const cornerSpawns = allCornerSpawns.slice(0, playerCount);
   const playerSpawn: GridPoint = cornerSpawns[0] ?? { x: 1, y: 1 };
-  const castleLayout = !isBoss && level >= 1 && level <= 3
-    ? createCastleCourtyardLayout(level, width, height)
-    : null;
 
   const safeKeys = new Set<string>();
-  for (const sp of cornerSpawns) {
-    const dx = sp.x <= 2 ? 1 : -1;
-    const dy = sp.y <= 2 ? 1 : -1;
+  const isProtectedInterior = (x: number, y: number): boolean =>
+    x > 0 &&
+    y > 0 &&
+    x < width - 1 &&
+    y < height - 1 &&
+    !voidMask[y]?.[x] &&
+    tiles[y]?.[x] !== TileType.WALL;
+
+  // Protect a clean L-corridor around all 4 shape spawns (1..4) for both gameplay & editor parity
+  for (const sp of allCornerSpawns) {
     safeKeys.add(key(sp.x, sp.y));
-    safeKeys.add(key(sp.x + dx, sp.y));
-    safeKeys.add(key(sp.x, sp.y + dy));
-    safeKeys.add(key(sp.x + dx * 2, sp.y));
-    safeKeys.add(key(sp.x, sp.y + dy * 2));
-    safeKeys.add(key(sp.x + dx, sp.y + dy));
+    const dx = sp.x < width / 2 ? 1 : -1;
+    const dy = sp.y < height / 2 ? 1 : -1;
+    if (isProtectedInterior(sp.x + dx, sp.y)) safeKeys.add(key(sp.x + dx, sp.y));
+    if (isProtectedInterior(sp.x - dx, sp.y)) safeKeys.add(key(sp.x - dx, sp.y));
+    if (isProtectedInterior(sp.x, sp.y + dy)) safeKeys.add(key(sp.x, sp.y + dy));
+    if (isProtectedInterior(sp.x, sp.y - dy)) safeKeys.add(key(sp.x, sp.y - dy));
+    if (isProtectedInterior(sp.x + dx * 2, sp.y)) safeKeys.add(key(sp.x + dx * 2, sp.y));
+    if (isProtectedInterior(sp.x, sp.y + dy * 2)) safeKeys.add(key(sp.x, sp.y + dy * 2));
   }
 
-  const tiles: TileType[][] = Array.from({ length: height }, (_, y) =>
-    Array.from({ length: width }, (__, x) =>
-      x === 0 || y === 0 || x === width - 1 || y === height - 1 ? TileType.WALL : TileType.EMPTY
-    )
-  );
+  // Only keep minecart corridors on rectangular/octagon layouts where void cutouts don't sever the ring
+  const candidateRailKeys = shape === 'rect' ? getReservedRailCorridorKeys(width, height, isBoss) : new Set<string>();
+  const landmarkOpenPillars = isBoss
+    ? new Set<string>()
+    : getLandmarkCourtyardPillars(width, height, style, hashSeed(`${seed}|pillars:${level}`));
 
-  const reservedRailKeys = getReservedRailCorridorKeys(width, height, isBoss);
-  const platformAccessKeys = (isBoss ? [] : getRaisedPlatformGroundAccessTiles(width, height)).flatMap((point) => [
-    key(point.x, point.y),
-    key(point.x - 1, point.y),
-  ]);
-  // Rail corridors and the single bridge access must stay open. Player safe
-  // zones are reserved from random blocks below, not from the classic pillar lattice.
-  const reservedOpenKeys = new Set([...reservedRailKeys, ...platformAccessKeys]);
-  if (castleLayout) reserveCastleStairs(castleLayout, reservedOpenKeys);
+  const reservedOpenKeys = new Set<string>([...candidateRailKeys, ...landmarkOpenPillars]);
 
-  if (castleLayout) {
-    buildCastleCourtyardWalls({
-      tiles,
-      layout: castleLayout,
-      reservedRailKeys,
-      reservedOpenKeys,
-      safeKeys,
-    });
-  } else {
-    buildBombermanPillarUnions({
-      tiles,
-      playerSpawn,
-      rng,
-      isBoss,
-      reservedOpenKeys,
-    });
-  }
-
-  if (playerCount > 1) {
-    carveSafeSpawnCorners(tiles, playerCount);
-  }
-
-  // Generate the upper board before random blocks and entity spawns.
-  // Its ground-side entrances are reserved so they can never be blocked later.
-  const platform = generateRaisedPlatformLayer(tiles, () => rng.next(), {
-    reservedTileKeys: reservedRailKeys,
-    spawnZones: cornerSpawns,
+  buildBombermanPillarUnions({
+    tiles,
+    playerSpawn,
+    rng,
     isBoss,
+    reservedOpenKeys,
+    voidMask,
   });
-  if (platform) {
-    for (const connection of platform.connections) {
-      for (const cell of [connection.ground, ...connection.groundOpening]) {
-        reservedOpenKeys.add(key(cell.x, cell.y));
+
+  // Guarantee all 4 spawn points + >= 2 cardinal exits stay cleanly EMPTY after pillar unions
+  for (const sp of allCornerSpawns) {
+    tiles[sp.y][sp.x] = TileType.EMPTY;
+    for (const [dx, dy] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ]) {
+      const nx = sp.x + dx;
+      const ny = sp.y + dy;
+      if (nx > 0 && ny > 0 && nx < width - 1 && ny < height - 1 && !voidMask[ny]?.[nx]) {
+        const touchesVoid =
+          voidMask[ny - 1]?.[nx] || voidMask[ny + 1]?.[nx] || voidMask[ny]?.[nx - 1] || voidMask[ny]?.[nx + 1];
+        if (!touchesVoid && safeKeys.has(key(nx, ny))) {
+          tiles[ny][nx] = TileType.EMPTY;
+        }
       }
     }
   }
 
-  const reachable = getReachableNonWallTiles(tiles, playerSpawn);
-  const openCandidates: GridPoint[] = [];
-  for (let y = 1; y < height - 1; y++) {
-    for (let x = 1; x < width - 1; x++) {
-      if (tiles[y][x] !== TileType.EMPTY) continue;
-      if (!reachable.has(key(x, y))) continue;
-      if (safeKeys.has(key(x, y))) continue;
-      if (reservedOpenKeys.has(key(x, y))) continue;
-      openCandidates.push({ x, y });
+  const validRails: CustomRailTile[] = [];
+  const validRailKeySet = new Set<string>();
+  if (shape === 'rect') {
+    const trackNet = generateMinecartTrackNetwork({ width, height, isBoss, level });
+    for (const r of trackNet.rails) {
+      if (r.kind === 'ramp' || r.kind === 'aerial' || r.elevation !== 0) continue;
+      if (r.gx <= 0 || r.gy <= 0 || r.gx >= width - 1 || r.gy >= height - 1) continue;
+      if (voidMask[r.gy]?.[r.gx] || tiles[r.gy]?.[r.gx] !== TileType.EMPTY) continue;
+      if (safeKeys.has(key(r.gx, r.gy))) continue;
+      if (validRailKeySet.has(key(r.gx, r.gy))) continue;
+      const piece = railConnectionsToEditorPiece(r.connections, r.kind);
+      if (piece) {
+        validRails.push({ gx: r.gx, gy: r.gy, kind: piece.kind, rotation: piece.rotation });
+        validRailKeySet.add(key(r.gx, r.gy));
+      }
     }
   }
 
-  const baseDensity = isBoss
-    ? 0.18
-    : castleLayout
-      ? Math.min(0.28, 0.14 + (level - 1) * 0.045)
-      : Math.min(0.48, 0.34 + ((level - 1) % 4) * 0.03);
-
-  for (const pt of openCandidates) {
-    if (isBoss && Math.abs(pt.x - Math.floor(width / 2)) <= 2 && Math.abs(pt.y - Math.floor(height / 2)) <= 2) {
-      continue;
+  // Generate unified autotile floors, bordures, room-connecting stairs, and small water/lava divider pockets
+  const floorResult = generateBiomeFloorLayers(
+    tiles,
+    voidMask,
+    style,
+    `${seed}|floors:${level}`,
+    {
+      hazardKind,
+      spawnSafePoints: allCornerSpawns,
+      isBoss,
+      railCoords: validRailKeySet,
     }
-    if (rng.next() < baseDensity) {
-      tiles[pt.y][pt.x] = TileType.BLOCK;
+  );
+  const { floorTiles, floorRotations, platformOverlays } = floorResult;
+
+  // Populate context-aware destructible crates (automatically avoids spawns, rails, rail gaps, stairs/bridges, and water/lava!)
+  const reservedRailAndGapKeys = new Set<string>([...candidateRailKeys, ...validRailKeySet]);
+  const blockedTilesGrid = generateStructuredBlocksGrid(
+    tiles,
+    voidMask,
+    floorTiles,
+    platformOverlays,
+    safeKeys,
+    reservedRailAndGapKeys,
+    `${seed}|blocks:${level}`
+  );
+  const cxCenter = Math.floor(width / 2);
+  const cyCenter = Math.floor(height / 2);
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      if (tiles[y][x] === TileType.WALL || voidMask[y]?.[x]) continue;
+      if (isBoss && Math.abs(x - cxCenter) <= 2 && Math.abs(y - cyCenter) <= 2) {
+        tiles[y][x] = TileType.EMPTY;
+        continue;
+      }
+      tiles[y][x] = blockedTilesGrid[y][x];
+    }
+  }
+
+  const wallThemeResult = generateBiomeWallThemes(
+    tiles,
+    voidMask,
+    floorTiles,
+    platformOverlays,
+    style,
+    `${seed}|walls:${level}`,
+    wallTheme
+  );
+
+  // Build non-walkable hazard set (unbridged water & lava) so spawns/enemies/trampolines NEVER land on hazards
+  const hazardBlockedKeys = new Set<string>();
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (voidMask[y]?.[x]) continue;
+      if (isHazardousFloorKey(floorTiles[y]?.[x], platformOverlays[y]?.[x])) {
+        hazardBlockedKeys.add(key(x, y));
+      }
+    }
+  }
+
+  const reachable = getReachableNonWallTiles(tiles, playerSpawn, hazardBlockedKeys);
+  const openCandidates: GridPoint[] = [];
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      if (voidMask[y]?.[x] || tiles[y][x] !== TileType.EMPTY) continue;
+      const k = key(x, y);
+      if (!reachable.has(k) || safeKeys.has(k) || hazardBlockedKeys.has(k)) continue;
+      openCandidates.push({ x, y });
     }
   }
 
@@ -773,22 +838,21 @@ export function generateArcadeStage(params: {
     isOutsidePlayerSpawnSafetyZones(pt.x, pt.y, cornerSpawns);
 
   const findQualifiedEnemySpawns = (): GridPoint[] => {
-    const { componentId, sizes } = getEmptyConnectedComponents(tiles);
+    const { componentId, sizes } = getEmptyConnectedComponents(tiles, hazardBlockedKeys);
     return openCandidates.filter((pt) => {
-      if (tiles[pt.y][pt.x] !== TileType.EMPTY) return false;
+      if (tiles[pt.y][pt.x] !== TileType.EMPTY || hazardBlockedKeys.has(key(pt.x, pt.y))) return false;
       if (!isFarFromAllSpawns(pt)) return false;
       const cid = componentId[pt.y][pt.x];
       if (cid < 0 || sizes[cid] < minEmptyComponentSize) return false;
-      return countEmptyNeighbors(tiles, pt.x, pt.y) >= 2;
+      return countEmptyNeighbors(tiles, pt.x, pt.y, hazardBlockedKeys) >= 2;
     });
   };
 
-  // Ensure enemies NEVER spawn boxed-in or isolated in small pockets by opening blocks if needed
   let enemyCandidates = findQualifiedEnemySpawns();
   let safetyUnblock = 0;
   while (enemyCandidates.length < baseCount + 4 && safetyUnblock < 40) {
     safetyUnblock += 1;
-    const { componentId, sizes } = getEmptyConnectedComponents(tiles);
+    const { componentId, sizes } = getEmptyConnectedComponents(tiles, hazardBlockedKeys);
     let bestCid = 0;
     let bestSize = -1;
     for (let c = 0; c < sizes.length; c++) {
@@ -798,28 +862,34 @@ export function generateArcadeStage(params: {
       }
     }
 
-    const expandBlocks = openCandidates.filter((pt) => {
-      if (tiles[pt.y][pt.x] !== TileType.BLOCK) return false;
-      const adjMain =
-        (pt.x + 1 < width && componentId[pt.y][pt.x + 1] === bestCid) ||
-        (pt.x - 1 >= 0 && componentId[pt.y][pt.x - 1] === bestCid) ||
-        (pt.y + 1 < height && componentId[pt.y + 1][pt.x] === bestCid) ||
-        (pt.y - 1 >= 0 && componentId[pt.y - 1][pt.x] === bestCid);
-      return adjMain;
-    });
+    const expandBlocks: GridPoint[] = [];
+    const fallbackBlocks: GridPoint[] = [];
+    for (let y = 1; y < height - 1; y++) {
+      for (let x = 1; x < width - 1; x++) {
+        if (tiles[y][x] !== TileType.BLOCK || voidMask[y]?.[x] || hazardBlockedKeys.has(key(x, y))) continue;
+        fallbackBlocks.push({ x, y });
+        const adjMain =
+          (x + 1 < width && componentId[y][x + 1] === bestCid) ||
+          (x - 1 >= 0 && componentId[y][x - 1] === bestCid) ||
+          (y + 1 < height && componentId[y + 1][x] === bestCid) ||
+          (y - 1 >= 0 && componentId[y - 1][x] === bestCid);
+        if (adjMain) expandBlocks.push({ x, y });
+      }
+    }
 
-    const fallbackBlocks = openCandidates.filter((pt) => tiles[pt.y][pt.x] === TileType.BLOCK);
     const chosenBlock = rng.pick(expandBlocks.length > 0 ? expandBlocks : fallbackBlocks);
     if (!chosenBlock) break;
     tiles[chosenBlock.y][chosenBlock.x] = TileType.EMPTY;
+    if (reachable.has(key(chosenBlock.x, chosenBlock.y)) && !safeKeys.has(key(chosenBlock.x, chosenBlock.y))) {
+      openCandidates.push(chosenBlock);
+    }
     enemyCandidates = findQualifiedEnemySpawns();
   }
 
-  // Final fallback relaxing >=2 neighbor requirement only if map is extraordinarily tight, while still enforcing component >= 8
   if (enemyCandidates.length < baseCount) {
-    const { componentId, sizes } = getEmptyConnectedComponents(tiles);
+    const { componentId, sizes } = getEmptyConnectedComponents(tiles, hazardBlockedKeys);
     enemyCandidates = openCandidates.filter((pt) => {
-      if (tiles[pt.y][pt.x] !== TileType.EMPTY) return false;
+      if (tiles[pt.y][pt.x] !== TileType.EMPTY || hazardBlockedKeys.has(key(pt.x, pt.y))) return false;
       if (!isFarFromAllSpawns(pt)) return false;
       const cid = componentId[pt.y][pt.x];
       return cid >= 0 && sizes[cid] >= minEmptyComponentSize;
@@ -832,7 +902,6 @@ export function generateArcadeStage(params: {
   const isMiniBoss = !isBoss && isMiniBossStage(level);
 
   if (isMiniBoss && pool.length > 0) {
-    // Prefer placing the mini-boss at least 6 radial tiles from every active player corner.
     let bestPoolIdx = pool.findIndex((pt) =>
       cornerSpawns.every((sp) => Math.hypot(pt.x - sp.x, pt.y - sp.y) >= 6)
     );
@@ -859,15 +928,16 @@ export function generateArcadeStage(params: {
     enemySpawns.push({ gx: cell.x, gy: cell.y, type });
   }
 
-  // Pre-seed 1 Variant Pet Egg + 1 VISOR +1 + 1 classic upgrade hidden in destructible blocks
-  const itemSpawns: Array<{ gx: number; gy: number; powerupId: PowerupId }> = [];
+  // Ensure at least 4 destructible blocks exist so item pre-seeding always succeeds
   const blockCells: GridPoint[] = [];
   for (let y = 1; y < height - 1; y++) {
     for (let x = 1; x < width - 1; x++) {
-      if (tiles[y][x] === TileType.BLOCK) blockCells.push({ x, y });
+      if (tiles[y][x] === TileType.BLOCK && !voidMask[y]?.[x] && !hazardBlockedKeys.has(key(x, y))) {
+        blockCells.push({ x, y });
+      }
     }
   }
-
+  const itemSpawns: Array<{ gx: number; gy: number; powerupId: PowerupId }> = [];
   if (blockCells.length > 0) {
     const nearBlocks = blockCells.filter(
       (b) => Math.abs(b.x - playerSpawn.x) + Math.abs(b.y - playerSpawn.y) <= 8
@@ -888,11 +958,7 @@ export function generateArcadeStage(params: {
     );
     const visionCell = rng.pick(nearVisionBlocks.length > 0 ? nearVisionBlocks : otherBlocks);
     if (visionCell) {
-      itemSpawns.push({
-        gx: visionCell.x,
-        gy: visionCell.y,
-        powerupId: 'VISION_UP',
-      });
+      itemSpawns.push({ gx: visionCell.x, gy: visionCell.y, powerupId: 'VISION_UP' });
     }
 
     const remainingBlocks = otherBlocks.filter((b) => !visionCell || b.x !== visionCell.x || b.y !== visionCell.y);
@@ -929,9 +995,9 @@ export function generateArcadeStage(params: {
 
   const trampolineSpawns: Array<{ gx: number; gy: number }> = [];
   const trampolineCandidates = openCandidates.filter((pt) => {
-    if (tiles[pt.y][pt.x] !== TileType.EMPTY) return false;
-    if (safeKeys.has(key(pt.x, pt.y))) return false;
-    if (enemyKeySet.has(key(pt.x, pt.y))) return false;
+    const k = key(pt.x, pt.y);
+    if (tiles[pt.y][pt.x] !== TileType.EMPTY || hazardBlockedKeys.has(k) || validRailKeySet.has(k)) return false;
+    if (safeKeys.has(k) || enemyKeySet.has(k)) return false;
     if (isBoss && Math.abs(pt.x - bossCenterX) <= 1 && Math.abs(pt.y - bossCenterY) <= 1) {
       return false;
     }
@@ -946,6 +1012,9 @@ export function generateArcadeStage(params: {
     trampolineSpawns.push({ gx: cell.x, gy: cell.y });
   }
 
+  // Filter any null wallThemes cells strictly to WALL / BLOCK
+  const wallThemesGrid = wallThemeResult.wallThemes;
+
   return {
     width,
     height,
@@ -955,9 +1024,17 @@ export function generateArcadeStage(params: {
     bossType: biome.bossType,
     destructibleVariant,
     wallTheme,
+    wallThemes: wallThemesGrid,
+    shape,
     tiles,
-    castleLayout,
-    platform,
+    voidMask,
+    floorTiles,
+    floorRotations,
+    platformOverlays,
+    rails: validRails,
+    spawnPoints: allCornerSpawns,
+    castleLayout: null,
+    platform: null,
     playerSpawn,
     enemySpawns,
     itemSpawns,

@@ -649,7 +649,11 @@ export function isSafeEntitySpawnTile(
 
   const spawnX = gx * TILE_SIZE + (TILE_SIZE - width) / 2;
   const spawnY = gy * TILE_SIZE + (TILE_SIZE - height) / 2;
-  const movementOptions = { canFly: options.canFly ?? false, bombs: options.bombs ?? [] };
+  const movementOptions = {
+    canFly: options.canFly ?? false,
+    bombs: options.bombs ?? [],
+    blockedTileKeys: blockedTiles,
+  };
   if (!canOccupyRect(tiles, spawnX, spawnY, width, height, movementOptions)) return false;
   if (options.requireEscapeRoute === false) return true;
 
@@ -711,11 +715,12 @@ function moveSingleSubStep(params: {
   ignoreBombIds: Set<string>;
   insetPx: number;
   blockedRects?: readonly MovementBlockingRect[];
+  blockedTileKeys?: ReadonlySet<string>;
 }): { x: number; y: number; moved: boolean; hitBomb: BombEntity | null; hitBombDir: Direction | null } {
-  const { tiles, width, height, dx, dy, stepPx, assistMarginPx, bombs, ignoreBombIds, insetPx } = params;
+  const { tiles, width, height, dx, dy, stepPx, assistMarginPx, bombs, ignoreBombIds, insetPx, blockedTileKeys } = params;
   const { x, y } = params;
   const blockedRects = params.blockedRects ?? [];
-  const opts = { canFly: false, bombs, ignoreBombIds, insetPx };
+  const opts = { canFly: false, bombs, ignoreBombIds, insetPx, blockedTileKeys };
   const canOccupyPosition = (candidateX: number, candidateY: number): boolean => {
     if (!canOccupyRect(tiles, candidateX, candidateY, width, height, opts)) return false;
     for (const blocker of blockedRects) {
@@ -869,6 +874,7 @@ export function movePlayerWithCornerAssist(params: {
   ignoreBombIds: Set<string>;
   insetPx?: number;
   blockedRects?: readonly MovementBlockingRect[];
+  blockedTileKeys?: ReadonlySet<string>;
 }): { x: number; y: number; moved: boolean; hitBomb: BombEntity | null; hitBombDir: Direction | null } {
   const { tiles, width, height, stepPx, assistMarginPx, bombs, ignoreBombIds } = params;
   let { x, y, dx, dy } = params;
@@ -912,6 +918,7 @@ export function movePlayerWithCornerAssist(params: {
       ignoreBombIds,
       insetPx,
       blockedRects: params.blockedRects,
+      blockedTileKeys: params.blockedTileKeys,
     });
     x = res.x;
     y = res.y;
@@ -934,7 +941,8 @@ export function findMountJumpLandingTile(
   startGy: number,
   dx: number,
   dy: number,
-  maxDistance = 3
+  maxDistance = 3,
+  blockedTileKeys?: ReadonlySet<string>
 ): GridPoint {
   const height = tiles.length;
   const width = tiles[0]?.length ?? 0;
@@ -948,7 +956,8 @@ export function findMountJumpLandingTile(
     const tile = tiles[rawY]?.[rawX];
     if (tile === TileType.WALL) break;
     const hasBomb = bombs.some((b) => b.state !== 'CARRIED' && b.state !== 'THROWN' && b.gx === rawX && b.gy === rawY);
-    if (tile !== TileType.BLOCK && !hasBomb) {
+    const isHazard = blockedTileKeys?.has(`${rawX},${rawY}`) ?? false;
+    if (tile !== TileType.BLOCK && !hasBomb && !isHazard) {
       if (step === 1) fallback = { x: rawX, y: rawY };
       if (step === 2) {
         preferred = { x: rawX, y: rawY };
@@ -970,9 +979,10 @@ export function findTrampolineLandingTile(
   startGy: number,
   dx: number,
   dy: number,
-  maxDistance = 3
+  maxDistance = 3,
+  blockedTileKeys?: ReadonlySet<string>
 ): GridPoint {
-  const primary = findMountJumpLandingTile(tiles, bombs, startGx, startGy, dx, dy, maxDistance);
+  const primary = findMountJumpLandingTile(tiles, bombs, startGx, startGy, dx, dy, maxDistance, blockedTileKeys);
   if (primary.x !== startGx || primary.y !== startGy) {
     return primary;
   }
@@ -984,7 +994,7 @@ export function findTrampolineLandingTile(
     { dx: -dx, dy: -dy },
   ];
   for (const dir of fallbacks) {
-    const candidate = findMountJumpLandingTile(tiles, bombs, startGx, startGy, dir.dx, dir.dy, maxDistance);
+    const candidate = findMountJumpLandingTile(tiles, bombs, startGx, startGy, dir.dx, dir.dy, maxDistance, blockedTileKeys);
     if (candidate.x !== startGx || candidate.y !== startGy) {
       return candidate;
     }
@@ -1000,7 +1010,8 @@ export function findThrowLandingTile(
   startGy: number,
   dx: number,
   dy: number,
-  distance: number
+  distance: number,
+  blockedTileKeys?: ReadonlySet<string>
 ): GridPoint {
   const height = tiles.length;
   const width = tiles[0]?.length ?? 0;
@@ -1013,7 +1024,8 @@ export function findThrowLandingTile(
     if (rawX < 1 || rawY < 1 || rawX > width - 2 || rawY > height - 2) break;
     const tile = tiles[rawY]?.[rawX];
     const hasBomb = bombs.some((b) => b.state !== 'CARRIED' && b.state !== 'THROWN' && b.gx === rawX && b.gy === rawY);
-    if (tile !== TileType.WALL && tile !== TileType.BLOCK && !hasBomb) {
+    const isHazard = blockedTileKeys?.has(`${rawX},${rawY}`) ?? false;
+    if (tile !== TileType.WALL && tile !== TileType.BLOCK && !hasBomb && !isHazard) {
       tx = rawX;
       ty = rawY;
     }
@@ -1023,7 +1035,7 @@ export function findThrowLandingTile(
 
 /**
  * Finds a random valid landing tile across the map for a bomb launched by a geyser.
- * - Must be an empty grass/dirt floor tile (TileType.EMPTY).
+ * - Must be an empty walkable floor tile (TileType.EMPTY & not blocked/hazard).
  * - Must NOT be a destructible block (TileType.BLOCK) or wall (TileType.WALL).
  * - Must NOT be occupied by another bomb or another geyser/trampoline.
  * - Must NOT be a collapsing block.
@@ -1036,7 +1048,8 @@ export function findGeyserBombRandomLandingTile(
   fallingBlocks: Array<{ gx: number; gy: number }> = [],
   excludeGx?: number,
   excludeGy?: number,
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  blockedTileKeys?: ReadonlySet<string>
 ): GridPoint | null {
   const height = tiles.length;
   const width = tiles[0]?.length ?? 0;
@@ -1059,8 +1072,9 @@ export function findGeyserBombRandomLandingTile(
 
   for (let y = 1; y < height - 1; y++) {
     for (let x = 1; x < width - 1; x++) {
-      // Must be empty floor (grass/dirt ground, never block or wall)
+      // Must be empty floor (walkable ground, never block, wall, water, or lava)
       if (tiles[y][x] !== TileType.EMPTY) continue;
+      if (blockedTileKeys?.has(`${x},${y}`)) continue;
       // Do not land on the origin geyser itself
       if (excludeGx !== undefined && excludeGy !== undefined && x === excludeGx && y === excludeGy) continue;
       // Do not land on other geysers / vents
@@ -1089,11 +1103,15 @@ export function findGeyserBombRandomLandingTile(
     return pool[idx];
   }
 
-  // Graceful fallback: any empty floor tile within map boundaries
+  // Graceful fallback: any empty walkable floor tile within map boundaries
   const fallbackCandidates: GridPoint[] = [];
   for (let y = 1; y < height - 1; y++) {
     for (let x = 1; x < width - 1; x++) {
-      if (tiles[y][x] === TileType.EMPTY && !(x === excludeGx && y === excludeGy)) {
+      if (
+        tiles[y][x] === TileType.EMPTY &&
+        !blockedTileKeys?.has(`${x},${y}`) &&
+        !(x === excludeGx && y === excludeGy)
+      ) {
         fallbackCandidates.push({ x, y });
       }
     }

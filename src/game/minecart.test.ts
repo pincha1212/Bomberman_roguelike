@@ -47,24 +47,29 @@ test('Minecart track network is 100% connected with zero blocked tiles across ge
       const railMap = buildRailMap(network.rails);
       assert.ok(network.rails.length >= 28, `Level ${level} should have perimeter track`);
 
-      // Verify zero walls, zero destructible blocks, and zero trampolines on reserved corridors
-      const reserved = getReservedRailCorridorKeys(stage.width, stage.height, isBoss);
-      for (const k of reserved) {
-        const [gx, gy] = k.split(',').map(Number);
-        assert.equal(
-          gx % 2 === 0 && gy % 2 === 0,
-          false,
-          `Even-sized perimeter routes must not reserve classic pillar tile (${gx},${gy})`
-        );
-        assert.equal(
-          stage.tiles[gy][gx],
-          TileType.EMPTY,
-          `Reserved rail/gap tile (${gx},${gy}) on level ${level} must be EMPTY`
-        );
-      }
-      const trampSet = new Set(stage.trampolines.map((t) => railKey(t.gx, t.gy)));
-      for (const r of network.rails) {
-        assert.equal(trampSet.has(railKey(r.gx, r.gy)), false, 'Trampoline must never overlap rail');
+      if (stage.shape === 'rect') {
+        // Rectangular stages reserve the full connected perimeter track loop cleanly
+        const reserved = getReservedRailCorridorKeys(stage.width, stage.height, isBoss);
+        for (const k of reserved) {
+          const [gx, gy] = k.split(',').map(Number);
+          assert.equal(
+            gx % 2 === 0 && gy % 2 === 0,
+            false,
+            `Even-sized perimeter routes must not reserve classic pillar tile (${gx},${gy})`
+          );
+          assert.equal(
+            stage.tiles[gy][gx],
+            TileType.EMPTY,
+            `Reserved rail/gap tile (${gx},${gy}) on level ${level} must be EMPTY`
+          );
+        }
+        const trampSet = new Set(stage.trampolines.map((t) => railKey(t.gx, t.gy)));
+        for (const r of network.rails) {
+          assert.equal(trampSet.has(railKey(r.gx, r.gy)), false, 'Trampoline must never overlap rail');
+        }
+      } else {
+        // Non-rectangular void-carved stages skip conflicting outer perimeter rail rings cleanly
+        assert.equal(stage.rails?.length ?? 0, 0, `Shaped level ${level} (${stage.shape}) should omit perimeter rail ring`);
       }
 
       // BFS reachability along rail connections + ramp jumps must cover 100% of rail segments

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  type OrthoTileKey,
   ORTHO_CATEGORY_QUICK_FILLS,
   ORTHO_CORNER_NE,
   ORTHO_CORNER_NW,
@@ -18,8 +19,10 @@ import {
   ORTHO_TILESET_SHEET_WIDTH,
   ORTHO_TILE_CATEGORIES,
   BRIDGE_ORTHO_TILE_SPECS,
+  EDGE_ORTHO_TILE_SPECS,
   STAIRS_ORTHO_TILE_SPECS,
   WIDE_ORTHO_TILE_SPECS,
+  areOrthoFamiliesCompatible,
   buildEffectivePlatformGrid,
   canonicalizePlatformOverlayKey,
   computeOrthoAutotileUpdates,
@@ -34,11 +37,15 @@ import {
   getOrthoTileRegionsByCategory,
   getStairsCompositeFloorRole,
   isAnyStairsFloorKey,
-  isCliffFloorKey,
+  isEdgeAutotileFamily,
   isPreservableEdgeKey,
   isPreservableOverlayKey,
   isWoodStairsFloorKey,
   isBridgeFloorKey,
+  isHazardousFloorKey,
+  isWaterSurfaceKey,
+  isLavaSurfaceKey,
+  isWalkableCrossingKey,
   isOrthoStraightKey,
   isOrthoTileKey,
   isOrthoTransparentOverlay,
@@ -47,6 +54,7 @@ import {
   pickOrthoCobbleKey,
   pickOrthoDirtKey,
   pickOrthoGrassKey,
+  pickOrthoLavaKey,
   pickOrthoPavingKey,
   pickOrthoWaterKey,
   resolveOrthoAutotile,
@@ -61,15 +69,13 @@ test('orthogonal autotile asset exists in public directory', () => {
   assert.equal(fs.existsSync(absPath), true, `Missing asset: ${absPath}`);
 });
 
-test('defines 108 unique tiles across 10 categories (88 non-overlapping connectors + 8 precipicios aliases + 12 real fills)', () => {
+test('defines 114 unique tiles across 10 categories (100 non-overlapping/recolored connectors + 14 fills)', () => {
   assert.equal(ORTHO_TILE_CATEGORIES.length, 10);
-  assert.equal(ORTHO_TILESET_REGIONS.length, 108);
+  assert.equal(ORTHO_TILESET_REGIONS.length, 114);
 
   const seenKeys = new Set<string>();
-  const directConnectors = ORTHO_TILESET_REGIONS.filter(
-    (r) => r.category !== 'pathFill' && r.category !== 'pathCliff'
-  );
-  assert.equal(directConnectors.length, 88);
+  const directConnectors = ORTHO_TILESET_REGIONS.filter((r) => r.category !== 'pathFill');
+  assert.equal(directConnectors.length, 100);
 
   for (const r of ORTHO_TILESET_REGIONS) {
     assert.equal(seenKeys.has(r.key), false, `Duplicate key: ${r.key}`);
@@ -87,12 +93,13 @@ test('defines 108 unique tiles across 10 categories (88 non-overlapping connecto
     }
   }
 
-  for (let i = 0; i < directConnectors.length; i++) {
-    const r = directConnectors[i];
+  const physicalConnectors = directConnectors.filter((r) => r.category !== 'pathLava');
+  for (let i = 0; i < physicalConnectors.length; i++) {
+    const r = physicalConnectors[i];
     assert.equal(r.w, 140);
     assert.equal(r.h, 140);
-    for (let j = i + 1; j < directConnectors.length; j++) {
-      const o = directConnectors[j];
+    for (let j = i + 1; j < physicalConnectors.length; j++) {
+      const o = physicalConnectors[j];
       const overlapX = r.x < o.x + o.w && r.x + r.w > o.x;
       const overlapY = r.y < o.y + o.h && r.y + r.h > o.y;
       assert.equal(overlapX && overlapY, false, `${r.key} overlaps ${o.key}`);
@@ -114,6 +121,7 @@ test('defines 108 unique tiles across 10 categories (88 non-overlapping connecto
     assert.equal(isOrthoTileKey(pickOrthoCobbleKey(i, i * 5)), true);
     assert.equal(isOrthoTileKey(pickOrthoPavingKey()), true);
     assert.equal(isOrthoTileKey(pickOrthoWaterKey(i, i * 7)), true);
+    assert.equal(isOrthoTileKey(pickOrthoLavaKey(i, i * 11)), true);
   }
 
   assert.equal(isOrthoTileKey('pathUnknown_0'), false);
@@ -121,13 +129,17 @@ test('defines 108 unique tiles across 10 categories (88 non-overlapping connecto
   assert.equal(getOrthoTileRegion('pathDirt_0')?.label, 'Tierra recto H');
   assert.equal(isOrthoTransparentOverlay('pathRail_0'), true);
   assert.equal(isOrthoTransparentOverlay('pathBridge_2'), true);
+  assert.equal(isOrthoTransparentOverlay('pathPaving_0'), true);
+  assert.equal(isOrthoTransparentOverlay('pathPaving_9'), true);
+  assert.equal(isOrthoTransparentOverlay('pathPaving_w_15_1'), true);
   assert.equal(isOrthoTransparentOverlay('pathDirt_0'), false);
   assert.equal(isOrthoTransparentOverlay('pathFill_0'), false);
   assert.equal(isOrthoTransparentOverlay('pathWater_0'), false);
+  assert.equal(isOrthoTransparentOverlay('pathLava_0'), false);
 });
 
 test('resolves all 16 orthogonal bitmasks cleanly for every autotile family', () => {
-  const families: OrthoAutotileFamily[] = ['dirt', 'cobble', 'paving', 'blend', 'rail', 'water'];
+  const families: OrthoAutotileFamily[] = ['dirt', 'cobble', 'paving', 'blend', 'rail', 'water', 'lava'];
   for (const family of families) {
     for (let mask = 0; mask < 16; mask++) {
       const resolved = resolveOrthoAutotile(family, mask, 3, 5);
@@ -311,9 +323,9 @@ test('smart & permissive autotile rules: exact pieces, port sync, isolated orien
 });
 
 test('wide 47-tile corner merging turns adjacent 2x2 and 3x3 paths into one larger unified path', () => {
-  // Base tileset invariant covers 108 regions (100 base + 8 pathCliff) while wide specs cover all 31 valid (card, corners) x 4 wide families
-  assert.equal(ORTHO_TILESET_REGIONS.length, 108);
-  assert.equal(WIDE_ORTHO_TILE_SPECS.length, 31 * 4);
+  // Base tileset invariant covers 114 base regions (single-level, no pathCliff) while wide specs cover all 31 valid (card, corners) x 5 wide families
+  assert.equal(ORTHO_TILESET_REGIONS.length, 114);
+  assert.equal(WIDE_ORTHO_TILE_SPECS.length, 31 * 5);
 
   for (const spec of WIDE_ORTHO_TILE_SPECS) {
     assert.equal(isOrthoTileKey(spec.key), true);
@@ -655,33 +667,23 @@ test('railed platform canonicalization, effective platform grid, and courtyard b
   assert.equal(roadCenter?.key, 'pathDirt_0');
 });
 
-test('precipicios (pathCliff), bordes terreno, and Bomberman-exclusive escaleras madera (pathWoodStairs)', () => {
-  // Precipicios category is registered with real Row 7 sprites
-  const cliffCat = ORTHO_TILE_CATEGORIES.find((c) => c.id === 'pathCliff');
-  assert.ok(cliffCat);
-  assert.equal(cliffCat.label, 'Precipicios');
-  const cliffRegions = getOrthoTileRegionsByCategory('pathCliff');
-  assert.equal(cliffRegions.length, 8);
+test('single-level bordes terreno and Bomberman-exclusive escaleras madera (pathWoodStairs) with pathCliff removed', () => {
+  // Precipicios category is completely removed for a single-level game
+  const cliffCat = ORTHO_TILE_CATEGORIES.find((c) => (c.id as string) === 'pathCliff');
+  assert.equal(cliffCat, undefined);
 
-  // Steep cliff faces are non-walkable; stair treads & walkable terrace rims are NOT cliff-blocked
-  assert.equal(isCliffFloorKey('pathCliff_0'), true);
-  assert.equal(isCliffFloorKey('pathCliff_2'), true);
-  assert.equal(isCliffFloorKey('pathCliff_4'), true);
-  assert.equal(isCliffFloorKey('pathCliff_5'), true);
-  assert.equal(isCliffFloorKey('pathEdge_0'), true);
-  assert.equal(isCliffFloorKey('pathEdge_2'), true);
-  assert.equal(isCliffFloorKey('pathEdge_8'), true);
-  assert.equal(isCliffFloorKey('pathEdge_4'), false);
-  assert.equal(isCliffFloorKey('pathEdge_6'), false);
-  assert.equal(isCliffFloorKey('pathEdge_7'), false);
-  assert.equal(isCliffFloorKey('pathCliff_6'), false);
-
-  // Terrain edges & cliffs are preservable overlays when painting custom interior floors
-  assert.equal(isPreservableEdgeKey('pathEdge_4'), true);
-  assert.equal(isPreservableEdgeKey('pathEdge_8'), true);
-  assert.equal(isPreservableEdgeKey('pathCliff_2'), true);
-  assert.equal(isPreservableOverlayKey('pathCliff_5'), true);
+  // Decorative terrain borders remain preservable overlays when painting custom interior floors
+  for (const col of [0, 1, 2, 3, 4, 5, 8]) {
+    assert.equal(isPreservableEdgeKey(`pathEdge_${col}`), true);
+    assert.equal(isPreservableOverlayKey(`pathEdge_${col}`), true);
+  }
+  for (const col of [0, 1, 2, 3, 4, 5, 6, 7]) {
+    assert.equal(getOrthoTileRegion(`pathEdge_${col}` as OrthoTileKey)?.alphaKeyBg, true);
+    assert.equal(isOrthoTransparentOverlay(`pathEdge_${col}`), true);
+  }
   assert.equal(isPreservableEdgeKey('pathEdge_6'), false);
+  assert.equal(isPreservableEdgeKey('pathEdge_7'), false);
+  assert.equal(getOrthoTileRegion('pathEdge_8')?.alphaKeyBg, false);
 
   // Wooden stairs live in Puentes / Esc., canonicalize cleanly, and autotile in all 4 directions
   const bridgeRegions = getOrthoTileRegionsByCategory('pathBridge');
@@ -692,7 +694,55 @@ test('precipicios (pathCliff), bordes terreno, and Bomberman-exclusive escaleras
   assert.equal(isAnyStairsFloorKey('pathBridge_8'), true);
   assert.equal(getOrthoFamilyFromKey('pathWoodStairs_0'), 'woodStairs');
   assert.equal(canonicalizePlatformOverlayKey('pathWoodStairs_0', 1), `pathWoodStairs_m_${ORTHO_DIR_E | ORTHO_DIR_W}_0`);
-  assert.equal(canonicalizePlatformOverlayKey('pathCliff_2', 0), 'pathCliff_2');
+
+  // Patio piedra (pathPaving_*) is transparent, preservable over custom floors, and canonicalizes rotations
+  assert.equal(isPreservableOverlayKey('pathPaving_0'), true);
+  assert.equal(isPreservableOverlayKey('pathPaving_9'), true);
+  assert.equal(getOrthoTileRegion('pathPaving_0')?.alphaKeyBg, true);
+  assert.equal(getOrthoTileRegion('pathPaving_w_15_1')?.alphaKeyBg, true);
+  assert.equal(canonicalizePlatformOverlayKey('pathPaving_0', 1), 'pathPaving_1');
+  assert.equal(canonicalizePlatformOverlayKey('pathPaving_9', 1), 'pathPaving_10');
+
+  // All 4 Bordes terreno families have full 47-tile blob specs (188 total) & cross-border compatibility
+  assert.equal(EDGE_ORTHO_TILE_SPECS.length, 47 * 4);
+  const edgeFamilies: OrthoAutotileFamily[] = ['edgeDirt', 'edgeStone', 'edgeRim', 'edgeTerrace'];
+  for (const a of edgeFamilies) {
+    assert.equal(isEdgeAutotileFamily(a), true);
+    assert.equal(areOrthoFamiliesCompatible(a, 'stairs'), true);
+    for (const b of edgeFamilies) {
+      assert.equal(areOrthoFamiliesCompatible(a, b), true);
+    }
+  }
+  assert.equal(getOrthoFamilyFromKey('pathEdge_0'), 'edgeDirt');
+  assert.equal(getOrthoFamilyFromKey('pathEdge_2'), 'edgeStone');
+  assert.equal(getOrthoFamilyFromKey('pathEdge_4'), 'edgeRim');
+  assert.equal(getOrthoFamilyFromKey('pathEdge_8'), 'edgeTerrace');
+  assert.equal(canonicalizePlatformOverlayKey(`pathEdge_r_${ORTHO_DIR_N | ORTHO_DIR_E}_0`, 1), `pathEdge_r_${ORTHO_DIR_E | ORTHO_DIR_S}_0`);
 });
+
+test('water & lava tiles are non-walkable hazards unless crossed by a bridge or staircase overlay', () => {
+  for (const waterKey of ['water_0', 'pathWater_0', 'pathWater_w_15_15', 'pathFill_9', 'pathFill_10']) {
+    assert.equal(isWaterSurfaceKey(waterKey), true);
+    assert.equal(isLavaSurfaceKey(waterKey), false);
+    assert.equal(isHazardousFloorKey(waterKey, null), true);
+    assert.equal(isHazardousFloorKey(waterKey, 'pathBridge_0'), false);
+    assert.equal(isHazardousFloorKey(waterKey, 'pathStairs_m_10_0'), false);
+    assert.equal(isHazardousFloorKey(waterKey, 'pathWoodStairs_0'), false);
+  }
+  for (const lavaKey of ['pathLava_0', 'pathLava_w_15_15', 'pathFill_12', 'pathFill_13']) {
+    assert.equal(isLavaSurfaceKey(lavaKey), true);
+    assert.equal(isWaterSurfaceKey(lavaKey), false);
+    assert.equal(isHazardousFloorKey(lavaKey, null), true);
+    assert.equal(isHazardousFloorKey(lavaKey, 'pathBridge_0'), false);
+    assert.equal(isHazardousFloorKey(lavaKey, 'pathWoodStairs_1'), false);
+  }
+  // Ribera grass (pathFill_2) & terra grass (pathFill_0) remain safe walkable terrain
+  assert.equal(isHazardousFloorKey('pathFill_2', null), false);
+  assert.equal(isHazardousFloorKey('pathFill_0', null), false);
+  assert.equal(isWalkableCrossingKey('pathBridge_0'), true);
+  assert.equal(isWalkableCrossingKey('pathWoodStairs_0'), true);
+  assert.equal(isWalkableCrossingKey('wood_2'), true);
+});
+
 
 

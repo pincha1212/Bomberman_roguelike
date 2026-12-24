@@ -10,6 +10,10 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
     function isValidUser(data) {
       return data.keys().hasAll(['userId', 'displayName', 'bestScore', 'bestDepth'])
         && data.keys().hasOnly(['userId', 'displayName', 'photoURL', 'bestScore', 'bestDepth', 'totalRuns', 'totalKills', 'updatedAt'])
@@ -31,6 +35,79 @@ service cloud.firestore {
         && data.kills is int && data.kills >= 0;
     }
 
+    function isValidRecommendedMode(mode) {
+      return mode in ['any', 'roguelike', 'coop', 'ffa', 'teams2v2', 'survival'];
+    }
+
+    function isValidBiomeTheme(theme) {
+      return theme in ['stone', 'ice', 'volcanic', 'moss', 'coral', 'obsidian', 'sandstone'];
+    }
+
+    function isValidMapGeometry(g) {
+      return g is map
+        && g.keys().hasAll([
+          'version', 'width', 'height', 'tilesRows', 'rotationsRows', 'voidRows',
+          'floorPalette', 'floorRows', 'floorRotRows', 'overlayPalette', 'overlayRows',
+          'edgeStairsRows', 'wallThemePalette', 'wallThemeRows', 'rails', 'customSpawns', 'props'
+        ])
+        && g.keys().hasOnly([
+          'version', 'width', 'height', 'wallTheme', 'floorTheme', 'tilesRows', 'rotationsRows', 'voidRows',
+          'floorPalette', 'floorRows', 'floorRotRows', 'overlayPalette', 'overlayRows',
+          'edgeStairsRows', 'wallThemePalette', 'wallThemeRows', 'floorThemePalette', 'floorThemeRows',
+          'rails', 'customSpawns', 'props', 'defaultRules'
+        ])
+        && g.version == 3
+        && g.width is int && g.width >= 13 && g.width <= 50
+        && g.height is int && g.height >= 13 && g.height <= 50
+        && (!('wallTheme' in g) || isValidBiomeTheme(g.wallTheme))
+        && (!('floorTheme' in g) || isValidBiomeTheme(g.floorTheme))
+        && g.tilesRows is list && g.tilesRows.size() == g.height
+        && g.rotationsRows is list && g.rotationsRows.size() == g.height
+        && g.voidRows is list && (g.voidRows.size() == 0 || g.voidRows.size() == g.height)
+        && g.floorPalette is list && g.floorPalette.size() <= 200
+        && g.floorRows is list && (g.floorRows.size() == 0 || g.floorRows.size() == g.height)
+        && g.floorRotRows is list && (g.floorRotRows.size() == 0 || g.floorRotRows.size() == g.height)
+        && g.overlayPalette is list && g.overlayPalette.size() <= 120
+        && g.overlayRows is list && (g.overlayRows.size() == 0 || g.overlayRows.size() == g.height)
+        && g.edgeStairsRows is list && (g.edgeStairsRows.size() == 0 || g.edgeStairsRows.size() == g.height)
+        && g.wallThemePalette is list && g.wallThemePalette.size() <= 12
+        && g.wallThemeRows is list && (g.wallThemeRows.size() == 0 || g.wallThemeRows.size() == g.height)
+        && (!('floorThemePalette' in g) || (g.floorThemePalette is list && g.floorThemePalette.size() <= 12))
+        && (!('floorThemeRows' in g) || (g.floorThemeRows is list && (g.floorThemeRows.size() == 0 || g.floorThemeRows.size() == g.height)))
+        && g.rails is list && g.rails.size() <= 400
+        && g.customSpawns is list && (g.customSpawns.size() == 0 || g.customSpawns.size() == 4)
+        && g.props is list && g.props.size() <= 180;
+    }
+
+    function isValidCommunityMap(data) {
+      return data.keys().hasAll([
+          'authorId', 'authorName', 'name', 'description', 'recommendedMode',
+          'isPublic', 'likesCount', 'playsCount', 'geometry', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'authorId', 'authorName', 'name', 'description', 'recommendedMode',
+          'isPublic', 'likesCount', 'playsCount', 'geometry', 'createdAt', 'updatedAt'
+        ])
+        && data.authorId is string && data.authorId.size() > 0 && data.authorId.size() <= 128
+        && data.authorName is string && data.authorName.size() > 0 && data.authorName.size() <= 48
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 32
+        && data.description is string && data.description.size() <= 180
+        && isValidRecommendedMode(data.recommendedMode)
+        && data.isPublic is bool
+        && data.likesCount is int && data.likesCount >= 0
+        && data.playsCount is int && data.playsCount >= 0
+        && isValidMapGeometry(data.geometry)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMapLike(data) {
+      return data.keys().hasAll(['userId', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'createdAt'])
+        && data.userId is string
+        && data.createdAt is timestamp;
+    }
+
     match /users/{userId} {
       allow read: if isAuthenticated();
       allow write: if isOwner(userId) && isValidUser(request.resource.data);
@@ -47,6 +124,87 @@ service cloud.firestore {
         && isValidLeaderboardEntry(request.resource.data);
       allow delete: if isAuthenticated()
         && resource.data.userId == request.auth.uid;
+    }
+
+    match /community_maps/{mapId} {
+      allow get: if isValidId(mapId)
+        && (resource.data.isPublic == true || (isAuthenticated() && resource.data.authorId == request.auth.uid));
+      allow list: if resource.data.isPublic == true
+        || (isAuthenticated() && resource.data.authorId == request.auth.uid);
+
+      allow create: if isAuthenticated()
+        && isValidId(mapId)
+        && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.likesCount == 0
+        && request.resource.data.playsCount == 0
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && isValidCommunityMap(request.resource.data);
+
+      allow update: if isAuthenticated() && isValidId(mapId) && (
+        // 1. Author edit of map metadata/geometry
+        (
+          resource.data.authorId == request.auth.uid
+          && request.resource.data.authorId == resource.data.authorId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.likesCount == resource.data.likesCount
+          && request.resource.data.playsCount == resource.data.playsCount
+          && request.resource.data.updatedAt == request.time
+          && isValidCommunityMap(request.resource.data)
+        )
+        // 2. Play counter increment on public maps
+        || (
+          resource.data.isPublic == true
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['playsCount', 'updatedAt'])
+          && request.resource.data.playsCount is int
+          && request.resource.data.playsCount == resource.data.playsCount + 1
+          && request.resource.data.updatedAt == request.time
+        )
+        // 3. Atomic like counter sync verified against /likes/{uid}
+        || (
+          resource.data.isPublic == true
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount', 'updatedAt'])
+          && request.resource.data.likesCount is int
+          && request.resource.data.likesCount >= 0
+          && request.resource.data.updatedAt == request.time
+          && (
+            (
+              !exists(/databases/$(database)/documents/community_maps/$(mapId)/likes/$(request.auth.uid))
+              && existsAfter(/databases/$(database)/documents/community_maps/$(mapId)/likes/$(request.auth.uid))
+              && request.resource.data.likesCount == resource.data.likesCount + 1
+            )
+            || (
+              exists(/databases/$(database)/documents/community_maps/$(mapId)/likes/$(request.auth.uid))
+              && !existsAfter(/databases/$(database)/documents/community_maps/$(mapId)/likes/$(request.auth.uid))
+              && request.resource.data.likesCount == resource.data.likesCount - 1
+            )
+          )
+        )
+      );
+
+      allow delete: if isAuthenticated()
+        && isValidId(mapId)
+        && resource.data.authorId == request.auth.uid;
+
+      match /likes/{userId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidId(mapId)
+          && isValidMapLike(request.resource.data)
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && getAfter(/databases/$(database)/documents/community_maps/$(mapId)).data.likesCount
+            == get(/databases/$(database)/documents/community_maps/$(mapId)).data.likesCount + 1;
+        allow delete: if isOwner(userId)
+          && isValidId(mapId)
+          && getAfter(/databases/$(database)/documents/community_maps/$(mapId)).data.likesCount
+            == get(/databases/$(database)/documents/community_maps/$(mapId)).data.likesCount - 1;
+      }
+    }
+
+    // Default deny for all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

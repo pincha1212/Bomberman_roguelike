@@ -36,6 +36,7 @@ import {
   directionsToOrthoMask,
   getEditorRailPorts,
 } from './minecart';
+import { isValidFloorBiomeId } from './floorBiomePalette';
 import { isBossStage } from './rules';
 import {
   TileType,
@@ -60,6 +61,19 @@ import {
   type MapShapePreset,
   type MapShapePresetMeta,
 } from './mapBiomeGenerator';
+import {
+  autoGenerateEdgeStairs,
+  getEdgeClosedMask,
+  sanitizeEdgeStairsGrid,
+} from './terrainBarriers';
+import {
+  autoDecorateMap,
+  isMapPropKind,
+  sanitizeMapProps,
+  type MapProp,
+  type MapPropKind,
+} from './mapProps';
+import { normalizeMatchRuleset, type MatchRulesetConfig } from './modes';
 
 export {
   MAP_GENERATION_STYLES,
@@ -91,6 +105,7 @@ export type ToolMode =
   | 'paint'
   | 'floor'
   | 'eraseFloor'
+  | 'edgeStair'
   | 'void'
   | 'restoreVoid'
   | 'rotate'
@@ -99,7 +114,11 @@ export type ToolMode =
   | 'spawn1'
   | 'spawn2'
   | 'spawn3'
-  | 'spawn4';
+  | 'spawn4'
+  | 'prop'
+  | 'eraseProp'
+  | 'floorTheme'
+  | 'eraseFloorTheme';
 
 export const CUSTOM_MAP_WIDTH = 30;
 export const CUSTOM_MAP_HEIGHT = 26;
@@ -128,12 +147,17 @@ export interface CustomMapData {
   floorTiles: (AnyFloorTileKey | null)[][];
   floorRotations: TileRotation[][];
   platformOverlays?: (OrthoTileKey | null)[][];
+  edgeStairs?: (number | null)[][];
   voidMask: boolean[][];
   rails: CustomRailTile[];
   customSpawns?: GridPoint[];
   targetLevel?: number | null;
   wallTheme?: WallThemeId;
   wallThemes?: (WallThemeId | null)[][];
+  floorTheme?: WallThemeId;
+  floorThemes?: (WallThemeId | null)[][];
+  props?: MapProp[];
+  defaultRules?: MatchRulesetConfig;
 }
 
 export interface MapStorage {
@@ -224,6 +248,63 @@ export function applyWallThemeToLayer(
     ...map,
     ...(target === 'both' ? { wallTheme: theme } : {}),
     wallThemes: compactWallThemes(wallThemes),
+  };
+}
+
+export function createEmptyFloorThemeGrid(
+  width: number,
+  height: number
+): (WallThemeId | null)[][] {
+  return Array.from({ length: height }, () => Array.from({ length: width }, () => null));
+}
+
+function cloneFloorThemeGrid(
+  map: Pick<CustomMapData, 'width' | 'height' | 'floorThemes'>
+): (WallThemeId | null)[][] {
+  if (!map.floorThemes) {
+    return createEmptyFloorThemeGrid(map.width, map.height);
+  }
+  return Array.from({ length: map.height }, (_, y) =>
+    Array.from({ length: map.width }, (_, x) => map.floorThemes?.[y]?.[x] ?? null)
+  );
+}
+
+function compactFloorThemes(
+  floorThemes: (WallThemeId | null)[][]
+): (WallThemeId | null)[][] | undefined {
+  return floorThemes.some((row) => row.some((cell) => cell !== null)) ? floorThemes : undefined;
+}
+
+export function applyFloorThemeToMap(
+  map: CustomMapData,
+  theme: WallThemeId,
+  options?: { clearOverrides?: boolean; linkWalls?: boolean }
+): CustomMapData {
+  const clearOverrides = options?.clearOverrides ?? false;
+  const linkWalls = options?.linkWalls ?? false;
+  return {
+    ...map,
+    floorTheme: theme,
+    ...(clearOverrides ? { floorThemes: undefined } : {}),
+    ...(linkWalls ? { wallTheme: theme } : {}),
+  };
+}
+
+export function paintFloorThemeCell(
+  map: CustomMapData,
+  x: number,
+  y: number,
+  theme: WallThemeId | null
+): CustomMapData {
+  if (x < 0 || y < 0 || x >= map.width || y >= map.height) return map;
+  if (isVoidCell(map.voidMask, x, y) && !isCellVoidBridged(map, x, y)) return map;
+  const currentVal = map.floorThemes?.[y]?.[x] ?? null;
+  if (currentVal === theme) return map;
+  const floorThemes = cloneFloorThemeGrid(map);
+  floorThemes[y][x] = theme;
+  return {
+    ...map,
+    floorThemes: compactFloorThemes(floorThemes),
   };
 }
 
@@ -774,6 +855,20 @@ export function trimMapToActiveBounds(map: CustomMapData): CustomMapData {
     }
   }
 
+  const edgeStairsRaw: (number | null)[][] = Array.from({ length: height }, (_, y) =>
+    Array.from({ length: width }, (_, x) => {
+      const sx = x + offsetX;
+      const sy = y + offsetY;
+      return !voidMask[y][x] ? (map.edgeStairs?.[sy]?.[sx] ?? null) : null;
+    })
+  );
+  const edgeStairs = sanitizeEdgeStairsGrid(
+    edgeStairsRaw,
+    floorTiles,
+    floorRotations,
+    compactPlatformOverlays(platformOverlays)
+  );
+
   return {
     ...map,
     width,
@@ -783,6 +878,7 @@ export function trimMapToActiveBounds(map: CustomMapData): CustomMapData {
     floorTiles,
     floorRotations,
     platformOverlays: compactPlatformOverlays(platformOverlays),
+    ...(edgeStairs ? { edgeStairs } : {}),
     voidMask,
     rails,
     wallThemes: compactWallThemes(wallThemes),
@@ -1041,9 +1137,21 @@ export function connectAllMapPaths(map: CustomMapData): CustomMapData {
         changed = true;
       }
     }
-    return changed
-      ? { ...map, floorTiles, floorRotations, platformOverlays: compactPlatformOverlays(platformOverlays) }
-      : map;
+    if (!changed) return map;
+    const compacted = compactPlatformOverlays(platformOverlays);
+    const edgeStairs = sanitizeEdgeStairsGrid(
+      map.edgeStairs,
+      floorTiles,
+      floorRotations,
+      compacted
+    );
+    return {
+      ...map,
+      floorTiles,
+      floorRotations,
+      platformOverlays: compacted,
+      ...(edgeStairs ? { edgeStairs } : { edgeStairs: undefined }),
+    };
   }
 
   const updates = computeOrthoBoardReconnectUpdates(floorTiles, map.voidMask, {
@@ -1059,7 +1167,19 @@ export function connectAllMapPaths(map: CustomMapData): CustomMapData {
       changed = true;
     }
   }
-  return changed ? { ...map, floorTiles, floorRotations } : map;
+  if (!changed) return map;
+  const edgeStairs = sanitizeEdgeStairsGrid(
+    map.edgeStairs,
+    floorTiles,
+    floorRotations,
+    map.platformOverlays
+  );
+  return {
+    ...map,
+    floorTiles,
+    floorRotations,
+    ...(edgeStairs ? { edgeStairs } : { edgeStairs: undefined }),
+  };
 }
 
 /**
@@ -1738,7 +1858,24 @@ export function generateRandomMapLayers(
   }
 
   ensureSolidPerimeterWalls(current.tiles, current.voidMask, current.floorTiles, current.platformOverlays);
-  return current;
+  const edgeStairs = layers.floors || layers.walls
+    ? autoGenerateEdgeStairs(
+        current.tiles,
+        current.floorTiles,
+        current.floorRotations,
+        current.platformOverlays,
+        current.voidMask
+      )
+    : sanitizeEdgeStairsGrid(
+        current.edgeStairs,
+        current.floorTiles,
+        current.floorRotations,
+        current.platformOverlays
+      );
+  return {
+    ...current,
+    ...(edgeStairs ? { edgeStairs } : { edgeStairs: undefined }),
+  };
 }
 
 export function generateRandomMapContent(
@@ -1919,6 +2056,18 @@ export function createMapFromGameLevel(
   clearSpawnAreas(tiles, rotations, voidMask, customSpawns, floorTiles, platformOverlays);
   ensureSolidPerimeterWalls(tiles, voidMask, floorTiles, platformOverlays);
 
+  const edgeStairs = sanitizeEdgeStairsGrid(
+    generated.edgeStairs,
+    floorTiles,
+    floorRotations,
+    platformOverlays
+  );
+
+  const floorThemes = generated.floorThemes
+    ? compactFloorThemes(generated.floorThemes.map((row) => [...row]))
+    : undefined;
+  const resolvedFloorTheme = generated.floorTheme ?? generated.wallTheme;
+
   return {
     version: 3,
     name: `Nivel ${level}`,
@@ -1929,12 +2078,15 @@ export function createMapFromGameLevel(
     floorTiles,
     floorRotations,
     ...(platformOverlays ? { platformOverlays } : {}),
+    ...(edgeStairs ? { edgeStairs } : {}),
     voidMask,
     rails,
     ...(customSpawns ? { customSpawns } : {}),
     targetLevel: level,
     ...(generated.wallTheme ? { wallTheme: generated.wallTheme } : {}),
     ...(wallThemes ? { wallThemes } : {}),
+    ...(resolvedFloorTheme ? { floorTheme: resolvedFloorTheme } : {}),
+    ...(floorThemes ? { floorThemes } : {}),
   };
 }
 
@@ -2007,6 +2159,26 @@ export function resizeCustomMap(
     }
   }
 
+  const compactedOverlays = compactPlatformOverlays(platformOverlays);
+  const edgeStairsRaw: (number | null)[][] = Array.from({ length: height }, (_, y) =>
+    Array.from({ length: width }, (_, x) =>
+      !voidMask[y][x] ? (value.edgeStairs?.[y]?.[x] ?? null) : null
+    )
+  );
+  const edgeStairs = sanitizeEdgeStairsGrid(
+    edgeStairsRaw,
+    floorTiles,
+    floorRotations,
+    compactedOverlays
+  );
+
+  const floorThemes = createEmptyFloorThemeGrid(width, height);
+  for (let y = 0; y < Math.min(value.height, height); y++) {
+    for (let x = 0; x < Math.min(value.width, width); x++) {
+      floorThemes[y][x] = value.floorThemes?.[y]?.[x] ?? null;
+    }
+  }
+
   ensureSolidPerimeterWalls(tiles, voidMask, floorTiles, platformOverlays);
   return {
     version: 3,
@@ -2017,13 +2189,16 @@ export function resizeCustomMap(
     rotations,
     floorTiles,
     floorRotations,
-    platformOverlays: compactPlatformOverlays(platformOverlays),
+    platformOverlays: compactedOverlays,
+    ...(edgeStairs ? { edgeStairs } : {}),
     voidMask,
     rails,
     customSpawns: value.customSpawns,
     targetLevel: value.targetLevel ?? null,
     ...(value.wallTheme ? { wallTheme: value.wallTheme } : {}),
     wallThemes: compactWallThemes(wallThemes),
+    ...(value.floorTheme ? { floorTheme: value.floorTheme } : {}),
+    floorThemes: compactFloorThemes(floorThemes),
   };
 }
 
@@ -2043,11 +2218,16 @@ export function normalizeCustomMapData(value: unknown): CustomMapData | null {
     floorTiles?: unknown;
     floorRotations?: unknown;
     platformOverlays?: unknown;
+    edgeStairs?: unknown;
     voidMask?: unknown;
     rails?: unknown;
     targetLevel?: unknown;
     wallTheme?: unknown;
     wallThemes?: unknown;
+    floorTheme?: unknown;
+    floorThemes?: unknown;
+    props?: unknown;
+    defaultRules?: unknown;
   };
   const isV1 = c.version === 1;
   const isV2 = c.version === 2;
@@ -2290,6 +2470,64 @@ export function normalizeCustomMapData(value: unknown): CustomMapData | null {
     wallThemesGrid = compactWallThemes(parsedGrid);
   }
 
+  let edgeStairs: (number | null)[][] | undefined = undefined;
+  if (c.edgeStairs !== undefined) {
+    if (!Array.isArray(c.edgeStairs) || c.edgeStairs.length !== height) return null;
+    const rawEdgeStairs: (number | null)[][] = [];
+    for (let y = 0; y < height; y++) {
+      const row = c.edgeStairs[y];
+      if (!Array.isArray(row) || row.length !== width) return null;
+      const outRow: (number | null)[] = [];
+      for (let x = 0; x < width; x++) {
+        const cell = row[x];
+        if (cell === null || cell === undefined || cell === 0) {
+          outRow.push(null);
+        } else if (typeof cell === 'number' && Number.isInteger(cell) && cell >= 0 && cell <= 15) {
+          outRow.push(cell);
+        } else {
+          return null;
+        }
+      }
+      rawEdgeStairs.push(outRow);
+    }
+    edgeStairs = sanitizeEdgeStairsGrid(
+      rawEdgeStairs,
+      floorTiles,
+      floorRotations,
+      compactPlatformOverlays(platformOverlays)
+    );
+  }
+
+  let floorTheme: WallThemeId | undefined = undefined;
+  if (c.floorTheme !== undefined) {
+    if (isValidFloorBiomeId(c.floorTheme)) floorTheme = c.floorTheme;
+    else return null;
+  }
+
+  let floorThemesGrid: (WallThemeId | null)[][] | undefined = undefined;
+  if (c.floorThemes !== undefined) {
+    if (!Array.isArray(c.floorThemes) || c.floorThemes.length !== height) return null;
+    const parsedGrid = createEmptyFloorThemeGrid(width, height);
+    for (let y = 0; y < height; y++) {
+      const row = c.floorThemes[y];
+      if (!Array.isArray(row) || row.length !== width) return null;
+      for (let x = 0; x < width; x++) {
+        const cell = row[x];
+        if (cell === null || cell === undefined) {
+          parsedGrid[y][x] = null;
+        } else if (isValidFloorBiomeId(cell)) {
+          parsedGrid[y][x] = cell;
+        } else {
+          return null;
+        }
+      }
+    }
+    floorThemesGrid = compactFloorThemes(parsedGrid);
+  }
+
+  const props = sanitizeMapProps((c as { props?: unknown }).props, width, height, tiles, voidMask);
+  const defaultRules = normalizeMatchRuleset((c as { defaultRules?: unknown }).defaultRules);
+
   const name = typeof c.name === 'string' ? c.name.trim().slice(0, 32) : '';
   const compactedOverlays = compactPlatformOverlays(platformOverlays);
   return {
@@ -2302,12 +2540,17 @@ export function normalizeCustomMapData(value: unknown): CustomMapData | null {
     floorTiles,
     floorRotations,
     ...(compactedOverlays ? { platformOverlays: compactedOverlays } : {}),
+    ...(edgeStairs ? { edgeStairs } : {}),
     voidMask,
     rails,
     customSpawns,
     targetLevel,
     ...(wallTheme ? { wallTheme } : {}),
     ...(wallThemesGrid ? { wallThemes: wallThemesGrid } : {}),
+    ...(floorTheme ? { floorTheme } : {}),
+    ...(floorThemesGrid ? { floorThemes: floorThemesGrid } : {}),
+    ...(props ? { props } : {}),
+    ...(defaultRules ? { defaultRules } : {}),
   };
 }
 
@@ -2362,11 +2605,21 @@ export interface MapEditorCellActionOptions {
   selectedWallTheme?: WallThemeId;
   selectedRail?: EditorRailKind;
   selectedFloorKey?: AnyFloorTileKey;
+  selectedFloorTheme?: WallThemeId;
+  selectedPropKind?: MapPropKind;
   rotation?: TileRotation;
   autoConnectOrtho?: boolean;
   autoConnectRails?: boolean;
   preserveRailings?: boolean;
   isInitialClick?: boolean;
+}
+
+export function autoDecorateCustomMap(map: CustomMapData, seed?: number): CustomMapData {
+  const props = autoDecorateMap(map, seed);
+  return {
+    ...map,
+    props: props.length > 0 ? props : undefined,
+  };
 }
 
 export interface MapEditorCellActionResult {
@@ -2446,7 +2699,14 @@ export function applyMapEditorCellAction(
   const isInitialClick = opts.isInitialClick ?? false;
 
   if (editScope === 'floor') {
-    if (mode !== 'floor' && mode !== 'eraseFloor' && mode !== 'rotate') {
+    if (
+      mode !== 'floor' &&
+      mode !== 'eraseFloor' &&
+      mode !== 'floorTheme' &&
+      mode !== 'eraseFloorTheme' &&
+      mode !== 'rotate' &&
+      mode !== 'edgeStair'
+    ) {
       return {
         next: null,
         notice: 'Modo Solo Suelo: las paredes y bloques destruibles están protegidos.',
@@ -2501,6 +2761,43 @@ export function applyMapEditorCellAction(
   const existingRail = current.rails.find((r) => r.gx === x && r.gy === y);
   const isBlockedWall = (cx: number, cy: number) => current.tiles[cy]?.[cx] === TileType.WALL;
 
+  if (mode === 'prop') {
+    const kind = opts.selectedPropKind;
+    if (!kind || !isMapPropKind(kind)) return { next: null };
+    if (x <= 0 || y <= 0 || x >= current.width - 1 || y >= current.height - 1) {
+      return { next: null, notice: 'No se pueden colocar decoraciones en el borde exterior.' };
+    }
+    if (cellIsVoid || current.tiles[y][x] !== TileType.EMPTY) {
+      return { next: null, notice: 'Las decoraciones solo van en casillas transitables vacías.' };
+    }
+    const prevProps = current.props ?? [];
+    const existing = prevProps.find((p) => p.gx === x && p.gy === y);
+    if (existing && existing.kind === kind) return { next: null };
+    const nextProps: MapProp[] = [
+      ...prevProps.filter((p) => !(p.gx === x && p.gy === y)),
+      { gx: x, gy: y, kind, variant: (x * 7 + y * 13) % 4 },
+    ];
+    return { next: { ...current, props: nextProps } };
+  }
+
+  if (mode === 'eraseProp') {
+    const prevProps = current.props ?? [];
+    const nextProps = prevProps.filter((p) => !(p.gx === x && p.gy === y));
+    if (nextProps.length === prevProps.length) return { next: null };
+    return { next: { ...current, props: nextProps.length > 0 ? nextProps : undefined } };
+  }
+
+  if (mode === 'floorTheme') {
+    const theme = opts.selectedFloorTheme ?? current.floorTheme ?? current.wallTheme ?? 'stone';
+    const next = paintFloorThemeCell(current, x, y, theme);
+    return { next: next === current ? null : next };
+  }
+
+  if (mode === 'eraseFloorTheme') {
+    const next = paintFloorThemeCell(current, x, y, null);
+    return { next: next === current ? null : next };
+  }
+
   if (mode === 'void') {
     if (cellIsVoid) return { next: null };
     const voidMask = current.voidMask.map((row, ry) => (ry === y ? [...row] : row));
@@ -2510,6 +2807,7 @@ export function applyMapEditorCellAction(
     const floorRotations = current.floorRotations.map((row) => [...row]);
     const platformOverlays = clonePlatformOverlayGrid(current);
     const wallThemes = cloneWallThemeGrid(current);
+    const floorThemes = cloneFloorThemeGrid(current);
     voidMask[y][x] = true;
     tiles[y][x] = TileType.WALL;
     rotations[y][x] = 0;
@@ -2517,6 +2815,7 @@ export function applyMapEditorCellAction(
     floorRotations[y][x] = 0;
     platformOverlays[y][x] = null;
     wallThemes[y][x] = null;
+    floorThemes[y][x] = null;
     const rails = current.rails.filter((r) => r.gx !== x || r.gy !== y);
     if (autoConnectOrtho) {
       applyPlatformAndRoadNeighborRefresh(
@@ -2539,6 +2838,7 @@ export function applyMapEditorCellAction(
         floorRotations,
         platformOverlays: compactPlatformOverlays(platformOverlays),
         wallThemes: compactWallThemes(wallThemes),
+        floorThemes: compactFloorThemes(floorThemes),
         rails,
       },
     };
@@ -2609,6 +2909,59 @@ export function applyMapEditorCellAction(
       next: null,
       notice:
         'Usá RESTAURAR para recuperar esta casilla recortada o elegí un puente para cruzar el vacío.',
+    };
+  }
+
+  if (mode === 'edgeStair') {
+    if (isRailedPlatformKey(activeRailingKey)) {
+      return {
+        next: null,
+        notice: 'Las barandas se abren solas al conectar otra pieza de madera o puente.',
+      };
+    }
+    const closedMask = getEdgeClosedMask(
+      existingFloor,
+      current.floorRotations[y]?.[x] ?? 0,
+      existingOverlay
+    );
+    if (closedMask === 0) {
+      return {
+        next: null,
+        notice: 'Colocá primero un borde de terreno para añadir una escalera de cruce.',
+      };
+    }
+    // rotation 0=N (bit 1), 1=E (bit 2), 2=S (bit 4), 3=W (bit 8)
+    const preferredBit = 1 << (rotation & 3);
+    const targetBit =
+      (closedMask & preferredBit) !== 0
+        ? preferredBit
+        : ([1, 2, 4, 8].find((bit) => (closedMask & bit) !== 0) ?? 0);
+    if (!targetBit) {
+      return { next: null };
+    }
+    const nextEdgeStairs: (number | null)[][] = Array.from({ length: current.height }, (_, ry) =>
+      Array.from({ length: current.width }, (_, rx) => current.edgeStairs?.[ry]?.[rx] ?? null)
+    );
+    const prevMask = (nextEdgeStairs[y][x] ?? 0) & closedMask;
+    const toggledMask = prevMask ^ targetBit;
+    nextEdgeStairs[y][x] = toggledMask > 0 ? toggledMask : null;
+    const sanitized = sanitizeEdgeStairsGrid(
+      nextEdgeStairs,
+      current.floorTiles,
+      current.floorRotations,
+      current.platformOverlays
+    );
+    const sideLabel =
+      targetBit === 1 ? 'Norte' : targetBit === 2 ? 'Este' : targetBit === 4 ? 'Sur' : 'Oeste';
+    const added = (toggledMask & targetBit) !== 0;
+    return {
+      next: {
+        ...current,
+        edgeStairs: sanitized,
+      },
+      notice: added
+        ? `Escalera de cruce añadida en borde ${sideLabel}.`
+        : `Escalera de cruce quitada del borde ${sideLabel}.`,
     };
   }
 
@@ -3587,4 +3940,302 @@ export function deleteLevelOverride(level: number, storage?: MapStorage): boolea
   } catch {
     return false;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Bulk Editing Tools: Symmetry, Rectangles, Lines, Flood Fill & Quick Macros
+// ---------------------------------------------------------------------------
+
+export type EditorDrawShape = 'brush' | 'fill' | 'rect' | 'line' | 'eyedropper';
+export type EditorSymmetryMode = 'none' | 'h' | 'v' | 'hv';
+
+export function expandSymmetricPoints(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  symmetry: EditorSymmetryMode
+): GridPoint[] {
+  const candidates: GridPoint[] = [{ x, y }];
+  const mx = width - 1 - x;
+  const my = height - 1 - y;
+  if (symmetry === 'h' || symmetry === 'hv') candidates.push({ x: mx, y });
+  if (symmetry === 'v' || symmetry === 'hv') candidates.push({ x, y: my });
+  if (symmetry === 'hv') candidates.push({ x: mx, y: my });
+
+  const seen = new Set<string>();
+  const out: GridPoint[] = [];
+  for (const pt of candidates) {
+    if (pt.x < 0 || pt.y < 0 || pt.x >= width || pt.y >= height) continue;
+    const key = `${pt.x},${pt.y}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(pt);
+  }
+  return out;
+}
+
+export function getRectCells(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  hollow = false
+): GridPoint[] {
+  const minX = Math.min(x0, x1);
+  const maxX = Math.max(x0, x1);
+  const minY = Math.min(y0, y1);
+  const maxY = Math.max(y0, y1);
+  const out: GridPoint[] = [];
+  for (let y = minY; y <= maxY; y++) {
+    for (let x = minX; x <= maxX; x++) {
+      if (hollow && x !== minX && x !== maxX && y !== minY && y !== maxY) continue;
+      out.push({ x, y });
+    }
+  }
+  return out;
+}
+
+export interface BulkEditResult {
+  next: CustomMapData | null;
+  count: number;
+  notice?: string;
+}
+
+export function applyMapEditorCellsBatch(
+  current: CustomMapData,
+  points: readonly GridPoint[],
+  opts: MapEditorCellActionOptions
+): BulkEditResult {
+  let state = current;
+  let changed = false;
+  let count = 0;
+  let notice: string | undefined;
+  const seen = new Set<string>();
+
+  for (const pt of points) {
+    if (pt.x < 0 || pt.y < 0 || pt.x >= current.width || pt.y >= current.height) continue;
+    const key = `${pt.x},${pt.y}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const res = applyMapEditorCellAction(state, pt.x, pt.y, {
+      ...opts,
+      isInitialClick: count === 0 && Boolean(opts.isInitialClick),
+    });
+    if (res.notice) notice = res.notice;
+    if (res.next) {
+      state = res.next;
+      changed = true;
+      count += 1;
+    }
+  }
+
+  return { next: changed ? state : null, count, notice };
+}
+
+export function applyMapEditorFloodFill(
+  current: CustomMapData,
+  startX: number,
+  startY: number,
+  opts: MapEditorCellActionOptions,
+  symmetry: EditorSymmetryMode = 'none'
+): BulkEditResult {
+  const { width, height } = current;
+  if (startX < 0 || startY < 0 || startX >= width || startY >= height) {
+    return { next: null, count: 0 };
+  }
+
+  const mode = opts.mode;
+  const seeds = expandSymmetricPoints(startX, startY, width, height, symmetry);
+  const visited = new Set<string>();
+  const targets: GridPoint[] = [];
+
+  const getSignature = (x: number, y: number): string => {
+    const voided = isVoidCell(current.voidMask, x, y);
+    if (mode === 'void') return voided ? 'V' : 'A';
+    if (mode === 'restoreVoid') return voided ? 'V' : 'A';
+    if (voided && !isCellVoidBridged(current, x, y)) return 'VOID_LOCKED';
+    if (mode === 'paint') {
+      return `T:${current.tiles[y][x]}`;
+    }
+    if (mode === 'rail' || mode === 'eraseRail') {
+      const hasRail = current.rails.some((r) => r.gx === x && r.gy === y);
+      return `R:${current.tiles[y][x]}:${hasRail ? 1 : 0}`;
+    }
+    if (mode === 'floor' || mode === 'eraseFloor') {
+      const f = current.floorTiles[y]?.[x] ?? 'NONE';
+      const ov = current.platformOverlays?.[y]?.[x] ?? 'NONE';
+      return `F:${current.tiles[y][x]}:${f}:${ov}`;
+    }
+    if (mode === 'floorTheme' || mode === 'eraseFloorTheme') {
+      const ft = current.floorThemes?.[y]?.[x] ?? 'GLOBAL';
+      return `FT:${ft}`;
+    }
+    return `T:${current.tiles[y][x]}`;
+  };
+
+  for (const seed of seeds) {
+    const sig = getSignature(seed.x, seed.y);
+    if (sig === 'VOID_LOCKED' && mode !== 'restoreVoid') continue;
+    const queue: GridPoint[] = [seed];
+    const startKey = `${seed.x},${seed.y}`;
+    if (visited.has(startKey)) continue;
+    visited.add(startKey);
+
+    while (queue.length > 0 && targets.length < width * height) {
+      const cur = queue.shift()!;
+      targets.push(cur);
+      for (const [dx, dy] of [
+        [0, -1],
+        [1, 0],
+        [0, 1],
+        [-1, 0],
+      ]) {
+        const nx = cur.x + dx;
+        const ny = cur.y + dy;
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+        const nk = `${nx},${ny}`;
+        if (visited.has(nk)) continue;
+        if (getSignature(nx, ny) !== sig) continue;
+        visited.add(nk);
+        queue.push({ x: nx, y: ny });
+      }
+    }
+  }
+
+  return applyMapEditorCellsBatch(current, targets, { ...opts, isInitialClick: false });
+}
+
+export function clearAllDestructibleBlocks(map: CustomMapData): {
+  next: CustomMapData | null;
+  removed: number;
+} {
+  let removed = 0;
+  const tiles = map.tiles.map((row) =>
+    row.map((t) => {
+      if (t === TileType.BLOCK) {
+        removed += 1;
+        return TileType.EMPTY;
+      }
+      return t;
+    })
+  );
+  if (removed === 0) return { next: null, removed: 0 };
+  return { next: { ...map, tiles }, removed };
+}
+
+export function generatePerimeterRailLoop(map: CustomMapData): BulkEditResult {
+  const minX = 3;
+  const maxX = map.width - 4 - (map.width % 2 === 0 ? 1 : 0);
+  const minY = 3;
+  const maxY = map.height - 4 - (map.height % 2 === 0 ? 1 : 0);
+  if (maxX <= minX + 1 || maxY <= minY + 1) {
+    return { next: null, count: 0, notice: 'El mapa es muy pequeño para un circuito perimetral.' };
+  }
+
+  const tiles = map.tiles.map((row) => [...row]);
+  const coords: GridPoint[] = [];
+  for (let x = minX; x <= maxX; x++) coords.push({ x, y: minY });
+  for (let y = minY + 1; y <= maxY; y++) coords.push({ x: maxX, y });
+  for (let x = maxX - 1; x >= minX; x--) coords.push({ x, y: maxY });
+  for (let y = maxY - 1; y > minY; y--) coords.push({ x: minX, y });
+
+  const railSet = new Set<string>();
+  const added: CustomRailTile[] = [];
+  const boostX = Math.floor((minX + maxX) / 2);
+  let boostCount = 0;
+  for (const pt of coords) {
+    if (isVoidCell(map.voidMask, pt.x, pt.y) && !isCellVoidBridged(map, pt.x, pt.y)) continue;
+    if (tiles[pt.y]?.[pt.x] === TileType.WALL) continue;
+    if (isHazardousFloorKey(map.floorTiles[pt.y]?.[pt.x] ?? null, map.platformOverlays?.[pt.y]?.[pt.x] ?? null)) continue;
+    if (isMapSpawnSafeTile(pt.x, pt.y, tiles, map.voidMask, map.customSpawns)) continue;
+    const key = `${pt.x},${pt.y}`;
+    if (railSet.has(key)) continue;
+    railSet.add(key);
+    tiles[pt.y][pt.x] = TileType.EMPTY;
+    const isBoost = (pt.y === minY || pt.y === maxY) && pt.x === boostX;
+    if (isBoost) boostCount += 1;
+    added.push({ gx: pt.x, gy: pt.y, kind: isBoost ? 'boost' : 'straight', rotation: 0 });
+  }
+
+  if (added.length < 4) {
+    return {
+      next: null,
+      count: 0,
+      notice: 'No se encontraron suficientes casillas libres para el circuito de rieles.',
+    };
+  }
+
+  const kept = map.rails.filter((r) => !railSet.has(`${r.gx},${r.gy}`));
+  const rails = autoConnectCustomRails([...kept, ...added]);
+  return {
+    next: { ...map, tiles, rails },
+    count: added.length,
+    notice: `¡Circuito de rieles creado con ${added.length} vías y ${boostCount} impulsores!`,
+  };
+}
+
+/**
+ * Automatically populates crossing stairs across every contiguous raised terrain border
+ * segment facing a walkable cell, preserving any stairs already placed by the user.
+ */
+export function autoGenerateMapEdgeStairs(map: CustomMapData): {
+  next: CustomMapData | null;
+  count: number;
+  notice: string;
+} {
+  const nextGrid = autoGenerateEdgeStairs(
+    map.tiles,
+    map.floorTiles,
+    map.floorRotations,
+    map.platformOverlays,
+    map.voidMask,
+    map.edgeStairs
+  );
+
+  const countBits = (mask: number | null | undefined): number => {
+    if (!mask) return 0;
+    let c = 0;
+    for (let b = 0; b < 4; b++) {
+      if ((mask & (1 << b)) !== 0) c++;
+    }
+    return c;
+  };
+
+  let prevCount = 0;
+  let nextCount = 0;
+  let diff = false;
+  for (let y = 0; y < map.height; y++) {
+    for (let x = 0; x < map.width; x++) {
+      const a = map.edgeStairs?.[y]?.[x] ?? null;
+      const b = nextGrid?.[y]?.[x] ?? null;
+      prevCount += countBits(a);
+      nextCount += countBits(b);
+      if (a !== b) diff = true;
+    }
+  }
+
+  if (!diff) {
+    return {
+      next: null,
+      count: nextCount,
+      notice:
+        nextCount === 0
+          ? 'No se encontraron bordes de terreno con vecinos transitables para colocar escaleras.'
+          : 'Todas las escaleras de cruce de borde ya están colocadas.',
+    };
+  }
+
+  const added = Math.max(0, nextCount - prevCount);
+  return {
+    next: {
+      ...map,
+      ...(nextGrid ? { edgeStairs: nextGrid } : { edgeStairs: undefined }),
+    },
+    count: added,
+    notice:
+      added > 0
+        ? `¡Se añadieron ${added} escalera${added === 1 ? '' : 's'} de cruce sobre bordes de terreno!`
+        : `Escaleras de borde actualizadas (${nextCount} activas).`,
+  };
 }

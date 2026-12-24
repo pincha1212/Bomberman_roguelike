@@ -571,6 +571,7 @@ export function canOccupyRect(
     ignoreBombIds?: Set<string>;
     insetPx?: number;
     blockedTileKeys?: ReadonlySet<string>;
+    blockedRects?: readonly MovementBlockingRect[];
   } = {}
 ): boolean {
   const inset = options.insetPx ?? 2;
@@ -580,7 +581,13 @@ export function canOccupyRect(
     { gx: Math.floor((x + inset) / TILE_SIZE), gy: Math.floor((y + height - inset) / TILE_SIZE) },
     { gx: Math.floor((x + width - inset) / TILE_SIZE), gy: Math.floor((y + height - inset) / TILE_SIZE) },
   ];
-  return corners.every((c) => canOccupyTile(tiles, c.gx, c.gy, options));
+  if (!corners.every((c) => canOccupyTile(tiles, c.gx, c.gy, options))) return false;
+  if (options.blockedRects && options.blockedRects.length > 0 && !options.canFly) {
+    for (const blocker of options.blockedRects) {
+      if (getRectOverlapArea(x, y, width, height, blocker) > 0) return false;
+    }
+  }
+  return true;
 }
 
 export interface EntitySpawnOptions {
@@ -1131,7 +1138,10 @@ export function chooseEnemyDirection(
   bombs: BombEntity[],
   targetTile: GridPoint | null,
   rng: () => number = Math.random,
-  options: { blockedTileKeys?: ReadonlySet<string> } = {}
+  options: {
+    blockedTileKeys?: ReadonlySet<string>;
+    canCrossEdge?: (gx: number, gy: number, dir: Direction) => boolean;
+  } = {}
 ): Direction {
   const gx = Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE);
   const gy = Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE);
@@ -1150,12 +1160,14 @@ export function chooseEnemyDirection(
     right: 'left',
   };
 
-  const valid = dirs.filter((d) =>
-    canOccupyTile(tiles, gx + d.dx, gy + d.dy, {
-      canFly: enemy.canFly,
-      bombs,
-      blockedTileKeys: options.blockedTileKeys,
-    })
+  const valid = dirs.filter(
+    (d) =>
+      canOccupyTile(tiles, gx + d.dx, gy + d.dy, {
+        canFly: enemy.canFly,
+        bombs,
+        blockedTileKeys: options.blockedTileKeys,
+      }) &&
+      (enemy.canFly || !options.canCrossEdge || options.canCrossEdge(gx, gy, d.dir))
   );
   if (valid.length === 0) return enemy.dir;
   if (valid.length === 1) return valid[0].dir;

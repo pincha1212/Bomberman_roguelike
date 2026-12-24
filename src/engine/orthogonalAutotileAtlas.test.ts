@@ -485,20 +485,11 @@ test('bridges and stairs support H/V, all 4 corners, T/cross, and 4+ block wide 
 
   // Rail corners, end-caps, and T-junctions match real spritesheet openings
   assert.equal(getOrthoTilePorts('pathRail_4', 0), ORTHO_DIR_N | ORTHO_DIR_W);
-  assert.equal(getOrthoTilePorts('pathRail_9', 0), ORTHO_DIR_E);
-  assert.equal(getOrthoTilePorts('pathRail_10', 0), ORTHO_DIR_N);
-  for (const dirMask of [
-    ORTHO_DIR_N | ORTHO_DIR_E,
-    ORTHO_DIR_N | ORTHO_DIR_W,
-    ORTHO_DIR_E | ORTHO_DIR_S,
-    ORTHO_DIR_S | ORTHO_DIR_W,
-    ORTHO_DIR_N,
-    ORTHO_DIR_E,
-    ORTHO_DIR_S,
-    ORTHO_DIR_W,
-  ]) {
+  assert.equal(getOrthoTilePorts('pathRail_9', 0), ORTHO_DIR_W);
+  assert.equal(getOrthoTilePorts('pathRail_10', 0), ORTHO_DIR_S);
+  for (let dirMask = 1; dirMask < 16; dirMask++) {
     const r = resolveOrthoAutotile('rail', dirMask, 1, 2);
-    assert.equal(getOrthoTilePorts(r.key, r.rotation), dirMask);
+    assert.equal(getOrthoTilePorts(r.key, r.rotation), dirMask, `rail mask=${dirMask} (${r.key} rot=${r.rotation})`);
   }
   assert.equal(getOrthoTilePorts('pathRail_5', 0), ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_W);
   assert.equal(getOrthoTilePorts('pathRail_6', 0), ORTHO_DIR_E | ORTHO_DIR_S | ORTHO_DIR_W);
@@ -742,6 +733,25 @@ test('water & lava tiles are non-walkable hazards unless crossed by a bridge or 
   assert.equal(isWalkableCrossingKey('pathBridge_0'), true);
   assert.equal(isWalkableCrossingKey('pathWoodStairs_0'), true);
   assert.equal(isWalkableCrossingKey('wood_2'), true);
+});
+
+test('edge* plateaus merge smoothly around embedded WALL blocks instead of wrapping borders around walls', () => {
+  // 3x3 edgeDirt plateau surrounding an embedded WALL at center (1, 1)
+  const grid: (string | null)[][] = [
+    ['pathEdge_0', 'pathEdge_0', 'pathEdge_0'],
+    ['pathEdge_0', 'pathFill_0', 'pathEdge_0'],
+    ['pathEdge_0', 'pathEdge_0', 'pathEdge_0'],
+  ];
+  const isBlockedCell = (x: number, y: number) => x === 1 && y === 1;
+  const updates = computeOrthoBoardReconnectUpdates(grid, undefined, { isBlockedCell });
+  const map = new Map(updates.map((u) => [`${u.gx},${u.gy}`, u]));
+
+  // Top center (1, 0) borders embedded wall (1, 1) on S, plus E and W edge tiles -> S opens (card = E|S|W = 14)
+  assert.equal(map.get('1,0')?.key, `pathEdge_d_${ORTHO_DIR_E | ORTHO_DIR_S | ORTHO_DIR_W}_${ORTHO_CORNER_SE | ORTHO_CORNER_SW}`);
+  // Corner (0, 0) opens E, S, and SE toward embedded wall (1, 1) -> card = E|S = 6, corner = SE = 2
+  assert.equal(map.get('0,0')?.key, `pathEdge_d_${ORTHO_DIR_E | ORTHO_DIR_S}_${ORTHO_CORNER_SE}`);
+  // Left center (0, 1) opens N, E, S + NE, SE corners -> card = N|E|S = 7, corner = NE|SE = 3
+  assert.equal(map.get('0,1')?.key, `pathEdge_d_${ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_S}_${ORTHO_CORNER_NE | ORTHO_CORNER_SE}`);
 });
 
 

@@ -1,4 +1,4 @@
-export const APP_VERSION = '10.33.0';
+export const APP_VERSION = '10.35.0';
 
 export const APP_CHANGELOG_LATEST =
-  'v10.33.0 · Generación selectiva en conjunto (Suelo, Muros y Bloques) y muros interiores mucho más ricos y conectados sin encerrar enemigos ni bloques destruibles.';
+  'v10.35.0 · Barandas y bordes de terreno semi-transitables con altura visual, escaleras de cruce sobre bordes (manuales y automáticas en el editor) y apertura automática en barandas.';

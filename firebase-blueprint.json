@@ -34,6 +34,35 @@
         "createdAt": { "type": "string", "description": "ISO timestamp when run finished" }
       },
       "required": ["userId", "displayName", "score", "depth", "kills"]
+    },
+    "CommunityMap": {
+      "title": "CommunityMap",
+      "description": "Published custom Bomberman map stored with native compact row strings and palette arrays",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "description": "Auth UID of the map creator" },
+        "authorName": { "type": "string", "description": "Display name of the map creator" },
+        "name": { "type": "string", "description": "Map title (1-32 chars)" },
+        "description": { "type": "string", "description": "Optional short description (0-180 chars)" },
+        "recommendedMode": { "type": "string", "description": "Suggested game mode: any, roguelike, coop, ffa, teams2v2, survival" },
+        "isPublic": { "type": "boolean", "description": "Whether the map is listed in the community browser" },
+        "likesCount": { "type": "integer", "description": "Denormalized count of likes synced atomically with likes subcollection" },
+        "playsCount": { "type": "integer", "description": "Denormalized count of launches from the community browser" },
+        "geometry": { "type": "object", "description": "Compact native map geometry (row strings, palettes, biome wall/floor themes, rails, props, optional defaultRules)" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when published" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last modification" }
+      },
+      "required": ["authorId", "authorName", "name", "description", "recommendedMode", "isPublic", "likesCount", "playsCount", "geometry", "createdAt", "updatedAt"]
+    },
+    "MapLike": {
+      "title": "MapLike",
+      "description": "Per-user like marker inside a community map",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Auth UID of the liking player" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when liked" }
+      },
+      "required": ["userId", "createdAt"]
     }
   },
   "firestore": {
@@ -44,6 +73,14 @@
     "/leaderboard/{entryId}": {
       "schema": "LeaderboardEntry",
       "description": "Public competitive leaderboard entries submitted by players"
+    },
+    "/community_maps/{mapId}": {
+      "schema": "CommunityMap",
+      "description": "Published custom maps shared by players with compact native geometry"
+    },
+    "/community_maps/{mapId}/likes/{userId}": {
+      "schema": "MapLike",
+      "description": "Individual like records guaranteeing one like per user per map"
     }
   }
 }

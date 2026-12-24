@@ -561,12 +561,15 @@ export interface GeneratedMapData {
   destructibleVariant: number;
   wallTheme: WallThemeId;
   wallThemes?: (WallThemeId | null)[][];
+  floorTheme?: WallThemeId;
+  floorThemes?: (WallThemeId | null)[][];
   shape?: 'rect' | 'cross' | 'octagon' | 'diamond' | 'lShape' | 'tShape' | 'uShape' | 'ring';
   tiles: TileType[][];
   voidMask?: boolean[][];
   floorTiles?: (AnyFloorTileKey | null)[][];
   floorRotations?: (0 | 1 | 2 | 3)[][];
   platformOverlays?: (OrthoTileKey | null)[][];
+  edgeStairs?: (number | null)[][];
   rails?: CustomRailTile[];
   spawnPoints?: GridPoint[];
   castleLayout?: CastleCourtyardLayout | null;

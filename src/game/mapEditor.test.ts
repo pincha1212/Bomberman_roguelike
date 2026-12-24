@@ -10,11 +10,13 @@ import {
   LEGACY_CUSTOM_MAP_STORAGE_KEY,
   LEGACY_CUSTOM_MAP_V2_STORAGE_KEY,
   MAP_SHAPE_PRESETS,
+  applyFloorThemeToMap,
   applyMapEditorCellAction,
   applyMapShapePreset,
   applyWallThemeToLayer,
   autoConnectCustomRails,
   connectAllMapPaths,
+  paintFloorThemeCell,
   createDefaultCustomMap,
   createEmptyWallThemeGrid,
   createMapFromGameLevel,
@@ -44,6 +46,11 @@ import {
   generateRandomMapLayers,
   isMapSpawnSafeTile,
   getMapSpawnSafeTiles,
+  expandSymmetricPoints,
+  getRectCells,
+  applyMapEditorFloodFill,
+  clearAllDestructibleBlocks,
+  generatePerimeterRailLoop,
   type MapStorage,
 } from './mapEditor';
 import { ORTHO_DIR_E, ORTHO_DIR_N, ORTHO_DIR_S, ORTHO_DIR_W } from '../engine/orthogonalAutotileAtlas';
@@ -1311,10 +1318,146 @@ test('generateRandomMapLayers with shapeAndSize varies dimensions/voidMask clean
   assert.ok(allowBridged.next);
 });
 
+test('bulk editor helpers: symmetry, filled/hollow rect, flood fill, clear blocks, and perimeter rail loop', () => {
+  // expandSymmetricPoints deduplicates center points and mirrors correctly across h, v, hv
+  assert.deepEqual(expandSymmetricPoints(2, 3, 10, 10, 'none'), [{ x: 2, y: 3 }]);
+  assert.deepEqual(expandSymmetricPoints(2, 3, 10, 10, 'h'), [
+    { x: 2, y: 3 },
+    { x: 7, y: 3 },
+  ]);
+  assert.deepEqual(expandSymmetricPoints(2, 3, 10, 10, 'v'), [
+    { x: 2, y: 3 },
+    { x: 2, y: 6 },
+  ]);
+  assert.equal(expandSymmetricPoints(2, 3, 10, 10, 'hv').length, 4);
+  assert.equal(expandSymmetricPoints(5, 5, 11, 11, 'hv').length, 1);
 
+  // getRectCells handles filled and hollow rectangles regardless of corner order
+  const filled = getRectCells(4, 5, 2, 3, false);
+  assert.equal(filled.length, 9);
+  const hollow = getRectCells(4, 5, 2, 3, true);
+  assert.equal(hollow.length, 8);
+  assert.equal(hollow.some((p) => p.x === 3 && p.y === 4), false);
 
+  // applyMapEditorFloodFill fills contiguous matching region respecting walls & symmetry
+  let map = createDefaultCustomMap(16, 16);
+  for (let y = 1; y < 15; y++) {
+    for (let x = 1; x < 15; x++) {
+      map.tiles[y][x] = TileType.EMPTY;
+    }
+  }
+  // Box in a 3x3 room at x=4..6, y=4..6 with a wall ring at x=3..7, y=3..7
+  for (let x = 3; x <= 7; x++) {
+    map.tiles[3][x] = TileType.WALL;
+    map.tiles[7][x] = TileType.WALL;
+  }
+  for (let y = 3; y <= 7; y++) {
+    map.tiles[y][3] = TileType.WALL;
+    map.tiles[y][7] = TileType.WALL;
+  }
+  const fillRes = applyMapEditorFloodFill(map, 5, 5, {
+    mode: 'floor',
+    selectedFloorKey: 'cobble_0',
+    autoConnectOrtho: false,
+  });
+  assert.ok(fillRes.next);
+  assert.equal(fillRes.count, 9);
+  assert.equal(fillRes.next.floorTiles[5][5], 'cobble_0');
+  assert.equal(fillRes.next.floorTiles[2][2], null);
 
+  // clearAllDestructibleBlocks clears only BLOCK tiles and leaves WALLs & rails intact
+  const withBlocks = fillRes.next;
+  withBlocks.tiles[1][5] = TileType.BLOCK;
+  withBlocks.tiles[2][5] = TileType.BLOCK;
+  withBlocks.rails.push({ gx: 9, gy: 9, kind: 'straight', rotation: 0 });
+  const cleared = clearAllDestructibleBlocks(withBlocks);
+  assert.ok(cleared.next);
+  assert.equal(cleared.removed, 2);
+  assert.equal(cleared.next.tiles[1][5], TileType.EMPTY);
+  assert.equal(cleared.next.tiles[3][3], TileType.WALL);
+  assert.equal(cleared.next.rails.length, 1);
+  assert.equal(clearAllDestructibleBlocks(cleared.next).next, null);
 
+  // generatePerimeterRailLoop builds an auto-connected loop with 2 boost pads while skipping walls/hazards/spawns
+  const openMap = createDefaultCustomMap(20, 18);
+  for (let y = 1; y < openMap.height - 1; y++) {
+    for (let x = 1; x < openMap.width - 1; x++) {
+      openMap.tiles[y][x] = TileType.EMPTY;
+    }
+  }
+  openMap.tiles[3][4] = TileType.WALL;
+  openMap.floorTiles[3][5] = 'pathWater_0';
+  const loopRes = generatePerimeterRailLoop(openMap);
+  assert.ok(loopRes.next);
+  assert.ok(loopRes.count >= 24);
+  assert.equal(loopRes.next.rails.some((r) => r.gx === 4 && r.gy === 3), false);
+  assert.equal(loopRes.next.rails.some((r) => r.gx === 5 && r.gy === 3), false);
+  assert.equal(loopRes.next.rails.filter((r) => r.kind === 'boost').length, 2);
+  assert.equal(isCustomMapPlayable(loopRes.next), true);
+});
 
+test('floor biome global apply, wall linking, per-cell brush, campaign 1-28 defaults, and resize preservation', () => {
+  const base = createDefaultCustomMap(17, 15);
+  base.floorTiles[4][4] = 'pathDirt_0';
+  base.floorRotations[4][4] = 2;
+
+  // Linked global change updates both floorTheme and wallTheme
+  const linked = applyFloorThemeToMap(base, 'ice', { linkWalls: true });
+  assert.equal(linked.floorTheme, 'ice');
+  assert.equal(linked.wallTheme, 'ice');
+
+  // Unlinked change updates only floorTheme
+  const unlinked = applyFloorThemeToMap(linked, 'volcanic', { linkWalls: false });
+  assert.equal(unlinked.floorTheme, 'volcanic');
+  assert.equal(unlinked.wallTheme, 'ice');
+
+  // Per-cell brush sets floorThemes[y][x] without altering underlying floorTiles or rotation
+  const painted = applyMapEditorCellAction(unlinked, 4, 4, {
+    mode: 'floorTheme',
+    editScope: 'floor',
+    selectedFloorTheme: 'coral',
+  });
+  assert.ok(painted.next);
+  assert.equal(painted.next.floorThemes?.[4]?.[4], 'coral');
+  assert.equal(painted.next.floorTiles[4][4], 'pathDirt_0');
+  assert.equal(painted.next.floorRotations[4][4], 2);
+
+  // Flood fill works for floorTheme zones
+  const flooded = applyMapEditorFloodFill(painted.next, 5, 5, {
+    mode: 'floorTheme',
+    selectedFloorTheme: 'moss',
+  });
+  assert.ok(flooded.next);
+  assert.equal(flooded.next.floorThemes?.[5]?.[5], 'moss');
+  assert.equal(flooded.next.floorThemes?.[4]?.[4], 'coral');
+
+  // Resize preserves floorTheme and floorThemes
+  const resized = resizeCustomMap(flooded.next, 19, 17);
+  assert.equal(resized.floorTheme, 'volcanic');
+  assert.equal(resized.floorThemes?.[4]?.[4], 'coral');
+  assert.equal(resized.floorThemes?.[5]?.[5], 'moss');
+
+  // Erase cell restores null (compacts when all overrides are cleared)
+  const erased = paintFloorThemeCell(painted.next, 4, 4, null);
+  assert.equal(erased.floorThemes, undefined);
+
+  // Clear overrides resets per-cell floorThemes while keeping selected global floorTheme
+  const cleared = applyFloorThemeToMap(flooded.next, 'sandstone', { clearOverrides: true, linkWalls: true });
+  assert.equal(cleared.floorTheme, 'sandstone');
+  assert.equal(cleared.wallTheme, 'sandstone');
+  assert.equal(cleared.floorThemes, undefined);
+
+  // Validation accepts valid floorTheme/floorThemes and rejects invalid ones
+  assert.ok(normalizeCustomMapData(flooded.next));
+  assert.equal(normalizeCustomMapData({ ...flooded.next, floorTheme: 'invalid_biome' }), null);
+
+  // Campaign 1-28 maps inherit their world biome floorTheme
+  const lvl5 = createMapFromGameLevel(5);
+  assert.equal(lvl5.wallTheme, 'ice');
+  assert.equal(lvl5.floorTheme, 'ice');
+  const lvl25 = createMapFromGameLevel(25);
+  assert.equal(lvl25.wallTheme, 'sandstone');
+  assert.equal(lvl25.floorTheme, 'sandstone');
+});
 
 

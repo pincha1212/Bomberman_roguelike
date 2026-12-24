@@ -13,6 +13,7 @@ import {
   resolveCampaignStageBlueprint,
   sealVoidPerimeterWalls,
 } from './mapBiomeGenerator';
+import { autoGenerateEdgeStairs } from './terrainBarriers';
 import {
   CustomRailTile,
   Direction,
@@ -1012,6 +1013,15 @@ export function generateArcadeStage(params: {
     trampolineSpawns.push({ gx: cell.x, gy: cell.y });
   }
 
+  // Auto-generate crossing stairs along contiguous raised terrain borders facing open walkable cells
+  const edgeStairs = autoGenerateEdgeStairs(
+    tiles,
+    floorTiles,
+    floorRotations,
+    platformOverlays,
+    voidMask
+  );
+
   // Filter any null wallThemes cells strictly to WALL / BLOCK
   const wallThemesGrid = wallThemeResult.wallThemes;
 
@@ -1025,12 +1035,14 @@ export function generateArcadeStage(params: {
     destructibleVariant,
     wallTheme,
     wallThemes: wallThemesGrid,
+    floorTheme: wallTheme,
     shape,
     tiles,
     voidMask,
     floorTiles,
     floorRotations,
     platformOverlays,
+    ...(edgeStairs ? { edgeStairs } : {}),
     rails: validRails,
     spawnPoints: allCornerSpawns,
     castleLayout: null,

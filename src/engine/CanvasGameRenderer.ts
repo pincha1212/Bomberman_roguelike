@@ -9,6 +9,7 @@ import {
 import { isBombTelegraphVisibleTo, shouldShareVisionWith } from '../game/modes';
 import { getPetEffectiveBonuses } from '../game/pets';
 import { CLASSIC_ARENA_PALETTE, getWorldBiomeByTheme } from '../game/powerups';
+import { resolveEffectiveFloorTheme } from '../game/floorBiomePalette';
 import {
   computeEntityPriorityAlpha,
   computePlayerVisibilityAlpha,
@@ -48,7 +49,6 @@ import {
   drawBoss2D,
   drawCompanionPet2D,
   drawConveyorBelt2D,
-  drawDirtTile2D,
   drawEnemy2D,
   drawExplosion2D,
   drawFloaters2D,
@@ -72,7 +72,6 @@ import {
   drawCastleBlockTile2D,
   drawCastleCourtyardDetails2D,
   drawCastleFloorTile2D,
-  drawCastleScorchTile2D,
   drawCastleVoidApron2D,
   drawCastleWallTile2D,
   getCastleSpriteVersion,
@@ -89,14 +88,20 @@ import {
 import {
   type AnyFloorTileKey,
   drawAnyFloorSpriteTile2D,
+  drawEdgeStairsOverlay2D,
   drawRailedFloorComposite2D,
   getCombinedFloorTilesetVersion,
   isTransparentFloorOverlayKey,
 } from './floorSpriteRegistry';
 import {
   isBridgeFloorKey,
+  isHazardousFloorKey,
+  isLavaSurfaceKey,
   type OrthoTileKey,
 } from './orthogonalAutotileAtlas';
+import { drawMapProps2D } from './propSprites';
+import type { MapProp } from '../game/mapProps';
+import { getEdgeFamilyFromFloorAndOverlay } from '../game/terrainBarriers';
 
 function drawAtTileRotation2D(ctx: CanvasRenderingContext2D, px: number, py: number, rotation: number, draw: (x: number, y: number) => void): void {
   const turns = ((Math.trunc(rotation) % 4) + 4) % 4;
@@ -119,6 +124,7 @@ export interface RenderFrameInput {
   floorSprites?: (AnyFloorTileKey | null)[][];
   floorRotations?: number[][];
   platformOverlays?: (OrthoTileKey | null)[][];
+  edgeStairs?: (number | null)[][];
   voidMask?: boolean[][];
   platform?: null;
   castleLayout?: CastleCourtyardLayout | null;
@@ -127,6 +133,8 @@ export interface RenderFrameInput {
   mapSalt?: number;
   wallTheme?: WallThemeId;
   wallThemes?: (WallThemeId | null)[][];
+  floorTheme?: WallThemeId;
+  floorThemes?: (WallThemeId | null)[][];
   bombs: BombEntity[];
   explosions: ExplosionEntity[];
   afterglows?: ExplosionAfterglow[];
@@ -142,6 +150,7 @@ export interface RenderFrameInput {
   traps?: PressureTrap[];
   rails?: RailSegment[];
   minecarts?: MinecartEntity[];
+  mapProps?: MapProp[];
   sonarPings?: SonarPing[];
   sonarRevealMs?: number;
   shakeTrauma: number;
@@ -196,6 +205,8 @@ export class CanvasGameRenderer {
   private cachedMapSalt = 0;
   private cachedWallTheme: WallThemeId = 'stone';
   private cachedWallThemesRef: (WallThemeId | null)[][] | undefined = undefined;
+  private cachedFloorTheme: WallThemeId = 'stone';
+  private cachedFloorThemesRef: (WallThemeId | null)[][] | undefined = undefined;
   private cachedGridW = 0;
   private cachedGridH = 0;
   private cachedBgGrad: CanvasGradient | null = null;
@@ -372,7 +383,10 @@ export class CanvasGameRenderer {
     floorRotations?: number[][],
     voidMask?: boolean[][],
     platformOverlays?: (OrthoTileKey | null)[][],
-    wallThemes?: (WallThemeId | null)[][]
+    wallThemes?: (WallThemeId | null)[][],
+    edgeStairs?: (number | null)[][],
+    floorTheme?: WallThemeId,
+    floorThemes?: (WallThemeId | null)[][]
   ): void {
     const tCtx = this.terrainCtx;
     const gridH = tiles.length;
@@ -413,7 +427,18 @@ export class CanvasGameRenderer {
       for (let tx = minX; tx <= maxX; tx++) {
         const customFloorKey = floorSprites?.[ty]?.[tx] ?? null;
         const railingKey = platformOverlays?.[ty]?.[tx] ?? null;
+        const cellFloorTheme = resolveEffectiveFloorTheme({
+          cellFloorTheme: floorThemes?.[ty]?.[tx] ?? null,
+          mapFloorTheme: floorTheme ?? null,
+          wallTheme,
+        });
         if (isVoid(tx, ty)) {
+          if (railingKey || isBridgeFloorKey(customFloorKey)) {
+            tCtx.save();
+            tCtx.fillStyle = 'rgba(2, 6, 23, 0.52)';
+            tCtx.fillRect(tx * TILE_SIZE + 2, ty * TILE_SIZE + 8, TILE_SIZE - 4, TILE_SIZE);
+            tCtx.restore();
+          }
           if (railingKey) {
             if (
               !drawRailedFloorComposite2D(
@@ -424,21 +449,64 @@ export class CanvasGameRenderer {
                 0,
                 tx * TILE_SIZE,
                 ty * TILE_SIZE,
-                TILE_SIZE
+                TILE_SIZE,
+                cellFloorTheme
               )
             ) {
-              drawAnyFloorSpriteTile2D(tCtx, railingKey, tx * TILE_SIZE, ty * TILE_SIZE, 0, TILE_SIZE);
+              drawAnyFloorSpriteTile2D(
+                tCtx,
+                railingKey,
+                tx * TILE_SIZE,
+                ty * TILE_SIZE,
+                0,
+                TILE_SIZE,
+                cellFloorTheme
+              );
             }
           } else if (isBridgeFloorKey(customFloorKey) && customFloorKey) {
-            drawAnyFloorSpriteTile2D(tCtx, customFloorKey, tx * TILE_SIZE, ty * TILE_SIZE, floorRotations?.[ty]?.[tx] ?? 0, TILE_SIZE);
+            drawAnyFloorSpriteTile2D(
+              tCtx,
+              customFloorKey,
+              tx * TILE_SIZE,
+              ty * TILE_SIZE,
+              floorRotations?.[ty]?.[tx] ?? 0,
+              TILE_SIZE,
+              cellFloorTheme
+            );
           }
           continue;
         }
+        const maybeDrawStairs = () => {
+          const stairMask = edgeStairs?.[ty]?.[tx] ?? 0;
+          if (!stairMask) return;
+          const fam = getEdgeFamilyFromFloorAndOverlay(customFloorKey, railingKey);
+          if (fam) {
+            drawEdgeStairsOverlay2D(
+              tCtx,
+              stairMask,
+              fam,
+              tx * TILE_SIZE,
+              ty * TILE_SIZE,
+              TILE_SIZE,
+              cellFloorTheme
+            );
+          }
+        };
         if (railingKey) {
           if (castleLayout) {
             drawCastleFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, castleLayout);
-          } else if (!drawFloorSpriteTile2D(tCtx, pickFloorGrassKey(tx, ty), tx * TILE_SIZE, ty * TILE_SIZE, 0, TILE_SIZE)) {
-            drawFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
+          } else if (
+            !drawFloorSpriteTile2D(
+              tCtx,
+              pickFloorGrassKey(tx, ty),
+              tx * TILE_SIZE,
+              ty * TILE_SIZE,
+              0,
+              TILE_SIZE,
+              cellFloorTheme
+            )
+          ) {
+            drawFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, cellFloorTheme, gridW, gridH);
           }
           if (
             drawRailedFloorComposite2D(
@@ -449,10 +517,20 @@ export class CanvasGameRenderer {
               0,
               tx * TILE_SIZE,
               ty * TILE_SIZE,
-              TILE_SIZE
+              TILE_SIZE,
+              cellFloorTheme
             ) ||
-            drawAnyFloorSpriteTile2D(tCtx, railingKey, tx * TILE_SIZE, ty * TILE_SIZE, 0, TILE_SIZE)
+            drawAnyFloorSpriteTile2D(
+              tCtx,
+              railingKey,
+              tx * TILE_SIZE,
+              ty * TILE_SIZE,
+              0,
+              TILE_SIZE,
+              cellFloorTheme
+            )
           ) {
+            maybeDrawStairs();
             continue;
           }
         }
@@ -460,49 +538,75 @@ export class CanvasGameRenderer {
           if (isTransparentFloorOverlayKey(customFloorKey)) {
             if (castleLayout) {
               drawCastleFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, castleLayout);
-            } else if (!drawFloorSpriteTile2D(tCtx, pickFloorGrassKey(tx, ty), tx * TILE_SIZE, ty * TILE_SIZE, 0, TILE_SIZE)) {
-              drawFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
+            } else if (
+              !drawFloorSpriteTile2D(
+                tCtx,
+                pickFloorGrassKey(tx, ty),
+                tx * TILE_SIZE,
+                ty * TILE_SIZE,
+                0,
+                TILE_SIZE,
+                cellFloorTheme
+              )
+            ) {
+              drawFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, cellFloorTheme, gridW, gridH);
             }
           }
-          if (drawAnyFloorSpriteTile2D(tCtx, customFloorKey, tx * TILE_SIZE, ty * TILE_SIZE, floorRotations?.[ty]?.[tx] ?? 0, TILE_SIZE)) {
+          if (
+            drawAnyFloorSpriteTile2D(
+              tCtx,
+              customFloorKey,
+              tx * TILE_SIZE,
+              ty * TILE_SIZE,
+              floorRotations?.[ty]?.[tx] ?? 0,
+              TILE_SIZE,
+              cellFloorTheme
+            )
+          ) {
+            maybeDrawStairs();
             continue;
           }
         }
         if (castleLayout) {
           drawCastleFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, castleLayout);
-        } else if (wallTheme === 'stone' && drawFloorSpriteTile2D(tCtx, pickFloorGrassKey(tx, ty), tx * TILE_SIZE, ty * TILE_SIZE, 0, TILE_SIZE)) {
+        } else if (
+          drawFloorSpriteTile2D(
+            tCtx,
+            pickFloorGrassKey(tx, ty),
+            tx * TILE_SIZE,
+            ty * TILE_SIZE,
+            0,
+            TILE_SIZE,
+            cellFloorTheme
+          )
+        ) {
           continue;
         } else {
-          drawFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
+          drawFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, cellFloorTheme, gridW, gridH);
         }
       }
     }
 
-    // Pass 2: Explosion-scorched blast marks
-    if (dirtTiles) {
-      const dMinX = Math.max(0, minX - 1);
-      const dMaxX = Math.min(gridW - 1, maxX + 1);
-      const dMinY = Math.max(0, minY - 1);
-      const dMaxY = Math.min(gridH - 1, maxY + 1);
-      for (let ty = dMinY; ty <= dMaxY; ty++) {
-        for (let tx = dMinX; tx <= dMaxX; tx++) {
-          if (isVoid(tx, ty)) continue;
-          if (dirtTiles[ty]?.[tx] && tiles[ty][tx] !== TileType.WALL) {
-            if (castleLayout) {
-              drawCastleScorchTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE);
-            } else {
-              drawDirtTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, wallTheme);
-            }
-          }
-        }
-      }
-    }
-
-    // Pass 2.5: Wall-to-floor ambient occlusion & cast south shadows
+    // Pass 2.5: Wall/block contact AO shadows & unbridged water/lava hazard contrast rims
     for (let ty = minY; ty <= maxY; ty++) {
       for (let tx = minX; tx <= maxX; tx++) {
         if (isVoid(tx, ty)) continue;
-        drawFloorContactOcclusion2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, tiles);
+        const fKey = floorSprites?.[ty]?.[tx] ?? null;
+        const oKey = platformOverlays?.[ty]?.[tx] ?? null;
+        if (isHazardousFloorKey(fKey, oKey)) {
+          const px = tx * TILE_SIZE;
+          const py = ty * TILE_SIZE;
+          const isLava = isLavaSurfaceKey(fKey);
+          tCtx.save();
+          tCtx.strokeStyle = isLava ? 'rgba(251, 146, 60, 0.58)' : 'rgba(56, 189, 248, 0.45)';
+          tCtx.lineWidth = 2;
+          tCtx.strokeRect(px + 1, py + 1, TILE_SIZE - 2, TILE_SIZE - 2);
+          tCtx.fillStyle = isLava ? 'rgba(124, 45, 18, 0.14)' : 'rgba(8, 47, 73, 0.18)';
+          tCtx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+          tCtx.restore();
+        } else {
+          drawFloorContactOcclusion2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, tiles);
+        }
       }
     }
 
@@ -699,7 +803,10 @@ export class CanvasGameRenderer {
     floorRotations?: number[][],
     voidMask?: boolean[][],
     platformOverlays?: (OrthoTileKey | null)[][],
-    wallThemes?: (WallThemeId | null)[][]
+    wallThemes?: (WallThemeId | null)[][],
+    edgeStairs?: (number | null)[][],
+    floorTheme?: WallThemeId,
+    floorThemes?: (WallThemeId | null)[][]
   ): void {
     const gridH = tiles.length;
     const gridW = tiles[0]?.length ?? 0;
@@ -710,6 +817,10 @@ export class CanvasGameRenderer {
       (isBridgeFloorKey(floorSprites?.[y]?.[x] ?? null) ||
         isBridgeFloorKey(platformOverlays?.[y]?.[x] ?? null));
 
+    const effectiveMapFloorTheme = resolveEffectiveFloorTheme({
+      mapFloorTheme: floorTheme ?? null,
+      wallTheme,
+    });
     const spriteVersion = getTerrainSpriteVersion();
     const castleSpriteVersion = getCastleSpriteVersion();
     const floorSpriteVersion = getCombinedFloorTilesetVersion();
@@ -723,6 +834,8 @@ export class CanvasGameRenderer {
       this.cachedMapSalt === mapSalt &&
       this.cachedWallTheme === wallTheme &&
       this.cachedWallThemesRef === wallThemes &&
+      this.cachedFloorTheme === effectiveMapFloorTheme &&
+      this.cachedFloorThemesRef === floorThemes &&
       this.cachedGridW === gridW &&
       this.cachedGridH === gridH
     ) {
@@ -737,6 +850,8 @@ export class CanvasGameRenderer {
     this.cachedMapSalt = mapSalt;
     this.cachedWallTheme = wallTheme;
     this.cachedWallThemesRef = wallThemes;
+    this.cachedFloorTheme = effectiveMapFloorTheme;
+    this.cachedFloorThemesRef = floorThemes;
     this.cachedGridW = gridW;
     this.cachedGridH = gridH;
 
@@ -759,9 +874,20 @@ export class CanvasGameRenderer {
     for (let gy = -TERRAIN_PADDING_TILES; gy < gridH + TERRAIN_PADDING_TILES; gy++) {
       for (let gx = -TERRAIN_PADDING_TILES; gx < gridW + TERRAIN_PADDING_TILES; gx++) {
         const inside = gx >= 0 && gy >= 0 && gx < gridW && gy < gridH;
+        const cellFloorTheme = resolveEffectiveFloorTheme({
+          cellFloorTheme: inside ? (floorThemes?.[gy]?.[gx] ?? null) : null,
+          mapFloorTheme: floorTheme ?? null,
+          wallTheme,
+        });
         if (inside && isVoid(gx, gy)) {
           const customFloorKey = floorSprites?.[gy]?.[gx] ?? null;
           const railingKey = platformOverlays?.[gy]?.[gx] ?? null;
+          if (railingKey || isBridgeFloorKey(customFloorKey)) {
+            tCtx.save();
+            tCtx.fillStyle = 'rgba(2, 6, 23, 0.52)';
+            tCtx.fillRect(gx * TILE_SIZE + 2, gy * TILE_SIZE + 8, TILE_SIZE - 4, TILE_SIZE);
+            tCtx.restore();
+          }
           if (railingKey) {
             if (
               !drawRailedFloorComposite2D(
@@ -772,24 +898,67 @@ export class CanvasGameRenderer {
                 0,
                 gx * TILE_SIZE,
                 gy * TILE_SIZE,
-                TILE_SIZE
+                TILE_SIZE,
+                cellFloorTheme
               )
             ) {
-              drawAnyFloorSpriteTile2D(tCtx, railingKey, gx * TILE_SIZE, gy * TILE_SIZE, 0, TILE_SIZE);
+              drawAnyFloorSpriteTile2D(
+                tCtx,
+                railingKey,
+                gx * TILE_SIZE,
+                gy * TILE_SIZE,
+                0,
+                TILE_SIZE,
+                cellFloorTheme
+              );
             }
           } else if (isBridgeFloorKey(customFloorKey) && customFloorKey) {
-            drawAnyFloorSpriteTile2D(tCtx, customFloorKey, gx * TILE_SIZE, gy * TILE_SIZE, floorRotations?.[gy]?.[gx] ?? 0, TILE_SIZE);
+            drawAnyFloorSpriteTile2D(
+              tCtx,
+              customFloorKey,
+              gx * TILE_SIZE,
+              gy * TILE_SIZE,
+              floorRotations?.[gy]?.[gx] ?? 0,
+              TILE_SIZE,
+              cellFloorTheme
+            );
           }
           continue;
         }
         if (inside) {
           const customFloorKey = floorSprites?.[gy]?.[gx] ?? null;
           const railingKey = platformOverlays?.[gy]?.[gx] ?? null;
+          const maybeDrawStairs = () => {
+            const stairMask = edgeStairs?.[gy]?.[gx] ?? 0;
+            if (!stairMask) return;
+            const fam = getEdgeFamilyFromFloorAndOverlay(customFloorKey, railingKey);
+            if (fam) {
+              drawEdgeStairsOverlay2D(
+                tCtx,
+                stairMask,
+                fam,
+                gx * TILE_SIZE,
+                gy * TILE_SIZE,
+                TILE_SIZE,
+                cellFloorTheme
+              );
+            }
+          };
           if (railingKey) {
             if (castleLayout) {
               drawCastleFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, castleLayout);
-            } else if (!drawFloorSpriteTile2D(tCtx, pickFloorGrassKey(gx, gy), gx * TILE_SIZE, gy * TILE_SIZE, 0, TILE_SIZE)) {
-              drawFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
+            } else if (
+              !drawFloorSpriteTile2D(
+                tCtx,
+                pickFloorGrassKey(gx, gy),
+                gx * TILE_SIZE,
+                gy * TILE_SIZE,
+                0,
+                TILE_SIZE,
+                cellFloorTheme
+              )
+            ) {
+              drawFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, cellFloorTheme, gridW, gridH);
             }
             if (
               drawRailedFloorComposite2D(
@@ -800,10 +969,20 @@ export class CanvasGameRenderer {
                 0,
                 gx * TILE_SIZE,
                 gy * TILE_SIZE,
-                TILE_SIZE
+                TILE_SIZE,
+                cellFloorTheme
               ) ||
-              drawAnyFloorSpriteTile2D(tCtx, railingKey, gx * TILE_SIZE, gy * TILE_SIZE, 0, TILE_SIZE)
+              drawAnyFloorSpriteTile2D(
+                tCtx,
+                railingKey,
+                gx * TILE_SIZE,
+                gy * TILE_SIZE,
+                0,
+                TILE_SIZE,
+                cellFloorTheme
+              )
             ) {
+              maybeDrawStairs();
               continue;
             }
           }
@@ -811,11 +990,32 @@ export class CanvasGameRenderer {
             if (isTransparentFloorOverlayKey(customFloorKey)) {
               if (castleLayout) {
                 drawCastleFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, castleLayout);
-              } else if (!drawFloorSpriteTile2D(tCtx, pickFloorGrassKey(gx, gy), gx * TILE_SIZE, gy * TILE_SIZE, 0, TILE_SIZE)) {
-                drawFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
+              } else if (
+                !drawFloorSpriteTile2D(
+                  tCtx,
+                  pickFloorGrassKey(gx, gy),
+                  gx * TILE_SIZE,
+                  gy * TILE_SIZE,
+                  0,
+                  TILE_SIZE,
+                  cellFloorTheme
+                )
+              ) {
+                drawFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, cellFloorTheme, gridW, gridH);
               }
             }
-            if (drawAnyFloorSpriteTile2D(tCtx, customFloorKey, gx * TILE_SIZE, gy * TILE_SIZE, floorRotations?.[gy]?.[gx] ?? 0, TILE_SIZE)) {
+            if (
+              drawAnyFloorSpriteTile2D(
+                tCtx,
+                customFloorKey,
+                gx * TILE_SIZE,
+                gy * TILE_SIZE,
+                floorRotations?.[gy]?.[gx] ?? 0,
+                TILE_SIZE,
+                cellFloorTheme
+              )
+            ) {
+              maybeDrawStairs();
               continue;
             }
           }
@@ -826,13 +1026,24 @@ export class CanvasGameRenderer {
           } else {
             drawCastleVoidApron2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE);
           }
-        } else if (inside && wallTheme === 'stone' && drawFloorSpriteTile2D(tCtx, pickFloorGrassKey(gx, gy), gx * TILE_SIZE, gy * TILE_SIZE, 0, TILE_SIZE)) {
+        } else if (
+          inside &&
+          drawFloorSpriteTile2D(
+            tCtx,
+            pickFloorGrassKey(gx, gy),
+            gx * TILE_SIZE,
+            gy * TILE_SIZE,
+            0,
+            TILE_SIZE,
+            cellFloorTheme
+          )
+        ) {
           continue;
         } else if (!inside && hasCutouts) {
           // Keep outer apron clean dark void so carved non-rectangular silhouettes pop sharply
           continue;
         } else {
-          drawFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
+          drawFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, cellFloorTheme, gridW, gridH);
           if (inside) {
             const surface = castleLayout?.surfaceTiles[gy]?.[gx];
             if (surface) drawArenaSurfaceTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, surface);
@@ -854,27 +1065,26 @@ export class CanvasGameRenderer {
       }
     }
 
-    // Pass 2: Explosion-scorched blast craters sit over floor tiles
-    if (dirtTiles) {
-      for (let gy = 0; gy < gridH; gy++) {
-        for (let gx = 0; gx < gridW; gx++) {
-          if (isVoid(gx, gy)) continue;
-          if (dirtTiles[gy]?.[gx] && tiles[gy][gx] !== TileType.WALL) {
-            if (castleLayout) {
-              drawCastleScorchTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE);
-            } else {
-              drawDirtTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, wallTheme);
-            }
-          }
-        }
-      }
-    }
-
-    // Pass 2.5: Directional wall-to-floor drop shadows & ambient occlusion
+    // Pass 2.5: Directional wall/block drop shadows & unbridged water/lava hazard contrast rims
     for (let gy = 0; gy < gridH; gy++) {
       for (let gx = 0; gx < gridW; gx++) {
         if (isVoid(gx, gy)) continue;
-        drawFloorContactOcclusion2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, tiles);
+        const fKey = floorSprites?.[gy]?.[gx] ?? null;
+        const oKey = platformOverlays?.[gy]?.[gx] ?? null;
+        if (isHazardousFloorKey(fKey, oKey)) {
+          const px = gx * TILE_SIZE;
+          const py = gy * TILE_SIZE;
+          const isLava = isLavaSurfaceKey(fKey);
+          tCtx.save();
+          tCtx.strokeStyle = isLava ? 'rgba(251, 146, 60, 0.58)' : 'rgba(56, 189, 248, 0.45)';
+          tCtx.lineWidth = 2;
+          tCtx.strokeRect(px + 1, py + 1, TILE_SIZE - 2, TILE_SIZE - 2);
+          tCtx.fillStyle = isLava ? 'rgba(124, 45, 18, 0.14)' : 'rgba(8, 47, 73, 0.18)';
+          tCtx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+          tCtx.restore();
+        } else {
+          drawFloorContactOcclusion2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, tiles);
+        }
       }
     }
 
@@ -1038,6 +1248,7 @@ export class CanvasGameRenderer {
       floorSprites,
       floorRotations,
       platformOverlays,
+      edgeStairs,
       voidMask,
       castleLayout = null,
       dirtTiles,
@@ -1045,6 +1256,8 @@ export class CanvasGameRenderer {
       mapSalt = 0,
       wallTheme = 'stone',
       wallThemes,
+      floorTheme,
+      floorThemes,
       bombs,
       explosions,
       afterglows = [],
@@ -1060,6 +1273,7 @@ export class CanvasGameRenderer {
       traps = [],
       rails = [],
       minecarts = [],
+      mapProps = [],
       sonarPings = [],
       sonarRevealMs = 0,
       shakeTrauma,
@@ -1075,7 +1289,7 @@ export class CanvasGameRenderer {
     const worldW = gridW * TILE_SIZE;
     const worldH = gridH * TILE_SIZE;
 
-    this.ensureTerrainCache(tiles, gridRevision, mapSalt, dirtTiles, wallTheme, castleLayout, tileRotations, floorSprites, floorRotations, voidMask, platformOverlays, wallThemes);
+    this.ensureTerrainCache(tiles, gridRevision, mapSalt, dirtTiles, wallTheme, castleLayout, tileRotations, floorSprites, floorRotations, voidMask, platformOverlays, wallThemes, edgeStairs, floorTheme, floorThemes);
     this.updateParticles(dtSec);
     const { topInset } = this.updateCamera2D(
       phase,
@@ -1167,6 +1381,11 @@ export class CanvasGameRenderer {
     const floorOffsetXFor = (_floorLevel: 0 | 1): number => 0;
     const floorOffsetYFor = (_floorLevel: 0 | 1): number => 0;
     const floorOffsetYAt = (_floorLevel: 0 | 1, _worldX: number, _worldY: number): number => 0;
+
+    // 3a.2 Ground-level biome props (flowers, cracked slabs, logs, bones, shells, lava vents)
+    if (mapProps.length > 0) {
+      drawMapProps2D(ctx, mapProps, 'ground', animTimeMs);
+    }
 
     // 3b. Ground rails, pass-under lanes, conveyor belts, pressure traps, and Trampolines
     if (rails.length > 0) {
@@ -1639,6 +1858,11 @@ export class CanvasGameRenderer {
     };
     const groundCarts = minecarts.filter((cart) => cart.hp > 0 && cart.elevation === 0 && !cart.isAirborne);
     for (const cart of groundCarts) drawCartOnItsBoard(cart);
+
+    // 11b. Low decorative biome props (lanterns, braziers, crystals, bushes, banners, flags)
+    if (mapProps.length > 0) {
+      drawMapProps2D(ctx, mapProps, 'low', animTimeMs);
+    }
 
     if (phase !== 'title') {
       const sortedPlayers = allPlayers.length > 1

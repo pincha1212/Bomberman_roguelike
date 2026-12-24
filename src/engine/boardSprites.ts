@@ -1267,31 +1267,47 @@ export function drawFloorContactOcclusion2D(
   py: number,
   tiles: TileType[][]
 ): void {
-  if (tiles[gy]?.[gx] === TileType.WALL) return;
-  const wallNorth = tiles[gy - 1]?.[gx] === TileType.WALL;
-  const wallWest = tiles[gy]?.[gx - 1] === TileType.WALL;
-  const wallEast = tiles[gy]?.[gx + 1] === TileType.WALL;
+  const selfTile = tiles[gy]?.[gx];
+  if (selfTile === TileType.WALL || selfTile === TileType.BLOCK) return;
 
-  if (wallNorth) {
-    const grad = ctx.createLinearGradient(px, py, px, py + 11);
-    grad.addColorStop(0, 'rgba(4, 7, 15, 0.44)');
+  const north = tiles[gy - 1]?.[gx];
+  const west = tiles[gy]?.[gx - 1];
+  const east = tiles[gy]?.[gx + 1];
+
+  const wallNorth = north === TileType.WALL;
+  const blockNorth = north === TileType.BLOCK;
+  if (wallNorth || blockNorth) {
+    const depth = wallNorth ? 13 : 8;
+    const alpha = wallNorth ? 0.48 : 0.34;
+    const grad = ctx.createLinearGradient(px, py, px, py + depth);
+    grad.addColorStop(0, `rgba(4, 7, 15, ${alpha})`);
     grad.addColorStop(1, 'rgba(4, 7, 15, 0)');
     ctx.fillStyle = grad;
-    ctx.fillRect(px, py, TILE_SIZE, 11);
+    ctx.fillRect(px, py, TILE_SIZE, depth);
   }
-  if (wallWest) {
-    const grad = ctx.createLinearGradient(px, py, px + 6, py);
-    grad.addColorStop(0, 'rgba(4, 7, 15, 0.24)');
+
+  const wallWest = west === TileType.WALL;
+  const blockWest = west === TileType.BLOCK;
+  if (wallWest || blockWest) {
+    const width = wallWest ? 7 : 4;
+    const alpha = wallWest ? 0.26 : 0.16;
+    const grad = ctx.createLinearGradient(px, py, px + width, py);
+    grad.addColorStop(0, `rgba(4, 7, 15, ${alpha})`);
     grad.addColorStop(1, 'rgba(4, 7, 15, 0)');
     ctx.fillStyle = grad;
-    ctx.fillRect(px, py, 6, TILE_SIZE);
+    ctx.fillRect(px, py, width, TILE_SIZE);
   }
-  if (wallEast) {
-    const grad = ctx.createLinearGradient(px + TILE_SIZE, py, px + TILE_SIZE - 6, py);
-    grad.addColorStop(0, 'rgba(4, 7, 15, 0.22)');
+
+  const wallEast = east === TileType.WALL;
+  const blockEast = east === TileType.BLOCK;
+  if (wallEast || blockEast) {
+    const width = wallEast ? 6 : 4;
+    const alpha = wallEast ? 0.22 : 0.14;
+    const grad = ctx.createLinearGradient(px + TILE_SIZE, py, px + TILE_SIZE - width, py);
+    grad.addColorStop(0, `rgba(4, 7, 15, ${alpha})`);
     grad.addColorStop(1, 'rgba(4, 7, 15, 0)');
     ctx.fillStyle = grad;
-    ctx.fillRect(px + TILE_SIZE - 6, py, 6, TILE_SIZE);
+    ctx.fillRect(px + TILE_SIZE - width, py, width, TILE_SIZE);
   }
 }
 

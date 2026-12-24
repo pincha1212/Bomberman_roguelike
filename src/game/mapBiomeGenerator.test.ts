@@ -229,4 +229,112 @@ test('generateBiomeFloorLayers carves compact water/lava divider pockets that ne
   assert.ok(wallResult.wallThemes);
 });
 
+test('generated stairs, woodStairs, and bridges never emit sealed 4-wall boxes (m_0_0) across seeds and styles', () => {
+  const base = createDefaultCustomMap(27, 21);
+
+  for (const style of MAP_GENERATION_STYLES) {
+    for (let s = 0; s < 4; s += 1) {
+      const generated = generateRandomMapContent(base, `no-isolated-box-${style.id}-${s}`, style.id);
+      for (let y = 0; y < generated.height; y += 1) {
+        for (let x = 0; x < generated.width; x += 1) {
+          const overlay = generated.platformOverlays?.[y]?.[x] ?? null;
+          if (!overlay) continue;
+          assert.notEqual(
+            overlay,
+            'pathStairs_m_0_0',
+            `${style.id} seed=${s}: sealed isolated stone box at (${x},${y})`
+          );
+          assert.notEqual(
+            overlay,
+            'pathWoodStairs_m_0_0',
+            `${style.id} seed=${s}: sealed isolated wood box at (${x},${y})`
+          );
+          if (overlay.startsWith('pathStairs_m_') || overlay.startsWith('pathWoodStairs_m_') || overlay.startsWith('pathBridge_m_')) {
+            const parts = overlay.split('_');
+            const cardMask = Number(parts[2]);
+            assert.ok(cardMask > 0, `${style.id} seed=${s}: overlay ${overlay} at (${x},${y}) has cardMask=0`);
+          }
+        }
+      }
+    }
+  }
+});
+
+test('generateBiomeFloorLayers avoids Swiss-cheese edge rings on void holes and never wraps rims around embedded walls', () => {
+  const base = createDefaultCustomMap(25, 21);
+  // Checkerboard (even, even) walls plus interior void holes like image_045bf4bf.png
+  for (let y = 2; y < base.height - 2; y += 2) {
+    for (let x = 2; x < base.width - 2; x += 2) {
+      if ((x === 10 && y === 10) || (x === 14 && y === 12)) {
+        base.voidMask[y][x] = true;
+      } else {
+        base.tiles[y][x] = TileType.WALL;
+      }
+    }
+  }
+
+  for (const styleId of ['mixed', 'terrace_garden', 'oasis_bridges', 'ruins'] as const) {
+    const layers = generateBiomeFloorLayers(base.tiles, base.voidMask, styleId, `checker-void-${styleId}`);
+    for (let y = 1; y < base.height - 1; y += 1) {
+      for (let x = 1; x < base.width - 1; x += 1) {
+        const overlay = layers.platformOverlays[y][x];
+        if (!overlay) continue;
+        const fam = getOrthoFamilyFromKey(overlay);
+        if (!fam || !isEdgeAutotileFamily(fam)) continue;
+
+        // Every edge tile must have at least 2 orthogonal neighbors connected (other edge or embedded wall),
+        // never a 1-tile-wide Swiss-cheese corridor isolated by voids.
+        const parts = overlay.split('_');
+        const cardMask = Number(parts[2]);
+        const openBitCount =
+          ((cardMask & 1) ? 1 : 0) +
+          ((cardMask & 2) ? 1 : 0) +
+          ((cardMask & 4) ? 1 : 0) +
+          ((cardMask & 8) ? 1 : 0);
+        assert.ok(
+          openBitCount >= 2,
+          `${styleId}: edge overlay ${overlay} at (${x},${y}) should not be a dead-end/1-tile ring spur`
+        );
+
+        // If an interior WALL borders edge tiles on >= 2 sides, this edge tile's cardMask MUST open toward that wall (no rim wrapping around wall)
+        for (const [dx, dy, bit] of [
+          [0, -1, 1],
+          [1, 0, 2],
+          [0, 1, 4],
+          [-1, 0, 8],
+        ] as const) {
+          const wx = x + dx;
+          const wy = y + dy;
+          if (base.tiles[wy]?.[wx] === TileType.WALL && !base.voidMask[wy]?.[wx]) {
+            const hasEdgeAt = (ax: number, ay: number) => {
+              const af = getOrthoFamilyFromKey(layers.platformOverlays[ay]?.[ax]);
+              return Boolean(af && isEdgeAutotileFamily(af) && base.tiles[ay]?.[ax] !== TileType.WALL);
+            };
+            const adjN = hasEdgeAt(wx, wy - 1);
+            const adjE = hasEdgeAt(wx + 1, wy);
+            const adjS = hasEdgeAt(wx, wy + 1);
+            const adjW = hasEdgeAt(wx - 1, wy);
+            const wallAdjEdges = (adjN ? 1 : 0) + (adjE ? 1 : 0) + (adjS ? 1 : 0) + (adjW ? 1 : 0);
+            if (wallAdjEdges >= 3 || (adjN && adjS) || (adjE && adjW)) {
+              assert.ok(
+                (cardMask & bit) !== 0,
+                `${styleId}: edge ${overlay} at (${x},${y}) wrapped border around embedded wall (${wx},${wy})`
+              );
+              const baseKey = layers.floorTiles[y]?.[x];
+              if (baseKey && (baseKey.includes('_w_') || baseKey.includes('_m_'))) {
+                const baseCardMask = Number(baseKey.split('_')[2]);
+                assert.ok(
+                  (baseCardMask & bit) !== 0,
+                  `${styleId}: base floor ${baseKey} at (${x},${y}) wrapped border around embedded wall (${wx},${wy})`
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
+
 

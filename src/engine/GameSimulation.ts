@@ -8,8 +8,10 @@ import {
   normalizeCustomMapData,
   type CustomMapData,
 } from '../game/mapEditor';
+import type { MapProp } from '../game/mapProps';
 import type { AnyFloorTileKey } from './floorSpriteRegistry';
 import { isHazardousFloorKey, type OrthoTileKey } from './orthogonalAutotileAtlas';
+import { resolveEffectiveFloorTheme } from '../game/floorBiomePalette';
 import { getBotRosterExcluding, getCharacterDef } from '../game/characters';
 import { ExplosionAfterglow } from '../game/lighting';
 import {
@@ -28,6 +30,8 @@ import {
   resolveFfaWinner,
   resolveTeams2v2Winner,
   shouldHarmTargetInMode,
+  normalizeMatchRuleset,
+  type MatchRulesetConfig,
   shouldSharePowerupWith,
 } from '../game/modes';
 import {
@@ -95,6 +99,7 @@ import {
   togglePetMountedStance,
 } from '../game/pets';
 import { stepPetFollowMovement } from '../game/petMovement';
+import { buildTerrainBarrierGrid } from '../game/terrainBarriers';
 import {
   BOMB_VARIANTS,
   computeBombExplosionCells,
@@ -159,8 +164,10 @@ import {
   generateMinecartTrackNetwork,
   getBotMinecartInput,
   getMinecartObstacleTileKeys,
+  getMinecartRamComboBonus,
   railKey,
   resolveMinecartEnemyImpact,
+  resolveMinecartVsMinecartBounce,
   stepMinecartMovement,
 } from '../game/minecart';
 import { audioController } from './audioController';
@@ -286,16 +293,22 @@ export class GameSimulation {
   private floorSprites: (AnyFloorTileKey | null)[][] = [];
   private floorRotations: number[][] = [];
   private platformOverlays: (OrthoTileKey | null)[][] = [];
+  private edgeStairs: (number | null)[][] = [];
+  private terrainBarriers = buildTerrainBarrierGrid([], []);
   private woodStairsBlockedKeys = new Set<string>();
   private hazardBlockedKeys = new Set<string>();
   private voidMask: boolean[][] = [];
   private activeCustomMap: CustomMapData | null = null;
+  private activeMapProps: MapProp[] = [];
+  private activeRuleset: MatchRulesetConfig | null = null;
   private castleLayout: CastleCourtyardLayout | null = null;
   private dirtTiles: boolean[][] = [];
   private gridRevision = 0;
   private mapVisualSalt = 0;
   private wallTheme: WallThemeId = 'stone';
   private wallThemes: (WallThemeId | null)[][] = [];
+  private floorTheme: WallThemeId = 'stone';
+  private floorThemes: (WallThemeId | null)[][] = [];
   private lastAnnouncedWorldIndex = 0;
   /*
    * FUTURE MECHANIC — MAP COLLAPSE (DISABLED)
@@ -326,6 +339,7 @@ export class GameSimulation {
   private minecarts: MinecartEntity[] = [];
   private playerMinecartDesiredDir = new Map<string, Direction | null>();
   private cartRamCooldownMs = new Map<string, number>();
+  private minecartRamCombo = new Map<string, number>();
   private sonarPings: SonarPing[] = [];
   private sonarRevealMs = 0;
   private petOwnerTiles = new Map<string, { cur: GridPoint; prev: GridPoint }>();
@@ -397,9 +411,15 @@ export class GameSimulation {
       dir: 'down',
       isMoving: false,
       walkCycle: 0,
-      speed: st.speed,
-      maxBombs: st.maxBombs,
-      bombRange: st.bombRange,
+      speed: this.activeRuleset
+        ? Math.round(st.speed * this.activeRuleset.startingSpeedMult)
+        : st.speed,
+      maxBombs: this.activeRuleset
+        ? Math.max(st.maxBombs, this.activeRuleset.startingBombs)
+        : st.maxBombs,
+      bombRange: this.activeRuleset
+        ? Math.max(st.bombRange, this.activeRuleset.startingRange)
+        : st.bombRange,
       health: st.maxHealth,
       maxHealth: st.maxHealth,
       hasShield: st.startsWithShield,
@@ -563,6 +583,8 @@ export class GameSimulation {
     this.level = 1;
     this.currentIsBoss = false;
     this.activeCustomMap = null;
+    this.activeMapProps = [];
+    this.activeRuleset = null;
     this.player = this.createInitialPlayer(this.selectedCharacterId, 'p1', 'local1', 'none');
     this.players = [this.player];
     this.afterglows = [];
@@ -580,6 +602,7 @@ export class GameSimulation {
           localP2?: boolean;
           localP2CharacterId?: CharacterId;
           customMap?: CustomMapData;
+          ruleset?: MatchRulesetConfig | null;
         }
   ): void {
     this.clearAllInputs();
@@ -594,17 +617,26 @@ export class GameSimulation {
     if (opts.localP2CharacterId) this.localP2CharacterId = opts.localP2CharacterId;
 
     const modeDef = getGameModeDef(this.gameMode);
+    const isPvpMode = this.gameMode === 'ffa' || this.gameMode === 'teams2v2';
+    const rawRuleset = opts.ruleset ?? this.activeCustomMap?.defaultRules ?? null;
+    this.activeRuleset = isPvpMode && rawRuleset ? (normalizeMatchRuleset(rawRuleset) ?? null) : null;
+
+    const effectiveLives = this.activeRuleset ? this.activeRuleset.startingLives : modeDef.startingLives;
+    const effectiveDurationMs = this.activeRuleset
+      ? this.activeRuleset.matchDurationSec * 1000
+      : modeDef.matchDurationMs;
+
     this.seed = `${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
     this.level = startLv;
     this.score = 0;
     this.kills = 0;
     this.blocksBroken = 0;
     this.elapsedMs = 0;
-    this.matchTimeLeftMs = modeDef.matchDurationMs;
+    this.matchTimeLeftMs = effectiveDurationMs;
     this.survivalWave = 1;
     this.waveBreatherMs = 0;
     this.teamScores = { alpha: 0, beta: 0 };
-    this.teamLives = { alpha: modeDef.startingLives, beta: modeDef.startingLives };
+    this.teamLives = { alpha: effectiveLives, beta: effectiveLives };
     this.lastAnnouncedWorldIndex = 0;
     this.deathCooldownMs = 0;
     this.pendingDeathCause = '';
@@ -622,7 +654,7 @@ export class GameSimulation {
       characterName: (cid) => getCharacterDef(cid).name,
     });
     this.players = roster.map((slot) =>
-      this.createInitialPlayer(slot.characterId, slot.id, slot.controlSlot, slot.team, slot.name, modeDef.startingLives)
+      this.createInitialPlayer(slot.characterId, slot.id, slot.controlSlot, slot.team, slot.name, effectiveLives)
     );
     this.player = this.players[0];
     this.teamLives = computeTeamLives(this.players);
@@ -645,14 +677,25 @@ export class GameSimulation {
     this.mountEl.focus();
   }
 
-  public startCustomMap(value: CustomMapData): boolean {
+  public startCustomMap(
+    value: CustomMapData,
+    options?: {
+      gameMode?: GameModeId;
+      localP2?: boolean;
+      localP2CharacterId?: CharacterId;
+      ruleset?: MatchRulesetConfig | null;
+    }
+  ): boolean {
     const customMap = normalizeCustomMapData(value);
     if (!customMap || !isCustomMapPlayable(customMap)) return false;
     this.startNewGame({
       initialLevel: 1,
-      gameMode: 'roguelike',
+      gameMode: options?.gameMode ?? 'roguelike',
       characterId: this.selectedCharacterId,
+      localP2: options?.localP2 ?? this.localP2Enabled,
+      localP2CharacterId: options?.localP2CharacterId ?? this.localP2CharacterId,
       customMap: { ...customMap, targetLevel: null },
+      ruleset: options?.ruleset ?? customMap.defaultRules ?? null,
     });
     return true;
   }
@@ -864,10 +907,17 @@ export class GameSimulation {
     if (p.ridingMinecartId) {
       const cart = this.minecarts.find((c) => c.id === p.ridingMinecartId);
       if (cart) {
-        const bgx = cart.gx;
-        const bgy = cart.gy;
+        const backVec = DIR_VECTOR[OPPOSITE_DIR[cart.dir]];
+        const behindX = cart.gx + backVec.dx;
+        const behindY = cart.gy + backVec.dy;
+        const canDropBehind =
+          cart.speedPxPerSec >= 55 &&
+          floorTiles[behindY]?.[behindX] === TileType.EMPTY &&
+          !this.voidMask[behindY]?.[behindX];
+        const bgx = canDropBehind ? behindX : cart.gx;
+        const bgy = canDropBehind ? behindY : cart.gy;
         const effective = getEffectivePlayerStats(p);
-        this.placeBomb(
+        const placed = this.placeBomb(
           bgx,
           bgy,
           'player',
@@ -877,6 +927,25 @@ export class GameSimulation {
           p.activeBombVariant ?? 'classic',
           p
         );
+        if (placed && cart.speedPxPerSec >= 55) {
+          this.renderer.spawnBurstPx(
+            (bgx + 0.5) * TILE_SIZE,
+            (bgy + 0.5) * TILE_SIZE,
+            '#fde047',
+            10,
+            0.9,
+            (cart.floorLevel ?? 0) as 0 | 1
+          );
+          if (p.controlSlot !== 'ai') {
+            this.spawnFloater(
+              '¡BOMBA EN MARCHA!',
+              cart.x + cart.width / 2,
+              cart.y - 16,
+              '#fde047',
+              (cart.floorLevel ?? 0) as FloorLevel
+            );
+          }
+        }
         return;
       }
     }
@@ -1423,6 +1492,12 @@ export class GameSimulation {
         }
       }
     }
+    this.terrainBarriers = buildTerrainBarrierGrid(
+      this.floorSprites,
+      this.floorRotations,
+      this.platformOverlays,
+      this.edgeStairs
+    );
   }
 
   private loadLevel(level: number, seed: string): void {
@@ -1463,6 +1538,10 @@ export class GameSimulation {
         : [];
       generated.wallThemes = activeMap.wallThemes
         ? activeMap.wallThemes.map((row) => [...row])
+        : undefined;
+      generated.floorTheme = activeMap.floorTheme;
+      generated.floorThemes = activeMap.floorThemes
+        ? activeMap.floorThemes.map((row) => [...row])
         : undefined;
       generated.enemySpawns = generated.enemySpawns.filter((spawn) =>
         spawn.gx > 0 &&
@@ -1507,6 +1586,11 @@ export class GameSimulation {
       : generated.platformOverlays
         ? generated.platformOverlays.map((row) => [...row])
         : [];
+    this.edgeStairs = activeMap?.edgeStairs
+      ? activeMap.edgeStairs.map((row) => [...row])
+      : generated.edgeStairs
+        ? generated.edgeStairs.map((row) => [...row])
+        : [];
     this.voidMask = activeMap
       ? activeMap.voidMask.map((row) => [...row])
       : generated.voidMask
@@ -1524,6 +1608,16 @@ export class GameSimulation {
       : generated.wallThemes
         ? generated.wallThemes.map((row) => [...row])
         : [];
+    this.floorTheme = resolveEffectiveFloorTheme({
+      mapFloorTheme: activeMap?.floorTheme ?? generated.floorTheme ?? null,
+      wallTheme: this.wallTheme,
+    });
+    this.floorThemes = activeMap?.floorThemes
+      ? activeMap.floorThemes.map((row) => [...row])
+      : generated.floorThemes
+        ? generated.floorThemes.map((row) => [...row])
+        : [];
+    this.activeMapProps = activeMap?.props ? activeMap.props.map((p) => ({ ...p })) : [];
     this.renderer.invalidateTerrain();
 
     const hasCutouts = hasVoidCutouts(this.voidMask);
@@ -2081,9 +2175,12 @@ export class GameSimulation {
     this.updateFloaters(dtMs);
     this.shakeTrauma = Math.max(0, this.shakeTrauma - dtSec * 2.2);
 
-    // Timed competitive matches (FFA & 2v2)
+    // Timed competitive matches (FFA & 2v2, respects custom ruleset duration)
     const modeDef = getGameModeDef(this.gameMode);
-    if (modeDef.matchDurationMs > 0) {
+    const activeDurationMs = this.activeRuleset
+      ? this.activeRuleset.matchDurationSec * 1000
+      : modeDef.matchDurationMs;
+    if (activeDurationMs > 0) {
       this.matchTimeLeftMs = Math.max(0, this.matchTimeLeftMs - dtMs);
       if (this.matchTimeLeftMs <= 0) {
         this.finishTimedMatch();
@@ -2354,6 +2451,7 @@ export class GameSimulation {
       const bossBiome = WORLD_BIOMES[(Math.floor(wave / 5) - 1) % WORLD_BIOMES.length];
       if (this.wallTheme !== bossBiome.wallTheme) {
         this.wallTheme = bossBiome.wallTheme;
+        this.floorTheme = bossBiome.wallTheme;
         this.gridRevision += 1;
       }
       const centerPx = Math.floor(gridW / 2) * TILE_SIZE;
@@ -2563,6 +2661,7 @@ export class GameSimulation {
             attackerPlayerId: exp.ownerPlayerId,
             attackerTeam: exp.ownerTeam,
             targetPlayer: p,
+            friendlyFireOverride: this.activeRuleset?.friendlyFire,
           }) && exp.cells.some((c) => c.gx === petGx && c.gy === petGy)
       );
       const hitByEnemy = this.enemies.some(
@@ -2833,6 +2932,16 @@ export class GameSimulation {
             : []),
         ]
       : [];
+    const barrierRects =
+      activeFloorLevel === 0
+        ? this.terrainBarriers.getNearbyBarrierRects(p.x, p.y, p.width, p.height, stepPx + 12)
+        : [];
+    const combinedBlockedRects =
+      botEnemyBlockers.length > 0 && barrierRects.length > 0
+        ? [...botEnemyBlockers, ...barrierRects]
+        : barrierRects.length > 0
+          ? barrierRects
+          : botEnemyBlockers;
     const moveVec = primaryDir ? DIR_VECTOR[primaryDir] : { dx: 0, dy: 0 };
     let res = movePlayerWithCornerAssist({
       tiles: movementTiles,
@@ -2847,7 +2956,7 @@ export class GameSimulation {
       bombs: activeBombs,
       ignoreBombIds,
       insetPx: 2,
-      blockedRects: botEnemyBlockers,
+      blockedRects: combinedBlockedRects,
       blockedTileKeys: this.hazardBlockedKeys,
     });
 
@@ -2866,7 +2975,7 @@ export class GameSimulation {
         bombs: activeBombs,
         ignoreBombIds,
         insetPx: 2,
-        blockedRects: botEnemyBlockers,
+        blockedRects: combinedBlockedRects,
         blockedTileKeys: this.hazardBlockedKeys,
       });
       if (fbRes.moved || fbRes.hitBomb) {
@@ -2878,7 +2987,14 @@ export class GameSimulation {
 
     p.x = res.x;
     p.y = res.y;
-    p.accessVisualOffsetPx = 0;
+    const targetLiftPx =
+      activeFloorLevel === 0
+        ? this.terrainBarriers.getElevationLiftPxAtPixel(p.x + p.width / 2, p.y + p.height / 2)
+        : 0;
+    const prevLiftPx = p.accessVisualOffsetPx ?? 0;
+    const liftLerp = Math.min(1, dtSec * 14);
+    const nextLiftPx = prevLiftPx + (targetLiftPx - prevLiftPx) * liftLerp;
+    p.accessVisualOffsetPx = Math.abs(nextLiftPx) < 0.05 && targetLiftPx === 0 ? 0 : nextLiftPx;
     p.isMoving = res.moved && Boolean(primaryDir);
     if (p.isMoving) {
       p.walkCycle += dtSec * (p.isDashing ? 16 : p.mount ? 13.5 : 9.5);
@@ -2889,7 +3005,10 @@ export class GameSimulation {
       const vec = DIR_VECTOR[res.hitBombDir];
       const nextGx = b.gx + vec.dx;
       const nextGy = b.gy + vec.dy;
+      const edgeOpenForKick =
+        activeFloorLevel !== 0 || this.terrainBarriers.canCrossEdge(b.gx, b.gy, res.hitBombDir);
       if (
+        edgeOpenForKick &&
         canOccupyTile(movementTiles, nextGx, nextGy, {
           bombs: activeBombs,
           blockedTileKeys: this.hazardBlockedKeys,
@@ -2981,7 +3100,7 @@ export class GameSimulation {
               other.isDowned ||
               !areOnSameFloor(other.floorLevel, botFloorLevel)
             ) continue;
-            if (shouldHarmTargetInMode({ mode: this.gameMode, attackerPlayerId: bot.id, attackerTeam: bot.team, targetPlayer: other })) {
+            if (shouldHarmTargetInMode({ mode: this.gameMode, attackerPlayerId: bot.id, attackerTeam: bot.team, targetPlayer: other, friendlyFireOverride: this.activeRuleset?.friendlyFire })) {
               minecartTarget = {
                 x: Math.floor((other.x + other.width / 2) / TILE_SIZE),
                 y: Math.floor((other.y + other.height / 2) / TILE_SIZE),
@@ -3285,6 +3404,7 @@ export class GameSimulation {
           attackerPlayerId: bot.id,
           attackerTeam: bot.team,
           targetPlayer: other,
+          friendlyFireOverride: this.activeRuleset?.friendlyFire,
         })
       ) {
         continue;
@@ -3741,12 +3861,24 @@ export class GameSimulation {
         this.renderer.spawnBurstPx(ccx, ccy + 10, '#94a3b8', 12, 0.95, (cart.floorLevel ?? 0) as 0 | 1);
         this.shakeTrauma = Math.max(this.shakeTrauma, 0.2);
       }
+      if (stepRes.emittedBoostBurst) {
+        audioController.playSfx('minecartJump');
+        this.renderer.spawnBurstPx(ccx, ccy + 6, '#fde047', 14, 1.15, (cart.floorLevel ?? 0) as 0 | 1);
+        this.shakeTrauma = Math.max(this.shakeTrauma, 0.14);
+        if (rider && rider.controlSlot !== 'ai') {
+          this.spawnFloater('¡TURBO!', ccx, ccy - 18, '#fde047', (cart.floorLevel ?? 0) as FloorLevel);
+        }
+      }
       if (stepRes.emittedBrakeSpark) {
         audioController.playSfx('minecartBrake');
         this.renderer.spawnBurstPx(ccx, ccy + 10, '#fde047', 6, 0.8, (cart.floorLevel ?? 0) as 0 | 1);
       }
       if (stepRes.emittedRollSpark) {
         this.renderer.spawnBurstPx(ccx, ccy + 8, '#cbd5e1', 5, 0.65, (cart.floorLevel ?? 0) as 0 | 1);
+      }
+
+      if (!rider || cart.speedPxPerSec < 22) {
+        this.minecartRamCombo.delete(cart.id);
       }
 
       if (rider) {
@@ -3784,17 +3916,53 @@ export class GameSimulation {
               e.height - 4
             )
           ) {
-            const impact = resolveMinecartEnemyImpact(e.hp, Boolean(e.isMiniBoss));
+            const impact = resolveMinecartEnemyImpact(
+              e.hp,
+              Boolean(e.isMiniBoss),
+              cart.speedPxPerSec
+            );
             this.damageEnemy(e, impact.enemyDamage, rider.id);
             audioController.playSfx('minecartClang');
-            this.renderer.spawnBurstPx(ccx, ccy, '#facc15', 14, 1.05, (cart.floorLevel ?? 0) as 0 | 1);
-            this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.3);
+            this.renderer.spawnBurstPx(
+              ccx,
+              ccy,
+              impact.armorBreak ? '#fb923c' : '#facc15',
+              impact.armorBreak ? 22 : 15,
+              impact.armorBreak ? 1.25 : 1.05,
+              (cart.floorLevel ?? 0) as 0 | 1
+            );
+            this.hitstopMs = Math.max(this.hitstopMs, impact.armorBreak ? 52 : impact.shouldRecoil ? 44 : 30);
+            this.shakeTrauma = Math.min(1, this.shakeTrauma + (impact.armorBreak ? 0.42 : 0.3));
 
             if (impact.shouldRecoil) {
               this.cartRamCooldownMs.set(cart.id, 380);
+              this.minecartRamCombo.delete(cart.id);
               cart.speedPxPerSec = 0;
               cart.dir = OPPOSITE_DIR[cart.dir];
-              e.stunTimerMs = Math.max(e.stunTimerMs, 650);
+              e.stunTimerMs = Math.max(e.stunTimerMs, 750);
+            } else {
+              const nextCombo = (this.minecartRamCombo.get(cart.id) ?? 0) + 1;
+              this.minecartRamCombo.set(cart.id, nextCombo);
+              this.addScoreForPlayer(rider, getMinecartRamComboBonus(nextCombo));
+              if (nextCombo >= 2) {
+                cart.speedPxPerSec = Math.min(cart.maxSpeedPxPerSec * 1.42, cart.speedPxPerSec + 28);
+              }
+              const comboLabel = impact.armorBreak
+                ? '¡BLINDAJE ROTO!'
+                : nextCombo >= 4
+                  ? `¡IMPARABLE x${nextCombo}!`
+                  : nextCombo === 3
+                    ? '¡TRIPLE x3!'
+                    : nextCombo === 2
+                      ? '¡DOBLE x2!'
+                      : '¡ATROPELLO!';
+              this.spawnFloater(
+                comboLabel,
+                ccx,
+                ccy - 16,
+                impact.armorBreak ? '#fb923c' : nextCombo >= 2 ? '#fde047' : '#fef08a',
+                (cart.floorLevel ?? 0) as FloorLevel
+              );
             }
             if (impact.riderDamage > 0) {
               this.damageBomber(rider, `Choque blindado con ${e.name}`);
@@ -3805,8 +3973,6 @@ export class GameSimulation {
                 '#fb7185',
                 (cart.floorLevel ?? 0) as FloorLevel
               );
-            } else {
-              this.spawnFloater('¡ATROPELLO!', ccx, ccy - 14, '#fde047', (cart.floorLevel ?? 0) as FloorLevel);
             }
             break;
           }
@@ -3829,12 +3995,99 @@ export class GameSimulation {
           )
         ) {
           this.cartRamCooldownMs.set(cart.id, 460);
-          this.damageBoss(2, rider.id);
+          const bossImpact = resolveMinecartEnemyImpact(this.boss.hp, true, cart.speedPxPerSec);
+          this.damageBoss(bossImpact.enemyDamage, rider.id);
           audioController.playSfx('minecartClang');
-          this.renderer.spawnBurstPx(ccx, ccy, '#fb923c', 16, 1.15, 0);
+          this.renderer.spawnBurstPx(ccx, ccy, '#fb923c', 20, 1.2, 0);
+          this.hitstopMs = Math.max(this.hitstopMs, 50);
+          this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.45);
+          this.minecartRamCombo.delete(cart.id);
           cart.speedPxPerSec = 0;
           cart.dir = OPPOSITE_DIR[cart.dir];
           this.damageBomber(rider, `Choque con ${this.boss.name}`);
+        }
+
+        // 2b. PvP Minecart ramming vs rival Bombers (knockback + sparks + clang!)
+        if (!this.cartRamCooldownMs.has(cart.id)) {
+          for (const target of this.players) {
+            if (
+              target === rider ||
+              target.isDead ||
+              target.isDowned ||
+              target.isJumping ||
+              target.ridingMinecartId ||
+              !areOnSameFloor(cart.floorLevel, target.floorLevel)
+            ) continue;
+            if (
+              !shouldHarmTargetInMode({
+                mode: this.gameMode,
+                attackerPlayerId: rider.id,
+                attackerTeam: rider.team,
+                targetPlayer: target,
+                friendlyFireOverride: this.activeRuleset?.friendlyFire,
+              })
+            ) continue;
+            if (
+              this.rectsOverlap(
+                cart.x + 2,
+                cart.y + 2,
+                cart.width - 4,
+                cart.height - 4,
+                target.x + 2,
+                target.y + 2,
+                target.width - 4,
+                target.height - 4
+              )
+            ) {
+              this.cartRamCooldownMs.set(cart.id, 420);
+              const nextCombo = (this.minecartRamCombo.get(cart.id) ?? 0) + 1;
+              this.minecartRamCombo.set(cart.id, nextCombo);
+              this.addScoreForPlayer(rider, getMinecartRamComboBonus(nextCombo));
+              this.damageBomber(target, `Atropellado por ${rider.name}`, rider.id);
+              audioController.playSfx('minecartClang');
+              this.renderer.spawnBurstPx(
+                ccx,
+                ccy,
+                '#fb7185',
+                22,
+                1.25,
+                (cart.floorLevel ?? 0) as 0 | 1
+              );
+              this.hitstopMs = Math.max(this.hitstopMs, 48);
+              this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.4);
+              this.spawnFloater(
+                nextCombo >= 2 ? `¡EMBESTIDA x${nextCombo}!` : '¡EMBESTIDA!',
+                ccx,
+                ccy - 18,
+                '#fb7185',
+                (cart.floorLevel ?? 0) as FloorLevel
+              );
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Head-on metallic bounce between pairs of moving minecarts
+    for (let i = 0; i < this.minecarts.length; i++) {
+      const a = this.minecarts[i];
+      if (this.cartRamCooldownMs.has(a.id)) continue;
+      for (let j = i + 1; j < this.minecarts.length; j++) {
+        const b = this.minecarts[j];
+        if (this.cartRamCooldownMs.has(b.id)) continue;
+        if (resolveMinecartVsMinecartBounce(a, b)) {
+          this.cartRamCooldownMs.set(a.id, 260);
+          this.cartRamCooldownMs.set(b.id, 260);
+          this.minecartRamCombo.delete(a.id);
+          this.minecartRamCombo.delete(b.id);
+          const mx = (a.x + a.width / 2 + b.x + b.width / 2) / 2;
+          const my = (a.y + a.height / 2 + b.y + b.height / 2) / 2;
+          audioController.playSfx('minecartClang');
+          this.renderer.spawnBurstPx(mx, my, '#e2e8f0', 14, 1.0, (a.floorLevel ?? 0) as 0 | 1);
+          this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.24);
+          this.hitstopMs = Math.max(this.hitstopMs, 28);
+          this.spawnFloater('¡CLANG!', mx, my - 14, '#e2e8f0', (a.floorLevel ?? 0) as FloorLevel);
         }
       }
     }
@@ -4135,7 +4388,17 @@ export class GameSimulation {
           }
         }
 
+        const slideDir: Direction =
+          Math.abs(b.vx) >= Math.abs(b.vy)
+            ? (b.vx >= 0 ? 'right' : 'left')
+            : (b.vy >= 0 ? 'down' : 'up');
+        const crossedTileEdge = leadGx !== curGx || leadGy !== curGy;
+        const blockedByBarrier =
+          bombFloorLevel === 0 &&
+          crossedTileEdge &&
+          !this.terrainBarriers.canCrossEdge(curGx, curGy, slideDir);
         const blockedByTile =
+          blockedByBarrier ||
           bombTiles[leadGy]?.[leadGx] !== TileType.EMPTY ||
           this.hazardBlockedKeys.has(`${leadGx},${leadGy}`);
         const blockedByBomb = this.bombs.some(
@@ -4300,17 +4563,6 @@ export class GameSimulation {
         );
         this.maybeSpawnDropFromBlock(cell.gx, cell.gy, floorLevel);
       }
-      if (
-        floorLevel === 0 &&
-        cell.gx < (this.tiles[0]?.length ?? 0) &&
-        tile !== undefined &&
-        tile !== TileType.WALL &&
-        this.dirtTiles[cell.gy] &&
-        !this.dirtTiles[cell.gy][cell.gx]
-      ) {
-        this.dirtTiles[cell.gy][cell.gx] = true;
-        dirtyTile = true;
-      }
       if (dirtyTile) {
         changedTiles.push({ x: cell.gx, y: cell.gy });
       }
@@ -4333,7 +4585,10 @@ export class GameSimulation {
             this.floorRotations,
             this.voidMask,
             this.platformOverlays,
-            this.wallThemes
+            this.wallThemes,
+            this.edgeStairs,
+            this.floorTheme,
+            this.floorThemes
           );
         }
       } else {
@@ -4403,7 +4658,11 @@ export class GameSimulation {
     if (this.hazardBlockedKeys.has(`${gx},${gy}`) || this.voidMask[gy]?.[gx]) return;
     if (this.items.some((it) => (it.floorLevel ?? 0) === floorLevel && it.gx === gx && it.gy === gy)) return;
 
-    const dropChance = this.currentIsBoss ? 0.45 : 0.36;
+    const dropChance = this.activeRuleset
+      ? this.activeRuleset.powerupDropRate
+      : this.currentIsBoss
+        ? 0.45
+        : 0.36;
     if (Math.random() > dropChance) return;
 
     const commonPool: PowerupId[] = ['BOMB_UP', 'FIRE_UP', 'SPEED_UP', 'HEALTH_UP', 'SHIELD_UP', 'VISION_UP'];
@@ -4463,6 +4722,7 @@ export class GameSimulation {
           attackerPlayerId: exp.ownerPlayerId,
           attackerTeam: exp.ownerTeam,
           targetPlayer: bp,
+          friendlyFireOverride: this.activeRuleset?.friendlyFire,
         })
       ) {
         continue;
@@ -4849,16 +5109,25 @@ export class GameSimulation {
         }
       }
 
+      const enemyBarrierRects =
+        !e.canFly && enemyFloorLevel === 0
+          ? this.terrainBarriers.getNearbyBarrierRects(e.x, e.y, e.width, e.height, stepPx + 12)
+          : undefined;
       const canContinue = canOccupyRect(enemyTiles, nextX, nextY, e.width, e.height, {
         canFly: e.canFly,
         bombs: enemyBombs,
         ignoreBombIds,
         blockedTileKeys: minecartWalls,
+        blockedRects: enemyBarrierRects,
       });
 
       if (!canContinue || (nearTileCenter && e.turnCommitMs <= 0)) {
         const nextDir = chooseEnemyDirection(e, enemyTiles, enemyBombs, targetTile, Math.random, {
           blockedTileKeys: minecartWalls,
+          canCrossEdge:
+            !e.canFly && enemyFloorLevel === 0
+              ? (gx, gy, dir) => this.terrainBarriers.canCrossEdge(gx, gy, dir)
+              : undefined,
         });
         if (nextDir !== e.dir) {
           e.dir = nextDir;
@@ -4884,6 +5153,7 @@ export class GameSimulation {
           bombs: enemyBombs,
           ignoreBombIds,
           blockedTileKeys: minecartWalls,
+          blockedRects: enemyBarrierRects,
         })
       ) {
         e.x = mx;
@@ -6128,6 +6398,7 @@ export class GameSimulation {
       floorSprites: this.floorSprites,
       floorRotations: this.floorRotations,
       platformOverlays: this.platformOverlays,
+      edgeStairs: this.edgeStairs,
       voidMask: this.voidMask,
       platform: null,
       castleLayout: this.castleLayout,
@@ -6136,6 +6407,8 @@ export class GameSimulation {
       mapSalt: this.mapVisualSalt,
       wallTheme: this.wallTheme,
       wallThemes: this.wallThemes,
+      floorTheme: this.floorTheme,
+      floorThemes: this.floorThemes,
       bombs: this.bombs,
       explosions: this.explosions,
       afterglows: this.afterglows,
@@ -6151,6 +6424,7 @@ export class GameSimulation {
       traps: this.traps,
       rails: this.rails,
       minecarts: this.minecarts,
+      mapProps: this.activeMapProps,
       sonarPings: this.sonarPings,
       sonarRevealMs: this.sonarRevealMs,
       shakeTrauma: this.shakeTrauma,
@@ -6175,7 +6449,16 @@ export class GameSimulation {
         const step = belt.speedPxPerSec * CONVEYOR_ENTITY_SPEED_MULT * dtSec;
         const nx = p.x + dx * step;
         const ny = p.y + dy * step;
-        if (canOccupyRect(floorTiles, nx, ny, p.width, p.height, { insetPx: 2, blockedTileKeys: this.hazardBlockedKeys })) {
+        if (
+          canOccupyRect(floorTiles, nx, ny, p.width, p.height, {
+            insetPx: 2,
+            blockedTileKeys: this.hazardBlockedKeys,
+            blockedRects:
+              floorLevel === 0
+                ? this.terrainBarriers.getNearbyBarrierRects(nx, ny, p.width, p.height, 8)
+                : undefined,
+          })
+        ) {
           p.x = nx;
           p.y = ny;
         }
@@ -6192,7 +6475,16 @@ export class GameSimulation {
         const step = belt.speedPxPerSec * CONVEYOR_ENTITY_SPEED_MULT * 0.8 * dtSec;
         const nx = e.x + dx * step;
         const ny = e.y + dy * step;
-        if (canOccupyRect(floorTiles, nx, ny, e.width, e.height, { insetPx: 2, blockedTileKeys: this.hazardBlockedKeys })) {
+        if (
+          canOccupyRect(floorTiles, nx, ny, e.width, e.height, {
+            insetPx: 2,
+            blockedTileKeys: this.hazardBlockedKeys,
+            blockedRects:
+              floorLevel === 0
+                ? this.terrainBarriers.getNearbyBarrierRects(nx, ny, e.width, e.height, 8)
+                : undefined,
+          })
+        ) {
           e.x = nx;
           e.y = ny;
         }

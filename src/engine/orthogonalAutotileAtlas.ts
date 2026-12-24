@@ -1,4 +1,6 @@
-import { TILE_SIZE } from '../game/types';
+import { TILE_SIZE, type WallThemeId } from '../game/types';
+import { type FloorPixelRemapOptions } from '../game/floorBiomePalette';
+import { bakeRemappedFloorCanvas } from './biomeFloorCanvas';
 
 export const ORTHO_TILESET_ASSET_PATH = 'assets/aistudio/1798037623314_c490dd8b.jpg';
 export const ORTHO_TILESET_SHEET_WIDTH = 2048;
@@ -1089,8 +1091,8 @@ const BASE_PORTS_BY_CATEGORY: Record<
     ORTHO_DIR_E | ORTHO_DIR_S | ORTHO_DIR_W,
     ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_S | ORTHO_DIR_W,
     ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_S | ORTHO_DIR_W,
-    ORTHO_DIR_E,
-    ORTHO_DIR_N,
+    ORTHO_DIR_W,
+    ORTHO_DIR_S,
   ],
   pathWater: [
     ORTHO_DIR_E | ORTHO_DIR_W,
@@ -1517,13 +1519,13 @@ export function resolveOrthoAutotile(
         return { key: alt === 0 ? 'pathRail_5' : 'pathRail_6', rotation: alt === 0 ? 0 : 2, mask };
       case ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_S:
         return { key: 'pathRail_6', rotation: 3, mask };
-      case ORTHO_DIR_E:
-        return { key: 'pathRail_9', rotation: 0, mask };
       case ORTHO_DIR_W:
+        return { key: 'pathRail_9', rotation: 0, mask };
+      case ORTHO_DIR_E:
         return { key: 'pathRail_9', rotation: 2, mask };
-      case ORTHO_DIR_N:
-        return { key: 'pathRail_10', rotation: 0, mask };
       case ORTHO_DIR_S:
+        return { key: 'pathRail_10', rotation: 0, mask };
+      case ORTHO_DIR_N:
         return { key: 'pathRail_10', rotation: 2, mask };
       case ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_S | ORTHO_DIR_W:
       default:
@@ -1723,9 +1725,38 @@ export function buildEffectiveEdgeGrid(
   return floorTiles.map((row, y) =>
     row.map((cell, x) => {
       const overlay = platformOverlays?.[y]?.[x];
-      return isPreservableEdgeKey(overlay) ? overlay! : cell;
+      return isPreservableEdgeKey(overlay) || isRailedPlatformKey(overlay) ? overlay! : cell;
     })
   );
+}
+
+function isInteriorWallEmbeddedInEdges(
+  tilesGrid: readonly (readonly (string | null)[])[],
+  voidMask: readonly (readonly boolean[])[] | undefined,
+  isBlockedCell: ((x: number, y: number) => boolean) | undefined,
+  wx: number,
+  wy: number
+): boolean {
+  const height = tilesGrid.length;
+  const width = tilesGrid[0]?.length ?? 0;
+  if (wx < 0 || wy < 0 || wx >= width || wy >= height) return false;
+  if (voidMask?.[wy]?.[wx]) return false;
+  if (!isBlockedCell?.(wx, wy)) return false;
+
+  const isAdjEdge = (nx: number, ny: number): boolean => {
+    if (nx < 0 || ny < 0 || nx >= width || ny >= height) return false;
+    if (voidMask?.[ny]?.[nx] || isBlockedCell?.(nx, ny)) return false;
+    const nf = getOrthoFamilyFromKey(tilesGrid[ny]?.[nx]);
+    return Boolean(nf && isEdgeAutotileFamily(nf));
+  };
+
+  const hasN = isAdjEdge(wx, wy - 1);
+  const hasE = isAdjEdge(wx + 1, wy);
+  const hasS = isAdjEdge(wx, wy + 1);
+  const hasW = isAdjEdge(wx - 1, wy);
+  const adjEdgeCount = (hasN ? 1 : 0) + (hasE ? 1 : 0) + (hasS ? 1 : 0) + (hasW ? 1 : 0);
+
+  return adjEdgeCount >= 3 || (hasN && hasS) || (hasE && hasW);
 }
 
 function oppositeOrthoDir(dir: number): number {
@@ -2000,6 +2031,14 @@ export function computeOrthoAutotileUpdates(
     ny: number,
     dirFromSrcToNeighbor: number
   ): boolean => {
+    if (isEdgeAutotileFamily(srcFamily)) {
+      if (isInteriorWallEmbeddedInEdges(workingTiles, voidMask, isBlockedCell, nx, ny)) {
+        return true;
+      }
+      if (!isValidActive(nx, ny)) return false;
+      const nFamily = getCellFamily(nx, ny);
+      return Boolean(nFamily && areOrthoFamiliesCompatible(srcFamily, nFamily));
+    }
     if (!isValidActive(nx, ny)) return false;
     if (nx === gx && ny === gy) {
       if (forcedCenterKey) {
@@ -2017,9 +2056,6 @@ export function computeOrthoAutotileUpdates(
     }
 
     const nFamily = getCellFamily(nx, ny);
-    if (isEdgeAutotileFamily(srcFamily)) {
-      return Boolean(nFamily && areOrthoFamiliesCompatible(srcFamily, nFamily));
-    }
     if (nFamily) {
       if (isPlatformFamily(nFamily)) {
         const nKey = workingTiles[ny]?.[nx];
@@ -2056,6 +2092,9 @@ export function computeOrthoAutotileUpdates(
     if (isEdgeAutotileFamily(srcFamily)) {
       const tx = cx + dx;
       const ty = cy + dy;
+      if (isInteriorWallEmbeddedInEdges(workingTiles, voidMask, isBlockedCell, tx, ty)) {
+        return true;
+      }
       if (!isValidActive(tx, ty)) return false;
       const dFamily = getCellFamily(tx, ty);
       return Boolean(dFamily && areOrthoFamiliesCompatible(srcFamily, dFamily));
@@ -2228,6 +2267,14 @@ export function computeOrthoNeighborsRefresh(
     ny: number,
     dirFromSrcToNeighbor: number
   ): boolean => {
+    if (isEdgeAutotileFamily(srcFamily)) {
+      if (isInteriorWallEmbeddedInEdges(effectiveFloorView, voidMask, isBlockedCell, nx, ny)) {
+        return true;
+      }
+      if (!isValidActive(nx, ny)) return false;
+      const nFamily = getCellFamily(nx, ny);
+      return Boolean(nFamily && areOrthoFamiliesCompatible(srcFamily, nFamily));
+    }
     if (!isValidActive(nx, ny)) return false;
     if (isPlatformFamily(srcFamily)) {
       return doesBridgeNeighborConnect(
@@ -2283,6 +2330,16 @@ export function computeOrthoNeighborsRefresh(
         dx,
         dy
       );
+    }
+    if (isEdgeAutotileFamily(srcFamily)) {
+      const tx = cx + dx;
+      const ty = cy + dy;
+      if (isInteriorWallEmbeddedInEdges(effectiveFloorView, voidMask, isBlockedCell, tx, ty)) {
+        return true;
+      }
+      if (!isValidActive(tx, ty)) return false;
+      const dFamily = getCellFamily(tx, ty);
+      return Boolean(dFamily && areOrthoFamiliesCompatible(srcFamily, dFamily));
     }
     if (!isWideOrthoFamily(srcFamily)) return false;
     const tx = cx + dx;
@@ -2403,6 +2460,10 @@ export function computeOrthoBoardReconnectUpdates(
     return getOrthoFamilyFromKey(workingTiles[y]?.[x]);
   };
 
+  const effectiveOverlayEdgeGrid = platformOverlays
+    ? buildEffectiveEdgeGrid(workingTiles, platformOverlays)
+    : workingTiles;
+
   const doesNeighborConnect = (
     srcFamily: OrthoAutotileFamily,
     cx: number,
@@ -2411,6 +2472,21 @@ export function computeOrthoBoardReconnectUpdates(
     ny: number,
     dirFromSrcToNeighbor: number
   ): boolean => {
+    if (isEdgeAutotileFamily(srcFamily)) {
+      if (isInteriorWallEmbeddedInEdges(workingTiles, voidMask, isBlockedCell, nx, ny)) {
+        return true;
+      }
+      if (!isValidActive(nx, ny)) return false;
+      const nFamily = getCellFamily(nx, ny);
+      return Boolean(nFamily && areOrthoFamiliesCompatible(srcFamily, nFamily));
+    }
+    if (
+      isWideOrthoFamily(srcFamily) &&
+      isPreservableEdgeKey(platformOverlays?.[cy]?.[cx]) &&
+      isInteriorWallEmbeddedInEdges(effectiveOverlayEdgeGrid, voidMask, isBlockedCell, nx, ny)
+    ) {
+      return true;
+    }
     if (!isValidActive(nx, ny)) return false;
     if (isPlatformFamily(srcFamily)) {
       return doesBridgeNeighborConnect(
@@ -2467,9 +2543,25 @@ export function computeOrthoBoardReconnectUpdates(
         dy
       );
     }
+    if (isEdgeAutotileFamily(srcFamily)) {
+      const tx = cx + dx;
+      const ty = cy + dy;
+      if (isInteriorWallEmbeddedInEdges(workingTiles, voidMask, isBlockedCell, tx, ty)) {
+        return true;
+      }
+      if (!isValidActive(tx, ty)) return false;
+      const dFamily = getCellFamily(tx, ty);
+      return Boolean(dFamily && areOrthoFamiliesCompatible(srcFamily, dFamily));
+    }
     if (!isWideOrthoFamily(srcFamily)) return false;
     const tx = cx + dx;
     const ty = cy + dy;
+    if (
+      isPreservableEdgeKey(platformOverlays?.[cy]?.[cx]) &&
+      isInteriorWallEmbeddedInEdges(effectiveOverlayEdgeGrid, voidMask, isBlockedCell, tx, ty)
+    ) {
+      return true;
+    }
     if (!isValidActive(tx, ty)) return false;
     const dFamily = getCellFamily(tx, ty);
     if (dFamily) {
@@ -3957,6 +4049,9 @@ function bakeOrthoAtlasFromImage(img: HTMLImageElement): void {
   }
 
   dataUrlCache.clear();
+  themedSpriteCache.clear();
+  themedRailingFrameCache.clear();
+  themedDataUrlCache.clear();
   atlasVersion += 1;
   for (const listener of versionListeners) {
     listener();
@@ -3986,25 +4081,91 @@ export function ensureOrthoTilesetLoaded(): void {
   }
 }
 
-export function getOrthoTileSprite(key: OrthoTileKey): HTMLCanvasElement | null {
-  ensureOrthoTilesetLoaded();
-  return spriteCache.get(key) ?? null;
+const themedSpriteCache = new Map<string, HTMLCanvasElement>();
+const themedRailingFrameCache = new Map<string, HTMLCanvasElement>();
+const themedDataUrlCache = new Map<string, string>();
+
+function getRemapOptionsForOrthoKey(key: OrthoTileKey): FloorPixelRemapOptions | null {
+  if (key.startsWith('pathRail_')) {
+    return null;
+  }
+  const isWaterTile = key.startsWith('pathWater_') || key === 'pathFill_9' || key === 'pathFill_10';
+  const preserveLava = key.startsWith('pathLava_') || key === 'pathFill_12' || key === 'pathFill_13';
+  const isWoodTile =
+    (key.startsWith('pathBridge_') &&
+      key !== 'pathBridge_8' &&
+      key !== 'pathBridge_9' &&
+      key !== 'pathBridge_10') ||
+    key.startsWith('pathWoodStairs_') ||
+    key === 'pathEdge_0' ||
+    key === 'pathEdge_1';
+  return {
+    preserveLava,
+    isWaterTile,
+    isWoodTile,
+  };
 }
 
-export function getOrthoTileRailingFrame(key: OrthoTileKey): HTMLCanvasElement | null {
+export function getOrthoTileSprite(
+  key: OrthoTileKey,
+  floorTheme: WallThemeId = 'stone'
+): HTMLCanvasElement | null {
   ensureOrthoTilesetLoaded();
-  return railingFrameCache.get(key) ?? null;
-}
-
-export function getOrthoTileDataUrl(key: OrthoTileKey): string | null {
-  ensureOrthoTilesetLoaded();
-  const cached = dataUrlCache.get(key);
+  const base = spriteCache.get(key) ?? null;
+  if (!base || floorTheme === 'stone') return base;
+  const remapOpts = getRemapOptionsForOrthoKey(key);
+  if (!remapOpts) return base;
+  const cacheKey = `${floorTheme}|${key}`;
+  const cached = themedSpriteCache.get(cacheKey);
   if (cached) return cached;
-  const canvas = spriteCache.get(key);
+  const baked = bakeRemappedFloorCanvas(base, floorTheme, remapOpts);
+  themedSpriteCache.set(cacheKey, baked);
+  return baked;
+}
+
+export function getOrthoTileRailingFrame(
+  key: OrthoTileKey,
+  floorTheme: WallThemeId = 'stone'
+): HTMLCanvasElement | null {
+  ensureOrthoTilesetLoaded();
+  const base = railingFrameCache.get(key) ?? null;
+  if (!base || floorTheme === 'stone') return base;
+  const remapOpts = getRemapOptionsForOrthoKey(key);
+  if (!remapOpts) return base;
+  const cacheKey = `${floorTheme}|${key}`;
+  const cached = themedRailingFrameCache.get(cacheKey);
+  if (cached) return cached;
+  const baked = bakeRemappedFloorCanvas(base, floorTheme, remapOpts);
+  themedRailingFrameCache.set(cacheKey, baked);
+  return baked;
+}
+
+export function getOrthoTileDataUrl(
+  key: OrthoTileKey,
+  floorTheme: WallThemeId = 'stone'
+): string | null {
+  ensureOrthoTilesetLoaded();
+  if (floorTheme === 'stone') {
+    const cached = dataUrlCache.get(key);
+    if (cached) return cached;
+    const canvas = spriteCache.get(key);
+    if (!canvas) return null;
+    try {
+      const url = canvas.toDataURL('image/png');
+      dataUrlCache.set(key, url);
+      return url;
+    } catch {
+      return null;
+    }
+  }
+  const cacheKey = `${floorTheme}|${key}`;
+  const cachedThemed = themedDataUrlCache.get(cacheKey);
+  if (cachedThemed) return cachedThemed;
+  const canvas = getOrthoTileSprite(key, floorTheme);
   if (!canvas) return null;
   try {
     const url = canvas.toDataURL('image/png');
-    dataUrlCache.set(key, url);
+    themedDataUrlCache.set(cacheKey, url);
     return url;
   } catch {
     return null;
@@ -4017,9 +4178,10 @@ export function drawOrthoTileSprite2D(
   pxX: number,
   pyY: number,
   rotation = 0,
-  size = TILE_SIZE
+  size = TILE_SIZE,
+  floorTheme: WallThemeId = 'stone'
 ): boolean {
-  const sprite = getOrthoTileSprite(key);
+  const sprite = getOrthoTileSprite(key, floorTheme);
   if (!sprite) return false;
   const turns = ((Math.trunc(rotation) % 4) + 4) % 4;
   ctx.save();

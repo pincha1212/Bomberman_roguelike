@@ -11,8 +11,12 @@ import {
   isCoopSquadDefeated,
   isPlayerStillInMatch,
   isSquadDefeated,
+  MATCH_RULESET_PRESETS,
+  getDefaultRulesetForMode,
+  normalizeMatchRuleset,
   resolveFfaWinner,
   resolveTeams2v2Winner,
+  shouldHarmTargetInMode,
   shouldSharePowerupWith,
   shouldShareVisionWith,
 } from './modes';
@@ -193,4 +197,58 @@ test('getSuddenDeathSecondsLeft aligns with timed mode suddenDeathMs window', ()
   assert.equal(getSuddenDeathSecondsLeft('ffa', 120_000), 92);
   assert.equal(getSuddenDeathSecondsLeft('ffa', 28_000), 0);
   assert.equal(getSuddenDeathSecondsLeft('teams2v2', 150_000), 122);
+});
+
+test('normalizeMatchRuleset clamps values and respects presets', () => {
+  const normalized = normalizeMatchRuleset({
+    presetId: 'blitz',
+    matchDurationSec: 9999,
+    startingLives: 99,
+    startingBombs: 0,
+    startingRange: 12,
+    startingSpeedMult: 3.5,
+    powerupDropRate: 2.0,
+    suddenDeathEnabled: true,
+    friendlyFire: true,
+  });
+  assert.ok(normalized);
+  assert.equal(normalized.matchDurationSec, 600);
+  assert.equal(normalized.startingLives, 5);
+  assert.equal(normalized.startingBombs, 1);
+  assert.equal(normalized.startingRange, 6);
+  assert.equal(normalized.startingSpeedMult, 1.4);
+  assert.equal(normalized.powerupDropRate, 0.9);
+  assert.equal(MATCH_RULESET_PRESETS.duel.config.startingLives, 1);
+  assert.equal(getDefaultRulesetForMode('teams2v2').friendlyFire, false);
+});
+
+test('shouldHarmTargetInMode and sudden death honor custom ruleset overrides', () => {
+  const ally = { id: 'p3', team: 'alpha' as const };
+  assert.equal(
+    shouldHarmTargetInMode({
+      mode: 'teams2v2',
+      attackerPlayerId: 'p1',
+      attackerTeam: 'alpha',
+      targetPlayer: ally,
+    }),
+    false
+  );
+  assert.equal(
+    shouldHarmTargetInMode({
+      mode: 'teams2v2',
+      attackerPlayerId: 'p1',
+      attackerTeam: 'alpha',
+      targetPlayer: ally,
+      friendlyFireOverride: true,
+    }),
+    true
+  );
+  assert.equal(
+    getSuddenDeathSecondsLeft('ffa', 60_000, { matchDurationSec: 60, suddenDeathEnabled: false }),
+    null
+  );
+  assert.equal(
+    getSuddenDeathSecondsLeft('ffa', 60_000, { matchDurationSec: 60, suddenDeathEnabled: true }),
+    45
+  );
 });

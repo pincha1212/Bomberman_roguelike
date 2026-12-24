@@ -22,6 +22,8 @@ import {
 export const MINECART_SIZE = 34;
 export const MINECART_MAX_HP = 3;
 export const MINECART_MAX_SPEED_PX = 276;
+export const MINECART_BOOST_SPEED_MULT = 1.42;
+export const MINECART_ARMOR_BREAK_SPEED_PX = 285;
 export const MINECART_ACCEL_PX_S2 = 420;
 export const MINECART_BRAKE_DECEL_PX_S2 = 640;
 export const MINECART_IDLE_FRICTION_PX_S2 = 240;
@@ -281,40 +283,101 @@ export function applyDamageToMinecart(
 /**
  * Resolves enemy impact when ridden inside a Minecart:
  * - Standard 1 HP enemies (Araña / Volador): instant K.O., 0 rider damage, keeps rolling.
- * - 2 HP armored enemies (Escarabajo): K.O.s the enemy AND removes 1 life from rider + recoil stop.
- * - > 2 HP / Mini-boss: heavy 2-dmg impact + 1 rider damage + recoil stop.
+ * - 2 HP armored enemies (Escarabajo): at boosted armor-break speed, SHATTERS cleanly with
+ *   0 rider damage & keeps rolling; at normal speed, K.O.s + 1 rider damage + recoil stop.
+ * - > 2 HP / Mini-boss: heavy 3-dmg (boosted) or 2-dmg impact + 1 rider damage + recoil stop.
  */
 export function resolveMinecartEnemyImpact(
   enemyHp: number,
-  isMiniBoss = false
+  isMiniBoss = false,
+  speedPxPerSec = 0
 ): {
   enemyDamage: number;
   enemyKilled: boolean;
   riderDamage: number;
   shouldRecoil: boolean;
+  armorBreak: boolean;
 } {
+  const highSpeed = speedPxPerSec >= MINECART_ARMOR_BREAK_SPEED_PX;
   if (!isMiniBoss && enemyHp <= 1) {
     return {
       enemyDamage: 1,
       enemyKilled: true,
       riderDamage: 0,
       shouldRecoil: false,
+      armorBreak: false,
     };
   }
   if (!isMiniBoss && enemyHp <= 2) {
+    if (highSpeed) {
+      return {
+        enemyDamage: enemyHp,
+        enemyKilled: true,
+        riderDamage: 0,
+        shouldRecoil: false,
+        armorBreak: true,
+      };
+    }
     return {
       enemyDamage: enemyHp,
       enemyKilled: true,
       riderDamage: 1,
       shouldRecoil: true,
+      armorBreak: false,
     };
   }
+  const heavyDmg = highSpeed ? 3 : 2;
   return {
-    enemyDamage: 2,
-    enemyKilled: enemyHp <= 2,
+    enemyDamage: heavyDmg,
+    enemyKilled: enemyHp <= heavyDmg,
     riderDamage: 1,
     shouldRecoil: true,
+    armorBreak: highSpeed,
   };
+}
+
+export function getMinecartRamComboBonus(comboCount: number): number {
+  const clamped = Math.min(5, Math.max(1, Math.trunc(comboCount)));
+  return 100 * clamped;
+}
+
+/**
+ * Resolves a head-on or overtaking collision between two intact ground-level minecarts.
+ * Returns true when a metallic bounce occurred and both carts were separated & reversed.
+ */
+export function resolveMinecartVsMinecartBounce(
+  cartA: MinecartEntity,
+  cartB: MinecartEntity
+): boolean {
+  if (cartA.id === cartB.id) return false;
+  if (cartA.hp <= 0 || cartB.hp <= 0) return false;
+  if (cartA.isAirborne || cartB.isAirborne) return false;
+  if (!areOnSameFloor(cartA.floorLevel, cartB.floorLevel)) return false;
+  if (cartA.speedPxPerSec < 25 && cartB.speedPxPerSec < 25) return false;
+
+  const dx = (cartB.x + cartB.width / 2) - (cartA.x + cartA.width / 2);
+  const dy = (cartB.y + cartB.height / 2) - (cartA.y + cartA.height / 2);
+  const minDist = (cartA.width + cartB.width) * 0.44;
+  if (Math.hypot(dx, dy) > minDist) return false;
+
+  const bumpSpeed = Math.max(95, Math.min(cartA.maxSpeedPxPerSec * 0.65, Math.max(cartA.speedPxPerSec, cartB.speedPxPerSec) * 0.6));
+  cartA.dir = OPPOSITE_DIR[cartA.dir];
+  cartB.dir = OPPOSITE_DIR[cartB.dir];
+  cartA.speedPxPerSec = bumpSpeed;
+  cartB.speedPxPerSec = bumpSpeed;
+  cartA.hitFlashMs = Math.max(cartA.hitFlashMs, 140);
+  cartB.hitFlashMs = Math.max(cartB.hitFlashMs, 140);
+
+  // Separate slightly along their center line so they don't re-trigger immediately
+  const dist = Math.max(1, Math.hypot(dx, dy));
+  const push = Math.min(6, (minDist - dist) * 0.6 + 2);
+  const nx = dx / dist;
+  const ny = dy / dist;
+  cartA.x -= nx * push;
+  cartA.y -= ny * push;
+  cartB.x += nx * push;
+  cartB.y += ny * push;
+  return true;
 }
 
 export interface RailChoiceResult {
@@ -394,6 +457,7 @@ export interface MinecartStepResult {
   landed: boolean;
   emittedBrakeSpark: boolean;
   emittedRollSpark: boolean;
+  emittedBoostBurst: boolean;
 }
 
 export function stepMinecartMovement(params: {
@@ -409,6 +473,7 @@ export function stepMinecartMovement(params: {
     landed: false,
     emittedBrakeSpark: false,
     emittedRollSpark: false,
+    emittedBoostBurst: false,
   };
 
   if (cart.hp <= 0 || dtMs <= 0) return result;
@@ -477,10 +542,15 @@ export function stepMinecartMovement(params: {
       cart.dir = desiredDir!;
       cart.speedPxPerSec = 55;
     } else if (hasRider) {
-      cart.speedPxPerSec = Math.min(
-        cart.maxSpeedPxPerSec,
-        cart.speedPxPerSec + MINECART_ACCEL_PX_S2 * dtSec
-      );
+      if (cart.speedPxPerSec > cart.maxSpeedPxPerSec) {
+        // Gentle turbo decay preserves boost-pad overspeed long enough for armor-breaking rams
+        cart.speedPxPerSec = Math.max(cart.maxSpeedPxPerSec, cart.speedPxPerSec - 90 * dtSec);
+      } else {
+        cart.speedPxPerSec = Math.min(
+          cart.maxSpeedPxPerSec,
+          cart.speedPxPerSec + MINECART_ACCEL_PX_S2 * dtSec
+        );
+      }
     } else {
       cart.speedPxPerSec = Math.max(0, cart.speedPxPerSec - MINECART_IDLE_FRICTION_PX_S2 * dtSec);
     }
@@ -552,8 +622,12 @@ export function stepMinecartMovement(params: {
       }
 
       if (rail.kind === 'boost' && willCrossCenter) {
-        cart.speedPxPerSec = Math.min(cart.maxSpeedPxPerSec * 1.35, cart.speedPxPerSec + 130);
+        cart.speedPxPerSec = Math.min(
+          cart.maxSpeedPxPerSec * MINECART_BOOST_SPEED_MULT,
+          cart.speedPxPerSec + 155
+        );
         result.emittedRollSpark = true;
+        result.emittedBoostBurst = true;
       }
 
       if (choice.nextDir !== cart.dir) {

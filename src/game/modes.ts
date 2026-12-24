@@ -156,6 +156,169 @@ export function getGameModeDef(mode?: GameModeId | null): GameModeDef {
   return GAME_MODE_DEFS.roguelike;
 }
 
+export type MatchRulesetPresetId = 'standard' | 'blitz' | 'chaos' | 'tank' | 'duel' | 'custom';
+
+export interface MatchRulesetConfig {
+  presetId: MatchRulesetPresetId;
+  matchDurationSec: number; // 0 = sin límite de tiempo
+  startingLives: number; // 1..5
+  suddenDeathEnabled: boolean;
+  friendlyFire: boolean;
+  startingBombs: number; // 1..5
+  startingRange: number; // 1..6
+  startingSpeedMult: number; // 0.85..1.4
+  powerupDropRate: number; // 0..0.9
+}
+
+export const MATCH_RULESET_STORAGE_KEY = 'bombermanMatchRulesetV1';
+
+export const MATCH_RULESET_PRESETS: Record<
+  Exclude<MatchRulesetPresetId, 'custom'>,
+  { label: string; hint: string; config: MatchRulesetConfig }
+> = {
+  standard: {
+    label: 'Estándar',
+    hint: 'Reglas equilibradas del modo',
+    config: {
+      presetId: 'standard',
+      matchDurationSec: 120,
+      startingLives: 3,
+      suddenDeathEnabled: true,
+      friendlyFire: false,
+      startingBombs: 1,
+      startingRange: 2,
+      startingSpeedMult: 1,
+      powerupDropRate: 0.36,
+    },
+  },
+  blitz: {
+    label: 'Blitz 60s',
+    hint: 'Rápido, +bombas y +alcance',
+    config: {
+      presetId: 'blitz',
+      matchDurationSec: 60,
+      startingLives: 2,
+      suddenDeathEnabled: true,
+      friendlyFire: true,
+      startingBombs: 3,
+      startingRange: 3,
+      startingSpeedMult: 1.18,
+      powerupDropRate: 0.6,
+    },
+  },
+  chaos: {
+    label: 'Caos Máx',
+    hint: 'Lluvia de mejoras y fuego amigo',
+    config: {
+      presetId: 'chaos',
+      matchDurationSec: 150,
+      startingLives: 3,
+      suddenDeathEnabled: true,
+      friendlyFire: true,
+      startingBombs: 4,
+      startingRange: 5,
+      startingSpeedMult: 1.28,
+      powerupDropRate: 0.85,
+    },
+  },
+  tank: {
+    label: 'Súper Vida',
+    hint: '5 vidas y partida larga',
+    config: {
+      presetId: 'tank',
+      matchDurationSec: 240,
+      startingLives: 5,
+      suddenDeathEnabled: false,
+      friendlyFire: false,
+      startingBombs: 2,
+      startingRange: 2,
+      startingSpeedMult: 1,
+      powerupDropRate: 0.45,
+    },
+  },
+  duel: {
+    label: '1 Vida',
+    hint: 'Alta tensión, sin errores',
+    config: {
+      presetId: 'duel',
+      matchDurationSec: 90,
+      startingLives: 1,
+      suddenDeathEnabled: true,
+      friendlyFire: true,
+      startingBombs: 2,
+      startingRange: 3,
+      startingSpeedMult: 1.1,
+      powerupDropRate: 0.3,
+    },
+  },
+};
+
+export const MATCH_RULESET_PRESET_ORDER: readonly Exclude<MatchRulesetPresetId, 'custom'>[] = [
+  'standard',
+  'blitz',
+  'chaos',
+  'tank',
+  'duel',
+] as const;
+
+export function getDefaultRulesetForMode(mode: GameModeId): MatchRulesetConfig {
+  const def = getGameModeDef(mode);
+  return {
+    ...MATCH_RULESET_PRESETS.standard.config,
+    matchDurationSec: def.matchDurationMs > 0 ? Math.round(def.matchDurationMs / 1000) : 120,
+    startingLives: def.startingLives,
+    friendlyFire: def.friendlyFire,
+    suddenDeathEnabled: def.suddenDeathMs > 0,
+  };
+}
+
+export function normalizeMatchRuleset(value: unknown): MatchRulesetConfig | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const r = value as Partial<MatchRulesetConfig>;
+  const validPresets: MatchRulesetPresetId[] = ['standard', 'blitz', 'chaos', 'tank', 'duel', 'custom'];
+  const presetId: MatchRulesetPresetId =
+    r.presetId && validPresets.includes(r.presetId) ? r.presetId : 'custom';
+
+  const clampInt = (n: unknown, min: number, max: number, fallback: number): number =>
+    typeof n === 'number' && Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
+  const clampFloat = (n: unknown, min: number, max: number, fallback: number): number =>
+    typeof n === 'number' && Number.isFinite(n) ? Math.max(min, Math.min(max, +n.toFixed(2))) : fallback;
+
+  return {
+    presetId,
+    matchDurationSec:
+      typeof r.matchDurationSec === 'number' && r.matchDurationSec === 0
+        ? 0
+        : clampInt(r.matchDurationSec, 30, 600, 120),
+    startingLives: clampInt(r.startingLives, 1, 5, 3),
+    suddenDeathEnabled: typeof r.suddenDeathEnabled === 'boolean' ? r.suddenDeathEnabled : true,
+    friendlyFire: typeof r.friendlyFire === 'boolean' ? r.friendlyFire : false,
+    startingBombs: clampInt(r.startingBombs, 1, 5, 1),
+    startingRange: clampInt(r.startingRange, 1, 6, 2),
+    startingSpeedMult: clampFloat(r.startingSpeedMult, 0.85, 1.4, 1),
+    powerupDropRate: clampFloat(r.powerupDropRate, 0, 0.9, 0.36),
+  };
+}
+
+export function loadSavedMatchRuleset(mode: GameModeId = 'ffa'): MatchRulesetConfig {
+  try {
+    const raw = localStorage.getItem(MATCH_RULESET_STORAGE_KEY);
+    if (!raw) return getDefaultRulesetForMode(mode);
+    const parsed = normalizeMatchRuleset(JSON.parse(raw));
+    return parsed ?? getDefaultRulesetForMode(mode);
+  } catch {
+    return getDefaultRulesetForMode(mode);
+  }
+}
+
+export function saveMatchRuleset(ruleset: MatchRulesetConfig): void {
+  try {
+    localStorage.setItem(MATCH_RULESET_STORAGE_KEY, JSON.stringify(ruleset));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 /** A player remains eligible only while still alive; remaining lives never trigger a respawn. */
 export function isPlayerStillInMatch(player: Pick<PlayerState, 'isDead' | 'livesLeft'>): boolean {
   return !player.isDead;
@@ -295,14 +458,16 @@ export function shouldHarmTargetInMode(params: {
   attackerPlayerId?: string;
   attackerTeam?: TeamId;
   targetPlayer: Pick<PlayerState, 'id' | 'team'>;
+  friendlyFireOverride?: boolean;
 }): boolean {
-  const { mode, attackerPlayerId, attackerTeam, targetPlayer } = params;
+  const { mode, attackerPlayerId, attackerTeam, targetPlayer, friendlyFireOverride } = params;
   const def = getGameModeDef(mode);
   if (!attackerPlayerId) return true; // Enemy or boss bomb
   if (targetPlayer.id && attackerPlayerId === targetPlayer.id) {
     return true; // Self-blast always hits owner
   }
-  if (!def.friendlyFire) {
+  const ff = typeof friendlyFireOverride === 'boolean' ? friendlyFireOverride : def.friendlyFire;
+  if (!ff) {
     if (mode === 'coop') return false;
     if (attackerTeam && attackerTeam !== 'none' && targetPlayer.team === attackerTeam) {
       return false;
@@ -615,8 +780,15 @@ export function resolveFfaWinner(
   };
 }
 
-export function getSuddenDeathSecondsLeft(mode: GameModeId, matchTimeLeftMs: number): number | null {
+export function getSuddenDeathSecondsLeft(
+  mode: GameModeId,
+  matchTimeLeftMs: number,
+  ruleset?: Pick<MatchRulesetConfig, 'matchDurationSec' | 'suddenDeathEnabled'>
+): number | null {
   const def = getGameModeDef(mode);
-  if (def.matchDurationMs <= 0 || def.suddenDeathMs <= 0) return null;
-  return Math.max(0, Math.ceil((matchTimeLeftMs - def.suddenDeathMs) / 1000));
+  const durationMs = ruleset ? ruleset.matchDurationSec * 1000 : def.matchDurationMs;
+  const sdEnabled = ruleset ? ruleset.suddenDeathEnabled : def.suddenDeathMs > 0;
+  if (durationMs <= 0 || !sdEnabled) return null;
+  const suddenDeathWindowMs = Math.min(28_000, Math.max(10_000, Math.round(durationMs * 0.25)));
+  return Math.max(0, Math.ceil((matchTimeLeftMs - suddenDeathWindowMs) / 1000));
 }

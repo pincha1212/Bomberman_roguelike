@@ -925,21 +925,31 @@ export function drawMinecart2D(
   ctx.fill();
   ctx.restore();
 
-  // High-speed wind lines behind moving/airborne cart
+  // High-speed wind lines behind moving/airborne cart (golden turbo streaks at armor-break speed)
   if (cart.speedPxPerSec > 165 || cart.isAirborne) {
+    const turbo = cart.speedPxPerSec >= 285;
     ctx.save();
-    ctx.strokeStyle = 'rgba(224, 242, 254, 0.55)';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = turbo ? 'rgba(253, 224, 71, 0.85)' : 'rgba(224, 242, 254, 0.55)';
+    ctx.lineWidth = turbo ? 2.8 : 2;
     ctx.lineCap = 'round';
     const vx = cart.dir === 'right' ? -1 : cart.dir === 'left' ? 1 : 0;
     const vy = cart.dir === 'down' ? -1 : cart.dir === 'up' ? 1 : 0;
-    for (let i = 0; i < 3; i++) {
-      const len = 10 + ((animTimeMs * 0.1 + i * 7) % 12);
-      const sx = cx + vx * (18 + i * 4) + (vy !== 0 ? (i - 1) * 9 : 0);
-      const sy = drawCy + vy * (18 + i * 4) + (vx !== 0 ? (i - 1) * 7 : 0);
+    const count = turbo ? 5 : 3;
+    for (let i = 0; i < count; i++) {
+      const len = (turbo ? 16 : 10) + ((animTimeMs * (turbo ? 0.16 : 0.1) + i * 7) % (turbo ? 18 : 12));
+      const spread = (i - (count - 1) / 2) * (turbo ? 6.5 : 9);
+      const sx = cx + vx * (18 + i * 3.5) + (vy !== 0 ? spread : 0);
+      const sy = drawCy + vy * (18 + i * 3.5) + (vx !== 0 ? spread * 0.8 : 0);
       ctx.beginPath();
       ctx.moveTo(sx, sy);
       ctx.lineTo(sx + vx * len, sy + vy * len);
+      ctx.stroke();
+    }
+    if (turbo) {
+      ctx.strokeStyle = 'rgba(251, 146, 60, 0.5)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(cx, drawCy, 19, 0, Math.PI * 2);
       ctx.stroke();
     }
     ctx.restore();

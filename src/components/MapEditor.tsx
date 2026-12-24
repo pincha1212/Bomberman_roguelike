@@ -17,11 +17,17 @@ import {
   type AnyFloorTileKey,
   getAnyFloorTileDataUrl,
   getAnyFloorTileLabel,
+  getBiomeFloorSwatchDataUrl,
   getCombinedFloorTilesetVersion,
+  getEdgeStairsOverlayDataUrl,
   getRailedFloorDataUrl,
   isTransparentFloorOverlayKey,
   subscribeAnyFloorTilesetLoaded,
 } from '../engine/floorSpriteRegistry';
+import {
+  BIOME_FLOOR_PALETTES,
+  resolveEffectiveFloorTheme,
+} from '../game/floorBiomePalette';
 import {
   ORTHO_CATEGORY_QUICK_FILLS,
   ORTHO_DIR_E,
@@ -34,6 +40,7 @@ import {
   isHazardousFloorKey,
   isLavaSurfaceKey,
   isOrthoStraightKey,
+  isOrthoTileKey,
   isWaterSurfaceKey,
   resolveOrthoAutotile,
   type OrthoTileCategory,
@@ -48,17 +55,25 @@ import {
   MIN_CUSTOM_MAP_HEIGHT,
   MIN_CUSTOM_MAP_WIDTH,
   MIN_EDITABLE_LEVEL,
+  applyFloorThemeToMap,
   applyMapEditorCellAction,
+  applyMapEditorCellsBatch,
+  applyMapEditorFloodFill,
   applyMapShapePreset,
   applyWallThemeToLayer,
+  autoGenerateMapEdgeStairs,
+  clearAllDestructibleBlocks,
   connectAllMapPaths,
   createDefaultCustomMap,
   createMapFromGameLevel,
   deleteLevelOverride,
+  expandSymmetricPoints,
+  generatePerimeterRailLoop,
   getCustomRailVisualMask,
   getGridLineCells,
   getOrthogonalGridLineCells,
   getMapSpawnPoints,
+  getRectCells,
   isCellVoidBridged,
   isCustomMapPlayable,
   isVoidCell,
@@ -77,6 +92,8 @@ import {
   generateRandomMapLayers,
   MAP_GENERATION_STYLES,
   type CustomMapData,
+  type EditorDrawShape,
+  type EditorSymmetryMode,
   type MapEditLayerScope,
   type MapGenerationStyle,
   type MapShapePreset,
@@ -87,11 +104,37 @@ import {
 import { directionsToOrthoMask, getEditorRailPorts } from '../game/minecart';
 import { getWorldBiomeForLevel } from '../game/powerups';
 import { isBossStage } from '../game/rules';
+import { getEdgeFamilyFromFloorAndOverlay } from '../game/terrainBarriers';
 import { TileType, type EditorRailKind, type WallThemeId } from '../game/types';
+import {
+  MAP_PROP_CATEGORIES,
+  MAP_PROP_ORDER,
+  MAP_PROPS_CATALOG,
+  type MapProp,
+  type MapPropCategory,
+  type MapPropKind,
+} from '../game/mapProps';
+import { autoDecorateCustomMap } from '../game/mapEditor';
+import { getPropDataUrl } from '../engine/propSprites';
+import {
+  encodeMapShareCode,
+  exportMapToJson,
+  type CommunityRecommendedMode,
+} from '../game/mapSerializer';
+import {
+  MATCH_RULESET_PRESET_ORDER,
+  MATCH_RULESET_PRESETS,
+  type MatchRulesetPresetId,
+} from '../game/modes';
+import { publishCommunityMap } from '../firebase/communityMapsService';
+import { loginWithGoogle } from '../firebase/authService';
+import type { User as FirebaseUser } from 'firebase/auth';
 
 interface MapEditorProps {
   onBack: () => void;
   onPlay: (map: CustomMapData) => void;
+  currentUser?: FirebaseUser | null;
+  initialMap?: CustomMapData;
 }
 
 const LEVEL_OPTIONS: number[] = Array.from(
@@ -178,27 +221,57 @@ const ShapeIcon: React.FC<{ shape: MapShapePreset }> = ({ shape }) => {
   );
 };
 
-export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
+export const MapEditor: React.FC<MapEditorProps> = ({
+  onBack,
+  onPlay,
+  currentUser = null,
+  initialMap,
+}) => {
   const [selectedLevel, setSelectedLevel] = useState<number | null>(null);
   const [savedOverrides, setSavedOverrides] = useState<number[]>(() =>
     listSavedLevelOverrideNumbers()
   );
   const [map, setMap] = useState<CustomMapData>(
-    () => loadSavedCustomMap() ?? createDefaultCustomMap()
+    () => initialMap ?? loadSavedCustomMap() ?? createDefaultCustomMap()
   );
   const [editScope, setEditScope] = useState<MapEditLayerScope>('all');
   const [selectedWallTheme, setSelectedWallTheme] = useState<WallThemeId>(
     () => map.wallTheme ?? 'stone'
   );
+  const [selectedFloorTheme, setSelectedFloorTheme] = useState<WallThemeId>(
+    () => resolveEffectiveFloorTheme({ mapFloorTheme: map.floorTheme ?? null, wallTheme: map.wallTheme ?? 'stone' })
+  );
+  const [floorThemeMode, setFloorThemeMode] = useState<'global' | 'brush'>('global');
+  const [linkFloorAndWallBiome, setLinkFloorAndWallBiome] = useState<boolean>(true);
   const [selectedTile, setSelectedTile] = useState<TileType>(TileType.BLOCK);
   const [selectedRail, setSelectedRail] = useState<EditorRailKind>('straight');
   const [selectedAtlas, setSelectedAtlas] = useState<'base' | 'ortho'>('ortho');
   const [selectedCategory, setSelectedCategory] = useState<FloorTileCategory>('grass');
   const [selectedOrthoCategory, setSelectedOrthoCategory] = useState<OrthoTileCategory>('pathDirt');
   const [selectedFloorKey, setSelectedFloorKey] = useState<AnyFloorTileKey>('pathDirt_0');
+  const [selectedPropKind, setSelectedPropKind] = useState<MapPropKind>('lantern');
+  const [selectedPropCategory, setSelectedPropCategory] = useState<MapPropCategory | 'all'>('all');
+  const [showPublishModal, setShowPublishModal] = useState(false);
+  const [pubName, setPubName] = useState('');
+  const [pubDesc, setPubDesc] = useState('');
+  const [pubMode, setPubMode] = useState<CommunityRecommendedMode>('ffa');
+  const [pubRulePreset, setPubRulePreset] = useState<Exclude<MatchRulesetPresetId, 'custom'> | 'none'>('none');
+  const [pubBusy, setPubBusy] = useState(false);
+  const [pubMsg, setPubMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [autoConnectOrtho, setAutoConnectOrtho] = useState<boolean>(true);
   const [preserveRailings, setPreserveRailings] = useState<boolean>(true);
   const [autoConnectRails, setAutoConnectRails] = useState<boolean>(true);
+  const [showManualRails, setShowManualRails] = useState<boolean>(false);
+  const [drawShape, setDrawShape] = useState<EditorDrawShape>('brush');
+  const [hollowRect, setHollowRect] = useState<boolean>(false);
+  const [symmetry, setSymmetry] = useState<EditorSymmetryMode>('none');
+  const [showGrid, setShowGrid] = useState<boolean>(true);
+  const [shapeAnchor, setShapeAnchor] = useState<{ x: number; y: number } | null>(null);
+  const [shapeHover, setShapeHover] = useState<{ x: number; y: number } | null>(null);
+  const [historyCounts, setHistoryCounts] = useState<{ past: number; future: number }>({
+    past: 0,
+    future: 0,
+  });
   const [genLayers, setGenLayers] = useState<RandomGenerationLayers>({
     floors: true,
     walls: true,
@@ -215,6 +288,9 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
 
   const mapRef = useRef<CustomMapData>(map);
   mapRef.current = map;
+  const historyPastRef = useRef<CustomMapData[]>([]);
+  const historyFutureRef = useRef<CustomMapData[]>([]);
+  const strokeStartSnapshotRef = useRef<CustomMapData | null>(null);
   const isDraggingRef = useRef(false);
   const lastDragCellRef = useRef<{ x: number; y: number } | null>(null);
   const visitedDragCellsRef = useRef<Set<string>>(new Set());
@@ -223,6 +299,23 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
   const activePointerIdRef = useRef<number | null>(null);
   const selectedLevelRef = useRef<number | null>(selectedLevel);
   selectedLevelRef.current = selectedLevel;
+  const shapeAnchorRef = useRef<{ x: number; y: number } | null>(null);
+  const shapeHoverRef = useRef<{ x: number; y: number } | null>(null);
+
+  const pushHistory = useCallback((snapshot: CustomMapData) => {
+    const past = historyPastRef.current;
+    past.push(snapshot);
+    if (past.length > 40) past.shift();
+    historyFutureRef.current = [];
+    setHistoryCounts({ past: past.length, future: 0 });
+  }, []);
+
+  const clearHistory = useCallback(() => {
+    historyPastRef.current = [];
+    historyFutureRef.current = [];
+    strokeStartSnapshotRef.current = null;
+    setHistoryCounts({ past: 0, future: 0 });
+  }, []);
 
   useEffect(() => {
     setAtlasVersion(getCombinedFloorTilesetVersion());
@@ -255,7 +348,87 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
     return ok;
   }, []);
 
+  const getActionOpts = useCallback(
+    (isInitialClick = false) => ({
+      mode,
+      editScope,
+      selectedTile,
+      selectedWallTheme,
+      selectedRail,
+      selectedFloorKey,
+      selectedFloorTheme,
+      rotation,
+      autoConnectOrtho,
+      autoConnectRails,
+      preserveRailings,
+      isInitialClick,
+    }),
+    [
+      autoConnectOrtho,
+      autoConnectRails,
+      editScope,
+      mode,
+      preserveRailings,
+      rotation,
+      selectedFloorKey,
+      selectedFloorTheme,
+      selectedRail,
+      selectedTile,
+      selectedWallTheme,
+    ]
+  );
+
+  const commitShapePoints = useCallback(
+    (start: { x: number; y: number }, end: { x: number; y: number }) => {
+      const current = mapRef.current;
+      const basePoints =
+        drawShape === 'rect'
+          ? getRectCells(start.x, start.y, end.x, end.y, hollowRect)
+          : mode === 'rail' && autoConnectRails
+            ? getOrthogonalGridLineCells(start.x, start.y, end.x, end.y)
+            : mode === 'floor' && autoConnectOrtho && Boolean(getOrthoFamilyFromKey(selectedFloorKey))
+              ? getOrthogonalGridLineCells(start.x, start.y, end.x, end.y)
+              : getGridLineCells(start.x, start.y, end.x, end.y);
+      const expanded = basePoints.flatMap((pt) =>
+        expandSymmetricPoints(pt.x, pt.y, current.width, current.height, symmetry)
+      );
+      const res = applyMapEditorCellsBatch(current, expanded, getActionOpts(false));
+      if (res.notice) setStatus(res.notice);
+      if (res.next) {
+        pushHistory(current);
+        mapRef.current = res.next;
+        setMap(res.next);
+        persistMap(res.next, selectedLevelRef.current);
+        setStatus(
+          `${drawShape === 'rect' ? (hollowRect ? 'Marco' : 'Rectángulo') : 'Línea'} aplicado en ${res.count} casillas.`
+        );
+      }
+    },
+    [
+      autoConnectOrtho,
+      autoConnectRails,
+      drawShape,
+      getActionOpts,
+      hollowRect,
+      mode,
+      persistMap,
+      pushHistory,
+      selectedFloorKey,
+      symmetry,
+    ]
+  );
+
   const finishDrag = useCallback(() => {
+    const activeAnchor = shapeAnchorRef.current;
+    const activeHover = shapeHoverRef.current;
+    if (activeAnchor && activeHover && (drawShape === 'rect' || drawShape === 'line')) {
+      shapeAnchorRef.current = null;
+      shapeHoverRef.current = null;
+      setShapeAnchor(null);
+      setShapeHover(null);
+      commitShapePoints(activeAnchor, activeHover);
+    }
+
     if (!isDraggingRef.current && pendingPersistRef.current === null) return;
     isDraggingRef.current = false;
     lastDragCellRef.current = null;
@@ -272,10 +445,13 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
     activePointerIdRef.current = null;
     const pending = pendingPersistRef.current;
     pendingPersistRef.current = null;
+    const strokeSnap = strokeStartSnapshotRef.current;
+    strokeStartSnapshotRef.current = null;
     if (pending) {
+      if (strokeSnap) pushHistory(strokeSnap);
       persistMap(pending, selectedLevelRef.current);
     }
-  }, [persistMap]);
+  }, [commitShapePoints, drawShape, persistMap, pushHistory]);
 
   useEffect(() => {
     window.addEventListener('pointerup', finishDrag);
@@ -310,28 +486,49 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
       .filter((r): r is NonNullable<typeof r> => Boolean(r));
   }, [selectedAtlas, selectedOrthoCategory]);
 
-  // Build data URL lookup whenever either real sprite sheet finishes loading
+  // Build biome-themed data URL lookup whenever either real sprite sheet finishes loading
   const spriteUrls = useMemo(() => {
-    const urls = new Map<AnyFloorTileKey, string>();
+    const urls = new Map<string, string>();
     if (atlasVersion <= 0) return urls;
-    for (const row of map.floorTiles) {
-      for (const key of row) {
-        if (key && !urls.has(key)) {
-          const url = getAnyFloorTileDataUrl(key);
-          if (url) urls.set(key, url);
+    const baseFloorTheme = resolveEffectiveFloorTheme({
+      mapFloorTheme: map.floorTheme ?? null,
+      wallTheme: map.wallTheme ?? 'stone',
+    });
+    const usedThemes = new Set<WallThemeId>([baseFloorTheme, selectedFloorTheme]);
+
+    for (let y = 0; y < map.height; y++) {
+      const floorRow = map.floorTiles[y];
+      const themeRow = map.floorThemes?.[y];
+      if (!floorRow) continue;
+      for (let x = 0; x < map.width; x++) {
+        const cellTheme = resolveEffectiveFloorTheme({
+          cellFloorTheme: themeRow?.[x] ?? null,
+          mapFloorTheme: map.floorTheme ?? null,
+          wallTheme: map.wallTheme ?? 'stone',
+        });
+        usedThemes.add(cellTheme);
+        const key = floorRow[x];
+        if (key) {
+          const mapKey = `${cellTheme}|${key}`;
+          if (!urls.has(mapKey)) {
+            const url = getAnyFloorTileDataUrl(key, cellTheme);
+            if (url) urls.set(mapKey, url);
+          }
         }
       }
     }
     for (const region of categoryRegions) {
-      if (!urls.has(region.key)) {
-        const url = getAnyFloorTileDataUrl(region.key);
-        if (url) urls.set(region.key, url);
+      const mapKey = `${selectedFloorTheme}|${region.key}`;
+      if (!urls.has(mapKey)) {
+        const url = getAnyFloorTileDataUrl(region.key, selectedFloorTheme);
+        if (url) urls.set(mapKey, url);
       }
     }
     for (const region of quickFillRegions) {
-      if (!urls.has(region.key)) {
-        const url = getAnyFloorTileDataUrl(region.key);
-        if (url) urls.set(region.key, url);
+      const mapKey = `${selectedFloorTheme}|${region.key}`;
+      if (!urls.has(mapKey)) {
+        const url = getAnyFloorTileDataUrl(region.key, selectedFloorTheme);
+        if (url) urls.set(mapKey, url);
       }
     }
     const baseGrassKeys: AnyFloorTileKey[] = [
@@ -342,14 +539,27 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
       'grass_11',
       'pathFill_0',
     ];
-    for (const gk of baseGrassKeys) {
-      if (!urls.has(gk)) {
-        const url = getAnyFloorTileDataUrl(gk);
-        if (url) urls.set(gk, url);
+    for (const th of usedThemes) {
+      for (const gk of baseGrassKeys) {
+        const mapKey = `${th}|${gk}`;
+        if (!urls.has(mapKey)) {
+          const url = getAnyFloorTileDataUrl(gk, th);
+          if (url) urls.set(mapKey, url);
+        }
       }
     }
     return urls;
-  }, [atlasVersion, categoryRegions, map.floorTiles, quickFillRegions]);
+  }, [atlasVersion, categoryRegions, map.floorTheme, map.floorThemes, map.floorTiles, map.height, map.wallTheme, map.width, quickFillRegions, selectedFloorTheme]);
+
+  const floorBiomeSwatches = useMemo(() => {
+    const swatches = new Map<WallThemeId, string>();
+    if (atlasVersion <= 0) return swatches;
+    for (const meta of WALL_THEME_META) {
+      const url = getBiomeFloorSwatchDataUrl(meta.id);
+      if (url) swatches.set(meta.id, url);
+    }
+    return swatches;
+  }, [atlasVersion]);
 
   const compositeUrls = useMemo(() => {
     const urls = new Map<string, string>();
@@ -362,15 +572,49 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
         if (!railingKey) continue;
         const floorKey = map.floorTiles[y]?.[x] ?? null;
         const floorRot = map.floorRotations[y]?.[x] ?? 0;
-        const cacheKey = `${floorKey ?? ''}|${floorRot}|${railingKey}`;
+        const cellTheme = resolveEffectiveFloorTheme({
+          cellFloorTheme: map.floorThemes?.[y]?.[x] ?? null,
+          mapFloorTheme: map.floorTheme ?? null,
+          wallTheme: map.wallTheme ?? 'stone',
+        });
+        const cacheKey = `${cellTheme}|${floorKey ?? ''}|${floorRot}|${railingKey}`;
         if (!urls.has(cacheKey)) {
-          const url = getRailedFloorDataUrl(floorKey, floorRot, railingKey, 0);
+          const url = getRailedFloorDataUrl(floorKey, floorRot, railingKey, 0, cellTheme);
           if (url) urls.set(cacheKey, url);
         }
       }
     }
     return urls;
-  }, [atlasVersion, map.floorRotations, map.floorTiles, map.height, map.platformOverlays, map.width]);
+  }, [atlasVersion, map.floorRotations, map.floorTheme, map.floorThemes, map.floorTiles, map.height, map.platformOverlays, map.wallTheme, map.width]);
+
+  const edgeStairUrls = useMemo(() => {
+    const urls = new Map<string, string>();
+    if (atlasVersion <= 0 || !map.edgeStairs) return urls;
+    for (let y = 0; y < map.height; y++) {
+      const row = map.edgeStairs[y];
+      if (!row) continue;
+      for (let x = 0; x < map.width; x++) {
+        const stairMask = row[x];
+        if (!stairMask) continue;
+        const fam = getEdgeFamilyFromFloorAndOverlay(
+          map.floorTiles[y]?.[x] ?? null,
+          map.platformOverlays?.[y]?.[x] ?? null
+        );
+        if (!fam) continue;
+        const cellTheme = resolveEffectiveFloorTheme({
+          cellFloorTheme: map.floorThemes?.[y]?.[x] ?? null,
+          mapFloorTheme: map.floorTheme ?? null,
+          wallTheme: map.wallTheme ?? 'stone',
+        });
+        const cacheKey = `${cellTheme}|${fam}|${stairMask}`;
+        if (!urls.has(cacheKey)) {
+          const url = getEdgeStairsOverlayDataUrl(stairMask, fam, cellTheme);
+          if (url) urls.set(cacheKey, url);
+        }
+      }
+    }
+    return urls;
+  }, [atlasVersion, map.edgeStairs, map.floorTheme, map.floorThemes, map.floorTiles, map.height, map.platformOverlays, map.wallTheme, map.width]);
 
   // Cache real pathRail_* sprite data URLs for the unified Rails palette & board grid
   const railSpriteUrls = useMemo(() => {
@@ -404,7 +648,15 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
       const freeMap = loadSavedCustomMap() ?? createDefaultCustomMap();
       setSelectedLevel(null);
       setMap(freeMap);
+      setSelectedWallTheme(freeMap.wallTheme ?? 'stone');
+      setSelectedFloorTheme(
+        resolveEffectiveFloorTheme({
+          mapFloorTheme: freeMap.floorTheme ?? null,
+          wallTheme: freeMap.wallTheme ?? 'stone',
+        })
+      );
       setSizeDraft({ width: freeMap.width, height: freeMap.height });
+      clearHistory();
       setStatus('Editando mapa libre independiente.');
       return;
     }
@@ -419,7 +671,15 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
     const loaded = existing ?? createMapFromGameLevel(nextLevel);
     setSelectedLevel(nextLevel);
     setMap(loaded);
+    setSelectedWallTheme(loaded.wallTheme ?? 'stone');
+    setSelectedFloorTheme(
+      resolveEffectiveFloorTheme({
+        mapFloorTheme: loaded.floorTheme ?? null,
+        wallTheme: loaded.wallTheme ?? 'stone',
+      })
+    );
     setSizeDraft({ width: loaded.width, height: loaded.height });
+    clearHistory();
     setStatus(
       existing
         ? `Nivel ${nextLevel} cargado con tus cambios guardados.`
@@ -427,11 +687,90 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
     );
   };
 
-  const applyImmediate = (next: CustomMapData) => {
+  const applyImmediate = useCallback(
+    (next: CustomMapData) => {
+      if (next !== mapRef.current) {
+        pushHistory(mapRef.current);
+      }
+      mapRef.current = next;
+      setMap(next);
+      persistMap(next, selectedLevelRef.current);
+    },
+    [persistMap, pushHistory]
+  );
+
+  const handleUndo = useCallback(() => {
+    const past = historyPastRef.current;
+    if (past.length === 0) return;
+    const prev = past.pop()!;
+    historyFutureRef.current.push(mapRef.current);
+    setHistoryCounts({ past: past.length, future: historyFutureRef.current.length });
+    mapRef.current = prev;
+    setMap(prev);
+    setSelectedWallTheme(prev.wallTheme ?? 'stone');
+    setSelectedFloorTheme(
+      resolveEffectiveFloorTheme({
+        mapFloorTheme: prev.floorTheme ?? null,
+        wallTheme: prev.wallTheme ?? 'stone',
+      })
+    );
+    setSizeDraft({ width: prev.width, height: prev.height });
+    persistMap(prev, selectedLevelRef.current);
+    setStatus('Cambio deshecho.');
+  }, [persistMap]);
+
+  const handleRedo = useCallback(() => {
+    const future = historyFutureRef.current;
+    if (future.length === 0) return;
+    const next = future.pop()!;
+    historyPastRef.current.push(mapRef.current);
+    setHistoryCounts({ past: historyPastRef.current.length, future: future.length });
     mapRef.current = next;
     setMap(next);
-    persistMap(next, selectedLevel);
-  };
+    setSelectedWallTheme(next.wallTheme ?? 'stone');
+    setSelectedFloorTheme(
+      resolveEffectiveFloorTheme({
+        mapFloorTheme: next.floorTheme ?? null,
+        wallTheme: next.wallTheme ?? 'stone',
+      })
+    );
+    setSizeDraft({ width: next.width, height: next.height });
+    persistMap(next, selectedLevelRef.current);
+    setStatus('Cambio rehecho.');
+  }, [persistMap]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      const lower = e.key.toLowerCase();
+      if (mod && lower === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if ((mod && lower === 'y') || (mod && lower === 'z' && e.shiftKey)) {
+        e.preventDefault();
+        handleRedo();
+      } else if (!mod && !e.altKey) {
+        if (lower === 'b') setDrawShape('brush');
+        else if (lower === 'g') setDrawShape('fill');
+        else if (lower === 'r') setDrawShape('rect');
+        else if (lower === 'l') setDrawShape('line');
+        else if (lower === 'i') setDrawShape('eyedropper');
+        else if (lower === 'e') {
+          setDrawShape('brush');
+          setMode('eraseFloor');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleRedo, handleUndo]);
 
   const applySize = (w: number, h: number) => {
     const next = resizeCustomMap(map, w, h);
@@ -446,6 +785,22 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
     }
     return lookup;
   }, [map.rails]);
+
+  const propMap = useMemo(() => {
+    const lookup = new Map<string, MapProp>();
+    for (const p of map.props ?? []) {
+      lookup.set(`${p.gx},${p.gy}`, p);
+    }
+    return lookup;
+  }, [map.props]);
+
+  const propUrls = useMemo(() => {
+    const urls = new Map<MapPropKind, string>();
+    for (const kind of MAP_PROP_ORDER) {
+      urls.set(kind, getPropDataUrl(kind));
+    }
+    return urls;
+  }, []);
 
   const spawnLookup = useMemo(() => {
     const lookup = new Map<string, number>();
@@ -469,6 +824,8 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
       selectedWallTheme,
       selectedRail,
       selectedFloorKey,
+      selectedFloorTheme,
+      selectedPropKind,
       rotation,
       autoConnectOrtho,
       autoConnectRails,
@@ -479,7 +836,13 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
   const handleSelectEditScope = (nextScope: MapEditLayerScope) => {
     setEditScope(nextScope);
     if (nextScope === 'floor') {
-      if (mode !== 'floor' && mode !== 'eraseFloor' && mode !== 'rotate') {
+      if (
+        mode !== 'floor' &&
+        mode !== 'eraseFloor' &&
+        mode !== 'floorTheme' &&
+        mode !== 'eraseFloorTheme' &&
+        mode !== 'rotate'
+      ) {
         setMode('floor');
       }
       setStatus('Solo Suelo activo: podés editar pisos, pasto, caminos y bordes sin tocar paredes ni bloques.');
@@ -494,6 +857,45 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
     } else {
       setStatus('Edición completa activa: todas las capas del tablero están habilitadas.');
     }
+  };
+
+  const handleSelectFloorBiome = (theme: WallThemeId) => {
+    const label = WALL_THEME_META.find((m) => m.id === theme)?.label ?? theme;
+    setSelectedFloorTheme(theme);
+    if (linkFloorAndWallBiome) {
+      setSelectedWallTheme(theme);
+    }
+    if (floorThemeMode === 'global') {
+      const next = applyFloorThemeToMap(mapRef.current, theme, {
+        linkWalls: linkFloorAndWallBiome,
+      });
+      applyImmediate(next);
+      setStatus(
+        linkFloorAndWallBiome
+          ? `Bioma global ${label} aplicado a suelos y muros.`
+          : `Bioma global de suelo cambiado a ${label} (muros independientes).`
+      );
+    } else {
+      setMode('floorTheme');
+      setStatus(
+        `Brocha de bioma de suelo: ${label}. Pintá cualquier celda para mezclar biomas sin borrar texturas.`
+      );
+    }
+  };
+
+  const handleApplyFloorBiomeToAll = () => {
+    const label =
+      WALL_THEME_META.find((m) => m.id === selectedFloorTheme)?.label ?? selectedFloorTheme;
+    const next = applyFloorThemeToMap(mapRef.current, selectedFloorTheme, {
+      clearOverrides: true,
+      linkWalls: linkFloorAndWallBiome,
+    });
+    applyImmediate(next);
+    setStatus(
+      linkFloorAndWallBiome
+        ? `Bioma ${label} aplicado a todo el mapa (suelos y muros unificados).`
+        : `Bioma de suelo ${label} aplicado a todas las celdas.`
+    );
   };
 
   const handleApplyThemeToLayer = (target: 'wall' | 'block') => {
@@ -592,6 +994,14 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
     setStatus('¡Caminos e intersecciones (incluyendo cruces de 4 vías) conectados automáticamente!');
   };
 
+  const handleAutoEdgeStairs = () => {
+    const res = autoGenerateMapEdgeStairs(map);
+    if (res.notice) setStatus(res.notice);
+    if (res.next) {
+      applyImmediate(res.next);
+    }
+  };
+
   const resolveCellFromPoint = (clientX: number, clientY: number): { x: number; y: number } | null => {
     const el = document.elementFromPoint(clientX, clientY);
     const cell = el?.closest?.('[data-gx][data-gy]') as HTMLElement | null;
@@ -602,6 +1012,73 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
     const current = mapRef.current;
     if (x < 0 || y < 0 || x >= current.width || y >= current.height) return null;
     return { x, y };
+  };
+
+  const handleClearBlocks = () => {
+    const res = clearAllDestructibleBlocks(map);
+    if (!res.next) {
+      setStatus('No hay bloques destruibles para limpiar.');
+      return;
+    }
+    applyImmediate(res.next);
+    setStatus(`Se eliminaron ${res.removed} bloques destruibles.`);
+  };
+
+  const handleCreateRailLoop = () => {
+    const res = generatePerimeterRailLoop(map);
+    if (res.notice) setStatus(res.notice);
+    if (res.next) {
+      applyImmediate(res.next);
+    }
+  };
+
+  const handleEyedropperAt = (x: number, y: number) => {
+    const current = mapRef.current;
+    const pickedRail = current.rails.find((r) => r.gx === x && r.gy === y);
+    if (pickedRail) {
+      setSelectedRail(pickedRail.kind);
+      setRotation(pickedRail.rotation);
+      setMode('rail');
+      setDrawShape('brush');
+      setStatus(`Gotero: riel (${pickedRail.kind}) seleccionado.`);
+      return;
+    }
+    const pickedTile = current.tiles[y]?.[x];
+    if (pickedTile === TileType.WALL || pickedTile === TileType.BLOCK) {
+      const theme = current.wallThemes?.[y]?.[x] ?? current.wallTheme ?? 'stone';
+      setSelectedWallTheme(theme);
+      setSelectedTile(pickedTile);
+      setMode('paint');
+      setDrawShape('brush');
+      setStatus(
+        `Gotero: ${pickedTile === TileType.WALL ? 'muro' : 'bloque'} (${WALL_THEME_META.find((m) => m.id === theme)?.label ?? theme}).`
+      );
+      return;
+    }
+    const pickedFloorTheme = resolveEffectiveFloorTheme({
+      cellFloorTheme: current.floorThemes?.[y]?.[x] ?? null,
+      mapFloorTheme: current.floorTheme ?? null,
+      wallTheme: current.wallTheme ?? 'stone',
+    });
+    setSelectedFloorTheme(pickedFloorTheme);
+    const pickedFloor = current.floorTiles[y]?.[x];
+    if (pickedFloor) {
+      setSelectedFloorKey(pickedFloor);
+      if (isOrthoTileKey(pickedFloor)) {
+        const orthoRegion = getOrthoTileRegion(pickedFloor);
+        if (orthoRegion) {
+          setSelectedAtlas('ortho');
+          setSelectedOrthoCategory(orthoRegion.category);
+        }
+      }
+      setMode('floor');
+      setDrawShape('brush');
+      const biomeLabel = WALL_THEME_META.find((m) => m.id === pickedFloorTheme)?.label ?? pickedFloorTheme;
+      setStatus(`Gotero: suelo "${getAnyFloorTileLabel(pickedFloor)}" (${biomeLabel}) seleccionado.`);
+      return;
+    }
+    const biomeLabel = WALL_THEME_META.find((m) => m.id === pickedFloorTheme)?.label ?? pickedFloorTheme;
+    setStatus(`Gotero: bioma de suelo ${biomeLabel} capturado.`);
   };
 
   const applyStrokeTo = (targetX: number, targetY: number) => {
@@ -621,17 +1098,26 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
     let notice: string | undefined;
 
     for (let idx = 0; idx < lineCells.length; idx++) {
-      const pt = lineCells[idx];
-      if (pt.x < 0 || pt.y < 0 || pt.x >= current.width || pt.y >= current.height) continue;
-      const key = `${pt.x},${pt.y}`;
-      if ((mode === 'rotate' || mode === 'floor') && visitedDragCellsRef.current.has(key)) continue;
+      const basePt = lineCells[idx];
+      const symPoints = expandSymmetricPoints(
+        basePt.x,
+        basePt.y,
+        current.width,
+        current.height,
+        symmetry
+      );
+      for (const pt of symPoints) {
+        if (pt.x < 0 || pt.y < 0 || pt.x >= current.width || pt.y >= current.height) continue;
+        const key = `${pt.x},${pt.y}`;
+        if ((mode === 'rotate' || mode === 'floor' || mode === 'edgeStair') && visitedDragCellsRef.current.has(key)) continue;
 
-      const result = computeEditedMap(current, pt.x, pt.y, isSingleClickStroke && idx === 0);
-      if (result.notice) notice = result.notice;
-      visitedDragCellsRef.current.add(key);
-      if (result.next) {
-        current = result.next;
-        changed = true;
+        const result = computeEditedMap(current, pt.x, pt.y, isSingleClickStroke && idx === 0);
+        if (result.notice) notice = result.notice;
+        visitedDragCellsRef.current.add(key);
+        if (result.next) {
+          current = result.next;
+          changed = true;
+        }
       }
     }
 
@@ -644,9 +1130,39 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
     }
   };
 
+  const startPointerToolAt = (x: number, y: number) => {
+    if (drawShape === 'eyedropper') {
+      handleEyedropperAt(x, y);
+      return;
+    }
+    if (drawShape === 'fill') {
+      const res = applyMapEditorFloodFill(mapRef.current, x, y, getActionOpts(false), symmetry);
+      if (res.notice) setStatus(res.notice);
+      if (res.next) {
+        applyImmediate(res.next);
+        setStatus(`Relleno aplicado en ${res.count} casillas.`);
+      }
+      return;
+    }
+    if (drawShape === 'rect' || drawShape === 'line') {
+      isDraggingRef.current = true;
+      const anchor = { x, y };
+      shapeAnchorRef.current = anchor;
+      shapeHoverRef.current = anchor;
+      setShapeAnchor(anchor);
+      setShapeHover(anchor);
+      return;
+    }
+    isDraggingRef.current = true;
+    strokeStartSnapshotRef.current = mapRef.current;
+    lastDragCellRef.current = null;
+    visitedDragCellsRef.current.clear();
+    applyStrokeTo(x, y);
+  };
+
   const handleGridPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if (isDraggingRef.current && lastDragCellRef.current) {
+    if (isDraggingRef.current && (lastDragCellRef.current || shapeAnchorRef.current)) {
       activePointerIdRef.current = e.pointerId;
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -658,16 +1174,13 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
     const cell = resolveCellFromPoint(e.clientX, e.clientY);
     if (!cell) return;
     e.preventDefault();
-    isDraggingRef.current = true;
-    lastDragCellRef.current = null;
-    visitedDragCellsRef.current.clear();
     activePointerIdRef.current = e.pointerId;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
       // Ignore synthetic events without active pointer id
     }
-    applyStrokeTo(cell.x, cell.y);
+    startPointerToolAt(cell.x, cell.y);
   };
 
   const handleGridPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -678,6 +1191,13 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
     }
     const cell = resolveCellFromPoint(e.clientX, e.clientY);
     if (!cell) return;
+    if (shapeAnchorRef.current && (drawShape === 'rect' || drawShape === 'line')) {
+      const prevHover = shapeHoverRef.current;
+      if (prevHover && prevHover.x === cell.x && prevHover.y === cell.y) return;
+      shapeHoverRef.current = cell;
+      setShapeHover(cell);
+      return;
+    }
     const prev = lastDragCellRef.current;
     if (prev && prev.x === cell.x && prev.y === cell.y) return;
     e.preventDefault();
@@ -688,19 +1208,57 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.preventDefault();
     // If grid handler already started this stroke, avoid double-editing the start cell
-    if (isDraggingRef.current && lastDragCellRef.current) return;
-    isDraggingRef.current = true;
-    lastDragCellRef.current = null;
-    visitedDragCellsRef.current.clear();
-    applyStrokeTo(x, y);
+    if (isDraggingRef.current && (lastDragCellRef.current || shapeAnchorRef.current)) return;
+    startPointerToolAt(x, y);
   };
 
   const handleCellPointerEnter = (x: number, y: number) => {
     if (!isDraggingRef.current) return;
+    if (shapeAnchorRef.current && (drawShape === 'rect' || drawShape === 'line')) {
+      const prevHover = shapeHoverRef.current;
+      if (prevHover && prevHover.x === x && prevHover.y === y) return;
+      const nextHover = { x, y };
+      shapeHoverRef.current = nextHover;
+      setShapeHover(nextHover);
+      return;
+    }
     const prev = lastDragCellRef.current;
     if (prev && prev.x === x && prev.y === y) return;
     applyStrokeTo(x, y);
   };
+
+  const previewCellKeys = useMemo(() => {
+    const keys = new Set<string>();
+    if (!shapeAnchor || !shapeHover) return keys;
+    const basePoints =
+      drawShape === 'rect'
+        ? getRectCells(shapeAnchor.x, shapeAnchor.y, shapeHover.x, shapeHover.y, hollowRect)
+        : drawShape === 'line'
+          ? mode === 'rail' && autoConnectRails
+            ? getOrthogonalGridLineCells(shapeAnchor.x, shapeAnchor.y, shapeHover.x, shapeHover.y)
+            : mode === 'floor' && autoConnectOrtho && Boolean(getOrthoFamilyFromKey(selectedFloorKey))
+              ? getOrthogonalGridLineCells(shapeAnchor.x, shapeAnchor.y, shapeHover.x, shapeHover.y)
+              : getGridLineCells(shapeAnchor.x, shapeAnchor.y, shapeHover.x, shapeHover.y)
+          : [];
+    for (const pt of basePoints) {
+      for (const sp of expandSymmetricPoints(pt.x, pt.y, map.width, map.height, symmetry)) {
+        keys.add(`${sp.x},${sp.y}`);
+      }
+    }
+    return keys;
+  }, [
+    autoConnectOrtho,
+    autoConnectRails,
+    drawShape,
+    hollowRect,
+    map.height,
+    map.width,
+    mode,
+    selectedFloorKey,
+    shapeAnchor,
+    shapeHover,
+    symmetry,
+  ]);
 
   const handleSave = () => {
     persistMap(map, selectedLevel);
@@ -725,12 +1283,27 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
       const fresh = createMapFromGameLevel(selectedLevel);
       setSavedOverrides(listSavedLevelOverrideNumbers());
       setMap(fresh);
+      setSelectedWallTheme(fresh.wallTheme ?? 'stone');
+      setSelectedFloorTheme(
+        resolveEffectiveFloorTheme({
+          mapFloorTheme: fresh.floorTheme ?? null,
+          wallTheme: fresh.wallTheme ?? 'stone',
+        })
+      );
       setSizeDraft({ width: fresh.width, height: fresh.height });
+      clearHistory();
       setStatus(`Nivel ${selectedLevel} restablecido al mapa original.`);
       return;
     }
     const fresh = createDefaultCustomMap();
     applyImmediate(fresh);
+    setSelectedWallTheme(fresh.wallTheme ?? 'stone');
+    setSelectedFloorTheme(
+      resolveEffectiveFloorTheme({
+        mapFloorTheme: fresh.floorTheme ?? null,
+        wallTheme: fresh.wallTheme ?? 'stone',
+      })
+    );
     setSizeDraft({ width: fresh.width, height: fresh.height });
   };
 
@@ -798,6 +1371,18 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
               className="rounded-lg border border-emerald-400/60 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-black text-emerald-200 hover:bg-emerald-500/25"
             >
               {selectedLevel !== null ? `GUARDAR NIVEL ${selectedLevel}` : 'GUARDAR MAPA'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPubName(map.name || 'Mi Arena');
+                setPubDesc('');
+                setPubMsg(null);
+                setShowPublishModal(true);
+              }}
+              className="rounded-lg border border-amber-400/60 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-black text-amber-200 hover:bg-amber-500/25"
+            >
+              PUBLICAR / COMPARTIR
             </button>
             <button
               type="button"
@@ -1033,6 +1618,132 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                 </button>
               </div>
 
+              {/* 7-Biome Real Floor Palette Selector (Global or Per-Cell Brush) */}
+              <div className="mb-2.5 rounded-lg border border-sky-400/30 bg-slate-950/70 p-2">
+                <div className="mb-1.5 flex items-center justify-between gap-1.5">
+                  <p className="text-[9px] font-bold uppercase tracking-wider text-sky-200">
+                    Bioma del suelo
+                  </p>
+                  <span className="text-[9px] font-semibold text-slate-300">
+                    {WALL_THEME_META.find((m) => m.id === selectedFloorTheme)?.label}
+                  </span>
+                </div>
+                <div className="mb-1.5 grid grid-cols-7 gap-1" role="group" aria-label="Bioma del suelo">
+                  {WALL_THEME_META.map((meta) => {
+                    const swatchUrl = floorBiomeSwatches.get(meta.id) ?? null;
+                    const active = selectedFloorTheme === meta.id;
+                    return (
+                      <button
+                        key={meta.id}
+                        type="button"
+                        title={`Bioma de suelo: ${meta.label}`}
+                        aria-label={`Bioma de suelo: ${meta.label}`}
+                        aria-pressed={active}
+                        onClick={() => handleSelectFloorBiome(meta.id)}
+                        className={
+                          'relative aspect-square overflow-hidden rounded-md border p-0.5 transition ' +
+                          (active
+                            ? 'border-sky-300 bg-sky-500/25 ring-2 ring-sky-400/50'
+                            : 'border-slate-700 bg-slate-900 hover:border-slate-400')
+                        }
+                      >
+                        {swatchUrl ? (
+                          <img
+                            src={swatchUrl}
+                            alt={meta.label}
+                            draggable={false}
+                            className="h-full w-full rounded-[3px] object-cover"
+                            style={{ imageRendering: 'pixelated' }}
+                          />
+                        ) : (
+                          <span
+                            className="block h-full w-full rounded-[3px]"
+                            style={{ backgroundColor: BIOME_FLOOR_PALETTES[meta.id].thumbGrassHex }}
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="mb-1.5 grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    aria-pressed={floorThemeMode === 'global'}
+                    onClick={() => {
+                      setFloorThemeMode('global');
+                      if (mode === 'floorTheme' || mode === 'eraseFloorTheme') {
+                        setMode('floor');
+                      }
+                    }}
+                    className={
+                      'rounded border px-1.5 py-1 text-[9px] font-bold transition ' +
+                      (floorThemeMode === 'global'
+                        ? 'border-sky-300 bg-sky-500/20 text-sky-100'
+                        : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200')
+                    }
+                  >
+                    Global
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={floorThemeMode === 'brush' || mode === 'floorTheme'}
+                    onClick={() => {
+                      setFloorThemeMode('brush');
+                      setMode('floorTheme');
+                    }}
+                    className={
+                      'rounded border px-1.5 py-1 text-[9px] font-bold transition ' +
+                      (floorThemeMode === 'brush' || mode === 'floorTheme'
+                        ? 'border-emerald-300 bg-emerald-500/20 text-emerald-100'
+                        : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200')
+                    }
+                  >
+                    Brocha celda
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  aria-pressed={linkFloorAndWallBiome}
+                  onClick={() => setLinkFloorAndWallBiome((prev) => !prev)}
+                  className={
+                    'mb-1.5 flex w-full items-center justify-between rounded border px-2 py-1 text-[9px] font-bold transition ' +
+                    (linkFloorAndWallBiome
+                      ? 'border-amber-300/75 bg-amber-500/15 text-amber-100'
+                      : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200')
+                  }
+                >
+                  <span>Vincular con muros</span>
+                  <span>{linkFloorAndWallBiome ? 'SÍ' : 'NO'}</span>
+                </button>
+                <div className="grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    onClick={handleApplyFloorBiomeToAll}
+                    title="Aplica el bioma elegido a todo el mapa y limpia excepciones por celda"
+                    className="rounded border border-sky-400/50 bg-sky-500/15 px-1.5 py-1 text-[9px] font-black text-sky-100 transition hover:bg-sky-500/25"
+                  >
+                    Aplicar a todo
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={mode === 'eraseFloorTheme'}
+                    onClick={() => {
+                      setFloorThemeMode('brush');
+                      setMode((prev) => (prev === 'eraseFloorTheme' ? 'floorTheme' : 'eraseFloorTheme'));
+                    }}
+                    title="Borra el bioma pintado en celdas para volver al bioma global"
+                    className={
+                      'rounded border px-1.5 py-1 text-[9px] font-bold transition ' +
+                      (mode === 'eraseFloorTheme'
+                        ? 'border-rose-300 bg-rose-500/20 text-rose-100'
+                        : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-rose-400/50')
+                    }
+                  >
+                    Borrar zona
+                  </button>
+                </div>
+              </div>
+
               <div className="mb-2 flex items-center gap-1.5">
                 <button
                   type="button"
@@ -1077,6 +1788,34 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                   {preserveRailings ? 'ACTIVO' : 'MANUAL'}
                 </span>
               </button>
+
+              <div className="mb-2 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-pressed={mode === 'edgeStair'}
+                  onClick={() => setMode((prev) => (prev === 'edgeStair' ? 'floor' : 'edgeStair'))}
+                  title="Coloca o quita escaleras de cruce sobre bordes de terreno (las barandas se abren solas al conectar otra pieza de madera o puente)"
+                  className={
+                    'flex flex-1 items-center justify-between rounded-md border px-2 py-1.5 text-[10px] font-bold transition ' +
+                    (mode === 'edgeStair'
+                      ? 'border-amber-300 bg-amber-500/25 text-amber-50'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800')
+                  }
+                >
+                  <span>Escalera borde</span>
+                  <span className="text-[9px] uppercase tracking-wider">
+                    {mode === 'edgeStair' ? 'ACTIVO' : 'CLIC'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAutoEdgeStairs}
+                  title="Coloca escaleras de cruce automáticamente en los bordes de terreno que miran a suelo transitable"
+                  className="rounded-md border border-amber-400/50 bg-amber-500/15 px-2 py-1.5 text-[9px] font-black text-amber-100 hover:bg-amber-500/25 transition"
+                >
+                  AUTO-ESCALERAS
+                </button>
+              </div>
 
               <p className="mb-1 text-[9px] font-bold uppercase tracking-wider text-amber-200/90">
                 Pasto, rellenos, caminos y bordes
@@ -1156,7 +1895,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
 
               <div className="grid grid-cols-4 gap-1.5">
                 {categoryRegions.map((region) => {
-                  const url = spriteUrls.get(region.key) ?? null;
+                  const url = spriteUrls.get(`${selectedFloorTheme}|${region.key}`) ?? null;
                   const active = mode === 'floor' && selectedFloorKey === region.key;
                   return (
                     <button
@@ -1201,7 +1940,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                   </p>
                   <div className="grid grid-cols-5 gap-1">
                     {quickFillRegions.map((region) => {
-                      const url = spriteUrls.get(region.key) ?? null;
+                      const url = spriteUrls.get(`${selectedFloorTheme}|${region.key}`) ?? null;
                       const active = mode === 'floor' && selectedFloorKey === region.key;
                       return (
                         <button
@@ -1259,8 +1998,114 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                     : `Pincel: ${selectedFloorLabel}${isHazardousFloorKey(selectedFloorKey) ? ' (no transitable)' : ''} (${ROTATIONS[rotation].symbol})`
                   : mode === 'eraseFloor'
                     ? 'Modo borrar sprite de suelo'
-                    : 'Tocá cualquier sprite para pintar el suelo'}
+                    : mode === 'edgeStair'
+                      ? `Modo escalera de borde (${ROTATIONS[rotation].symbol}): clic en un borde de terreno para abrir o cerrar el paso (las barandas se abren solas)`
+                      : 'Tocá cualquier sprite para pintar el suelo'}
               </p>
+            </div>
+
+            {/* Decoraciones & Props del Bioma */}
+            <div className="rounded-xl border border-slate-700 bg-[#0b1220] p-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h2 className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                  Decoraciones ({map.props?.length ?? 0})
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = autoDecorateCustomMap(map, Math.floor(Math.random() * 1_000_000));
+                    applyImmediate(next);
+                    setStatus(`Auto-decorado listo: ${next.props?.length ?? 0} detalles seguros del bioma.`);
+                  }}
+                  className="rounded border border-emerald-400/50 bg-emerald-500/20 px-2 py-1 text-[9px] font-black text-emerald-200 hover:bg-emerald-500/30 transition"
+                >
+                  ⚡ AUTO-DECORAR
+                </button>
+              </div>
+              <div className="mb-2 flex flex-wrap gap-1">
+                {MAP_PROP_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setSelectedPropCategory(cat.id)}
+                    className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold border transition ${
+                      selectedPropCategory === cat.id
+                        ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
+                        : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-600'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-5 gap-1">
+                {MAP_PROP_ORDER.filter(
+                  (k) => selectedPropCategory === 'all' || MAP_PROPS_CATALOG[k].category === selectedPropCategory
+                ).map((kind) => {
+                  const def = MAP_PROPS_CATALOG[kind];
+                  const active = mode === 'prop' && selectedPropKind === kind;
+                  const url = propUrls.get(kind);
+                  return (
+                    <button
+                      key={kind}
+                      type="button"
+                      onClick={() => {
+                        setEditScope('all');
+                        setSelectedPropKind(kind);
+                        setMode('prop');
+                        setStatus(`Decoración: ${def.label}. Haz clic en casillas transitables vacías.`);
+                      }}
+                      title={def.label}
+                      aria-label={`Decoración ${def.label}`}
+                      className={`flex flex-col items-center justify-center rounded-md border p-1 transition ${
+                        active
+                          ? 'border-emerald-300 bg-emerald-500/25 shadow-sm'
+                          : 'border-slate-800 bg-slate-950 hover:border-slate-600'
+                      }`}
+                    >
+                      {url && (
+                        <img
+                          src={url}
+                          alt=""
+                          className="h-6 w-6 object-contain"
+                          style={{ imageRendering: 'pixelated' }}
+                        />
+                      )}
+                      <span className="mt-0.5 max-w-full truncate text-[8px] font-bold text-slate-300">
+                        {def.label.split(' ')[0]}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="mt-2 grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditScope('all');
+                    setMode('eraseProp');
+                    setStatus('Modo borrar decoración: haz clic sobre un objeto decorativo.');
+                  }}
+                  className={`rounded-md border px-2 py-1 text-[10px] font-bold transition ${
+                    mode === 'eraseProp'
+                      ? 'border-rose-400 bg-rose-500/25 text-rose-100'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  Borrar deco
+                </button>
+                <button
+                  type="button"
+                  disabled={!map.props || map.props.length === 0}
+                  onClick={() => {
+                    applyImmediate({ ...map, props: undefined });
+                    setStatus('Decoraciones limpiadas.');
+                  }}
+                  className="rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] font-bold text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+                >
+                  Limpiar todo
+                </button>
+              </div>
             </div>
 
             {/* Structural Blocks */}
@@ -1576,9 +2421,24 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
 
             {/* Orientation */}
             <div className="rounded-xl border border-slate-700 bg-[#0b1220] p-3">
-              <h2 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-300">
-                Orientación
-              </h2>
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h2 className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                  Orientación
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setMode('rotate')}
+                  aria-pressed={mode === 'rotate'}
+                  className={
+                    'rounded-md border px-2 py-1 text-[9.5px] font-bold ' +
+                    (mode === 'rotate'
+                      ? 'border-sky-300 bg-sky-500/20 text-sky-100'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800')
+                  }
+                >
+                  GIRAR PIEZA
+                </button>
+              </div>
               <div className="grid grid-cols-4 gap-1.5">
                 {ROTATIONS.map((item) => (
                   <button
@@ -1600,91 +2460,90 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
               </div>
             </div>
 
-            {/* Unified Rails (single real minecart track system using pathRail_* sprites) */}
+            {/* Unified Smart Rail Tool (single real minecart track system) */}
             <div className="rounded-xl border border-amber-400/35 bg-[#0b1220] p-3">
               <div className="mb-2 flex items-center justify-between gap-2">
                 <div>
                   <h2 className="text-[11px] font-bold uppercase tracking-wider text-amber-200">
-                    Rieles (Vías reales)
+                    Riel inteligente
                   </h2>
                   <p className="text-[9px] text-slate-400">
-                    Único sistema: se conectan visualmente y sirven para vagonetas.
+                    Se curva, cruza y remata solo. Sirve directo para vagonetas.
                   </p>
                 </div>
               </div>
-              <div className="mb-2 flex items-center gap-1.5">
+              <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
-                  aria-pressed={autoConnectRails}
-                  onClick={() => setAutoConnectRails((prev) => !prev)}
+                  onClick={() => {
+                    setSelectedRail('straight');
+                    setAutoConnectRails(true);
+                    setMode('rail');
+                  }}
+                  aria-pressed={mode === 'rail' && selectedRail !== 'boost' && autoConnectRails}
+                  title="Trazá o arrastrá vías: se auto-conectan en rectas, curvas, desvíos, cruces y topes"
                   className={
-                    'flex flex-1 items-center justify-between rounded-md border px-2 py-1 text-[10px] font-bold transition ' +
-                    (autoConnectRails
-                      ? 'border-amber-300 bg-amber-500/20 text-amber-100'
-                      : 'border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800')
+                    'flex items-center gap-2 rounded-lg border px-2 py-2 text-left transition ' +
+                    (mode === 'rail' && selectedRail !== 'boost' && autoConnectRails
+                      ? 'border-amber-300 bg-amber-500/20 ring-1 ring-amber-300/60'
+                      : 'border-slate-700 bg-slate-900 hover:bg-slate-800')
                   }
                 >
-                  <span>Auto-conectar rieles</span>
-                  <span className="text-[9px] uppercase tracking-wider">
-                    {autoConnectRails ? 'ACTIVO' : 'MANUAL'}
+                  {railSpriteUrls.get('pathRail_0') ? (
+                    <img
+                      src={railSpriteUrls.get('pathRail_0')}
+                      alt=""
+                      aria-hidden="true"
+                      draggable={false}
+                      className="h-6 w-6 shrink-0 rounded-[3px] bg-slate-950/70 object-cover"
+                      style={{ imageRendering: 'pixelated' }}
+                    />
+                  ) : (
+                    <span className="text-base leading-none text-amber-200">━</span>
+                  )}
+                  <span className="text-[10px] font-black text-amber-100">Vía auto</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedRail('boost');
+                    setAutoConnectRails(true);
+                    setMode('rail');
+                  }}
+                  aria-pressed={mode === 'rail' && selectedRail === 'boost'}
+                  title="Impulsor turbo: acelera vagonetas y rompe blindajes al chocar"
+                  className={
+                    'flex items-center gap-2 rounded-lg border px-2 py-2 text-left transition ' +
+                    (mode === 'rail' && selectedRail === 'boost'
+                      ? 'border-amber-300 bg-amber-500/20 ring-1 ring-amber-300/60'
+                      : 'border-slate-700 bg-slate-900 hover:bg-slate-800')
+                  }
+                >
+                  <span className="relative h-6 w-6 shrink-0 overflow-hidden rounded-[3px] bg-slate-950/70">
+                    {railSpriteUrls.get('pathRail_0') ? (
+                      <img
+                        src={railSpriteUrls.get('pathRail_0')}
+                        alt=""
+                        aria-hidden="true"
+                        draggable={false}
+                        className="h-full w-full object-cover"
+                        style={{ imageRendering: 'pixelated' }}
+                      />
+                    ) : null}
+                    <span className="absolute inset-0 bg-amber-400/40 ring-1 ring-inset ring-amber-200/80" />
                   </span>
+                  <span className="text-[10px] font-black text-amber-100">Impulsor</span>
                 </button>
               </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {RAILS.map((item) => {
-                  const active = selectedRail === item.kind && mode === 'rail';
-                  const previewMask = directionsToOrthoMask(
-                    getEditorRailPorts({ gx: 0, gy: 0, kind: item.kind, rotation })
-                  );
-                  const previewResolved = resolveOrthoAutotile('rail', previewMask, 0, 0);
-                  const previewUrl = railSpriteUrls.get(previewResolved.key) ?? null;
-                  return (
-                    <button
-                      key={item.kind}
-                      type="button"
-                      onClick={() => {
-                        setSelectedRail(item.kind);
-                        setMode('rail');
-                      }}
-                      aria-pressed={active}
-                      title={item.description}
-                      className={
-                        'flex items-center gap-2 rounded-lg border px-2 py-1.5 text-left ' +
-                        (active
-                          ? 'border-amber-300 bg-amber-500/15'
-                          : 'border-slate-700 bg-slate-900')
-                      }
-                    >
-                      {previewUrl ? (
-                        <span className="relative h-6 w-6 shrink-0 overflow-hidden rounded-[3px] bg-slate-950/70">
-                          <img
-                            src={previewUrl}
-                            alt=""
-                            aria-hidden="true"
-                            draggable={false}
-                            className="h-full w-full object-cover"
-                            style={{
-                              imageRendering: 'pixelated',
-                              transform: previewResolved.rotation
-                                ? `rotate(${previewResolved.rotation * 90}deg)`
-                                : undefined,
-                            }}
-                          />
-                          {item.kind === 'boost' && (
-                            <span className="absolute inset-0 bg-amber-400/35 ring-1 ring-inset ring-amber-200/80" />
-                          )}
-                        </span>
-                      ) : (
-                        <span className="text-base leading-none text-amber-200">
-                          {railSymbol(item.kind, rotation)}
-                        </span>
-                      )}
-                      <span className="text-[10px] font-bold">{item.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="mt-2 grid grid-cols-2 gap-1.5">
+              <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleCreateRailLoop}
+                  title="Crea un circuito perimetral conectado automáticamente con 2 impulsores"
+                  className="rounded-lg border border-emerald-400/45 bg-emerald-500/15 px-2 py-1.5 text-[10px] font-black text-emerald-100 hover:bg-emerald-500/25"
+                >
+                  Circuito auto
+                </button>
                 <button
                   type="button"
                   onClick={() => setMode('eraseRail')}
@@ -1692,26 +2551,96 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                   className={
                     'rounded-lg border px-2 py-1.5 text-[10px] font-bold ' +
                     (mode === 'eraseRail'
-                      ? 'border-rose-300 bg-rose-500/15'
-                      : 'border-slate-700 bg-slate-900')
+                      ? 'border-rose-300 bg-rose-500/15 text-rose-100'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800')
                   }
                 >
-                  BORRAR RIEL
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMode('rotate')}
-                  aria-pressed={mode === 'rotate'}
-                  className={
-                    'rounded-lg border px-2 py-1.5 text-[10px] font-bold ' +
-                    (mode === 'rotate'
-                      ? 'border-sky-300 bg-sky-500/15'
-                      : 'border-slate-700 bg-slate-900')
-                  }
-                >
-                  GIRAR PIEZA
+                  Borrar riel
                 </button>
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowManualRails((prev) => {
+                    const next = !prev;
+                    if (!next) setAutoConnectRails(true);
+                    return next;
+                  });
+                }}
+                aria-expanded={showManualRails}
+                className="mt-2 flex w-full items-center justify-between rounded-md border border-slate-700/80 bg-slate-900/70 px-2 py-1 text-[9px] font-bold uppercase tracking-wider text-slate-400 hover:text-slate-200"
+              >
+                <span>Piezas manuales (saltos)</span>
+                <span>{showManualRails ? '▾' : '▸'}</span>
+              </button>
+              {showManualRails && (
+                <div className="mt-1.5 space-y-1.5">
+                  <button
+                    type="button"
+                    aria-pressed={!autoConnectRails}
+                    onClick={() => setAutoConnectRails((prev) => !prev)}
+                    className={
+                      'flex w-full items-center justify-between rounded-md border px-2 py-1 text-[9.5px] font-bold ' +
+                      (!autoConnectRails
+                        ? 'border-amber-300 bg-amber-500/20 text-amber-100'
+                        : 'border-slate-700 bg-slate-900 text-slate-400')
+                    }
+                  >
+                    <span>Modo manual</span>
+                    <span>{autoConnectRails ? 'OFF' : 'ON'}</span>
+                  </button>
+                  <div className="grid grid-cols-3 gap-1">
+                    {RAILS.filter((item) => item.kind !== 'boost').map((item) => {
+                      const active = selectedRail === item.kind && mode === 'rail' && !autoConnectRails;
+                      const previewMask = directionsToOrthoMask(
+                        getEditorRailPorts({ gx: 0, gy: 0, kind: item.kind, rotation })
+                      );
+                      const previewResolved = resolveOrthoAutotile('rail', previewMask, 0, 0);
+                      const previewUrl = railSpriteUrls.get(previewResolved.key) ?? null;
+                      return (
+                        <button
+                          key={item.kind}
+                          type="button"
+                          onClick={() => {
+                            setAutoConnectRails(false);
+                            setSelectedRail(item.kind);
+                            setMode('rail');
+                          }}
+                          aria-pressed={active}
+                          title={item.description}
+                          className={
+                            'flex flex-col items-center gap-0.5 rounded-md border p-1 text-center ' +
+                            (active
+                              ? 'border-amber-300 bg-amber-500/20'
+                              : 'border-slate-700 bg-slate-900 hover:bg-slate-800')
+                          }
+                        >
+                          {previewUrl ? (
+                            <img
+                              src={previewUrl}
+                              alt=""
+                              aria-hidden="true"
+                              draggable={false}
+                              className="h-5 w-5 rounded-[2px] bg-slate-950/70 object-cover"
+                              style={{
+                                imageRendering: 'pixelated',
+                                transform: previewResolved.rotation
+                                  ? `rotate(${previewResolved.rotation * 90}deg)`
+                                  : undefined,
+                              }}
+                            />
+                          ) : (
+                            <span className="text-xs leading-none text-amber-200">
+                              {railSymbol(item.kind, rotation)}
+                            </span>
+                          )}
+                          <span className="text-[8.5px] font-bold">{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Size & Shape */}
@@ -1783,13 +2712,120 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
 
           {/* Editable Board View */}
           <div className="flex min-h-0 min-w-0 flex-col">
-            <div className="mb-1.5 flex shrink-0 flex-wrap items-center justify-between gap-2">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                Vista del tablero
-              </h2>
-              <span className="text-[10px] text-slate-400">
-                Clic o arrastrá continuo con cualquier herramienta (suelos, bloques, rieles, recorte y giro)
-              </span>
+            <div className="mb-1.5 flex shrink-0 flex-wrap items-center justify-between gap-1.5 rounded-xl border border-slate-700/80 bg-[#0b1220] px-2.5 py-1.5">
+              <div className="flex flex-wrap items-center gap-1" role="toolbar" aria-label="Herramientas de edición masiva">
+                {(
+                  [
+                    { id: 'brush', label: 'Pincel', key: 'B' },
+                    { id: 'fill', label: 'Relleno', key: 'G' },
+                    { id: 'rect', label: 'Rect', key: 'R' },
+                    { id: 'line', label: 'Línea', key: 'L' },
+                    { id: 'eyedropper', label: 'Gotero', key: 'I' },
+                  ] as const
+                ).map((tool) => {
+                  const active = drawShape === tool.id;
+                  return (
+                    <button
+                      key={tool.id}
+                      type="button"
+                      onClick={() => setDrawShape(tool.id)}
+                      aria-pressed={active}
+                      title={`${tool.label} (${tool.key})`}
+                      className={
+                        'rounded-md border px-2 py-1 text-[10px] font-black transition ' +
+                        (active
+                          ? 'border-sky-300 bg-sky-500/25 text-sky-100 ring-1 ring-sky-400/50'
+                          : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800')
+                      }
+                    >
+                      {`${tool.label} (${tool.key})`}
+                    </button>
+                  );
+                })}
+                {drawShape === 'rect' && (
+                  <button
+                    type="button"
+                    onClick={() => setHollowRect((p) => !p)}
+                    aria-pressed={hollowRect}
+                    title="Alternar entre rectángulo lleno y solo marco exterior"
+                    className={
+                      'rounded-md border px-2 py-1 text-[10px] font-bold transition ' +
+                      (hollowRect
+                        ? 'border-amber-300 bg-amber-500/20 text-amber-100'
+                        : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800')
+                    }
+                  >
+                    {hollowRect ? 'Marco: ON' : 'Marco: OFF'}
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSymmetry((prev) =>
+                      prev === 'none' ? 'h' : prev === 'h' ? 'v' : prev === 'v' ? 'hv' : 'none'
+                    )
+                  }
+                  aria-pressed={symmetry !== 'none'}
+                  title="Espeja trazos, rellenos, rectángulos y líneas para crear arenas equilibradas"
+                  className={
+                    'rounded-md border px-2 py-1 text-[10px] font-bold transition ' +
+                    (symmetry !== 'none'
+                      ? 'border-emerald-300 bg-emerald-500/20 text-emerald-100'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800')
+                  }
+                >
+                  {symmetry === 'none'
+                    ? 'Simetría: Off'
+                    : symmetry === 'h'
+                      ? 'Simetría: H'
+                      : symmetry === 'v'
+                        ? 'Simetría: V'
+                        : 'Simetría: H+V'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowGrid((p) => !p)}
+                  aria-pressed={showGrid}
+                  title="Mostrar u ocultar líneas guía sutiles (las uniones de tiles siempre son exactas)"
+                  className={
+                    'rounded-md border px-2 py-1 text-[10px] font-bold transition ' +
+                    (showGrid
+                      ? 'border-slate-500 bg-slate-800 text-slate-100'
+                      : 'border-slate-700 bg-slate-900 text-slate-400')
+                  }
+                >
+                  {showGrid ? 'Guía: ON' : 'Guía: OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearBlocks}
+                  title="Elimina todos los bloques destruibles manteniendo muros, suelos y rieles"
+                  className="rounded-md border border-amber-400/40 bg-amber-500/10 px-2 py-1 text-[10px] font-bold text-amber-200 hover:bg-amber-500/20"
+                >
+                  Sin bloques
+                </button>
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  disabled={historyCounts.past === 0}
+                  title="Deshacer (Ctrl+Z)"
+                  className="rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] font-bold text-slate-200 hover:bg-slate-800 disabled:opacity-35"
+                >
+                  ↶ ({historyCounts.past})
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRedo}
+                  disabled={historyCounts.future === 0}
+                  title="Rehacer (Ctrl+Y)"
+                  className="rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] font-bold text-slate-200 hover:bg-slate-800 disabled:opacity-35"
+                >
+                  ↷ ({historyCounts.future})
+                </button>
+              </div>
             </div>
             <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-slate-700 bg-[#070d18] p-2">
               <div
@@ -1800,7 +2836,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                 onPointerMove={handleGridPointerMove}
                 onPointerUp={finishDrag}
                 onPointerCancel={finishDrag}
-                className="mx-auto grid cursor-crosshair touch-none select-none gap-[1px]"
+                className="mx-auto grid cursor-crosshair touch-none select-none gap-0"
                 style={{
                   gridTemplateColumns: `repeat(${map.width},minmax(0,1fr))`,
                   maxWidth: `min(100%, ${Math.round((map.width / map.height) * 760)}px)`,
@@ -1815,13 +2851,18 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                       cellVoid && !cellBridgedVoid ? null : (map.platformOverlays?.[y]?.[x] ?? null);
                     const floorKey = cellVoid && !cellBridgedVoid ? null : (map.floorTiles[y]?.[x] ?? null);
                     const floorRot = map.floorRotations[y]?.[x] ?? 0;
+                    const cellFloorTheme: WallThemeId = resolveEffectiveFloorTheme({
+                      cellFloorTheme: map.floorThemes?.[y]?.[x] ?? null,
+                      mapFloorTheme: map.floorTheme ?? null,
+                      wallTheme: map.wallTheme ?? 'stone',
+                    });
                     const compositeKey = railingKey
-                      ? `${floorKey ?? ''}|${floorRot}|${railingKey}`
+                      ? `${cellFloorTheme}|${floorKey ?? ''}|${floorRot}|${railingKey}`
                       : null;
                     const compositeUrl = compositeKey ? (compositeUrls.get(compositeKey) ?? null) : null;
                     const floorUrl = railingKey
-                      ? (compositeUrl ?? getOrthoTileDataUrl(railingKey))
-                      : (floorKey ? (spriteUrls.get(floorKey) ?? null) : null);
+                      ? (compositeUrl ?? getOrthoTileDataUrl(railingKey, cellFloorTheme))
+                      : (floorKey ? (spriteUrls.get(`${cellFloorTheme}|${floorKey}`) ?? null) : null);
                     const renderFloorRot = railingKey ? 0 : floorRot;
                     const rail = cellVoid && !cellBridgedVoid ? undefined : railMap.get(`${x},${y}`);
                     const railVisual = rail
@@ -1834,6 +2875,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                     const cellIsWoodStairs = isWoodStairsCell(map.floorTiles, map.platformOverlays, x, y);
                     const cellTheme: WallThemeId = map.wallThemes?.[y]?.[x] ?? map.wallTheme ?? 'stone';
                     const cellThemeLabel = WALL_THEME_META.find((m) => m.id === cellTheme)?.label ?? cellTheme;
+                    const cellFloorThemeLabel = WALL_THEME_META.find((m) => m.id === cellFloorTheme)?.label ?? cellFloorTheme;
                     const cellWallSpriteUrl =
                       tile === TileType.WALL
                         ? (wallPreviewUrls.get(cellTheme) ?? null)
@@ -1851,23 +2893,39 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                             ? `Bloque rompible (${cellThemeLabel})`
                             : cellIsWoodStairs
                               ? 'Escalera madera (solo bomberman)'
-                              : 'Suelo';
+                              : `Suelo (${cellFloorThemeLabel})`;
+                    const cellEdgeStairMask = cellVoid ? 0 : (map.edgeStairs?.[y]?.[x] ?? 0);
+                    const cellEdgeFamily = cellEdgeStairMask
+                      ? getEdgeFamilyFromFloorAndOverlay(floorKey, railingKey)
+                      : null;
+                    const cellEdgeStairUrl =
+                      cellEdgeStairMask && cellEdgeFamily
+                        ? (edgeStairUrls.get(`${cellFloorTheme}|${cellEdgeFamily}|${cellEdgeStairMask}`) ?? null)
+                        : null;
                     const railingInfo = railingKey ? getAnyFloorTileLabel(railingKey) : null;
                     const floorInfo = floorKey ? getAnyFloorTileLabel(floorKey) : null;
                     const cellLabel = [
                       `Fila ${y + 1}, columna ${x + 1}: ${baseLabel}`,
                       railingInfo ? `baranda ${railingInfo}` : '',
                       floorInfo ? `sprite ${floorInfo}` : '',
+                      cellEdgeStairMask ? 'escalera de cruce' : '',
                       rail ? `riel ${rail.kind}` : '',
                     ]
                       .filter(Boolean)
                       .join(', ');
 
                     const activeOverlay = railingKey ?? (floorKey && isTransparentFloorOverlayKey(floorKey) ? floorKey : null);
-                    const showBaseGrass = !cellVoid && Boolean(activeOverlay) && (!railingKey || !floorKey);
+                    const showBaseGrass = !cellVoid && (!floorUrl || (Boolean(activeOverlay) && (!railingKey || !floorKey)));
                     const baseGrassUrl = showBaseGrass
-                      ? (spriteUrls.get(pickFloorGrassKey(x, y)) ?? spriteUrls.get('pathFill_0') ?? null)
+                      ? (spriteUrls.get(`${cellFloorTheme}|${pickFloorGrassKey(x, y)}`) ??
+                          spriteUrls.get(`${cellFloorTheme}|pathFill_0`) ??
+                          null)
                       : null;
+
+                    const cellIsHazard =
+                      !cellVoid && isHazardousFloorKey(floorKey, railingKey);
+                    const cellIsLavaHazard = cellIsHazard && isLavaSurfaceKey(floorKey);
+                    const inShapePreview = previewCellKeys.has(`${x},${y}`);
 
                     return (
                       <button
@@ -1880,13 +2938,24 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                         onPointerEnter={() => handleCellPointerEnter(x, y)}
                         aria-label={cellLabel}
                         title={cellLabel}
-                        className="relative aspect-square min-w-0 overflow-hidden rounded-[2px] border p-0"
+                        className="relative aspect-square min-w-0 overflow-hidden p-0"
                         style={
                           cellVoid
-                            ? VOID_CELL_STYLE
+                            ? { ...VOID_CELL_STYLE, borderWidth: showGrid ? 1 : 0 }
                             : showBaseGrass
-                              ? { background: '#629540', borderColor: 'rgba(148,163,184,0.22)' }
-                              : tileStyle(TileType.EMPTY, Boolean(floorUrl))
+                              ? {
+                                  background: BIOME_FLOOR_PALETTES[cellFloorTheme].thumbGrassHex,
+                                  boxShadow: showGrid
+                                    ? 'inset 0 0 0 0.5px rgba(148,163,184,0.14)'
+                                    : undefined,
+                                }
+                              : {
+                                  ...tileStyle(TileType.EMPTY, Boolean(floorUrl)),
+                                  borderWidth: 0,
+                                  boxShadow: showGrid
+                                    ? 'inset 0 0 0 0.5px rgba(148,163,184,0.14)'
+                                    : undefined,
+                                }
                         }
                       >
                         {showBaseGrass && baseGrassUrl && (
@@ -1912,6 +2981,32 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                             }}
                           />
                         )}
+                        {!cellVoid && cellEdgeStairUrl && (
+                          <img
+                            src={cellEdgeStairUrl}
+                            alt=""
+                            aria-hidden="true"
+                            draggable={false}
+                            className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+                            style={{ imageRendering: 'pixelated' }}
+                          />
+                        )}
+                        {!cellVoid && (() => {
+                          const cellProp = propMap.get(`${x},${y}`);
+                          if (!cellProp) return null;
+                          const pUrl = propUrls.get(cellProp.kind);
+                          if (!pUrl) return null;
+                          return (
+                            <img
+                              src={pUrl}
+                              alt=""
+                              aria-hidden="true"
+                              draggable={false}
+                              className="pointer-events-none absolute inset-0 h-full w-full object-contain"
+                              style={{ imageRendering: 'pixelated' }}
+                            />
+                          );
+                        })()}
                         {(!cellVoid || cellBridgedVoid) &&
                           tile !== TileType.EMPTY &&
                           !(cellBridgedVoid && tile === TileType.WALL) &&
@@ -1969,6 +3064,23 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                             </span>
                           )
                         )}
+                        {cellIsHazard && (
+                          <span
+                            aria-hidden="true"
+                            className={
+                              'pointer-events-none absolute inset-0 ring-1 ring-inset ' +
+                              (cellIsLavaHazard
+                                ? 'bg-orange-500/12 ring-orange-400/70'
+                                : 'bg-sky-500/10 ring-sky-400/55')
+                            }
+                          />
+                        )}
+                        {inShapePreview && (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-0 bg-sky-400/35 ring-1 ring-inset ring-sky-200"
+                          />
+                        )}
                         {spawn >= 0 && (
                           <span
                             className="pointer-events-none absolute bottom-0 right-0 rounded-tl bg-sky-400/85 px-[2px] text-[7px] font-black text-slate-950"
@@ -1986,6 +3098,189 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
           </div>
         </div>
       </section>
+
+      {showPublishModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3"
+          role="dialog"
+          aria-label="Publicar y compartir mapa"
+        >
+          <div className="w-full max-w-[460px] rounded-2xl border-2 border-amber-400/70 bg-[#11172a] p-4 shadow-2xl flex flex-col gap-3 text-slate-100">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+              <h3 className="font-display text-xs text-amber-300 tracking-wide">
+                PUBLICAR / COMPARTIR MAPA
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowPublishModal(false)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[10px] font-bold text-slate-300 hover:bg-slate-800 cursor-pointer"
+              >
+                CERRAR
+              </button>
+            </div>
+
+            <label className="flex flex-col gap-1 text-[11px] font-bold text-slate-300">
+              Nombre del mapa
+              <input
+                type="text"
+                maxLength={32}
+                value={pubName}
+                onChange={(e) => setPubName(e.target.value)}
+                placeholder="Ej: Ciudadela de Rieles"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 focus:border-amber-400 outline-none"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1 text-[11px] font-bold text-slate-300">
+              Descripción breve
+              <textarea
+                rows={2}
+                maxLength={180}
+                value={pubDesc}
+                onChange={(e) => setPubDesc(e.target.value)}
+                placeholder="Describe qué hace especial a tu arena..."
+                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 focus:border-amber-400 outline-none"
+              />
+            </label>
+
+            <div className="grid grid-cols-2 gap-2">
+              <label className="flex flex-col gap-1 text-[11px] font-bold text-slate-300">
+                Modo recomendado
+                <select
+                  value={pubMode}
+                  onChange={(e) => setPubMode(e.target.value as CommunityRecommendedMode)}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-100"
+                >
+                  <option value="any">Libre</option>
+                  <option value="ffa">FFA 4P</option>
+                  <option value="teams2v2">2 vs 2</option>
+                  <option value="coop">Co-op</option>
+                  <option value="roguelike">Individual</option>
+                  <option value="survival">Oleadas</option>
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1 text-[11px] font-bold text-slate-300">
+                Reglas sugeridas
+                <select
+                  value={pubRulePreset}
+                  onChange={(e) =>
+                    setPubRulePreset(e.target.value as Exclude<MatchRulesetPresetId, 'custom'> | 'none')
+                  }
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-100"
+                >
+                  <option value="none">Por defecto</option>
+                  {MATCH_RULESET_PRESET_ORDER.map((pid) => (
+                    <option key={pid} value={pid}>
+                      {MATCH_RULESET_PRESETS[pid].label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <button
+              type="button"
+              disabled={pubBusy || !isCustomMapPlayable(map)}
+              onClick={async () => {
+                setPubBusy(true);
+                setPubMsg(null);
+                try {
+                  if (!currentUser) {
+                    const signedIn = await loginWithGoogle();
+                    if (!signedIn) {
+                      setPubMsg({ ok: false, text: 'Inicia sesión con Google para publicar.' });
+                      setPubBusy(false);
+                      return;
+                    }
+                  }
+                  const mapToPublish: CustomMapData = {
+                    ...map,
+                    name: pubName.trim() || map.name || 'Mi Arena',
+                    defaultRules:
+                      pubRulePreset !== 'none'
+                        ? { ...MATCH_RULESET_PRESETS[pubRulePreset].config }
+                        : map.defaultRules,
+                  };
+                  await publishCommunityMap({
+                    map: mapToPublish,
+                    name: mapToPublish.name,
+                    description: pubDesc,
+                    recommendedMode: pubMode,
+                    isPublic: true,
+                  });
+                  setPubMsg({ ok: true, text: '¡Mapa publicado en la comunidad!' });
+                } catch (err) {
+                  setPubMsg({
+                    ok: false,
+                    text: err instanceof Error ? err.message : 'No se pudo publicar el mapa.',
+                  });
+                } finally {
+                  setPubBusy(false);
+                }
+              }}
+              className="w-full rounded-xl bg-amber-400 py-2 text-xs font-black text-slate-950 hover:bg-amber-300 disabled:opacity-45 cursor-pointer"
+            >
+              {pubBusy ? 'PUBLICANDO...' : 'PUBLICAR EN LA COMUNIDAD'}
+            </button>
+
+            <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const code = encodeMapShareCode({
+                      ...map,
+                      name: pubName.trim() || map.name || 'Mi Arena',
+                      defaultRules:
+                        pubRulePreset !== 'none'
+                          ? { ...MATCH_RULESET_PRESETS[pubRulePreset].config }
+                          : map.defaultRules,
+                    });
+                    await navigator.clipboard.writeText(code);
+                    setPubMsg({ ok: true, text: 'Código BMB1 copiado al portapapeles.' });
+                  } catch {
+                    setPubMsg({ ok: false, text: 'No se pudo copiar automáticamente.' });
+                  }
+                }}
+                className="rounded-lg border border-sky-400/50 bg-sky-500/10 px-3 py-1.5 text-[11px] font-bold text-sky-200 hover:bg-sky-500/20 cursor-pointer"
+              >
+                COPIAR CÓDIGO
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const json = exportMapToJson({
+                    ...map,
+                    name: pubName.trim() || map.name || 'Mi Arena',
+                    defaultRules:
+                      pubRulePreset !== 'none'
+                        ? { ...MATCH_RULESET_PRESETS[pubRulePreset].config }
+                        : map.defaultRules,
+                  });
+                  const blob = new Blob([json], { type: 'application/json' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `${(pubName.trim() || 'mapa-bomberman').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.json`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                  setPubMsg({ ok: true, text: 'Archivo JSON descargado.' });
+                }}
+                className="rounded-lg border border-emerald-400/50 bg-emerald-500/10 px-3 py-1.5 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/20 cursor-pointer"
+              >
+                EXPORTAR .JSON
+              </button>
+            </div>
+
+            {pubMsg && (
+              <p className={`text-[11px] font-bold text-center ${pubMsg.ok ? 'text-emerald-300' : 'text-rose-300'}`}>
+                {pubMsg.text}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

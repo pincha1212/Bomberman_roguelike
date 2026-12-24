@@ -1,4 +1,6 @@
-import { ArenaSurfaceId, TILE_SIZE } from '../game/types';
+import { ArenaSurfaceId, TILE_SIZE, type WallThemeId } from '../game/types';
+import { type FloorPixelRemapOptions } from '../game/floorBiomePalette';
+import { bakeRemappedFloorCanvas } from './biomeFloorCanvas';
 
 export const FLOOR_TILESET_ASSET_PATH = 'assets/aistudio/1798033580803_74388c60.jpg';
 export const FLOOR_TILESET_SHEET_WIDTH = 2048;
@@ -312,6 +314,8 @@ export function mapArenaSurfaceToFloorTileKey(
 
 const spriteCache = new Map<FloorTileKey, HTMLCanvasElement>();
 const dataUrlCache = new Map<FloorTileKey, string>();
+const themedSpriteCache = new Map<string, HTMLCanvasElement>();
+const themedDataUrlCache = new Map<string, string>();
 let atlasVersion = 0;
 let loaderInitialized = false;
 const versionListeners = new Set<() => void>();
@@ -358,6 +362,8 @@ function bakeFloorAtlasFromImage(img: HTMLImageElement): void {
   }
 
   dataUrlCache.clear();
+  themedSpriteCache.clear();
+  themedDataUrlCache.clear();
   atlasVersion += 1;
   for (const listener of versionListeners) {
     listener();
@@ -387,20 +393,55 @@ export function ensureFloorTilesetLoaded(): void {
   }
 }
 
-export function getFloorTileSprite(key: FloorTileKey): HTMLCanvasElement | null {
-  ensureFloorTilesetLoaded();
-  return spriteCache.get(key) ?? null;
+function getRemapOptionsForFloorKey(key: FloorTileKey): FloorPixelRemapOptions {
+  return {
+    preserveLava: false,
+    isWaterTile: key.startsWith('water_'),
+    isWoodTile: key.startsWith('wood_'),
+  };
 }
 
-export function getFloorTileDataUrl(key: FloorTileKey): string | null {
+export function getFloorTileSprite(
+  key: FloorTileKey,
+  floorTheme: WallThemeId = 'stone'
+): HTMLCanvasElement | null {
   ensureFloorTilesetLoaded();
-  const cached = dataUrlCache.get(key);
+  const base = spriteCache.get(key) ?? null;
+  if (!base || floorTheme === 'stone') return base;
+  const cacheKey = `${floorTheme}|${key}`;
+  const cached = themedSpriteCache.get(cacheKey);
   if (cached) return cached;
-  const canvas = spriteCache.get(key);
+  const baked = bakeRemappedFloorCanvas(base, floorTheme, getRemapOptionsForFloorKey(key));
+  themedSpriteCache.set(cacheKey, baked);
+  return baked;
+}
+
+export function getFloorTileDataUrl(
+  key: FloorTileKey,
+  floorTheme: WallThemeId = 'stone'
+): string | null {
+  ensureFloorTilesetLoaded();
+  if (floorTheme === 'stone') {
+    const cached = dataUrlCache.get(key);
+    if (cached) return cached;
+    const canvas = spriteCache.get(key);
+    if (!canvas) return null;
+    try {
+      const url = canvas.toDataURL('image/png');
+      dataUrlCache.set(key, url);
+      return url;
+    } catch {
+      return null;
+    }
+  }
+  const cacheKey = `${floorTheme}|${key}`;
+  const cachedThemed = themedDataUrlCache.get(cacheKey);
+  if (cachedThemed) return cachedThemed;
+  const canvas = getFloorTileSprite(key, floorTheme);
   if (!canvas) return null;
   try {
     const url = canvas.toDataURL('image/png');
-    dataUrlCache.set(key, url);
+    themedDataUrlCache.set(cacheKey, url);
     return url;
   } catch {
     return null;
@@ -413,9 +454,10 @@ export function drawFloorSpriteTile2D(
   pxX: number,
   pyY: number,
   rotation = 0,
-  size = TILE_SIZE
+  size = TILE_SIZE,
+  floorTheme: WallThemeId = 'stone'
 ): boolean {
-  const sprite = getFloorTileSprite(key);
+  const sprite = getFloorTileSprite(key, floorTheme);
   if (!sprite) return false;
   const turns = ((Math.trunc(rotation) % 4) + 4) % 4;
   ctx.save();

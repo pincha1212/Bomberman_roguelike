@@ -1,6 +1,10 @@
 import { GridPoint, TileType, type WallThemeId } from './types';
 type TileRotation = 0 | 1 | 2 | 3;
 import {
+  ORTHO_DIR_E,
+  ORTHO_DIR_N,
+  ORTHO_DIR_S,
+  ORTHO_DIR_W,
   buildEffectiveEdgeGrid,
   computeOrthoCornerMask,
   computeOrthoMask,
@@ -542,6 +546,8 @@ type CellKind =
 
 interface OverlaySpec {
   family: EdgeAutotileFamily | 'woodStairs' | 'stairs' | 'bridge';
+  /** Optional explicit open axis/port mask (for doorway ramps and hazard bridges). */
+  requiredPorts?: number;
 }
 
 /**
@@ -796,24 +802,97 @@ export function generateBiomeFloorLayers(
   const isCellActiveOpen = (x: number, y: number): boolean =>
     inBounds(x, y, width, height) && !isVoid(voidMask, x, y) && tiles[y][x] !== TileType.WALL;
 
-  const hubCells: Array<{ x: number; y: number }> = [];
+  /**
+   * Prunes 1-tile-wide corridors, jagged spurs, and void-hugging Swiss-cheese rings so
+   * generated `edge*` plateaus always form solid >=2x2 courtyards.
+   */
+  const pruneLandmarkCells = (rawSet: ReadonlySet<string>): GridPoint[] => {
+    const kept = new Set(rawSet);
+    const isWallSurroundedByKept = (wx: number, wy: number): boolean => {
+      if (!inBounds(wx, wy, width, height) || isVoid(voidMask, wx, wy)) return false;
+      if (tiles[wy][wx] !== TileType.WALL) return false;
+      const n = kept.has(`${wx},${wy - 1}`);
+      const e = kept.has(`${wx + 1},${wy}`);
+      const s = kept.has(`${wx},${wy + 1}`);
+      const w = kept.has(`${wx - 1},${wy}`);
+      const cnt = (n ? 1 : 0) + (e ? 1 : 0) + (s ? 1 : 0) + (w ? 1 : 0);
+      return cnt >= 3 || (n && s) || (e && w);
+    };
+    const isSolidSupportCell = (x: number, y: number): boolean => {
+      if (!inBounds(x, y, width, height) || isVoid(voidMask, x, y)) return false;
+      return kept.has(`${x},${y}`) || isWallSurroundedByKept(x, y);
+    };
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const k of [...kept]) {
+        const [cx, cy] = k.split(',').map(Number);
+        let inSolidBlock = false;
+        for (const [ox, oy] of [
+          [-1, -1],
+          [0, -1],
+          [-1, 0],
+          [0, 0],
+        ] as const) {
+          const x0 = cx + ox;
+          const y0 = cy + oy;
+          let openCount = 0;
+          let allNonVoidSupport = true;
+          for (const [dx, dy] of [
+            [0, 0],
+            [1, 0],
+            [0, 1],
+            [1, 1],
+          ] as const) {
+            const px = x0 + dx;
+            const py = y0 + dy;
+            if (!isSolidSupportCell(px, py)) {
+              allNonVoidSupport = false;
+              break;
+            }
+            if (kept.has(`${px},${py}`)) openCount += 1;
+          }
+          if (allNonVoidSupport && openCount >= 3) {
+            inSolidBlock = true;
+            break;
+          }
+        }
+        if (!inSolidBlock) {
+          kept.delete(k);
+          changed = true;
+        }
+      }
+    }
+    return [...kept].map((k) => {
+      const [x, y] = k.split(',').map(Number);
+      return { x, y };
+    });
+  };
+
+  const rawHubSet = new Set<string>();
   for (let y = cyInt - hubRy; y <= cyInt + hubRy; y += 1) {
     for (let x = cxInt - hubRx; x <= cxInt + hubRx; x += 1) {
-      if (!inBounds(x, y, width, height) || isVoid(voidMask, x, y)) continue;
+      if (!isCellActiveOpen(x, y)) continue;
       const cornerDist = Math.abs(x - cxInt) === hubRx && Math.abs(y - cyInt) === hubRy;
       if (cornerDist && minDim >= 18) continue;
-      zoneGrid[y][x] = hubKind;
-      overlayIntent[y][x] = { family: hubEdgeFamily };
-      hubCells.push({ x, y });
-      landmarkSet.add(`${x},${y}`);
+      rawHubSet.add(`${x},${y}`);
     }
   }
-  if (hubCells.length > 0) {
+  const hubCells = pruneLandmarkCells(rawHubSet);
+  if (hubCells.length >= 4) {
+    for (const cell of hubCells) {
+      zoneGrid[cell.y][cell.x] = hubKind;
+      overlayIntent[cell.y][cell.x] = { family: hubEdgeFamily };
+      landmarkSet.add(`${cell.x},${cell.y}`);
+    }
     usedEdgeFamilies.add(hubEdgeFamily);
     landmarkCount += 1;
   }
 
-  // Step 3: Place 1-2 secondary structural alcoves/rooms in opposite wings
+  // Step 3: Place 1-2 secondary structural alcoves/rooms aligned with cleared wing plazas
+  const landmarkGroups: Array<Array<{ x: number; y: number }>> = [];
+  if (hubCells.length >= 4) landmarkGroups.push(hubCells);
+
   const addSecondaryLandmark = (
     ox: number,
     oy: number,
@@ -822,23 +901,25 @@ export function generateBiomeFloorLayers(
     base: CellKind,
     edgeFam: EdgeAutotileFamily
   ) => {
-    const candidates: Array<{ x: number; y: number }> = [];
+    const searchRx = Math.max(2, rx);
+    const searchRy = Math.max(2, ry);
     const candSet = new Set<string>();
-    for (let y = oy - ry; y <= oy + ry; y += 1) {
-      for (let x = ox - rx; x <= ox + rx; x += 1) {
+    for (let y = oy - searchRy; y <= oy + searchRy; y += 1) {
+      for (let x = ox - searchRx; x <= ox + searchRx; x += 1) {
         if (x <= 1 || y <= 1 || x >= width - 2 || y >= height - 2) continue;
         if (!isCellActiveOpen(x, y)) continue;
         if (overlayIntent[y][x] !== null) continue;
         const distHubX = Math.abs(x - cxInt) - hubRx;
         const distHubY = Math.abs(y - cyInt) - hubRy;
         if (Math.max(distHubX, distHubY) < 2) continue;
-        candidates.push({ x, y });
         candSet.add(`${x},${y}`);
       }
     }
+    const solidCells = pruneLandmarkCells(candSet);
+    const solidSet = new Set(solidCells.map((c) => `${c.x},${c.y}`));
     const visited = new Set<string>();
-    let placedAny = false;
-    for (const c of candidates) {
+    let bestComp: Array<{ x: number; y: number }> = [];
+    for (const c of solidCells) {
       const ck = `${c.x},${c.y}`;
       if (visited.has(ck)) continue;
       const comp: Array<{ x: number; y: number }> = [];
@@ -851,52 +932,53 @@ export function generateBiomeFloorLayers(
           const nx = cur.x + dx;
           const ny = cur.y + dy;
           const nk = `${nx},${ny}`;
-          if (candSet.has(nk) && !visited.has(nk)) {
+          if (solidSet.has(nk) && !visited.has(nk)) {
             visited.add(nk);
             queue.push({ x: nx, y: ny });
           }
         }
       }
-      if (comp.length >= 3) {
-        for (const cell of comp) {
-          zoneGrid[cell.y][cell.x] = base;
-          overlayIntent[cell.y][cell.x] = { family: edgeFam };
-          landmarkSet.add(`${cell.x},${cell.y}`);
-        }
-        placedAny = true;
+      if (comp.length >= 4 && comp.length > bestComp.length) {
+        bestComp = comp;
       }
     }
-    if (placedAny) {
+    if (bestComp.length >= 4) {
+      for (const cell of bestComp) {
+        zoneGrid[cell.y][cell.x] = base;
+        overlayIntent[cell.y][cell.x] = { family: edgeFam };
+        landmarkSet.add(`${cell.x},${cell.y}`);
+      }
+      landmarkGroups.push(bestComp);
       usedEdgeFamilies.add(edgeFam);
       landmarkCount += 1;
     }
   };
 
   if (minDim >= 16) {
-    const subRx = Math.max(1, Math.min(2, Math.floor(width * 0.09)));
-    const subRy = Math.max(1, Math.min(2, Math.floor(height * 0.09)));
+    const subRx = Math.max(2, Math.min(3, Math.floor(width * 0.1)));
+    const subRy = Math.max(2, Math.min(3, Math.floor(height * 0.1)));
 
     if (styleInput === 'mixed') {
-      addSecondaryLandmark(Math.round(width * 0.24), Math.round(height * 0.72), subRx, subRy, 'dirt', 'edgeDirt');
-      addSecondaryLandmark(Math.round(width * 0.76), Math.round(height * 0.28), subRx, subRy, 'cobble', 'edgeStone');
+      addSecondaryLandmark(Math.round(width * 0.28), Math.round(height * 0.28), subRx, subRy, 'dirt', 'edgeDirt');
+      addSecondaryLandmark(Math.round(width * 0.72), Math.round(height * 0.72), subRx, subRy, 'cobble', 'edgeStone');
     } else if (styleInput === 'terrace_garden') {
-      addSecondaryLandmark(Math.round(width * 0.25), Math.round(height * 0.28), subRx, subRy, 'dirt', 'edgeDirt');
-      addSecondaryLandmark(Math.round(width * 0.75), Math.round(height * 0.72), subRx, subRy, 'cobble', 'edgeRim');
+      addSecondaryLandmark(Math.round(width * 0.28), Math.round(height * 0.72), subRx, subRy, 'dirt', 'edgeDirt');
+      addSecondaryLandmark(Math.round(width * 0.72), Math.round(height * 0.28), subRx, subRy, 'cobble', 'edgeRim');
     } else if (styleInput === 'oasis_bridges') {
-      addSecondaryLandmark(Math.round(width * 0.26), Math.round(height * 0.72), subRx, subRy, 'paving', 'edgeStone');
-      addSecondaryLandmark(Math.round(width * 0.74), Math.round(height * 0.28), subRx, subRy, 'cobble', 'edgeDirt');
+      addSecondaryLandmark(Math.round(width * 0.28), Math.round(height * 0.28), subRx, subRy, 'paving', 'edgeStone');
+      addSecondaryLandmark(Math.round(width * 0.72), Math.round(height * 0.72), subRx, subRy, 'cobble', 'edgeDirt');
     } else if (styleInput === 'ruins') {
-      addSecondaryLandmark(Math.round(width * 0.24), Math.round(height * 0.28), subRx, subRy, 'cobble', 'edgeTerrace');
-      addSecondaryLandmark(Math.round(width * 0.76), Math.round(height * 0.72), subRx, subRy, 'paving', 'edgeStone');
+      addSecondaryLandmark(Math.round(width * 0.28), Math.round(height * 0.72), subRx, subRy, 'cobble', 'edgeTerrace');
+      addSecondaryLandmark(Math.round(width * 0.72), Math.round(height * 0.28), subRx, subRy, 'paving', 'edgeStone');
     }
   }
 
-  // Step 4: Place stairways & contrasting stone/cobble room connectors across courtyard doors & hallways
-  const doorwayFamily: 'woodStairs' | 'stairs' | 'bridge' =
-    styleInput === 'oasis_bridges'
-      ? 'bridge'
-      : styleInput === 'ruins'
-        ? 'stairs'
+  // Step 4: Place straight axial doorway stair ramps & cobble runners connecting courtyard borders to hallways
+  const doorwayFamily: 'woodStairs' | 'stairs' =
+    styleInput === 'ruins'
+      ? 'stairs'
+      : styleInput === 'terrace_garden'
+        ? 'woodStairs'
         : rng() < 0.62
           ? 'woodStairs'
           : 'stairs';
@@ -907,48 +989,57 @@ export function generateBiomeFloorLayers(
     [0, 1],
     [-1, 0],
   ];
-  for (const [dx, dy] of cardinalDirs) {
-    let bx = cxInt;
-    let by = cyInt;
-    while (inBounds(bx + dx, by + dy, width, height) && landmarkSet.has(`${bx + dx},${by + dy}`)) {
-      bx += dx;
-      by += dy;
-    }
-    const nx = bx + dx;
-    const ny = by + dy;
-    if (isCellActiveOpen(bx, by) && isCellActiveOpen(nx, ny)) {
-      overlayIntent[bx][by] = { family: doorwayFamily };
+  const placedDoorways: GridPoint[] = [];
+
+  for (const group of landmarkGroups) {
+    const groupSet = new Set(group.map((c) => `${c.x},${c.y}`));
+    let groupDoorways = 0;
+    for (const [dx, dy] of cardinalDirs) {
+      if (groupDoorways >= 2 && group !== hubCells) break;
+      const axisMask = dx !== 0 ? ORTHO_DIR_E | ORTHO_DIR_W : ORTHO_DIR_N | ORTHO_DIR_S;
+      // Pick the centered straight-edge candidate on this facing side of the plateau
+      const candidates: GridPoint[] = [];
+      for (const c of group) {
+        const nx = c.x + dx;
+        const ny = c.y + dy;
+        const ox = nx + dx;
+        const oy = ny + dy;
+        if (groupSet.has(`${nx},${ny}`)) continue;
+        if (!isCellActiveOpen(nx, ny) || !isCellActiveOpen(ox, oy)) continue;
+        if (overlayIntent[ny][nx] !== null) continue;
+        // Require straight plateau flank on at least one lateral side and clear ramp flanks outside
+        const hasFlankIn =
+          groupSet.has(`${c.x + dy},${c.y + dx}`) || groupSet.has(`${c.x - dy},${c.y - dx}`);
+        if (!hasFlankIn) continue;
+        if (
+          (inBounds(nx + dy, ny + dx, width, height) && overlayIntent[ny + dx][nx + dy] !== null) ||
+          (inBounds(nx - dy, ny - dx, width, height) && overlayIntent[ny - dx][nx - dy] !== null)
+        ) {
+          continue;
+        }
+        if (placedDoorways.some((d) => Math.abs(d.x - nx) + Math.abs(d.y - ny) < 3)) {
+          continue;
+        }
+        candidates.push({ x: nx, y: ny });
+      }
+      if (candidates.length === 0) continue;
+      candidates.sort((a, b) => (dx !== 0 ? a.y - b.y : a.x - b.x));
+      const picked = candidates[Math.floor(candidates.length / 2)];
+      overlayIntent[picked.y][picked.x] = {
+        family: doorwayFamily,
+        requiredPorts: axisMask,
+      };
+      placedDoorways.push(picked);
       connectorCount += 1;
-      // Paint a contrasting walkway runner connecting outward across open rooms
-      let rx = nx;
-      let ry = ny;
+      groupDoorways += 1;
+      // Paint a short cobble walkway runner outward from the doorway stair ramp
+      let rx = picked.x + dx;
+      let ry = picked.y + dy;
       for (let step = 0; step < 3; step += 1) {
         if (!isCellActiveOpen(rx, ry)) break;
         if (zoneGrid[ry][rx] === 'dirt') zoneGrid[ry][rx] = 'cobble';
         rx += dx;
         ry += dy;
-      }
-    }
-  }
-
-  // Connect secondary wing landmarks toward the center corridor using contrasting floors + stairs thresholds
-  for (const wingPoint of [
-    { x: Math.round(width * 0.25), y: Math.round(height * 0.5) },
-    { x: Math.round(width * 0.75), y: Math.round(height * 0.5) },
-    { x: Math.round(width * 0.5), y: Math.round(height * 0.26) },
-    { x: Math.round(width * 0.5), y: Math.round(height * 0.74) },
-  ]) {
-    const wx = Math.max(2, Math.min(width - 3, wingPoint.x));
-    const wy = Math.max(2, Math.min(height - 3, wingPoint.y));
-    if (isCellActiveOpen(wx, wy) && overlayIntent[wy][wx] === null) {
-      const horizOpen = isCellActiveOpen(wx - 1, wy) && isCellActiveOpen(wx + 1, wy);
-      const vertOpen = isCellActiveOpen(wx, wy - 1) && isCellActiveOpen(wx, wy + 1);
-      if (horizOpen || vertOpen) {
-        if (zoneGrid[wy][wx] === 'dirt') zoneGrid[wy][wx] = 'cobble';
-        if (rng() < 0.45) {
-          overlayIntent[wy][wx] = { family: styleInput === 'terrace_garden' ? 'woodStairs' : 'stairs' };
-          connectorCount += 1;
-        }
       }
     }
   }
@@ -1130,6 +1221,7 @@ export function generateBiomeFloorLayers(
 
             overlayIntent[candidateMid.y][candidateMid.x] = {
               family: pocketKind === 'lava' ? 'stairs' : 'bridge',
+              requiredPorts: canBridgeH ? ORTHO_DIR_E | ORTHO_DIR_W : ORTHO_DIR_N | ORTHO_DIR_S,
             };
             if (
               initiallyBiconnected &&
@@ -1150,6 +1242,51 @@ export function generateBiomeFloorLayers(
       }
     }
   }
+
+  // Step 5.5: Clear overlayIntent on walls/voids and prune orphan specks before base-floor & edge resolution
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (!isCellActiveOpen(x, y)) {
+        overlayIntent[y][x] = null;
+      }
+    }
+  }
+  const hasOverlayNeighbor = (x: number, y: number): boolean =>
+    (inBounds(x, y - 1, width, height) && overlayIntent[y - 1][x] !== null) ||
+    (inBounds(x + 1, y, width, height) && overlayIntent[y][x + 1] !== null) ||
+    (inBounds(x, y + 1, width, height) && overlayIntent[y + 1][x] !== null) ||
+    (inBounds(x - 1, y, width, height) && overlayIntent[y][x - 1] !== null);
+
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const intent = overlayIntent[y][x];
+      if (!intent) continue;
+      if (
+        !hasOverlayNeighbor(x, y) &&
+        !intent.requiredPorts &&
+        zoneGrid[y][x] !== 'water' &&
+        zoneGrid[y][x] !== 'lava'
+      ) {
+        overlayIntent[y][x] = null;
+      }
+    }
+  }
+
+  const isEmbeddedWallInEdges = (wx: number, wy: number): boolean => {
+    if (!inBounds(wx, wy, width, height) || isVoid(voidMask, wx, wy)) return false;
+    if (tiles[wy][wx] !== TileType.WALL) return false;
+    const isAdjEdge = (ax: number, ay: number): boolean => {
+      if (!isCellActiveOpen(ax, ay)) return false;
+      const adj = overlayIntent[ay][ax];
+      return Boolean(adj && isEdgeAutotileFamily(adj.family));
+    };
+    const hasN = isAdjEdge(wx, wy - 1);
+    const hasE = isAdjEdge(wx + 1, wy);
+    const hasS = isAdjEdge(wx, wy + 1);
+    const hasW = isAdjEdge(wx - 1, wy);
+    const adjEdge = (hasN ? 1 : 0) + (hasE ? 1 : 0) + (hasS ? 1 : 0) + (hasW ? 1 : 0);
+    return adjEdge >= 3 || (hasN && hasS) || (hasE && hasW);
+  };
 
   // Step 6: Resolve base floor 47-tile autotiles per cell against compatible open neighbors
   const floorFamilyForKind = (kind: CellKind): OrthoAutotileFamily => {
@@ -1173,7 +1310,13 @@ export function generateBiomeFloorLayers(
         continue;
       }
 
+      const cellIntent = overlayIntent[y][x];
+      const cellInEdgePlateau = Boolean(cellIntent && isEdgeAutotileFamily(cellIntent.family));
+
       const connectsFloor = (nx: number, ny: number): boolean => {
+        if (cellInEdgePlateau && isEmbeddedWallInEdges(nx, ny)) {
+          return true;
+        }
         if (!isCellActiveOpen(nx, ny)) return false;
         const nFam = floorFamilyForKind(zoneGrid[ny][nx]);
         if (nFam === cellFam) return true;
@@ -1202,41 +1345,23 @@ export function generateBiomeFloorLayers(
     }
   }
 
-  // Step 6.5: Clear overlayIntent on walls/voids and prune orphan specks
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      if (!isCellActiveOpen(x, y)) {
-        overlayIntent[y][x] = null;
-      }
-    }
-  }
-  const hasOverlayNeighbor = (x: number, y: number): boolean =>
-    (inBounds(x, y - 1, width, height) && overlayIntent[y - 1][x] !== null) ||
-    (inBounds(x + 1, y, width, height) && overlayIntent[y][x + 1] !== null) ||
-    (inBounds(x, y + 1, width, height) && overlayIntent[y + 1][x] !== null) ||
-    (inBounds(x - 1, y, width, height) && overlayIntent[y][x - 1] !== null);
-
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const intent = overlayIntent[y][x];
-      if (!intent) continue;
-      if (
-        !hasOverlayNeighbor(x, y) &&
-        zoneGrid[y][x] !== 'water' &&
-        zoneGrid[y][x] !== 'lava' &&
-        intent.family !== 'stairs' &&
-        intent.family !== 'woodStairs' &&
-        intent.family !== 'bridge'
-      ) {
-        overlayIntent[y][x] = null;
-      }
-    }
-  }
-
   // Step 7: Resolve all 47-tile overlays (`edgeTerrace`, `edgeRim`, `edgeStone`, `edgeDirt`, `stairs`, `woodStairs`, `bridge`)
-  const connectsOverlay = (nx: number, ny: number): boolean => {
-    if (!isCellActiveOpen(nx, ny)) return false;
-    return overlayIntent[ny][nx] !== null;
+  const connectsOverlay = (srcIntent: OverlaySpec, nx: number, ny: number, bit: number): boolean => {
+    if (isEdgeAutotileFamily(srcIntent.family)) {
+      if (isEmbeddedWallInEdges(nx, ny)) return true;
+      return isCellActiveOpen(nx, ny) && overlayIntent[ny][nx] !== null;
+    }
+    if ((srcIntent.requiredPorts ?? 0) & bit) {
+      return isCellActiveOpen(nx, ny);
+    }
+    return isCellActiveOpen(nx, ny) && overlayIntent[ny][nx] !== null;
+  };
+
+  const connectsDiagOverlay = (srcIntent: OverlaySpec, tx: number, ty: number): boolean => {
+    if (isEdgeAutotileFamily(srcIntent.family)) {
+      if (isEmbeddedWallInEdges(tx, ty)) return true;
+    }
+    return isCellActiveOpen(tx, ty) && overlayIntent[ty][tx] !== null;
   };
 
   for (let y = 0; y < height; y += 1) {
@@ -1246,16 +1371,19 @@ export function generateBiomeFloorLayers(
       if (!isCellActiveOpen(x, y)) continue;
 
       const card = computeOrthoMask({
-        north: connectsOverlay(x, y - 1),
-        east: connectsOverlay(x + 1, y),
-        south: connectsOverlay(x, y + 1),
-        west: connectsOverlay(x - 1, y),
+        north: connectsOverlay(intent, x, y - 1, ORTHO_DIR_N),
+        east: connectsOverlay(intent, x + 1, y, ORTHO_DIR_E),
+        south: connectsOverlay(intent, x, y + 1, ORTHO_DIR_S),
+        west: connectsOverlay(intent, x - 1, y, ORTHO_DIR_W),
       });
+      if (card === 0 && !isEdgeAutotileFamily(intent.family) && intent.family !== 'bridge') {
+        continue;
+      }
       const corners = computeOrthoCornerMask(card, {
-        northEast: connectsOverlay(x + 1, y - 1),
-        southEast: connectsOverlay(x + 1, y + 1),
-        southWest: connectsOverlay(x - 1, y + 1),
-        northWest: connectsOverlay(x - 1, y - 1),
+        northEast: connectsDiagOverlay(intent, x + 1, y - 1),
+        southEast: connectsDiagOverlay(intent, x + 1, y + 1),
+        southWest: connectsDiagOverlay(intent, x - 1, y + 1),
+        northWest: connectsDiagOverlay(intent, x - 1, y - 1),
       });
       const resolved = resolveOrthoBlobAutotile(intent.family, card, corners, x, y);
       platformOverlays[y][x] = resolved.key;

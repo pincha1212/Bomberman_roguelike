@@ -4,7 +4,13 @@ import { APP_VERSION } from '../game/appVersion';
 import { CharacterId, CharacterSkinId, GameModeId, QualityLevel } from '../game/types';
 import { CHARACTER_ORDER, CHARACTER_ROSTER, getCharacterDef } from '../game/characters';
 import { CHARACTER_SKINS, CHARACTER_SKIN_ORDER, getSkinDef } from '../game/skins';
-import { GAME_MODE_DEFS, GAME_MODE_ORDER } from '../game/modes';
+import {
+  GAME_MODE_DEFS,
+  GAME_MODE_ORDER,
+  MATCH_RULESET_PRESET_ORDER,
+  MATCH_RULESET_PRESETS,
+  type MatchRulesetConfig,
+} from '../game/modes';
 import { AuthBar } from './AuthBar';
 import { CharacterAvatar, FullscreenIcon, TitleEmblem, TrophyIcon } from './GameIcons';
 import { LeaderboardView } from './LeaderboardView';
@@ -19,15 +25,18 @@ interface TitleScreenProps {
   selectedSkin: CharacterSkinId;
   localP2Enabled: boolean;
   localP2Character: CharacterId;
+  matchRuleset: MatchRulesetConfig;
   onSelectQuality: (q: QualityLevel) => void;
   onSelectMode: (mode: GameModeId) => void;
   onSelectCharacter: (charId: CharacterId) => void;
   onSelectSkin: (skinId: CharacterSkinId) => void;
   onToggleLocalP2: (val: boolean) => void;
   onSelectP2Character: (charId: CharacterId) => void;
+  onChangeMatchRuleset: (ruleset: MatchRulesetConfig) => void;
   onStartGame: () => void;
   onResumeSavedGame: () => void;
   onOpenMapEditor: () => void;
+  onOpenCommunityMaps: () => void;
   onToggleFullscreen: () => void;
 }
 
@@ -47,18 +56,22 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   selectedSkin,
   localP2Enabled,
   localP2Character,
+  matchRuleset,
   onSelectQuality,
   onSelectMode,
   onSelectCharacter,
   onSelectSkin,
   onToggleLocalP2,
   onSelectP2Character,
+  onChangeMatchRuleset,
   onStartGame,
   onResumeSavedGame,
   onOpenMapEditor,
+  onOpenCommunityMaps,
   onToggleFullscreen,
 }) => {
   const [activeTab, setActiveTab] = useState<'play' | 'leaderboard'>('play');
+  const [showCustomRules, setShowCustomRules] = useState(false);
   const activeModeDef = GAME_MODE_DEFS[selectedMode];
   const charDef = getCharacterDef(selectedCharacter);
   const skinDef = getSkinDef(selectedSkin);
@@ -181,6 +194,169 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               <p className="text-[10px] text-slate-400 leading-snug px-0.5">
                 {activeModeDef.description}
               </p>
+
+              {(selectedMode === 'ffa' || selectedMode === 'teams2v2') && (
+                <div className="rounded-xl bg-[#0b101d] border border-[#243150] p-2 flex flex-col gap-1.5 mt-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                      Reglas: <span className="text-amber-300">
+                        {matchRuleset.presetId !== 'custom' && matchRuleset.presetId in MATCH_RULESET_PRESETS
+                          ? MATCH_RULESET_PRESETS[matchRuleset.presetId].label
+                          : 'Personalizado'}
+                      </span>
+                      <span className="text-slate-400 font-normal ml-1.5">
+                        {matchRuleset.matchDurationSec === 0 ? '∞' : `${matchRuleset.matchDurationSec}s`} · {matchRuleset.startingLives} vidas · B{matchRuleset.startingBombs}/A{matchRuleset.startingRange}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowCustomRules((v) => !v)}
+                      className="text-[10px] font-bold text-sky-300 hover:text-sky-200 cursor-pointer shrink-0"
+                    >
+                      {showCustomRules ? 'Ocultar ▲' : 'Ajustar ▼'}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1">
+                    {MATCH_RULESET_PRESET_ORDER.map((pid) => {
+                      const preset = MATCH_RULESET_PRESETS[pid];
+                      const active = matchRuleset.presetId === pid;
+                      return (
+                        <button
+                          key={pid}
+                          type="button"
+                          onClick={() => onChangeMatchRuleset({ ...preset.config })}
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition cursor-pointer ${
+                            active
+                              ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                              : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-600'
+                          }`}
+                          title={preset.hint}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {showCustomRules && (
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-1.5 border-t border-slate-800 text-[10px]">
+                      <label className="flex flex-col gap-0.5 text-slate-300">
+                        <span>Duración: <strong>{matchRuleset.matchDurationSec === 0 ? 'Sin límite' : `${matchRuleset.matchDurationSec}s`}</strong></span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={300}
+                          step={30}
+                          value={matchRuleset.matchDurationSec}
+                          onChange={(e) =>
+                            onChangeMatchRuleset({
+                              ...matchRuleset,
+                              presetId: 'custom',
+                              matchDurationSec: Number(e.target.value),
+                            })
+                          }
+                        />
+                      </label>
+                      <label className="flex flex-col gap-0.5 text-slate-300">
+                        <span>Vidas iniciales: <strong>{matchRuleset.startingLives}</strong></span>
+                        <input
+                          type="range"
+                          min={1}
+                          max={5}
+                          step={1}
+                          value={matchRuleset.startingLives}
+                          onChange={(e) =>
+                            onChangeMatchRuleset({
+                              ...matchRuleset,
+                              presetId: 'custom',
+                              startingLives: Number(e.target.value),
+                            })
+                          }
+                        />
+                      </label>
+                      <label className="flex flex-col gap-0.5 text-slate-300">
+                        <span>Bombas / Alcance: <strong>{matchRuleset.startingBombs} / {matchRuleset.startingRange}</strong></span>
+                        <div className="flex gap-1">
+                          <input
+                            type="range"
+                            min={1}
+                            max={5}
+                            value={matchRuleset.startingBombs}
+                            className="w-1/2"
+                            onChange={(e) =>
+                              onChangeMatchRuleset({
+                                ...matchRuleset,
+                                presetId: 'custom',
+                                startingBombs: Number(e.target.value),
+                              })
+                            }
+                          />
+                          <input
+                            type="range"
+                            min={1}
+                            max={6}
+                            value={matchRuleset.startingRange}
+                            className="w-1/2"
+                            onChange={(e) =>
+                              onChangeMatchRuleset({
+                                ...matchRuleset,
+                                presetId: 'custom',
+                                startingRange: Number(e.target.value),
+                              })
+                            }
+                          />
+                        </div>
+                      </label>
+                      <label className="flex flex-col gap-0.5 text-slate-300">
+                        <span>Drop mejoras: <strong>{Math.round(matchRuleset.powerupDropRate * 100)}%</strong></span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={90}
+                          step={5}
+                          value={Math.round(matchRuleset.powerupDropRate * 100)}
+                          onChange={(e) =>
+                            onChangeMatchRuleset({
+                              ...matchRuleset,
+                              presetId: 'custom',
+                              powerupDropRate: Number(e.target.value) / 100,
+                            })
+                          }
+                        />
+                      </label>
+                      <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={matchRuleset.friendlyFire}
+                          onChange={(e) =>
+                            onChangeMatchRuleset({
+                              ...matchRuleset,
+                              presetId: 'custom',
+                              friendlyFire: e.target.checked,
+                            })
+                          }
+                        />
+                        <span>Fuego amigo</span>
+                      </label>
+                      <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={matchRuleset.suddenDeathEnabled}
+                          onChange={(e) =>
+                            onChangeMatchRuleset({
+                              ...matchRuleset,
+                              presetId: 'custom',
+                              suddenDeathEnabled: e.target.checked,
+                            })
+                          }
+                        />
+                        <span>Muerte súbita</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Character Selector */}
@@ -376,10 +552,22 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           >
             EMPEZAR {activeModeDef.name.toUpperCase()}
           </button>
-          <button type="button" onClick={onOpenMapEditor}
-            className="w-full rounded-xl border border-sky-400/45 bg-sky-500/10 px-4 py-2.5 text-[11px] font-black tracking-wider text-sky-200 transition hover:bg-sky-500/20 cursor-pointer">
-            EDITOR DE MAPAS
-          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={onOpenMapEditor}
+              className="w-full rounded-xl border border-sky-400/45 bg-sky-500/10 px-3 py-2.5 text-[11px] font-black tracking-wider text-sky-200 transition hover:bg-sky-500/20 cursor-pointer"
+            >
+              EDITOR DE MAPAS
+            </button>
+            <button
+              type="button"
+              onClick={onOpenCommunityMaps}
+              className="w-full rounded-xl border border-emerald-400/45 bg-emerald-500/10 px-3 py-2.5 text-[11px] font-black tracking-wider text-emerald-200 transition hover:bg-emerald-500/20 cursor-pointer"
+            >
+              COMUNIDAD / MAPAS
+            </button>
+          </div>
         </div>
 
         {/* Concise Flat Keybind Strip */}

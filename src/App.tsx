@@ -11,7 +11,9 @@ import { ArcadeScoreboardBar, PlayingHud } from './components/PlayingHud';
 import { TitleScreen } from './components/TitleScreen';
 import { BiomePizzaSelector } from './components/BiomePizzaSelector';
 import { MapEditor } from './components/MapEditor';
+import { CommunityMapsModal } from './components/CommunityMapsModal';
 import type { CustomMapData } from './game/mapEditor';
+import { loadSavedMatchRuleset, saveMatchRuleset, type MatchRulesetConfig } from './game/modes';
 
 function readInitialQuality(): QualityLevel {
   try {
@@ -48,6 +50,11 @@ export const App: React.FC = () => {
   const [localP2Character, setLocalP2Character] = useState<CharacterId>('ignis');
   const [showBiomeSelector, setShowBiomeSelector] = useState(false);
   const [showMapEditor, setShowMapEditor] = useState(false);
+  const [showCommunityMaps, setShowCommunityMaps] = useState(false);
+  const [editorInitialMap, setEditorInitialMap] = useState<CustomMapData | undefined>(undefined);
+  const [matchRuleset, setMatchRuleset] = useState<MatchRulesetConfig>(() =>
+    loadSavedMatchRuleset('ffa')
+  );
   const [selectedStartLevel, setSelectedStartLevel] = useState(1);
 
   const [gameSummary, setGameSummary] = useState<GameSummary | null>(null);
@@ -243,7 +250,7 @@ export const App: React.FC = () => {
         </>
       )}
 
-      {phase === 'title' && !showBiomeSelector && !showMapEditor && (
+      {phase === 'title' && !showBiomeSelector && !showMapEditor && !showCommunityMaps && (
         <TitleScreen
           currentUser={currentUser}
           quality={hud?.quality ?? initialQuality}
@@ -254,6 +261,7 @@ export const App: React.FC = () => {
           selectedSkin={selectedSkin}
           localP2Enabled={localP2Enabled}
           localP2Character={localP2Character}
+          matchRuleset={matchRuleset}
           onSelectQuality={(q: QualityLevel) => simRef.current?.setQuality(q)}
           onSelectMode={(mode) => {
             setSelectedMode(mode);
@@ -276,6 +284,10 @@ export const App: React.FC = () => {
             setLocalP2Character(cid);
             simRef.current?.setMatchConfig({ localP2CharacterId: cid });
           }}
+          onChangeMatchRuleset={(next) => {
+            setMatchRuleset(next);
+            saveMatchRuleset(next);
+          }}
           onStartGame={() => {
             if (selectedMode === 'roguelike' || selectedMode === 'coop') {
               setShowBiomeSelector(true);
@@ -289,6 +301,8 @@ export const App: React.FC = () => {
               characterId: selectedCharacter,
               localP2: localP2Enabled,
               localP2CharacterId: localP2Character,
+              ruleset:
+                selectedMode === 'ffa' || selectedMode === 'teams2v2' ? matchRuleset : null,
             });
           }}
           onResumeSavedGame={() => {
@@ -298,23 +312,65 @@ export const App: React.FC = () => {
           }}
           onOpenMapEditor={() => {
             setShowBiomeSelector(false);
+            setShowCommunityMaps(false);
+            setEditorInitialMap(undefined);
             setShowMapEditor(true);
+          }}
+          onOpenCommunityMaps={() => {
+            setShowBiomeSelector(false);
+            setShowMapEditor(false);
+            setShowCommunityMaps(true);
           }}
           onToggleFullscreen={toggleFullscreen}
         />
       )}
 
+      {phase === 'title' && showCommunityMaps && (
+        <CommunityMapsModal
+          currentUser={currentUser}
+          onClose={() => setShowCommunityMaps(false)}
+          onPlayMap={(customMap, recommendedMode) => {
+            setShowCommunityMaps(false);
+            setGameSummary(null);
+            const targetMode = recommendedMode ?? (selectedMode === 'roguelike' ? 'ffa' : selectedMode);
+            setSelectedMode(targetMode);
+            simRef.current?.startCustomMap(customMap, {
+              gameMode: targetMode,
+              localP2: localP2Enabled,
+              localP2CharacterId: localP2Character,
+              ruleset: customMap.defaultRules ?? (targetMode === 'ffa' || targetMode === 'teams2v2' ? matchRuleset : null),
+            });
+          }}
+          onRemixMap={(customMap) => {
+            setShowCommunityMaps(false);
+            setEditorInitialMap(customMap);
+            setShowMapEditor(true);
+          }}
+        />
+      )}
+
       {phase === 'title' && showMapEditor && (
         <MapEditor
-          onBack={() => setShowMapEditor(false)}
+          currentUser={currentUser}
+          initialMap={editorInitialMap}
+          onBack={() => {
+            setEditorInitialMap(undefined);
+            setShowMapEditor(false);
+          }}
           onPlay={(customMap: CustomMapData) => {
+            setEditorInitialMap(undefined);
             setShowMapEditor(false);
             setGameSummary(null);
             if (typeof customMap.targetLevel === 'number') {
               setSelectedStartLevel(customMap.targetLevel);
               simRef.current?.startLevelEditorMap(customMap, customMap.targetLevel);
             } else {
-              simRef.current?.startCustomMap(customMap);
+              simRef.current?.startCustomMap(customMap, {
+                gameMode: selectedMode,
+                ruleset:
+                  customMap.defaultRules ??
+                  (selectedMode === 'ffa' || selectedMode === 'teams2v2' ? matchRuleset : null),
+              });
             }
           }}
         />
@@ -381,6 +437,8 @@ export const App: React.FC = () => {
               characterId: selectedCharacter,
               localP2: localP2Enabled,
               localP2CharacterId: localP2Character,
+              ruleset:
+                selectedMode === 'ffa' || selectedMode === 'teams2v2' ? matchRuleset : null,
             });
           }}
           onHardReset={() => {

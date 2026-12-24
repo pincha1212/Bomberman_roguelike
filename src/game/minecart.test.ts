@@ -12,10 +12,13 @@ import {
   getBotMinecartInput,
   getEditorRailPorts,
   getMinecartObstacleTileKeys,
+  getMinecartRamComboBonus,
   getReservedRailCorridorKeys,
   directionsToOrthoMask,
+  MINECART_ARMOR_BREAK_SPEED_PX,
   railKey,
   resolveMinecartEnemyImpact,
+  resolveMinecartVsMinecartBounce,
   resolveRailVisualTile,
   stepMinecartMovement,
 } from './minecart';
@@ -304,3 +307,82 @@ test('buildCustomMinecartTrackNetwork promotes 4-way fork crossings to all 4 dir
   assert.ok(visual.key === 'pathRail_7' || visual.key === 'pathRail_8');
 });
 
+test('high-speed minecart shatters 2-HP armor, boosts boss damage, escalates combo bonus, bounces cart-vs-cart, and emits boost bursts', () => {
+  // Low speed keeps original recoil vs 2-HP armored enemy
+  const slow2Hp = resolveMinecartEnemyImpact(2, false, 160);
+  assert.equal(slow2Hp.enemyKilled, true);
+  assert.equal(slow2Hp.riderDamage, 1);
+  assert.equal(slow2Hp.shouldRecoil, true);
+  assert.equal(slow2Hp.armorBreak, false);
+
+  // High speed (>= 285 px/s) shatters 2-HP armor cleanly with zero rider damage or recoil
+  const fast2Hp = resolveMinecartEnemyImpact(2, false, MINECART_ARMOR_BREAK_SPEED_PX);
+  assert.equal(fast2Hp.enemyDamage, 2);
+  assert.equal(fast2Hp.enemyKilled, true);
+  assert.equal(fast2Hp.riderDamage, 0);
+  assert.equal(fast2Hp.shouldRecoil, false);
+  assert.equal(fast2Hp.armorBreak, true);
+
+  // High-speed ram vs mini-boss deals 3 damage instead of 2
+  const slowBoss = resolveMinecartEnemyImpact(5, true, 120);
+  const fastBoss = resolveMinecartEnemyImpact(5, true, MINECART_ARMOR_BREAK_SPEED_PX + 20);
+  assert.equal(slowBoss.enemyDamage, 2);
+  assert.equal(fastBoss.enemyDamage, 3);
+  assert.equal(fastBoss.armorBreak, true);
+
+  // Ram combo bonus clamps cleanly to 1..5 -> 100..500
+  assert.equal(getMinecartRamComboBonus(0), 100);
+  assert.equal(getMinecartRamComboBonus(1), 100);
+  assert.equal(getMinecartRamComboBonus(3), 300);
+  assert.equal(getMinecartRamComboBonus(9), 500);
+
+  // Cart-vs-cart bounce reverses & separates moving carts on same floor, ignores airborne/different-floor/idle
+  const floor = Array.from({ length: 10 }, () => Array.from({ length: 10 }, () => TileType.EMPTY));
+  const net = buildCustomMinecartTrackNetwork(
+    [
+      { gx: 2, gy: 4, kind: 'straight', rotation: 1 },
+      { gx: 3, gy: 4, kind: 'boost', rotation: 1 },
+      { gx: 4, gy: 4, kind: 'straight', rotation: 1 },
+      { gx: 5, gy: 4, kind: 'straight', rotation: 1 },
+    ],
+    floor
+  );
+  const rMap = buildRailMap(net.rails);
+  const cartA = createMinecartEntity('a', rMap.get(railKey(3, 4))!, 'right');
+  const cartB = createMinecartEntity('b', rMap.get(railKey(3, 4))!, 'left');
+  cartA.speedPxPerSec = 200;
+  cartB.speedPxPerSec = 200;
+  cartB.x += 6;
+  assert.equal(resolveMinecartVsMinecartBounce(cartA, cartB), true);
+  assert.equal(cartA.dir, 'left');
+  assert.equal(cartB.dir, 'right');
+
+  // Airborne / different-floor / both-idle do not bounce
+  cartB.isAirborne = true;
+  assert.equal(resolveMinecartVsMinecartBounce(cartA, cartB), false);
+  cartB.isAirborne = false;
+  cartB.floorLevel = 1;
+  assert.equal(resolveMinecartVsMinecartBounce(cartA, cartB), false);
+  cartB.floorLevel = 0;
+  cartA.speedPxPerSec = 0;
+  cartB.speedPxPerSec = 0;
+  assert.equal(resolveMinecartVsMinecartBounce(cartA, cartB), false);
+
+  // Boost pad emits burst and pushes speed past normal max (and overspeed persists across frames)
+  const booster = createMinecartEntity('boost', rMap.get(railKey(2, 4))!, 'right');
+  booster.speedPxPerSec = booster.maxSpeedPxPerSec;
+  let burstSeen = false;
+  for (let i = 0; i < 60; i++) {
+    const res = stepMinecartMovement({ cart: booster, railMap: rMap, desiredDir: 'right', hasRider: true, dtMs: 16 });
+    if (res.emittedBoostBurst) {
+      burstSeen = true;
+      break;
+    }
+  }
+  assert.equal(burstSeen, true);
+  assert.ok(booster.speedPxPerSec >= MINECART_ARMOR_BREAK_SPEED_PX);
+  for (let i = 0; i < 10; i++) {
+    stepMinecartMovement({ cart: booster, railMap: rMap, desiredDir: 'right', hasRider: true, dtMs: 16 });
+  }
+  assert.ok(booster.speedPxPerSec > booster.maxSpeedPxPerSec);
+});

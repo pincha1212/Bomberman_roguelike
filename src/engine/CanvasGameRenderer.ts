@@ -97,7 +97,18 @@ import {
   getCombinedFloorTilesetVersion,
   isTransparentFloorOverlayKey,
 } from './floorSpriteRegistry';
-import { isAnyStairsFloorKey, isBridgeFloorKey, type OrthoTileKey } from './orthogonalAutotileAtlas';
+import { getOrthoTileSprite, isBridgeFloorKey, isCliffFloorKey, type OrthoTileKey } from './orthogonalAutotileAtlas';
+import {
+  buildCliffGeometry,
+  getCliffFaceDepthPx,
+  getCliffMaterialBase,
+  getCliffMaterialTint,
+  selectCliffTextureKey,
+  type CliffCornerPatch,
+  type CliffDirection,
+  type CliffFaceRun,
+  type CliffMaterial,
+} from './terrainCliffs';
 
 function drawAtTileRotation2D(ctx: CanvasRenderingContext2D, px: number, py: number, rotation: number, draw: (x: number, y: number) => void): void {
   const turns = ((Math.trunc(rotation) % 4) + 4) % 4;
@@ -107,6 +118,204 @@ function drawAtTileRotation2D(ctx: CanvasRenderingContext2D, px: number, py: num
   ctx.rotate((turns * Math.PI) / 2);
   draw(-TILE_SIZE / 2, -TILE_SIZE / 2);
   ctx.restore();
+}
+
+
+type CliffDrawPoint = { x: number; y: number };
+
+function drawCliffTexturedPolygon(
+  ctx: CanvasRenderingContext2D,
+  points: readonly CliffDrawPoint[],
+  material: CliffMaterial,
+  lowerMaterial: CliffMaterial,
+  delta: number,
+  seed: number,
+  direction: CliffDirection | 'corner',
+  tileSize: number
+): void {
+  if (points.length < 3) return;
+  const xs = points.map((p) => p.x);
+  const ys = points.map((p) => p.y);
+  const left = Math.min(...xs);
+  const top = Math.min(...ys);
+  const right = Math.max(...xs);
+  const bottom = Math.max(...ys);
+  const width = Math.max(1, right - left);
+  const height = Math.max(1, bottom - top);
+  const textureKey = selectCliffTextureKey(material, delta, seed);
+  const texture = getOrthoTileSprite(textureKey);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+  ctx.closePath();
+  ctx.clip();
+
+  ctx.fillStyle = getCliffMaterialBase(material);
+  ctx.fillRect(left, top, width, height);
+  if (texture) {
+    const pattern = ctx.createPattern(texture, 'repeat');
+    if (pattern) {
+      ctx.globalAlpha = 0.58;
+      ctx.fillStyle = pattern;
+      ctx.fillRect(left, top, width, height);
+    }
+  }
+
+  ctx.globalAlpha = 0.24;
+  ctx.globalCompositeOperation = 'multiply';
+  ctx.fillStyle = getCliffMaterialTint(material);
+  ctx.fillRect(left, top, width, height);
+  ctx.globalAlpha = 0.12;
+  ctx.fillStyle = getCliffMaterialTint(lowerMaterial);
+  ctx.fillRect(left, top, width, height);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+
+  if (delta >= 2) {
+    const bands = Math.max(1, Math.round(delta));
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.36)';
+    ctx.lineWidth = 1;
+    for (let band = 1; band < bands; band++) {
+      const ratio = band / bands;
+      ctx.beginPath();
+      if (direction === 'east' || direction === 'west') {
+        const x = left + width * ratio;
+        ctx.moveTo(x, top);
+        ctx.lineTo(x, bottom);
+      } else {
+        const y = top + height * ratio;
+        ctx.moveTo(left, y);
+        ctx.lineTo(right, y);
+      }
+      ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.28)';
+    if (direction === 'east' || direction === 'west') {
+      ctx.fillRect(right - Math.max(2, tileSize * 0.035), top, Math.max(2, tileSize * 0.035), height);
+    } else {
+      ctx.fillRect(left, bottom - Math.max(2, tileSize * 0.035), width, Math.max(2, tileSize * 0.035));
+    }
+  } else {
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.16)';
+    if (direction === 'east' || direction === 'west') ctx.fillRect(right - 1, top, 1, height);
+    else ctx.fillRect(left, bottom - 1, width, 1);
+  }
+  ctx.restore();
+}
+
+function drawCliffFaceRun(ctx: CanvasRenderingContext2D, run: CliffFaceRun): void {
+  const depth = getCliffFaceDepthPx(run.delta, TILE_SIZE);
+  const x = run.startX * TILE_SIZE;
+  const y = run.startY * TILE_SIZE;
+  let points: CliffDrawPoint[];
+  const right = x + run.length * TILE_SIZE;
+  const bottom = y + run.length * TILE_SIZE;
+  if (run.direction === 'south') {
+    const edgeY = y + TILE_SIZE;
+    points = [
+      { x, y: edgeY - 1 },
+      { x: right, y: edgeY - 1 },
+      { x: right, y: edgeY + depth },
+      { x, y: edgeY + depth },
+    ];
+  } else if (run.direction === 'north') {
+    const edgeY = y;
+    points = [
+      { x, y: edgeY + 1 },
+      { x: right, y: edgeY + 1 },
+      { x: right, y: edgeY - depth },
+      { x, y: edgeY - depth },
+    ];
+  } else if (run.direction === 'east') {
+    const edgeX = x + TILE_SIZE;
+    points = [
+      { x: edgeX - 1, y },
+      { x: edgeX + depth, y },
+      { x: edgeX + depth, y: bottom },
+      { x: edgeX - 1, y: bottom },
+    ];
+  } else {
+    const edgeX = x;
+    points = [
+      { x: edgeX + 1, y },
+      { x: edgeX - depth, y },
+      { x: edgeX - depth, y: bottom },
+      { x: edgeX + 1, y: bottom },
+    ];
+  }
+  drawCliffTexturedPolygon(
+    ctx, points, run.material, run.lowerMaterial, run.delta, run.seed, run.direction, TILE_SIZE
+  );
+}
+
+function drawCliffCornerPatch(ctx: CanvasRenderingContext2D, patch: CliffCornerPatch): void {
+  const vx = patch.x * TILE_SIZE;
+  const vy = patch.y * TILE_SIZE;
+  const width = Math.max(3, Math.round(patch.depthX * TILE_SIZE));
+  const height = Math.max(3, Math.round(patch.depthY * TILE_SIZE));
+  let left = vx;
+  let top = vy;
+  if (patch.quadrant === 'northWest' || patch.quadrant === 'southWest') left -= width;
+  if (patch.quadrant === 'northWest' || patch.quadrant === 'northEast') top -= height;
+  const points: CliffDrawPoint[] = [
+    { x: left, y: top },
+    { x: left + width, y: top },
+    { x: left + width, y: top + height },
+    { x: left, y: top + height },
+  ];
+  const seed = (patch.x * 73856093) ^ (patch.y * 19349663) ^ patch.highMask ^ (patch.lowMask << 4);
+  drawCliffTexturedPolygon(
+    ctx, points, patch.material, patch.lowerMaterial, patch.delta, seed, 'corner', TILE_SIZE
+  );
+}
+
+function drawCliffTopRims(ctx: CanvasRenderingContext2D, runs: readonly CliffFaceRun[]): void {
+  ctx.save();
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+  for (const run of runs) {
+    const x = run.startX * TILE_SIZE;
+    const y = run.startY * TILE_SIZE;
+    ctx.beginPath();
+    if (run.direction === 'north' || run.direction === 'south') {
+      const edgeY = run.direction === 'south' ? y + TILE_SIZE : y;
+      ctx.moveTo(x, edgeY);
+      ctx.lineTo(x + run.length * TILE_SIZE, edgeY);
+    } else {
+      const edgeX = run.direction === 'east' ? x + TILE_SIZE : x;
+      ctx.moveTo(edgeX, y);
+      ctx.lineTo(edgeX, y + run.length * TILE_SIZE);
+    }
+    ctx.lineWidth = run.delta >= 2 ? 2 : 1;
+    ctx.strokeStyle = run.delta >= 2
+      ? 'rgba(241, 245, 249, 0.66)'
+      : 'rgba(226, 232, 240, 0.50)';
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawDynamicTerrainCliffs2D(
+  ctx: CanvasRenderingContext2D,
+  elevationMap?: number[][],
+  floorSprites?: (AnyFloorTileKey | null)[][],
+  voidMask?: boolean[][],
+  wallTheme: WallThemeId = 'stone'
+): void {
+  if (!elevationMap || elevationMap.length === 0) return;
+  const geometry = buildCliffGeometry({
+    elevationMap,
+    materialMap: floorSprites,
+    voidMask,
+    fallbackTheme: wallTheme,
+  });
+  if (geometry.faces.length === 0 && geometry.corners.length === 0) return;
+
+  for (const face of geometry.faces) drawCliffFaceRun(ctx, face);
+  for (const corner of geometry.corners) drawCliffCornerPatch(ctx, corner);
+  drawCliffTopRims(ctx, geometry.rims);
 }
 
 export interface RenderFrameInput {
@@ -409,7 +618,8 @@ export class CanvasGameRenderer {
     // Pass 1: Biome floor tiles (draw bridges & railed custom floors directly over ground or void abyss)
     for (let ty = minY; ty <= maxY; ty++) {
       for (let tx = minX; tx <= maxX; tx++) {
-        const customFloorKey = floorSprites?.[ty]?.[tx] ?? null;
+        const storedFloorKey = floorSprites?.[ty]?.[tx] ?? null;
+        const customFloorKey = elevationMap?.length && isCliffFloorKey(storedFloorKey) ? null : storedFloorKey;
         const railingKey = platformOverlays?.[ty]?.[tx] ?? null;
         if (isVoid(tx, ty)) {
           if (railingKey) {
@@ -545,57 +755,8 @@ export class CanvasGameRenderer {
       }
     }
 
-    // Pass 3.6: 3-tier terrain elevation rims, stone drop faces, and cast shadows
-    if (elevationMap && elevationMap.length > 0) {
-      const getElev = (x: number, y: number) => {
-        const v = elevationMap[y]?.[x];
-        return v === 1 || v === 2 ? v : 0;
-      };
-      for (let ty = minY; ty <= maxY; ty++) {
-        for (let tx = minX; tx <= maxX; tx++) {
-          const elev = getElev(tx, ty);
-          if (elev <= 0 || isVoid(tx, ty)) continue;
-          const x = tx * TILE_SIZE;
-          const y = ty * TILE_SIZE;
-          tCtx.fillStyle = elev === 2 ? 'rgba(255, 248, 220, 0.12)' : 'rgba(255, 255, 255, 0.06)';
-          tCtx.fillRect(x, y, TILE_SIZE, TILE_SIZE);
-          if (getElev(tx, ty - 1) < elev) {
-            tCtx.fillStyle = elev === 2 ? 'rgba(254, 243, 199, 0.42)' : 'rgba(226, 232, 240, 0.30)';
-            tCtx.fillRect(x, y, TILE_SIZE, 2);
-          }
-          if (getElev(tx - 1, ty) < elev) {
-            tCtx.fillStyle = 'rgba(226, 232, 240, 0.22)';
-            tCtx.fillRect(x, y, 2, TILE_SIZE);
-          }
-          if (getElev(tx + 1, ty) < elev) {
-            tCtx.fillStyle = 'rgba(15, 23, 42, 0.42)';
-            tCtx.fillRect(x + TILE_SIZE - 2, y, 2, TILE_SIZE);
-            tCtx.fillStyle = 'rgba(2, 6, 23, 0.26)';
-            tCtx.fillRect(x + TILE_SIZE, y, elev * 3, TILE_SIZE);
-          }
-          const curIsStairs =
-            isAnyStairsFloorKey(platformOverlays?.[ty]?.[tx]) ||
-            isAnyStairsFloorKey(floorSprites?.[ty]?.[tx]);
-          const southIsStairs =
-            isAnyStairsFloorKey(platformOverlays?.[ty + 1]?.[tx]) ||
-            isAnyStairsFloorKey(floorSprites?.[ty + 1]?.[tx]);
-          const southDiff = elev - getElev(tx, ty + 1);
-          if (southDiff > 0 && !(curIsStairs && southIsStairs)) {
-            const skirtH = southDiff * 6;
-            tCtx.fillStyle = elev === 2 ? '#334155' : '#475569';
-            tCtx.fillRect(x, y + TILE_SIZE - 2, TILE_SIZE, skirtH);
-            tCtx.fillStyle = 'rgba(15, 23, 42, 0.55)';
-            for (let syOffset = 3; syOffset < skirtH; syOffset += 4) {
-              tCtx.fillRect(x, y + TILE_SIZE - 2 + syOffset, TILE_SIZE, 1);
-            }
-            tCtx.fillStyle = '#1e293b';
-            tCtx.fillRect(x, y + TILE_SIZE - 2 + Math.max(2, skirtH - 3), TILE_SIZE, 3);
-            tCtx.fillStyle = 'rgba(2, 6, 23, 0.35)';
-            tCtx.fillRect(x, y + TILE_SIZE - 2 + skirtH, TILE_SIZE, 4);
-          }
-        }
-      }
-    }
+    // Pass 3.6: merged, material-aware cliffs generated from the elevation field.
+    drawDynamicTerrainCliffs2D(tCtx, elevationMap, floorSprites, voidMask, wallTheme);
 
     tCtx.restore();
   }
@@ -807,7 +968,8 @@ export class CanvasGameRenderer {
       for (let gx = -TERRAIN_PADDING_TILES; gx < gridW + TERRAIN_PADDING_TILES; gx++) {
         const inside = gx >= 0 && gy >= 0 && gx < gridW && gy < gridH;
         if (inside && isVoid(gx, gy)) {
-          const customFloorKey = floorSprites?.[gy]?.[gx] ?? null;
+          const storedFloorKey = floorSprites?.[gy]?.[gx] ?? null;
+          const customFloorKey = elevationMap?.length && isCliffFloorKey(storedFloorKey) ? null : storedFloorKey;
           const railingKey = platformOverlays?.[gy]?.[gx] ?? null;
           if (railingKey) {
             if (
@@ -968,57 +1130,8 @@ export class CanvasGameRenderer {
       }
     }
 
-    // Pass 3.6: 3-tier terrain elevation rims, stone drop faces, and cast shadows
-    if (elevationMap && elevationMap.length > 0) {
-      const getElev = (x: number, y: number) => {
-        const v = elevationMap[y]?.[x];
-        return v === 1 || v === 2 ? v : 0;
-      };
-      for (let gy = 0; gy < gridH; gy++) {
-        for (let gx = 0; gx < gridW; gx++) {
-          const elev = getElev(gx, gy);
-          if (elev <= 0 || isVoid(gx, gy)) continue;
-          const x = gx * TILE_SIZE;
-          const y = gy * TILE_SIZE;
-          tCtx.fillStyle = elev === 2 ? 'rgba(255, 248, 220, 0.12)' : 'rgba(255, 255, 255, 0.06)';
-          tCtx.fillRect(x, y, TILE_SIZE, TILE_SIZE);
-          if (getElev(gx, gy - 1) < elev) {
-            tCtx.fillStyle = elev === 2 ? 'rgba(254, 243, 199, 0.42)' : 'rgba(226, 232, 240, 0.30)';
-            tCtx.fillRect(x, y, TILE_SIZE, 2);
-          }
-          if (getElev(gx - 1, gy) < elev) {
-            tCtx.fillStyle = 'rgba(226, 232, 240, 0.22)';
-            tCtx.fillRect(x, y, 2, TILE_SIZE);
-          }
-          if (getElev(gx + 1, gy) < elev) {
-            tCtx.fillStyle = 'rgba(15, 23, 42, 0.42)';
-            tCtx.fillRect(x + TILE_SIZE - 2, y, 2, TILE_SIZE);
-            tCtx.fillStyle = 'rgba(2, 6, 23, 0.26)';
-            tCtx.fillRect(x + TILE_SIZE, y, elev * 3, TILE_SIZE);
-          }
-          const curIsStairs =
-            isAnyStairsFloorKey(platformOverlays?.[gy]?.[gx]) ||
-            isAnyStairsFloorKey(floorSprites?.[gy]?.[gx]);
-          const southIsStairs =
-            isAnyStairsFloorKey(platformOverlays?.[gy + 1]?.[gx]) ||
-            isAnyStairsFloorKey(floorSprites?.[gy + 1]?.[gx]);
-          const southDiff = elev - getElev(gx, gy + 1);
-          if (southDiff > 0 && !(curIsStairs && southIsStairs)) {
-            const skirtH = southDiff * 6;
-            tCtx.fillStyle = elev === 2 ? '#334155' : '#475569';
-            tCtx.fillRect(x, y + TILE_SIZE - 2, TILE_SIZE, skirtH);
-            tCtx.fillStyle = 'rgba(15, 23, 42, 0.55)';
-            for (let syOffset = 3; syOffset < skirtH; syOffset += 4) {
-              tCtx.fillRect(x, y + TILE_SIZE - 2 + syOffset, TILE_SIZE, 1);
-            }
-            tCtx.fillStyle = '#1e293b';
-            tCtx.fillRect(x, y + TILE_SIZE - 2 + Math.max(2, skirtH - 3), TILE_SIZE, 3);
-            tCtx.fillStyle = 'rgba(2, 6, 23, 0.35)';
-            tCtx.fillRect(x, y + TILE_SIZE - 2 + skirtH, TILE_SIZE, 4);
-          }
-        }
-      }
-    }
+    // Pass 3.6: merged, material-aware cliffs generated from the elevation field.
+    drawDynamicTerrainCliffs2D(tCtx, elevationMap, floorSprites, voidMask, wallTheme);
 
     tCtx.restore();
   }

@@ -26,7 +26,8 @@ export type OrthoTileCategory =
   | 'pathRail'
   | 'pathBridge'
   | 'pathWater'
-  | 'pathEdge';
+  | 'pathEdge'
+  | 'pathCliff';
 
 export type OrthoAutotileFamily =
   | 'dirt'
@@ -36,7 +37,9 @@ export type OrthoAutotileFamily =
   | 'rail'
   | 'water'
   | 'bridge'
-  | 'stairs';
+  | 'stairs'
+  | 'woodStairs'
+  | 'cliff';
 
 export interface OrthoTileCategoryMeta {
   id: OrthoTileCategory;
@@ -57,6 +60,7 @@ export const ORTHO_TILE_CATEGORIES: readonly OrthoTileCategoryMeta[] = [
   { id: 'pathBridge', label: 'Puentes / Esc.', row: 5, count: 11, family: 'bridge' },
   { id: 'pathWater', label: 'Canales agua', row: 6, count: 12, family: 'water' },
   { id: 'pathEdge', label: 'Bordes terreno', row: 7, count: 9, family: null },
+  { id: 'pathCliff', label: 'Precipicios', row: 7, count: 8, family: 'cliff' },
 ] as const;
 
 export type OrthoTileKey =
@@ -72,9 +76,12 @@ export type OrthoTileKey =
   | `pathBridge_${number}`
   | `pathBridge_m_${number}_${number}`
   | `pathStairs_m_${number}_${number}`
+  | `pathWoodStairs_${number}`
+  | `pathWoodStairs_m_${number}_${number}`
   | `pathWater_${number}`
   | `pathWater_w_${number}_${number}`
-  | `pathEdge_${number}`;
+  | `pathEdge_${number}`
+  | `pathCliff_${number}`;
 
 export type WideOrthoFamily = 'dirt' | 'cobble' | 'paving' | 'water';
 
@@ -123,6 +130,7 @@ const ROW_TOP_Y: Record<Exclude<OrthoTileCategory, 'pathFill'>, number> = {
   pathBridge: 1409,
   pathWater: 1631,
   pathEdge: 1851,
+  pathCliff: 1851,
 };
 
 const FRAME_INSET = 3;
@@ -219,6 +227,7 @@ export const ORTHO_CATEGORY_QUICK_FILLS: Partial<Record<OrthoTileCategory, reado
   pathBridge: ['pathFill_0', 'pathFill_4', 'pathFill_6', 'pathFill_9', 'pathFill_10'],
   pathWater: ['pathFill_2', 'pathFill_0', 'pathFill_9', 'pathFill_10'],
   pathEdge: ['pathFill_0', 'pathFill_1', 'pathFill_11', 'pathFill_8'],
+  pathCliff: ['pathFill_0', 'pathFill_11', 'pathFill_8', 'pathFill_6'],
 };
 
 const CATEGORY_LABELS: Record<OrthoTileCategory, readonly string[]> = {
@@ -327,11 +336,22 @@ const CATEGORY_LABELS: Record<OrthoTileCategory, readonly string[]> = {
     'Peldaño esquina',
     'Muro terraza',
   ],
+  pathCliff: [
+    'Precipicio pasto A',
+    'Precipicio pasto B',
+    'Precipicio piedra A',
+    'Precipicio piedra B',
+    'Muro elevado',
+    'Muro desnivel sup.',
+    'Borde terraza A',
+    'Borde terraza B',
+  ],
 };
 
 function shouldAlphaKeyBg(category: OrthoTileCategory, col: number): boolean {
   if (category === 'pathRail' || category === 'pathBridge') return true;
   if (category === 'pathEdge' && (col === 4 || col === 5 || col === 6 || col === 7)) return true;
+  if (category === 'pathCliff' && (col === 6 || col === 7)) return true;
   return false;
 }
 
@@ -351,6 +371,28 @@ export const ORTHO_TILESET_REGIONS: readonly OrthoTileRegion[] = ORTHO_TILE_CATE
         alphaKeyBg: false,
         compositeStrips: spec.compositeStrips,
       }));
+    }
+    if (cat.id === 'pathCliff') {
+      const cliffSourceCols = [0, 1, 2, 3, 8, 8, 4, 5];
+      const labels = CATEGORY_LABELS.pathCliff;
+      const regions: OrthoTileRegion[] = [];
+      for (let col = 0; col < cliffSourceCols.length; col++) {
+        const srcCol = cliffSourceCols[col];
+        const colX = ORTHO_TILESET_COL_X[srcCol];
+        regions.push({
+          key: `pathCliff_${col}` as OrthoTileKey,
+          category: 'pathCliff',
+          row: cat.row,
+          col,
+          label: labels[col] ?? `Precipicio ${col + 1}`,
+          x: colX + FRAME_INSET,
+          y: ROW_TOP_Y.pathEdge + FRAME_INSET,
+          w: TILE_INNER_SIZE,
+          h: TILE_INNER_SIZE,
+          alphaKeyBg: shouldAlphaKeyBg('pathCliff', col),
+        });
+      }
+      return regions;
     }
     const baseY = ROW_TOP_Y[cat.id];
     const labels = CATEGORY_LABELS[cat.id];
@@ -496,6 +538,22 @@ function isStairsCompositeNeeded(_cardMask: number, _cornerMask: number): boolea
   return true;
 }
 
+export type StairsCompositeFloorRole = 'vert' | 'horiz' | 'flat';
+
+export function getStairsCompositeFloorRole(
+  cardMask: number,
+  cornerMask: number
+): StairsCompositeFloorRole {
+  const c = cardMask & 15;
+  const k = sanitizeOrthoCornerMask(c, cornerMask);
+  if (k > 0) return 'flat';
+  const hasVert = (c & (ORTHO_DIR_N | ORTHO_DIR_S)) !== 0;
+  const hasHoriz = (c & (ORTHO_DIR_E | ORTHO_DIR_W)) !== 0;
+  if (hasVert && hasHoriz) return 'flat';
+  if (hasHoriz) return 'horiz';
+  return 'vert';
+}
+
 export const STAIRS_ORTHO_TILE_SPECS: readonly BridgeCompositeSpec[] = (() => {
   const specs: BridgeCompositeSpec[] = [];
   for (let cardMask = 0; cardMask < 16; cardMask++) {
@@ -513,12 +571,32 @@ export const STAIRS_ORTHO_TILE_SPECS: readonly BridgeCompositeSpec[] = (() => {
   return specs;
 })();
 
+export const WOOD_STAIRS_ORTHO_TILE_SPECS: readonly BridgeCompositeSpec[] = (() => {
+  const specs: BridgeCompositeSpec[] = [];
+  for (let cardMask = 0; cardMask < 16; cardMask++) {
+    for (let cornerMask = 0; cornerMask < 16; cornerMask++) {
+      if (sanitizeOrthoCornerMask(cardMask, cornerMask) !== cornerMask) continue;
+      specs.push({
+        key: `pathWoodStairs_m_${cardMask}_${cornerMask}` as OrthoTileKey,
+        cardMask,
+        cornerMask,
+        label: 'Escalera madera conectada',
+      });
+    }
+  }
+  return specs;
+})();
+
 const BRIDGE_COMPOSITE_BY_KEY = new Map<string, BridgeCompositeSpec>(
   BRIDGE_ORTHO_TILE_SPECS.map((spec) => [spec.key, spec])
 );
 
 const STAIRS_COMPOSITE_BY_KEY = new Map<string, BridgeCompositeSpec>(
   STAIRS_ORTHO_TILE_SPECS.map((spec) => [spec.key, spec])
+);
+
+const WOOD_STAIRS_COMPOSITE_BY_KEY = new Map<string, BridgeCompositeSpec>(
+  WOOD_STAIRS_ORTHO_TILE_SPECS.map((spec) => [spec.key, spec])
 );
 
 const BRIDGE_COMPOSITE_REGION_BY_KEY = new Map<string, OrthoTileRegion>(
@@ -563,6 +641,62 @@ const STAIRS_COMPOSITE_REGION_BY_KEY = new Map<string, OrthoTileRegion>(
   })
 );
 
+const WOOD_STAIRS_BASE_REGIONS: readonly OrthoTileRegion[] = (() => {
+  const baseBridgeV = REGION_BY_KEY.get('pathBridge_1')!;
+  const baseBridgeH = REGION_BY_KEY.get('pathBridge_0')!;
+  return [
+    {
+      key: 'pathWoodStairs_0' as OrthoTileKey,
+      category: 'pathBridge',
+      row: baseBridgeV.row,
+      col: 11,
+      label: 'Escalera madera V',
+      x: baseBridgeV.x,
+      y: baseBridgeV.y,
+      w: baseBridgeV.w,
+      h: baseBridgeV.h,
+      alphaKeyBg: true,
+    },
+    {
+      key: 'pathWoodStairs_1' as OrthoTileKey,
+      category: 'pathBridge',
+      row: baseBridgeH.row,
+      col: 12,
+      label: 'Escalera madera H',
+      x: baseBridgeH.x,
+      y: baseBridgeH.y,
+      w: baseBridgeH.w,
+      h: baseBridgeH.h,
+      alphaKeyBg: true,
+    },
+  ];
+})();
+
+const WOOD_STAIRS_BASE_REGION_BY_KEY = new Map<string, OrthoTileRegion>(
+  WOOD_STAIRS_BASE_REGIONS.map((region) => [region.key, region])
+);
+
+const WOOD_STAIRS_COMPOSITE_REGION_BY_KEY = new Map<string, OrthoTileRegion>(
+  WOOD_STAIRS_ORTHO_TILE_SPECS.map((spec) => {
+    const baseBridge = REGION_BY_KEY.get('pathBridge_1')!;
+    return [
+      spec.key,
+      {
+        key: spec.key,
+        category: 'pathBridge',
+        row: baseBridge.row,
+        col: 11,
+        label: spec.label,
+        x: baseBridge.x,
+        y: baseBridge.y,
+        w: baseBridge.w,
+        h: baseBridge.h,
+        alphaKeyBg: true,
+      },
+    ];
+  })
+);
+
 export function isWideOrthoFamily(
   family: OrthoAutotileFamily | null | undefined
 ): family is WideOrthoFamily {
@@ -571,8 +705,12 @@ export function isWideOrthoFamily(
 
 export function isPlatformFamily(
   family: OrthoAutotileFamily | null | undefined
-): family is 'bridge' | 'stairs' {
-  return family === 'bridge' || family === 'stairs';
+): family is 'bridge' | 'stairs' | 'woodStairs' {
+  return family === 'bridge' || family === 'stairs' || family === 'woodStairs';
+}
+
+export function isWoodStairsFloorKey(value: string | null | undefined): boolean {
+  return typeof value === 'string' && value.startsWith('pathWoodStairs_');
 }
 
 export function isStairsFloorKey(value: string | null | undefined): boolean {
@@ -587,11 +725,61 @@ export function isStairsFloorKey(value: string | null | undefined): boolean {
   );
 }
 
+export function isAnyStairsFloorKey(value: string | null | undefined): boolean {
+  return isStairsFloorKey(value) || isWoodStairsFloorKey(value);
+}
+
+/**
+ * Returns true for steep vertical cliff/retaining wall sprites where grounded entities cannot walk.
+ * Excludes stair treads (`pathEdge_6`/`pathEdge_7`) and walkable terrace border rims (`pathEdge_4`/`5`, `pathCliff_6`/`7`).
+ */
+export function isCliffFloorKey(value: string | null | undefined): boolean {
+  if (typeof value !== 'string') return false;
+  if (
+    value === 'pathEdge_0' ||
+    value === 'pathEdge_1' ||
+    value === 'pathEdge_2' ||
+    value === 'pathEdge_3' ||
+    value === 'pathEdge_8'
+  ) {
+    return true;
+  }
+  if (value.startsWith('pathCliff_')) {
+    return value !== 'pathCliff_6' && value !== 'pathCliff_7';
+  }
+  return false;
+}
+
+/**
+ * Returns true for terrain edges and cliffs whose border/face can be preserved inside `platformOverlays`
+ * when painting a custom interior/top floor.
+ */
+export function isPreservableEdgeKey(value: string | null | undefined): boolean {
+  if (typeof value !== 'string') return false;
+  if (value.startsWith('pathCliff_')) return true;
+  if (value.startsWith('pathEdge_')) {
+    return value !== 'pathEdge_6' && value !== 'pathEdge_7';
+  }
+  return false;
+}
+
 export function isBridgeFloorKey(value: string | null | undefined): boolean {
   return (
     typeof value === 'string' &&
-    (value.startsWith('pathBridge_') || value.startsWith('pathStairs_'))
+    (value.startsWith('pathBridge_') ||
+      value.startsWith('pathStairs_') ||
+      value.startsWith('pathWoodStairs_'))
   );
+}
+
+export function isRailedPlatformKey(value: string | null | undefined): boolean {
+  if (typeof value !== 'string') return false;
+  if (value === 'pathBridge_6' || value === 'pathBridge_7') return false;
+  return isBridgeFloorKey(value);
+}
+
+export function isPreservableOverlayKey(value: string | null | undefined): boolean {
+  return isRailedPlatformKey(value) || isPreservableEdgeKey(value);
 }
 
 export function isOrthoTileKey(value: unknown): value is OrthoTileKey {
@@ -600,7 +788,9 @@ export function isOrthoTileKey(value: unknown): value is OrthoTileKey {
     (REGION_BY_KEY.has(value) ||
       WIDE_TILE_BY_KEY.has(value) ||
       BRIDGE_COMPOSITE_BY_KEY.has(value) ||
-      STAIRS_COMPOSITE_BY_KEY.has(value))
+      STAIRS_COMPOSITE_BY_KEY.has(value) ||
+      WOOD_STAIRS_BASE_REGION_BY_KEY.has(value) ||
+      WOOD_STAIRS_COMPOSITE_BY_KEY.has(value))
   );
 }
 
@@ -609,12 +799,18 @@ export function getOrthoTileRegion(key: OrthoTileKey): OrthoTileRegion | undefin
     REGION_BY_KEY.get(key) ??
     WIDE_REGION_BY_KEY.get(key) ??
     BRIDGE_COMPOSITE_REGION_BY_KEY.get(key) ??
-    STAIRS_COMPOSITE_REGION_BY_KEY.get(key)
+    STAIRS_COMPOSITE_REGION_BY_KEY.get(key) ??
+    WOOD_STAIRS_BASE_REGION_BY_KEY.get(key) ??
+    WOOD_STAIRS_COMPOSITE_REGION_BY_KEY.get(key)
   );
 }
 
 export function getOrthoTileRegionsByCategory(category: OrthoTileCategory): readonly OrthoTileRegion[] {
-  return REGIONS_BY_CATEGORY.get(category) ?? [];
+  const base = REGIONS_BY_CATEGORY.get(category) ?? [];
+  if (category === 'pathBridge') {
+    return [...base, ...WOOD_STAIRS_BASE_REGIONS];
+  }
+  return base;
 }
 
 export function getOrthoFamilyFromKey(key: string | null | undefined): OrthoAutotileFamily | null {
@@ -624,9 +820,11 @@ export function getOrthoFamilyFromKey(key: string | null | undefined): OrthoAuto
   if (key.startsWith('pathPaving_')) return 'paving';
   if (key.startsWith('pathBlend_')) return 'blend';
   if (key.startsWith('pathRail_')) return 'rail';
+  if (isWoodStairsFloorKey(key)) return 'woodStairs';
   if (isStairsFloorKey(key)) return 'stairs';
   if (key.startsWith('pathBridge_')) return 'bridge';
   if (key.startsWith('pathWater_')) return 'water';
+  if (key.startsWith('pathCliff_')) return 'cliff';
   return null;
 }
 
@@ -644,7 +842,13 @@ export function areOrthoFamiliesCompatible(
 
 export function isOrthoTransparentOverlay(key: string | null | undefined): boolean {
   if (!isOrthoTileKey(key)) return false;
-  if (key.startsWith('pathBridge_') || key.startsWith('pathStairs_')) return true;
+  if (
+    key.startsWith('pathBridge_') ||
+    key.startsWith('pathStairs_') ||
+    key.startsWith('pathWoodStairs_')
+  ) {
+    return true;
+  }
   return REGION_BY_KEY.get(key)?.alphaKeyBg ?? false;
 }
 
@@ -659,6 +863,62 @@ export function rotateOrthoMask(mask: number, rotation = 0): number {
       (m & ORTHO_DIR_W ? ORTHO_DIR_N : 0);
   }
   return m;
+}
+
+export function rotateOrthoCornerMask(cornerMask: number, rotation = 0): number {
+  const turns = ((Math.trunc(rotation) % 4) + 4) % 4;
+  let c = cornerMask & 15;
+  for (let i = 0; i < turns; i++) {
+    c =
+      (c & ORTHO_CORNER_NE ? ORTHO_CORNER_SE : 0) |
+      (c & ORTHO_CORNER_SE ? ORTHO_CORNER_SW : 0) |
+      (c & ORTHO_CORNER_SW ? ORTHO_CORNER_NW : 0) |
+      (c & ORTHO_CORNER_NW ? ORTHO_CORNER_NE : 0);
+  }
+  return c;
+}
+
+/**
+ * Normalizes any wooden bridge or stone stairs key + rotation into a canonical rotation-0
+ * railing overlay key suitable for storing in `platformOverlays`.
+ * Returns null for railing-free plank tiles (`pathBridge_6`/`pathBridge_7`) or non-platforms.
+ */
+export function canonicalizePlatformOverlayKey(
+  key: string | null | undefined,
+  rotation = 0
+): OrthoTileKey | null {
+  if (!key || !isPreservableOverlayKey(key)) return null;
+  if (isPreservableEdgeKey(key) && isOrthoTileKey(key)) {
+    return key;
+  }
+  const turns = ((Math.trunc(rotation) % 4) + 4) % 4;
+  const family = getOrthoFamilyFromKey(key);
+  if (!isPlatformFamily(family)) return null;
+
+  const existingComp =
+    BRIDGE_COMPOSITE_BY_KEY.get(key) ??
+    STAIRS_COMPOSITE_BY_KEY.get(key) ??
+    WOOD_STAIRS_COMPOSITE_BY_KEY.get(key);
+  const rawCard = existingComp ? existingComp.cardMask : getOrthoTilePorts(key, 0);
+  const rawCorner = existingComp ? existingComp.cornerMask : 0;
+  const rotCard = rotateOrthoMask(rawCard, turns);
+  const rotCorner = sanitizeOrthoCornerMask(rotCard, rotateOrthoCornerMask(rawCorner, turns));
+
+  if (family === 'stairs') {
+    const compKey = `pathStairs_m_${rotCard}_${rotCorner}` as OrthoTileKey;
+    if (STAIRS_COMPOSITE_BY_KEY.has(compKey)) return compKey;
+    return `pathStairs_m_${rotCard}_0` as OrthoTileKey;
+  }
+  if (family === 'woodStairs') {
+    const compKey = `pathWoodStairs_m_${rotCard}_${rotCorner}` as OrthoTileKey;
+    if (WOOD_STAIRS_COMPOSITE_BY_KEY.has(compKey)) return compKey;
+    return `pathWoodStairs_m_${rotCard}_0` as OrthoTileKey;
+  }
+
+  if (turns === 0 && isOrthoTileKey(key)) {
+    return key;
+  }
+  return resolveOrthoBlobAutotile('bridge', rotCard, rotCorner, 0, 0).key;
 }
 
 const BASE_PORTS_BY_CATEGORY: Record<
@@ -777,12 +1037,20 @@ export function getOrthoTilePorts(key: string | null | undefined, rotation = 0):
   if (wide) {
     return rotateOrthoMask(wide.cardMask, rotation);
   }
-  const bridgeComp = BRIDGE_COMPOSITE_BY_KEY.get(key) ?? STAIRS_COMPOSITE_BY_KEY.get(key);
+  const bridgeComp =
+    BRIDGE_COMPOSITE_BY_KEY.get(key) ??
+    STAIRS_COMPOSITE_BY_KEY.get(key) ??
+    WOOD_STAIRS_COMPOSITE_BY_KEY.get(key);
   if (bridgeComp) {
     return rotateOrthoMask(bridgeComp.cardMask, rotation);
   }
+  if (key === 'pathWoodStairs_0') return rotateOrthoMask(ORTHO_DIR_N | ORTHO_DIR_S, rotation);
+  if (key === 'pathWoodStairs_1') return rotateOrthoMask(ORTHO_DIR_E | ORTHO_DIR_W, rotation);
   const region = REGION_BY_KEY.get(key);
   if (!region) return 0;
+  if (region.category === 'pathCliff') {
+    return rotateOrthoMask(ORTHO_DIR_E | ORTHO_DIR_W, rotation);
+  }
   const table = BASE_PORTS_BY_CATEGORY[region.category as keyof typeof BASE_PORTS_BY_CATEGORY];
   if (!table) return 0;
   const basePorts = table[region.col] ?? 0;
@@ -1143,6 +1411,21 @@ export function resolveOrthoAutotile(
     return { key: 'pathBridge_8', rotation: 0, mask };
   }
 
+  if (family === 'woodStairs') {
+    const compKey = `pathWoodStairs_m_${mask}_0` as OrthoTileKey;
+    if (WOOD_STAIRS_COMPOSITE_BY_KEY.has(compKey)) {
+      return { key: compKey, rotation: 0, mask };
+    }
+    return { key: 'pathWoodStairs_0', rotation: 0, mask };
+  }
+
+  if (family === 'cliff') {
+    const hasHoriz = (mask & (ORTHO_DIR_E | ORTHO_DIR_W)) !== 0;
+    const hasVert = (mask & (ORTHO_DIR_N | ORTHO_DIR_S)) !== 0;
+    if (hasVert && !hasHoriz) return { key: 'pathCliff_4', rotation: 1, mask };
+    return { key: 'pathCliff_4', rotation: 0, mask };
+  }
+
   // Water channels & moats
   const hKey: OrthoTileKey = alt === 0 ? 'pathWater_9' : 'pathWater_0';
   const vKey: OrthoTileKey = alt === 0 ? 'pathWater_10' : alt === 1 ? 'pathWater_11' : 'pathWater_1';
@@ -1205,6 +1488,16 @@ export function resolveOrthoBlobAutotile(
     }
     return resolveOrthoAutotile('stairs', cardMask, gx, gy);
   }
+  if (family === 'woodStairs') {
+    const compKey = `pathWoodStairs_m_${cardMask}_${cornerMask}` as OrthoTileKey;
+    if (WOOD_STAIRS_COMPOSITE_BY_KEY.has(compKey)) {
+      return { key: compKey, rotation: 0, mask: cardMask };
+    }
+    return resolveOrthoAutotile('woodStairs', cardMask, gx, gy);
+  }
+  if (family === 'cliff') {
+    return resolveOrthoAutotile('cliff', cardMask, gx, gy);
+  }
   if (cornerMask > 0 && isWideOrthoFamily(family)) {
     const category =
       family === 'dirt'
@@ -1231,11 +1524,28 @@ export interface OrthoTileUpdate {
 
 export interface ComputeOrthoUpdatesOptions {
   floorRotations?: readonly (readonly number[])[];
+  platformOverlays?: readonly (readonly (string | null)[])[];
   isBlockedCell?: (x: number, y: number) => boolean;
   preferredKey?: string | null;
   preferredRotation?: 0 | 1 | 2 | 3;
   /** When true, (gx, gy) keeps preferredKey + preferredRotation and neighbors adapt to its ports. */
   forceExactPiece?: boolean;
+}
+
+/**
+ * Combines `floorTiles` with any separate `platformOverlays` so platform autotiling
+ * continues to see customized railed cells (e.g. cobble inside stone stairs) as connected platforms.
+ */
+export function buildEffectivePlatformGrid(
+  floorTiles: readonly (readonly (string | null)[])[],
+  platformOverlays?: readonly (readonly (string | null)[])[]
+): (string | null)[][] {
+  return floorTiles.map((row, y) =>
+    row.map((cell, x) => {
+      const overlay = platformOverlays?.[y]?.[x];
+      return isRailedPlatformKey(overlay) ? overlay! : cell;
+    })
+  );
 }
 
 function oppositeOrthoDir(dir: number): number {
@@ -1301,9 +1611,6 @@ function doesBridgeNeighborConnect(
   const nFamily = getOrthoFamilyFromKey(nKey);
   if (isPlatformFamily(nFamily)) return true;
   if (nFamily && (ROAD_AUTOTILE_FAMILIES.has(nFamily) || nFamily === 'rail')) return true;
-  if (isWalkableSurfaceConnectableForFamily('bridge', nKey, floorRotations?.[ny]?.[nx] ?? 0, 0)) {
-    return true;
-  }
 
   // A bridge/stair over void automatically connects onto any active walkable non-water land shoreline
   const srcIsVoid = Boolean(voidMask?.[cy]?.[cx]);
@@ -1316,8 +1623,8 @@ function doesBridgeNeighborConnect(
 
 function doesBridgeDiagonalMerge(
   floorTiles: readonly (readonly (string | null)[])[],
-  floorRotations: readonly (readonly number[])[] | undefined,
-  voidMask: readonly (readonly boolean[])[] | undefined,
+  _floorRotations: readonly (readonly number[])[] | undefined,
+  _voidMask: readonly (readonly boolean[])[] | undefined,
   isBlockedCell: ((x: number, y: number) => boolean) | undefined,
   cx: number,
   cy: number,
@@ -1335,15 +1642,6 @@ function doesBridgeDiagonalMerge(
   const dFamily = getOrthoFamilyFromKey(dKey);
   if (isPlatformFamily(dFamily)) return true;
   if (dFamily && ROAD_AUTOTILE_FAMILIES.has(dFamily)) return true;
-  if (isWalkableSurfaceConnectableForFamily('bridge', dKey, floorRotations?.[ty]?.[tx] ?? 0, 0)) {
-    return true;
-  }
-
-  const srcIsVoid = Boolean(voidMask?.[cy]?.[cx]);
-  const tIsVoid = Boolean(voidMask?.[ty]?.[tx]);
-  if (srcIsVoid && !tIsVoid) {
-    return !isWaterSurfaceKey(dKey);
-  }
   return false;
 }
 
@@ -1359,16 +1657,74 @@ function resolvePreferredStraightBridgeVariant(
   resolved: ResolvedOrthoTile,
   preferredKey: string | null | undefined,
   preferredRotation: 0 | 1 | 2 | 3,
-  cellFamily: 'bridge' | 'stairs' = 'bridge'
+  cellFamily: 'bridge' | 'stairs' | 'woodStairs' = 'bridge'
 ): ResolvedOrthoTile {
-  if (
-    preferredKey &&
-    isOrthoStraightKey(preferredKey) &&
-    getOrthoFamilyFromKey(preferredKey) === cellFamily &&
-    !BRIDGE_COMPOSITE_BY_KEY.has(resolved.key) &&
-    !STAIRS_COMPOSITE_BY_KEY.has(resolved.key) &&
-    resolved.mask !== 0
-  ) {
+  if (!preferredKey || getOrthoFamilyFromKey(preferredKey) !== cellFamily || resolved.mask === 0) {
+    return resolved;
+  }
+
+  const isStairsComp =
+    (cellFamily === 'stairs' && STAIRS_COMPOSITE_BY_KEY.has(resolved.key)) ||
+    (cellFamily === 'woodStairs' && WOOD_STAIRS_COMPOSITE_BY_KEY.has(resolved.key));
+  const compPrefix = cellFamily === 'woodStairs' ? 'pathWoodStairs_m_' : 'pathStairs_m_';
+
+  if (isStairsComp) {
+    const stairRole = getStairsCompositeFloorRole(resolved.mask, 0);
+    if (stairRole === 'flat') return resolved;
+
+    const rawPorts = getOrthoTilePorts(preferredKey, 0);
+    if (
+      rawPorts !== 0 &&
+      rawPorts !== (ORTHO_DIR_N | ORTHO_DIR_S) &&
+      rawPorts !== (ORTHO_DIR_E | ORTHO_DIR_W) &&
+      rawPorts !== ORTHO_DIR_N &&
+      rawPorts !== ORTHO_DIR_E &&
+      rawPorts !== ORTHO_DIR_S &&
+      rawPorts !== ORTHO_DIR_W
+    ) {
+      return resolved;
+    }
+
+    const baseAxis =
+      rawPorts === 0 || (rawPorts & (ORTHO_DIR_N | ORTHO_DIR_S)) !== 0 ? 'vert' : 'horiz';
+    const prefAxis =
+      baseAxis === 'vert'
+        ? preferredRotation % 2 === 0
+          ? 'vert'
+          : 'horiz'
+        : preferredRotation % 2 === 0
+          ? 'horiz'
+          : 'vert';
+    if (prefAxis !== stairRole) return resolved;
+
+    const wantsFlipped =
+      baseAxis === 'vert'
+        ? preferredRotation === 2 || preferredRotation === 3
+        : preferredRotation === 2 || preferredRotation === 1;
+    if (!wantsFlipped) return resolved;
+
+    if (resolved.mask === (ORTHO_DIR_N | ORTHO_DIR_S)) {
+      return { key: resolved.key, rotation: 2, mask: resolved.mask };
+    }
+    if (resolved.mask === ORTHO_DIR_N) {
+      return { key: `${compPrefix}${ORTHO_DIR_S}_0` as OrthoTileKey, rotation: 2, mask: resolved.mask };
+    }
+    if (resolved.mask === ORTHO_DIR_S) {
+      return { key: `${compPrefix}${ORTHO_DIR_N}_0` as OrthoTileKey, rotation: 2, mask: resolved.mask };
+    }
+    if (resolved.mask === (ORTHO_DIR_E | ORTHO_DIR_W)) {
+      return { key: resolved.key, rotation: 2, mask: resolved.mask };
+    }
+    if (resolved.mask === ORTHO_DIR_E) {
+      return { key: `${compPrefix}${ORTHO_DIR_W}_0` as OrthoTileKey, rotation: 2, mask: resolved.mask };
+    }
+    if (resolved.mask === ORTHO_DIR_W) {
+      return { key: `${compPrefix}${ORTHO_DIR_E}_0` as OrthoTileKey, rotation: 2, mask: resolved.mask };
+    }
+    return resolved;
+  }
+
+  if (isOrthoStraightKey(preferredKey) && !BRIDGE_COMPOSITE_BY_KEY.has(resolved.key)) {
     const prefPorts = getOrthoTilePorts(preferredKey, preferredRotation);
     const resolvedPorts = getOrthoTilePorts(resolved.key, resolved.rotation);
     const prefVert = (prefPorts & (ORTHO_DIR_N | ORTHO_DIR_S)) !== 0 && (prefPorts & (ORTHO_DIR_E | ORTHO_DIR_W)) === 0;
@@ -1403,11 +1759,14 @@ export function computeOrthoAutotileUpdates(
 ): OrthoTileUpdate[] {
   const height = floorTiles.length;
   const width = floorTiles[0]?.length ?? 0;
+  const isVoidBridgedAt = (x: number, y: number): boolean =>
+    isBridgeFloorKey(floorTiles[y]?.[x]) || isBridgeFloorKey(options?.platformOverlays?.[y]?.[x]);
   if (gx < 0 || gy < 0 || gx >= width || gy >= height) return [];
-  if (voidMask?.[gy]?.[gx] && !isPlatformFamily(family)) return [];
+  if (voidMask?.[gy]?.[gx] && !isPlatformFamily(family) && !isVoidBridgedAt(gx, gy)) return [];
 
   const isBlockedCell = options?.isBlockedCell;
   const floorRotations = options?.floorRotations;
+  const platformOverlays = options?.platformOverlays;
   const hasForcedCenter =
     Boolean(options?.forceExactPiece) &&
     Boolean(options?.preferredKey) &&
@@ -1422,8 +1781,8 @@ export function computeOrthoAutotileUpdates(
     if (x < 0 || y < 0 || x >= width || y >= height) return false;
     if (isBlockedCell?.(x, y)) return false;
     if (voidMask?.[y]?.[x]) {
-      if (x === gx && y === gy) return isPlatformFamily(family);
-      return isBridgeFloorKey(floorTiles[y]?.[x]);
+      if (x === gx && y === gy) return isPlatformFamily(family) || isVoidBridgedAt(x, y);
+      return isBridgeFloorKey(floorTiles[y]?.[x]) || isBridgeFloorKey(platformOverlays?.[y]?.[x]);
     }
     return true;
   };
@@ -1621,6 +1980,7 @@ export function computeOrthoAutotileUpdates(
 
 export interface ComputeOrthoNeighborsOptions {
   floorRotations?: readonly (readonly number[])[];
+  platformOverlays?: readonly (readonly (string | null)[])[];
   isBlockedCell?: (x: number, y: number) => boolean;
   /** Treat (gx, gy) as cleared/empty even before floorTiles is mutated. */
   treatCenterAsCleared?: boolean;
@@ -1643,6 +2003,7 @@ export function computeOrthoNeighborsRefresh(
 
   const isBlockedCell = options?.isBlockedCell;
   const floorRotations = options?.floorRotations;
+  const platformOverlays = options?.platformOverlays;
   const treatCenterAsCleared = Boolean(options?.treatCenterAsCleared);
 
   const getCellKey = (x: number, y: number): string | null => {
@@ -1654,7 +2015,8 @@ export function computeOrthoNeighborsRefresh(
     if (x < 0 || y < 0 || x >= width || y >= height) return false;
     if (isBlockedCell?.(x, y)) return false;
     if (voidMask?.[y]?.[x]) {
-      return isBridgeFloorKey(getCellKey(x, y));
+      if (isBridgeFloorKey(getCellKey(x, y))) return true;
+      return !(treatCenterAsCleared && x === gx && y === gy) && isBridgeFloorKey(platformOverlays?.[y]?.[x]);
     }
     return true;
   };
@@ -1807,6 +2169,7 @@ export function computeOrthoNeighborRefreshAfterClear(
 
 export interface ComputeOrthoReconnectOptions {
   floorRotations?: readonly (readonly number[])[];
+  platformOverlays?: readonly (readonly (string | null)[])[];
   isBlockedCell?: (x: number, y: number) => boolean;
 }
 
@@ -1828,6 +2191,8 @@ export function computeOrthoBoardReconnectUpdates(
       : isBlockedOrOptions?.isBlockedCell;
   const rawRotations =
     typeof isBlockedOrOptions === 'function' ? undefined : isBlockedOrOptions?.floorRotations;
+  const platformOverlays =
+    typeof isBlockedOrOptions === 'function' ? undefined : isBlockedOrOptions?.platformOverlays;
 
   const workingTiles = floorTiles.map((row) => [...row]);
   const workingRotations = Array.from({ length: height }, (_, y) =>
@@ -1838,7 +2203,7 @@ export function computeOrthoBoardReconnectUpdates(
     if (x < 0 || y < 0 || x >= width || y >= height) return false;
     if (isBlockedCell?.(x, y)) return false;
     if (voidMask?.[y]?.[x]) {
-      return isBridgeFloorKey(workingTiles[y]?.[x]);
+      return isBridgeFloorKey(workingTiles[y]?.[x]) || isBridgeFloorKey(platformOverlays?.[y]?.[x]);
     }
     return true;
   };
@@ -1985,6 +2350,7 @@ export function computeOrthoBoardReconnectUpdates(
 // ---------------------------------------------------------------------------
 
 const spriteCache = new Map<OrthoTileKey, HTMLCanvasElement>();
+const railingFrameCache = new Map<OrthoTileKey, HTMLCanvasElement>();
 const dataUrlCache = new Map<OrthoTileKey, string>();
 let atlasVersion = 0;
 let loaderInitialized = false;
@@ -2331,7 +2697,12 @@ function bakeOrthoAtlasFromImage(img: HTMLImageElement): void {
     horiz: HTMLCanvasElement,
     vert: HTMLCanvasElement,
     deck: HTMLCanvasElement,
-    opts?: { railThick?: number; outerCornerRadius?: number }
+    opts?: {
+      railThick?: number;
+      outerCornerRadius?: number;
+      resolveSpecDeck?: (spec: BridgeCompositeSpec) => HTMLCanvasElement;
+      extraStraightFrames?: Array<{ key: OrthoTileKey; mode: 'horiz' | 'vert'; source?: HTMLCanvasElement }>;
+    }
   ) => {
     const hData = horiz.getContext('2d')!.getImageData(0, 0, TILE_SIZE, TILE_SIZE).data;
     const vData = vert.getContext('2d')!.getImageData(0, 0, TILE_SIZE, TILE_SIZE).data;
@@ -2435,7 +2806,10 @@ function bakeOrthoAtlasFromImage(img: HTMLImageElement): void {
 
     for (const spec of specs) {
       const { canvas, ctx } = makeCanvas(TILE_SIZE, TILE_SIZE, true);
+      const { canvas: frameCanvas, ctx: fCtx } = makeCanvas(TILE_SIZE, TILE_SIZE, true);
       ctx.imageSmoothingEnabled = false;
+      fCtx.imageSmoothingEnabled = false;
+      const floorDeck = opts?.resolveSpecDeck ? opts.resolveSpecDeck(spec) : deck;
       const hasN = (spec.cardMask & ORTHO_DIR_N) !== 0;
       const hasE = (spec.cardMask & ORTHO_DIR_E) !== 0;
       const hasS = (spec.cardMask & ORTHO_DIR_S) !== 0;
@@ -2445,102 +2819,149 @@ function bakeOrthoAtlasFromImage(img: HTMLImageElement): void {
       const hasSW = (spec.cornerMask & ORTHO_CORNER_SW) !== 0;
       const hasNW = (spec.cornerMask & ORTHO_CORNER_NW) !== 0;
 
+      const drawRail = (
+        src: HTMLCanvasElement,
+        sx: number,
+        sy: number,
+        sw: number,
+        sh: number,
+        dx: number,
+        dy: number,
+        dw: number,
+        dh: number
+      ) => {
+        ctx.drawImage(src, sx, sy, sw, sh, dx, dy, dw, dh);
+        fCtx.drawImage(src, sx, sy, sw, sh, dx, dy, dw, dh);
+      };
+
       // TL quadrant [0..HALF, 0..HALF]
       if (hasN && hasW && hasNW) {
-        ctx.drawImage(deck, 0, 0, HALF, HALF, 0, 0, HALF, HALF);
+        ctx.drawImage(floorDeck, 0, 0, HALF, HALF, 0, 0, HALF, HALF);
       } else if (hasN && !hasW) {
-        ctx.drawImage(cleanVStrip, vLeft, 0, railVLeft - vLeft, HALF, vLeft, 0, railVLeft - vLeft, HALF);
-        ctx.drawImage(deck, railVLeft, 0, HALF - railVLeft, HALF, railVLeft, 0, HALF - railVLeft, HALF);
+        drawRail(cleanVStrip, vLeft, 0, railVLeft - vLeft, HALF, vLeft, 0, railVLeft - vLeft, HALF);
+        ctx.drawImage(floorDeck, railVLeft, 0, HALF - railVLeft, HALF, railVLeft, 0, HALF - railVLeft, HALF);
       } else if (!hasN && hasW) {
-        ctx.drawImage(cleanHStrip, 0, hTop, HALF, railHTop - hTop, 0, hTop, HALF, railHTop - hTop);
-        ctx.drawImage(deck, 0, railHTop, HALF, HALF - railHTop, 0, railHTop, HALF, HALF - railHTop);
+        drawRail(cleanHStrip, 0, hTop, HALF, railHTop - hTop, 0, hTop, HALF, railHTop - hTop);
+        ctx.drawImage(floorDeck, 0, railHTop, HALF, HALF - railHTop, 0, railHTop, HALF, HALF - railHTop);
       } else if (!hasN && !hasW) {
-        ctx.drawImage(deck, railVLeft, railHTop, HALF - railVLeft, HALF - railHTop, railVLeft, railHTop, HALF - railVLeft, HALF - railHTop);
-        ctx.drawImage(cleanHStrip, vLeft, hTop, HALF - vLeft, railHTop - hTop, vLeft, hTop, HALF - vLeft, railHTop - hTop);
-        ctx.drawImage(cleanVStrip, vLeft, railHTop, railVLeft - vLeft, HALF - railHTop, vLeft, railHTop, railVLeft - vLeft, HALF - railHTop);
+        ctx.drawImage(floorDeck, railVLeft, railHTop, HALF - railVLeft, HALF - railHTop, railVLeft, railHTop, HALF - railVLeft, HALF - railHTop);
+        drawRail(cleanHStrip, vLeft, hTop, HALF - vLeft, railHTop - hTop, vLeft, hTop, HALF - vLeft, railHTop - hTop);
+        drawRail(cleanVStrip, vLeft, railHTop, railVLeft - vLeft, HALF - railHTop, vLeft, railHTop, railVLeft - vLeft, HALF - railHTop);
       } else {
         // Concave inner elbow (hasN && hasW && !hasNW): seamless L-balustrade miter
-        ctx.drawImage(deck, 0, 0, HALF, HALF, 0, 0, HALF, HALF);
+        ctx.drawImage(floorDeck, 0, 0, HALF, HALF, 0, 0, HALF, HALF);
         ctx.clearRect(0, 0, vLeft, hTop);
-        ctx.drawImage(cleanHStrip, 0, hTop, vLeft + 1, railHTop - hTop, 0, hTop, vLeft + 1, railHTop - hTop);
-        ctx.drawImage(cleanVStrip, vLeft, 0, railVLeft - vLeft, hTop + 1, vLeft, 0, railVLeft - vLeft, hTop + 1);
-        ctx.drawImage(cleanHStrip, vLeft + 1, hTop + 1, railVLeft - vLeft - 1, railHTop - hTop - 1, vLeft + 1, hTop + 1, railVLeft - vLeft - 1, railHTop - hTop - 1);
+        drawRail(cleanHStrip, 0, hTop, vLeft + 1, railHTop - hTop, 0, hTop, vLeft + 1, railHTop - hTop);
+        drawRail(cleanVStrip, vLeft, 0, railVLeft - vLeft, hTop + 1, vLeft, 0, railVLeft - vLeft, hTop + 1);
+        drawRail(cleanHStrip, vLeft + 1, hTop + 1, railVLeft - vLeft - 1, railHTop - hTop - 1, vLeft + 1, hTop + 1, railVLeft - vLeft - 1, railHTop - hTop - 1);
       }
 
       // TR quadrant [HALF..TILE_SIZE, 0..HALF]
       if (hasN && hasE && hasNE) {
-        ctx.drawImage(deck, HALF, 0, HALF, HALF, HALF, 0, HALF, HALF);
+        ctx.drawImage(floorDeck, HALF, 0, HALF, HALF, HALF, 0, HALF, HALF);
       } else if (hasN && !hasE) {
-        ctx.drawImage(deck, HALF, 0, railVRight - HALF, HALF, HALF, 0, railVRight - HALF, HALF);
-        ctx.drawImage(cleanVStrip, railVRight, 0, vRight - railVRight, HALF, railVRight, 0, vRight - railVRight, HALF);
+        ctx.drawImage(floorDeck, HALF, 0, railVRight - HALF, HALF, HALF, 0, railVRight - HALF, HALF);
+        drawRail(cleanVStrip, railVRight, 0, vRight - railVRight, HALF, railVRight, 0, vRight - railVRight, HALF);
       } else if (!hasN && hasE) {
-        ctx.drawImage(cleanHStrip, HALF, hTop, HALF, railHTop - hTop, HALF, hTop, HALF, railHTop - hTop);
-        ctx.drawImage(deck, HALF, railHTop, HALF, HALF - railHTop, HALF, railHTop, HALF, HALF - railHTop);
+        drawRail(cleanHStrip, HALF, hTop, HALF, railHTop - hTop, HALF, hTop, HALF, railHTop - hTop);
+        ctx.drawImage(floorDeck, HALF, railHTop, HALF, HALF - railHTop, HALF, railHTop, HALF, HALF - railHTop);
       } else if (!hasN && !hasE) {
-        ctx.drawImage(deck, HALF, railHTop, railVRight - HALF, HALF - railHTop, HALF, railHTop, railVRight - HALF, HALF - railHTop);
-        ctx.drawImage(cleanHStrip, HALF, hTop, vRight - HALF, railHTop - hTop, HALF, hTop, vRight - HALF, railHTop - hTop);
-        ctx.drawImage(cleanVStrip, railVRight, railHTop, vRight - railVRight, HALF - railHTop, railVRight, railHTop, vRight - railVRight, HALF - railHTop);
+        ctx.drawImage(floorDeck, HALF, railHTop, railVRight - HALF, HALF - railHTop, HALF, railHTop, railVRight - HALF, HALF - railHTop);
+        drawRail(cleanHStrip, HALF, hTop, vRight - HALF, railHTop - hTop, HALF, hTop, vRight - HALF, railHTop - hTop);
+        drawRail(cleanVStrip, railVRight, railHTop, vRight - railVRight, HALF - railHTop, railVRight, railHTop, vRight - railVRight, HALF - railHTop);
       } else {
-        ctx.drawImage(deck, HALF, 0, HALF, HALF, HALF, 0, HALF, HALF);
+        ctx.drawImage(floorDeck, HALF, 0, HALF, HALF, HALF, 0, HALF, HALF);
         ctx.clearRect(vRight, 0, TILE_SIZE - vRight, hTop);
-        ctx.drawImage(cleanHStrip, vRight - 1, hTop, TILE_SIZE - (vRight - 1), railHTop - hTop, vRight - 1, hTop, TILE_SIZE - (vRight - 1), railHTop - hTop);
-        ctx.drawImage(cleanVStrip, railVRight, 0, vRight - railVRight, hTop + 1, railVRight, 0, vRight - railVRight, hTop + 1);
-        ctx.drawImage(cleanHStrip, railVRight, hTop + 1, vRight - railVRight - 1, railHTop - hTop - 1, railVRight, hTop + 1, vRight - railVRight - 1, railHTop - hTop - 1);
+        drawRail(cleanHStrip, vRight - 1, hTop, TILE_SIZE - (vRight - 1), railHTop - hTop, vRight - 1, hTop, TILE_SIZE - (vRight - 1), railHTop - hTop);
+        drawRail(cleanVStrip, railVRight, 0, vRight - railVRight, hTop + 1, railVRight, 0, vRight - railVRight, hTop + 1);
+        drawRail(cleanHStrip, railVRight, hTop + 1, vRight - railVRight - 1, railHTop - hTop - 1, railVRight, hTop + 1, vRight - railVRight - 1, railHTop - hTop - 1);
       }
 
       // BR quadrant [HALF..TILE_SIZE, HALF..TILE_SIZE]
       if (hasS && hasE && hasSE) {
-        ctx.drawImage(deck, HALF, HALF, HALF, HALF, HALF, HALF, HALF, HALF);
+        ctx.drawImage(floorDeck, HALF, HALF, HALF, HALF, HALF, HALF, HALF, HALF);
       } else if (hasS && !hasE) {
-        ctx.drawImage(deck, HALF, HALF, railVRight - HALF, HALF, HALF, HALF, railVRight - HALF, HALF);
-        ctx.drawImage(cleanVStrip, railVRight, HALF, vRight - railVRight, HALF, railVRight, HALF, vRight - railVRight, HALF);
+        ctx.drawImage(floorDeck, HALF, HALF, railVRight - HALF, HALF, HALF, HALF, railVRight - HALF, HALF);
+        drawRail(cleanVStrip, railVRight, HALF, vRight - railVRight, HALF, railVRight, HALF, vRight - railVRight, HALF);
       } else if (!hasS && hasE) {
-        ctx.drawImage(deck, HALF, HALF, HALF, railHBot - HALF, HALF, HALF, HALF, railHBot - HALF);
-        ctx.drawImage(cleanHStrip, HALF, railHBot, HALF, hBot - railHBot, HALF, railHBot, HALF, hBot - railHBot);
+        ctx.drawImage(floorDeck, HALF, HALF, HALF, railHBot - HALF, HALF, HALF, HALF, railHBot - HALF);
+        drawRail(cleanHStrip, HALF, railHBot, HALF, hBot - railHBot, HALF, railHBot, HALF, hBot - railHBot);
       } else if (!hasS && !hasE) {
-        ctx.drawImage(deck, HALF, HALF, railVRight - HALF, railHBot - HALF, HALF, HALF, railVRight - HALF, railHBot - HALF);
-        ctx.drawImage(cleanHStrip, HALF, railHBot, vRight - HALF, hBot - railHBot, HALF, railHBot, vRight - HALF, hBot - railHBot);
-        ctx.drawImage(cleanVStrip, railVRight, HALF, vRight - railVRight, railHBot - HALF, railVRight, HALF, vRight - railVRight, railHBot - HALF);
+        ctx.drawImage(floorDeck, HALF, HALF, railVRight - HALF, railHBot - HALF, HALF, HALF, railVRight - HALF, railHBot - HALF);
+        drawRail(cleanHStrip, HALF, railHBot, vRight - HALF, hBot - railHBot, HALF, railHBot, vRight - HALF, hBot - railHBot);
+        drawRail(cleanVStrip, railVRight, HALF, vRight - railVRight, railHBot - HALF, railVRight, HALF, vRight - railVRight, railHBot - HALF);
       } else {
-        ctx.drawImage(deck, HALF, HALF, HALF, HALF, HALF, HALF, HALF, HALF);
+        ctx.drawImage(floorDeck, HALF, HALF, HALF, HALF, HALF, HALF, HALF, HALF);
         ctx.clearRect(vRight, hBot, TILE_SIZE - vRight, TILE_SIZE - hBot);
-        ctx.drawImage(cleanHStrip, vRight - 1, railHBot, TILE_SIZE - (vRight - 1), hBot - railHBot, vRight - 1, railHBot, TILE_SIZE - (vRight - 1), hBot - railHBot);
-        ctx.drawImage(cleanVStrip, railVRight, hBot - 1, vRight - railVRight, TILE_SIZE - (hBot - 1), railVRight, hBot - 1, vRight - railVRight, TILE_SIZE - (hBot - 1));
-        ctx.drawImage(cleanHStrip, railVRight, railHBot, vRight - railVRight - 1, hBot - railHBot - 1, railVRight, railHBot, vRight - railVRight - 1, hBot - railHBot - 1);
+        drawRail(cleanHStrip, vRight - 1, railHBot, TILE_SIZE - (vRight - 1), hBot - railHBot, vRight - 1, railHBot, TILE_SIZE - (vRight - 1), hBot - railHBot);
+        drawRail(cleanVStrip, railVRight, hBot - 1, vRight - railVRight, TILE_SIZE - (hBot - 1), railVRight, hBot - 1, vRight - railVRight, TILE_SIZE - (hBot - 1));
+        drawRail(cleanHStrip, railVRight, railHBot, vRight - railVRight - 1, hBot - railHBot - 1, railVRight, railHBot, vRight - railVRight - 1, hBot - railHBot - 1);
       }
 
       // BL quadrant [0..HALF, HALF..TILE_SIZE]
       if (hasS && hasW && hasSW) {
-        ctx.drawImage(deck, 0, HALF, HALF, HALF, 0, HALF, HALF, HALF);
+        ctx.drawImage(floorDeck, 0, HALF, HALF, HALF, 0, HALF, HALF, HALF);
       } else if (hasS && !hasW) {
-        ctx.drawImage(cleanVStrip, vLeft, HALF, railVLeft - vLeft, HALF, vLeft, HALF, railVLeft - vLeft, HALF);
-        ctx.drawImage(deck, railVLeft, HALF, HALF - railVLeft, HALF, railVLeft, HALF, HALF - railVLeft, HALF);
+        drawRail(cleanVStrip, vLeft, HALF, railVLeft - vLeft, HALF, vLeft, HALF, railVLeft - vLeft, HALF);
+        ctx.drawImage(floorDeck, railVLeft, HALF, HALF - railVLeft, HALF, railVLeft, HALF, HALF - railVLeft, HALF);
       } else if (!hasS && hasW) {
-        ctx.drawImage(deck, 0, HALF, HALF, railHBot - HALF, 0, HALF, HALF, railHBot - HALF);
-        ctx.drawImage(cleanHStrip, 0, railHBot, HALF, hBot - railHBot, 0, railHBot, HALF, hBot - railHBot);
+        ctx.drawImage(floorDeck, 0, HALF, HALF, railHBot - HALF, 0, HALF, HALF, railHBot - HALF);
+        drawRail(cleanHStrip, 0, railHBot, HALF, hBot - railHBot, 0, railHBot, HALF, hBot - railHBot);
       } else if (!hasS && !hasW) {
-        ctx.drawImage(deck, railVLeft, HALF, HALF - railVLeft, railHBot - HALF, railVLeft, HALF, HALF - railVLeft, railHBot - HALF);
-        ctx.drawImage(cleanHStrip, vLeft, railHBot, HALF - vLeft, hBot - railHBot, vLeft, railHBot, HALF - vLeft, hBot - railHBot);
-        ctx.drawImage(cleanVStrip, vLeft, HALF, railVLeft - vLeft, railHBot - HALF, vLeft, HALF, railVLeft - vLeft, railHBot - HALF);
+        ctx.drawImage(floorDeck, railVLeft, HALF, HALF - railVLeft, railHBot - HALF, railVLeft, HALF, HALF - railVLeft, railHBot - HALF);
+        drawRail(cleanHStrip, vLeft, railHBot, HALF - vLeft, hBot - railHBot, vLeft, railHBot, HALF - vLeft, hBot - railHBot);
+        drawRail(cleanVStrip, vLeft, HALF, railVLeft - vLeft, railHBot - HALF, vLeft, HALF, railVLeft - vLeft, railHBot - HALF);
       } else {
-        ctx.drawImage(deck, 0, HALF, HALF, HALF, 0, HALF, HALF, HALF);
+        ctx.drawImage(floorDeck, 0, HALF, HALF, HALF, 0, HALF, HALF, HALF);
         ctx.clearRect(0, hBot, vLeft, TILE_SIZE - hBot);
-        ctx.drawImage(cleanHStrip, 0, railHBot, vLeft + 1, hBot - railHBot, 0, railHBot, vLeft + 1, hBot - railHBot);
-        ctx.drawImage(cleanVStrip, vLeft, hBot - 1, railVLeft - vLeft, TILE_SIZE - (hBot - 1), vLeft, hBot - 1, railVLeft - vLeft, TILE_SIZE - (hBot - 1));
-        ctx.drawImage(cleanHStrip, vLeft + 1, railHBot, railVLeft - vLeft - 1, hBot - railHBot - 1, vLeft + 1, railHBot, railVLeft - vLeft - 1, hBot - railHBot - 1);
+        drawRail(cleanHStrip, 0, railHBot, vLeft + 1, hBot - railHBot, 0, railHBot, vLeft + 1, hBot - railHBot);
+        drawRail(cleanVStrip, vLeft, hBot - 1, railVLeft - vLeft, TILE_SIZE - (hBot - 1), vLeft, hBot - 1, railVLeft - vLeft, TILE_SIZE - (hBot - 1));
+        drawRail(cleanHStrip, vLeft + 1, railHBot, railVLeft - vLeft - 1, hBot - railHBot - 1, vLeft + 1, railHBot, railVLeft - vLeft - 1, hBot - railHBot - 1);
       }
 
       // Apply smooth pixel-art rounded outer corners on every convex outer corner
       if ((!hasN && !hasW) || (!hasN && !hasE) || (!hasS && !hasE) || (!hasS && !hasW)) {
         const outImg = ctx.getImageData(0, 0, TILE_SIZE, TILE_SIZE);
-        if (!hasN && !hasW) applyRoundedOuterCorner(outImg, vLeft, hTop, false, false, outerRadius);
-        if (!hasN && !hasE) applyRoundedOuterCorner(outImg, vRight, hTop, true, false, outerRadius);
-        if (!hasS && !hasE) applyRoundedOuterCorner(outImg, vRight, hBot, true, true, outerRadius);
-        if (!hasS && !hasW) applyRoundedOuterCorner(outImg, vLeft, hBot, false, true, outerRadius);
+        const frameImg = fCtx.getImageData(0, 0, TILE_SIZE, TILE_SIZE);
+        if (!hasN && !hasW) {
+          applyRoundedOuterCorner(outImg, vLeft, hTop, false, false, outerRadius);
+          applyRoundedOuterCorner(frameImg, vLeft, hTop, false, false, outerRadius);
+        }
+        if (!hasN && !hasE) {
+          applyRoundedOuterCorner(outImg, vRight, hTop, true, false, outerRadius);
+          applyRoundedOuterCorner(frameImg, vRight, hTop, true, false, outerRadius);
+        }
+        if (!hasS && !hasE) {
+          applyRoundedOuterCorner(outImg, vRight, hBot, true, true, outerRadius);
+          applyRoundedOuterCorner(frameImg, vRight, hBot, true, true, outerRadius);
+        }
+        if (!hasS && !hasW) {
+          applyRoundedOuterCorner(outImg, vLeft, hBot, false, true, outerRadius);
+          applyRoundedOuterCorner(frameImg, vLeft, hBot, false, true, outerRadius);
+        }
         ctx.putImageData(outImg, 0, 0);
+        fCtx.putImageData(frameImg, 0, 0);
       }
 
       spriteCache.set(spec.key, canvas);
+      railingFrameCache.set(spec.key, frameCanvas);
+    }
+
+    if (opts?.extraStraightFrames) {
+      for (const extra of opts.extraStraightFrames) {
+        const src = extra.source ?? spriteCache.get(extra.key);
+        if (!src) continue;
+        const { canvas: frameCanvas, ctx: fCtx } = makeCanvas(TILE_SIZE, TILE_SIZE);
+        fCtx.imageSmoothingEnabled = false;
+        if (extra.mode === 'horiz') {
+          fCtx.drawImage(src, 0, 0, TILE_SIZE, railHTop, 0, 0, TILE_SIZE, railHTop);
+          fCtx.drawImage(src, 0, railHBot, TILE_SIZE, TILE_SIZE - railHBot, 0, railHBot, TILE_SIZE, TILE_SIZE - railHBot);
+        } else {
+          fCtx.drawImage(src, 0, 0, railVLeft, TILE_SIZE, 0, 0, railVLeft, TILE_SIZE);
+          fCtx.drawImage(src, railVRight, 0, TILE_SIZE - railVRight, TILE_SIZE, railVRight, 0, TILE_SIZE - railVRight, TILE_SIZE);
+        }
+        railingFrameCache.set(extra.key, frameCanvas);
+      }
     }
   };
 
@@ -2577,46 +2998,284 @@ function bakeOrthoAtlasFromImage(img: HTMLImageElement): void {
     bakeRailedPlatformComposites(BRIDGE_ORTHO_TILE_SPECS, bridgeHoriz, bridgeVert, bridgeDeck, {
       railThick: 7,
       outerCornerRadius: 5,
+      extraStraightFrames: [
+        { key: 'pathBridge_0', mode: 'horiz' },
+        { key: 'pathBridge_2', mode: 'horiz' },
+        { key: 'pathBridge_3', mode: 'horiz' },
+        { key: 'pathBridge_1', mode: 'vert' },
+        { key: 'pathBridge_4', mode: 'vert' },
+        { key: 'pathBridge_5', mode: 'vert' },
+      ],
     });
   }
 
-  // Bake stone stair composites (H/V straights, rounded corners, T-junctions, 4-way crosses,
-  // and 4+ block wide terraces) strictly from real `pathBridge_8` & `pathBridge_9`.
+  // Bake stone stair composites strictly from real `pathBridge_8`, `pathBridge_9`, and `pathBridge_10`:
+  // - Vertical straights/caps (`N`, `S`, `N|S`) keep crisp horizontal treads (`===`).
+  // - Horizontal straights/caps (`E`, `W`, `E|W`) use rotated vertical treads (`|||`).
+  // - ALL L/T/+ intersections and 2x2+/4+ platforms use a flat smooth stone landing (NO stair steps).
   const stairsVert = spriteCache.get('pathBridge_8');
-  const stairsClean = spriteCache.get('pathBridge_9');
+  const stairsRegion8 = REGION_BY_KEY.get('pathBridge_8');
+  const stairsRegion9 = REGION_BY_KEY.get('pathBridge_9');
+  const stairsRegion10 = REGION_BY_KEY.get('pathBridge_10');
   if (stairsVert) {
-    // Normalize vertical stone stairs balustrades (top/mid width matches cleanly without bottom flare)
+    // 4-step exact integer stair period from `pathBridge_9` (y=24..96 -> 4 full 12px steps at 48x48,
+    // uniform straight stone balustrades without flat top band or bottom post flare).
     const { canvas: stairsVertUniform, ctx: svCtx } = makeCanvas(TILE_SIZE, TILE_SIZE, true);
-    svCtx.imageSmoothingEnabled = false;
-    svCtx.drawImage(stairsVert, 0, 4, TILE_SIZE, 22, 0, 0, TILE_SIZE, HALF);
-    svCtx.drawImage(stairsVert, 0, 4, TILE_SIZE, 22, 0, HALF, TILE_SIZE, HALF);
+    if (stairsRegion9) {
+      const sx = Math.round(stairsRegion9.x * scaleX);
+      const sy = Math.round((stairsRegion9.y + 24) * scaleY);
+      const sw = Math.max(1, Math.round(stairsRegion9.w * scaleX));
+      const sh = Math.max(1, Math.round(72 * scaleY));
+      const clean9 = makeCanvas(sw, sh, true);
+      clean9.ctx.imageSmoothingEnabled = false;
+      clean9.ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+      stripSheetBackground(clean9.ctx, sw, sh, 'global');
+      svCtx.imageSmoothingEnabled = true;
+      svCtx.imageSmoothingQuality = 'medium';
+      svCtx.drawImage(clean9.canvas, 0, 0, sw, sh, 0, 0, TILE_SIZE, TILE_SIZE);
+      const sd = svCtx.getImageData(0, 0, TILE_SIZE, TILE_SIZE);
+      for (let i = 0; i < sd.data.length; i += 4) {
+        if (sd.data[i + 3] < 64) {
+          sd.data[i] = 0;
+          sd.data[i + 1] = 0;
+          sd.data[i + 2] = 0;
+          sd.data[i + 3] = 0;
+        }
+      }
+      svCtx.putImageData(sd, 0, 0);
+    } else {
+      svCtx.imageSmoothingEnabled = false;
+      svCtx.drawImage(stairsVert, 0, 10, TILE_SIZE, 24, 0, 0, TILE_SIZE, HALF);
+      svCtx.drawImage(stairsVert, 0, 10, TILE_SIZE, 24, 0, HALF, TILE_SIZE, HALF);
+    }
 
+    // Horizontal stone stairs (`stairsHoriz`): 90° CW rotation so treads run vertically (`|||`).
     const { canvas: stairsHoriz, ctx: shCtx } = makeCanvas(TILE_SIZE, TILE_SIZE, true);
     shCtx.imageSmoothingEnabled = false;
     shCtx.translate(HALF, HALF);
     shCtx.rotate(Math.PI / 2);
     shCtx.drawImage(stairsVertUniform, -HALF, -HALF, TILE_SIZE, TILE_SIZE);
 
-    // Seamless full-bleed stone tread deck from pure inner stone of pathBridge_9 (zero vertical or horizontal seams)
-    const { canvas: stairsDeck, ctx: sdCtx } = makeCanvas(TILE_SIZE, TILE_SIZE);
-    sdCtx.imageSmoothingEnabled = false;
-    const srcTreads = stairsClean ?? stairsVert;
-    const treadStripX = 16;
-    const treadStripW = 16;
-    for (const dy of [0, HALF]) {
-      sdCtx.drawImage(srcTreads, treadStripX, 10, treadStripW, 24, 0, dy, 16, HALF);
-      sdCtx.save();
-      sdCtx.translate(32, dy);
-      sdCtx.scale(-1, 1);
-      sdCtx.drawImage(srcTreads, treadStripX, 10, treadStripW, 24, 0, 0, 16, HALF);
-      sdCtx.restore();
-      sdCtx.drawImage(srcTreads, treadStripX, 10, treadStripW, 24, 32, dy, 16, HALF);
+    // Flat smooth stone landing (`stairsFlatDeck`) for all L/T/+ intersections & 2x2+/4+ terraces,
+    // sampled strictly from real flat stone of `pathBridge_8` top landing (or `pathBridge_10`).
+    const { canvas: stairsFlatDeck, ctx: sfdCtx } = makeCanvas(TILE_SIZE, TILE_SIZE);
+    sfdCtx.imageSmoothingEnabled = true;
+    sfdCtx.imageSmoothingQuality = 'medium';
+    if (stairsRegion8) {
+      const fx = Math.round((stairsRegion8.x + 44) * scaleX);
+      const fy = Math.round((stairsRegion8.y + 4) * scaleY);
+      const fw = Math.max(1, Math.round(20 * scaleX));
+      const fh = Math.max(1, Math.round(14 * scaleY));
+      sfdCtx.drawImage(img, fx, fy, fw, fh, 0, 0, HALF, HALF);
+      sfdCtx.save();
+      sfdCtx.translate(TILE_SIZE, 0);
+      sfdCtx.scale(-1, 1);
+      sfdCtx.drawImage(img, fx, fy, fw, fh, 0, 0, HALF, HALF);
+      sfdCtx.restore();
+      sfdCtx.save();
+      sfdCtx.translate(0, TILE_SIZE);
+      sfdCtx.scale(1, -1);
+      sfdCtx.drawImage(img, fx, fy, fw, fh, 0, 0, HALF, HALF);
+      sfdCtx.restore();
+      sfdCtx.save();
+      sfdCtx.translate(TILE_SIZE, TILE_SIZE);
+      sfdCtx.scale(-1, -1);
+      sfdCtx.drawImage(img, fx, fy, fw, fh, 0, 0, HALF, HALF);
+      sfdCtx.restore();
+    } else if (stairsRegion10) {
+      const fx = Math.round((stairsRegion10.x + 11) * scaleX);
+      const fy = Math.round((stairsRegion10.y + 46) * scaleY);
+      const fw = Math.max(1, Math.round(22 * scaleX));
+      const fh = Math.max(1, Math.round(22 * scaleY));
+      sfdCtx.drawImage(img, fx, fy, fw, fh, 0, 0, HALF, HALF);
+      sfdCtx.save();
+      sfdCtx.translate(TILE_SIZE, 0);
+      sfdCtx.scale(-1, 1);
+      sfdCtx.drawImage(img, fx, fy, fw, fh, 0, 0, HALF, HALF);
+      sfdCtx.restore();
+      sfdCtx.save();
+      sfdCtx.translate(0, TILE_SIZE);
+      sfdCtx.scale(1, -1);
+      sfdCtx.drawImage(img, fx, fy, fw, fh, 0, 0, HALF, HALF);
+      sfdCtx.restore();
+      sfdCtx.save();
+      sfdCtx.translate(TILE_SIZE, TILE_SIZE);
+      sfdCtx.scale(-1, -1);
+      sfdCtx.drawImage(img, fx, fy, fw, fh, 0, 0, HALF, HALF);
+      sfdCtx.restore();
+    } else {
+      sfdCtx.drawImage(stairsVert, 15, 2, 18, 6, 0, 0, TILE_SIZE, TILE_SIZE);
     }
 
-    bakeRailedPlatformComposites(STAIRS_ORTHO_TILE_SPECS, stairsHoriz, stairsVertUniform, stairsDeck, {
+    bakeRailedPlatformComposites(STAIRS_ORTHO_TILE_SPECS, stairsHoriz, stairsVertUniform, stairsFlatDeck, {
       railThick: 6,
       outerCornerRadius: 6,
+      resolveSpecDeck: (spec) => {
+        const role = getStairsCompositeFloorRole(spec.cardMask, spec.cornerMask);
+        if (role === 'horiz') return stairsHoriz;
+        if (role === 'vert') return stairsVertUniform;
+        return stairsFlatDeck;
+      },
+      extraStraightFrames: [
+        { key: 'pathBridge_8', mode: 'vert', source: stairsVertUniform },
+        { key: 'pathBridge_9', mode: 'vert', source: stairsVertUniform },
+        { key: 'pathBridge_10', mode: 'vert', source: stairsVertUniform },
+      ],
     });
+  }
+
+  // Bake Bomberman-exclusive wooden stairs strictly from real `pathBridge_1` / `pathBridge_0` wooden planks
+  // and balustrade rails, adding crisp step riser shading for unmistakable stair depth.
+  const woodBridgeH = spriteCache.get('pathBridge_0');
+  const woodBridgeV = spriteCache.get('pathBridge_1');
+  const woodPlanksH = spriteCache.get('pathBridge_6');
+  const woodPlanksV = spriteCache.get('pathBridge_7');
+  if (woodBridgeH && woodBridgeV) {
+    const buildWoodStairsTile = (dir: 'vert' | 'horiz'): HTMLCanvasElement => {
+      const { canvas, ctx } = makeCanvas(TILE_SIZE, TILE_SIZE, true);
+      ctx.imageSmoothingEnabled = false;
+      const base = dir === 'vert' ? woodBridgeV : woodBridgeH;
+      ctx.drawImage(base, 0, 0, TILE_SIZE, TILE_SIZE);
+
+      // Step riser shading strictly inside the inner walkway between the real wooden rails
+      const data = ctx.getImageData(0, 0, TILE_SIZE, TILE_SIZE);
+      const d = data.data;
+      const railMargin = 8;
+      const stepCount = 4;
+      const stepSpan = TILE_SIZE / stepCount;
+      for (let y = 0; y < TILE_SIZE; y++) {
+        for (let x = 0; x < TILE_SIZE; x++) {
+          const inside =
+            dir === 'vert'
+              ? x >= railMargin && x < TILE_SIZE - railMargin
+              : y >= railMargin && y < TILE_SIZE - railMargin;
+          if (!inside) continue;
+          const idx = (y * TILE_SIZE + x) * 4;
+          if (d[idx + 3] < 64) continue;
+          const coord = dir === 'vert' ? y : x;
+          const posInStep = coord % stepSpan;
+          // Crisp dark riser lip + warm wooden tread edge matching real stone stair rhythm
+          if (posInStep < 2) {
+            d[idx] = Math.max(0, Math.round(d[idx] * 0.42));
+            d[idx + 1] = Math.max(0, Math.round(d[idx + 1] * 0.36));
+            d[idx + 2] = Math.max(0, Math.round(d[idx + 2] * 0.32));
+          } else if (posInStep < 4) {
+            d[idx] = Math.min(255, Math.round(d[idx] * 1.18 + 10));
+            d[idx + 1] = Math.min(255, Math.round(d[idx + 1] * 1.14 + 6));
+            d[idx + 2] = Math.min(255, Math.round(d[idx + 2] * 1.05));
+          } else if (posInStep >= stepSpan - 2) {
+            d[idx] = Math.max(0, Math.round(d[idx] * 0.72));
+            d[idx + 1] = Math.max(0, Math.round(d[idx + 1] * 0.68));
+            d[idx + 2] = Math.max(0, Math.round(d[idx + 2] * 0.62));
+          }
+        }
+      }
+      ctx.putImageData(data, 0, 0);
+      return canvas;
+    };
+
+    const woodStairsVert = buildWoodStairsTile('vert');
+    const woodStairsHoriz = buildWoodStairsTile('horiz');
+    spriteCache.set('pathWoodStairs_0' as OrthoTileKey, woodStairsVert);
+    spriteCache.set('pathWoodStairs_1' as OrthoTileKey, woodStairsHoriz);
+
+    const { canvas: woodFlatDeck, ctx: wfdCtx } = makeCanvas(TILE_SIZE, TILE_SIZE);
+    wfdCtx.imageSmoothingEnabled = false;
+    if (woodPlanksH) {
+      wfdCtx.drawImage(woodPlanksH, 2, 10, TILE_SIZE - 4, TILE_SIZE - 20, 0, 0, TILE_SIZE, TILE_SIZE);
+    } else if (woodPlanksV) {
+      wfdCtx.drawImage(woodPlanksV, 10, 2, TILE_SIZE - 20, TILE_SIZE - 4, 0, 0, TILE_SIZE, TILE_SIZE);
+    } else {
+      wfdCtx.drawImage(woodBridgeH, 2, 12, TILE_SIZE - 4, TILE_SIZE - 24, 0, 0, TILE_SIZE, TILE_SIZE);
+    }
+
+    bakeRailedPlatformComposites(WOOD_STAIRS_ORTHO_TILE_SPECS, woodStairsHoriz, woodStairsVert, woodFlatDeck, {
+      railThick: 7,
+      outerCornerRadius: 5,
+      resolveSpecDeck: (spec) => {
+        const role = getStairsCompositeFloorRole(spec.cardMask, spec.cornerMask);
+        if (role === 'horiz') return woodStairsHoriz;
+        if (role === 'vert') return woodStairsVert;
+        return woodFlatDeck;
+      },
+      extraStraightFrames: [
+        { key: 'pathWoodStairs_0' as OrthoTileKey, mode: 'vert', source: woodStairsVert },
+        { key: 'pathWoodStairs_1' as OrthoTileKey, mode: 'horiz', source: woodStairsHoriz },
+      ],
+    });
+  }
+
+  // Bake `pathCliff_5` (double-height upper terrace retaining wall) strictly from seamless real
+  // horizontal stone rows of `pathEdge_8` so it tiles cleanly with zero grass borders or dark alcoves.
+  const edge8Sprite = spriteCache.get('pathEdge_8');
+  if (edge8Sprite) {
+    const { canvas: upperWall, ctx: uwCtx } = makeCanvas(TILE_SIZE, TILE_SIZE, true);
+    uwCtx.imageSmoothingEnabled = false;
+    // Upper stone parapet lip (rows 0..20)
+    uwCtx.drawImage(edge8Sprite, 0, 0, TILE_SIZE, 20, 0, 0, TILE_SIZE, 20);
+    // Middle stone retaining brick course (real rows 26..40 of pathEdge_8)
+    uwCtx.drawImage(edge8Sprite, 0, 26, TILE_SIZE, 14, 0, 20, TILE_SIZE, 14);
+    // Lower stone retaining base course (real rows 34..48 of pathEdge_8)
+    uwCtx.drawImage(edge8Sprite, 0, 34, TILE_SIZE, 14, 0, 34, TILE_SIZE, 14);
+    // Crisp dark horizontal mortar seams emphasizing double-height masonry
+    uwCtx.fillStyle = 'rgba(10, 14, 24, 0.36)';
+    uwCtx.fillRect(0, 19, TILE_SIZE, 2);
+    uwCtx.fillRect(0, 33, TILE_SIZE, 2);
+    spriteCache.set('pathCliff_5' as OrthoTileKey, upperWall);
+  }
+
+  // Bake transparent border/cliff-face frames for `pathEdge_*` and `pathCliff_*` so painting
+  // any custom top/interior floor with "Mantener barandas y precipicios" preserves the real edge/cliff.
+  const cliffFaceKeys: readonly OrthoTileKey[] = [
+    'pathEdge_0',
+    'pathEdge_1',
+    'pathEdge_2',
+    'pathEdge_3',
+    'pathEdge_8',
+    'pathCliff_0',
+    'pathCliff_1',
+    'pathCliff_2',
+    'pathCliff_3',
+    'pathCliff_4',
+    'pathCliff_5',
+  ];
+  for (const key of cliffFaceKeys) {
+    const src = spriteCache.get(key);
+    if (!src) continue;
+    const { canvas: frame, ctx: fCtx } = makeCanvas(TILE_SIZE, TILE_SIZE, true);
+    fCtx.imageSmoothingEnabled = false;
+    // Preserve the entire vertical cliff/wall face (lower portion) so custom floors swap only the upper lip
+    const faceStartY = key === 'pathCliff_5' ? 19 : key === 'pathEdge_8' || key === 'pathCliff_4' ? 24 : 18;
+    fCtx.drawImage(src, 0, faceStartY, TILE_SIZE, TILE_SIZE - faceStartY, 0, faceStartY, TILE_SIZE, TILE_SIZE - faceStartY);
+    railingFrameCache.set(key, frame);
+  }
+
+  const edgeRimKeys: readonly OrthoTileKey[] = ['pathEdge_4', 'pathEdge_5', 'pathCliff_6', 'pathCliff_7'];
+  for (const key of edgeRimKeys) {
+    const src = spriteCache.get(key);
+    if (!src) continue;
+    const { canvas: frame, ctx: fCtx } = makeCanvas(TILE_SIZE, TILE_SIZE, true);
+    fCtx.imageSmoothingEnabled = false;
+    fCtx.drawImage(src, 0, 0, TILE_SIZE, TILE_SIZE);
+    // Keep outer rim/stone edge pixels intact while punching out the inner center so custom floors show through
+    const imgData = fCtx.getImageData(0, 0, TILE_SIZE, TILE_SIZE);
+    const d = imgData.data;
+    for (let y = 0; y < TILE_SIZE; y++) {
+      for (let x = 0; x < TILE_SIZE; x++) {
+        const idx = (y * TILE_SIZE + x) * 4;
+        if (d[idx + 3] < 64) continue;
+        const r = d[idx];
+        const g = d[idx + 1];
+        const b = d[idx + 2];
+        const isStone = Math.abs(r - g) < 18 && Math.abs(g - b) < 22 && r > 70;
+        const onOuterBand = x < 9 || x >= TILE_SIZE - 9 || y < 9 || y >= TILE_SIZE - 9;
+        if (!isStone && !onOuterBand) {
+          d[idx + 3] = 0;
+        }
+      }
+    }
+    fCtx.putImageData(imgData, 0, 0);
+    railingFrameCache.set(key, frame);
   }
 
   dataUrlCache.clear();
@@ -2652,6 +3311,11 @@ export function ensureOrthoTilesetLoaded(): void {
 export function getOrthoTileSprite(key: OrthoTileKey): HTMLCanvasElement | null {
   ensureOrthoTilesetLoaded();
   return spriteCache.get(key) ?? null;
+}
+
+export function getOrthoTileRailingFrame(key: OrthoTileKey): HTMLCanvasElement | null {
+  ensureOrthoTilesetLoaded();
+  return railingFrameCache.get(key) ?? null;
 }
 
 export function getOrthoTileDataUrl(key: OrthoTileKey): string | null {

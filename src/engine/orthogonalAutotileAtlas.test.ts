@@ -20,6 +20,8 @@ import {
   BRIDGE_ORTHO_TILE_SPECS,
   STAIRS_ORTHO_TILE_SPECS,
   WIDE_ORTHO_TILE_SPECS,
+  buildEffectivePlatformGrid,
+  canonicalizePlatformOverlayKey,
   computeOrthoAutotileUpdates,
   computeOrthoBoardReconnectUpdates,
   computeOrthoCornerMask,
@@ -30,10 +32,17 @@ import {
   getOrthoTilePorts,
   getOrthoTileRegion,
   getOrthoTileRegionsByCategory,
+  getStairsCompositeFloorRole,
+  isAnyStairsFloorKey,
+  isCliffFloorKey,
+  isPreservableEdgeKey,
+  isPreservableOverlayKey,
+  isWoodStairsFloorKey,
   isBridgeFloorKey,
   isOrthoStraightKey,
   isOrthoTileKey,
   isOrthoTransparentOverlay,
+  isRailedPlatformKey,
   isStairsFloorKey,
   pickOrthoCobbleKey,
   pickOrthoDirtKey,
@@ -52,12 +61,14 @@ test('orthogonal autotile asset exists in public directory', () => {
   assert.equal(fs.existsSync(absPath), true, `Missing asset: ${absPath}`);
 });
 
-test('defines 100 unique tiles across 9 categories (88 non-overlapping connectors + 12 real fills)', () => {
-  assert.equal(ORTHO_TILE_CATEGORIES.length, 9);
-  assert.equal(ORTHO_TILESET_REGIONS.length, 100);
+test('defines 108 unique tiles across 10 categories (88 non-overlapping connectors + 8 precipicios aliases + 12 real fills)', () => {
+  assert.equal(ORTHO_TILE_CATEGORIES.length, 10);
+  assert.equal(ORTHO_TILESET_REGIONS.length, 108);
 
   const seenKeys = new Set<string>();
-  const directConnectors = ORTHO_TILESET_REGIONS.filter((r) => r.category !== 'pathFill');
+  const directConnectors = ORTHO_TILESET_REGIONS.filter(
+    (r) => r.category !== 'pathFill' && r.category !== 'pathCliff'
+  );
   assert.equal(directConnectors.length, 88);
 
   for (const r of ORTHO_TILESET_REGIONS) {
@@ -89,7 +100,8 @@ test('defines 100 unique tiles across 9 categories (88 non-overlapping connector
   }
 
   for (const cat of ORTHO_TILE_CATEGORIES) {
-    assert.equal(getOrthoTileRegionsByCategory(cat.id).length, cat.count);
+    const expected = cat.id === 'pathBridge' ? cat.count + 2 : cat.count;
+    assert.equal(getOrthoTileRegionsByCategory(cat.id).length, expected);
   }
   for (const quickKeys of Object.values(ORTHO_CATEGORY_QUICK_FILLS)) {
     for (const key of quickKeys ?? []) {
@@ -299,8 +311,8 @@ test('smart & permissive autotile rules: exact pieces, port sync, isolated orien
 });
 
 test('wide 47-tile corner merging turns adjacent 2x2 and 3x3 paths into one larger unified path', () => {
-  // Base tileset invariant remains 100 while wide specs cover all 31 valid (card, corners) x 4 wide families
-  assert.equal(ORTHO_TILESET_REGIONS.length, 100);
+  // Base tileset invariant covers 108 regions (100 base + 8 pathCliff) while wide specs cover all 31 valid (card, corners) x 4 wide families
+  assert.equal(ORTHO_TILESET_REGIONS.length, 108);
   assert.equal(WIDE_ORTHO_TILE_SPECS.length, 31 * 4);
 
   for (const spec of WIDE_ORTHO_TILE_SPECS) {
@@ -485,3 +497,202 @@ test('bridges and stairs support H/V, all 4 corners, T/cross, and 4+ block wide 
     assert.equal(getOrthoTilePorts(tNorth.key, tNorth.rotation), ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_W);
   }
 });
+
+test('stone stairs orient treads along corridor axis, flatten all L/T/+/wide intersections, and preserve directional flips', () => {
+  // Straight corridors & caps orient treads along their axis
+  assert.equal(getStairsCompositeFloorRole(0, 0), 'vert');
+  assert.equal(getStairsCompositeFloorRole(ORTHO_DIR_N, 0), 'vert');
+  assert.equal(getStairsCompositeFloorRole(ORTHO_DIR_S, 0), 'vert');
+  assert.equal(getStairsCompositeFloorRole(ORTHO_DIR_N | ORTHO_DIR_S, 0), 'vert');
+  assert.equal(getStairsCompositeFloorRole(ORTHO_DIR_E, 0), 'horiz');
+  assert.equal(getStairsCompositeFloorRole(ORTHO_DIR_W, 0), 'horiz');
+  assert.equal(getStairsCompositeFloorRole(ORTHO_DIR_E | ORTHO_DIR_W, 0), 'horiz');
+
+  // Every L-corner, T-junction, +-cross, and 2x2+/4+ wide hub renders a flat smooth stone landing (no steps)
+  for (const intersectionMask of [
+    ORTHO_DIR_N | ORTHO_DIR_E,
+    ORTHO_DIR_E | ORTHO_DIR_S,
+    ORTHO_DIR_S | ORTHO_DIR_W,
+    ORTHO_DIR_N | ORTHO_DIR_W,
+    ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_W,
+    ORTHO_DIR_E | ORTHO_DIR_S | ORTHO_DIR_W,
+    ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_S,
+    ORTHO_DIR_N | ORTHO_DIR_S | ORTHO_DIR_W,
+    ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_S | ORTHO_DIR_W,
+  ]) {
+    assert.equal(getStairsCompositeFloorRole(intersectionMask, 0), 'flat');
+  }
+  assert.equal(getStairsCompositeFloorRole(ORTHO_DIR_E | ORTHO_DIR_S, ORTHO_CORNER_SE), 'flat');
+  assert.equal(getStairsCompositeFloorRole(15, 15), 'flat');
+
+  // Placing vertical stairs rotated 180° (facing South) or horizontal stairs rotated 270° (facing West)
+  // preserves the reversed tread orientation while keeping exact N/E/S/W ports intact.
+  const southLine: (string | null)[][] = [
+    [null, 'pathBridge_8', null],
+    [null, null, null],
+    [null, 'pathBridge_8', null],
+  ];
+  const southUpdates = computeOrthoAutotileUpdates(southLine, 1, 1, 'stairs', undefined, {
+    preferredKey: 'pathBridge_8',
+    preferredRotation: 2,
+  });
+  const southCenter = southUpdates.find((u) => u.gx === 1 && u.gy === 1);
+  assert.deepEqual(southCenter, {
+    gx: 1,
+    gy: 1,
+    key: `pathStairs_m_${ORTHO_DIR_N | ORTHO_DIR_S}_0`,
+    rotation: 2,
+  });
+  assert.equal(getOrthoTilePorts(southCenter!.key, southCenter!.rotation), ORTHO_DIR_N | ORTHO_DIR_S);
+
+  const westLine: (string | null)[][] = [
+    [null, null, null],
+    ['pathBridge_8', null, 'pathBridge_8'],
+    [null, null, null],
+  ];
+  const westUpdates = computeOrthoAutotileUpdates(westLine, 1, 1, 'stairs', undefined, {
+    preferredKey: 'pathBridge_8',
+    preferredRotation: 3,
+  });
+  const westCenter = westUpdates.find((u) => u.gx === 1 && u.gy === 1);
+  assert.deepEqual(westCenter, {
+    gx: 1,
+    gy: 1,
+    key: `pathStairs_m_${ORTHO_DIR_E | ORTHO_DIR_W}_0`,
+    rotation: 2,
+  });
+  assert.equal(getOrthoTilePorts(westCenter!.key, westCenter!.rotation), ORTHO_DIR_E | ORTHO_DIR_W);
+
+  // Extending a flipped cap (m_4_0 @ rot=2, opening N while facing South) keeps flip on N|S
+  const capExtend: (string | null)[][] = [
+    [null, null, null],
+    [null, `pathStairs_m_${ORTHO_DIR_S}_0`, null],
+    [null, 'pathBridge_8', null],
+  ];
+  const capRot = [
+    [0, 0, 0],
+    [0, 2, 0],
+    [0, 0, 0],
+  ];
+  const extendUpdates = computeOrthoAutotileUpdates(capExtend, 1, 0, 'stairs', undefined, {
+    floorRotations: capRot,
+    preferredKey: 'pathBridge_8',
+    preferredRotation: 2,
+  });
+  const refreshedCap = extendUpdates.find((u) => u.gx === 1 && u.gy === 1);
+  assert.deepEqual(refreshedCap, {
+    gx: 1,
+    gy: 1,
+    key: `pathStairs_m_${ORTHO_DIR_N | ORTHO_DIR_S}_0`,
+    rotation: 2,
+  });
+});
+
+test('railed platform canonicalization, effective platform grid, and courtyard balustrade preservation', () => {
+  assert.equal(isRailedPlatformKey('pathBridge_0'), true);
+  assert.equal(isRailedPlatformKey('pathBridge_8'), true);
+  assert.equal(isRailedPlatformKey('pathStairs_m_14_0'), true);
+  assert.equal(isRailedPlatformKey('pathBridge_6'), false);
+  assert.equal(isRailedPlatformKey('pathBridge_7'), false);
+  assert.equal(isRailedPlatformKey('cobble_0' as string), false);
+
+  assert.equal(canonicalizePlatformOverlayKey('pathBridge_0', 1), 'pathBridge_1');
+  assert.equal(canonicalizePlatformOverlayKey('pathBridge_8', 0), `pathStairs_m_${ORTHO_DIR_N | ORTHO_DIR_S}_0`);
+  assert.equal(canonicalizePlatformOverlayKey('pathBridge_8', 1), `pathStairs_m_${ORTHO_DIR_E | ORTHO_DIR_W}_0`);
+  assert.equal(
+    canonicalizePlatformOverlayKey(`pathStairs_m_${ORTHO_DIR_E | ORTHO_DIR_S}_0`, 1),
+    `pathStairs_m_${ORTHO_DIR_S | ORTHO_DIR_W}_0`
+  );
+  assert.equal(canonicalizePlatformOverlayKey('pathBridge_6', 0), null);
+
+  // Courtyard floors surrounding a stone stair must NOT strip its balustrades (regression against courtyard opening rails)
+  const courtyardGrid: (string | null)[][] = [
+    ['cobble_0', 'pathBridge_8', 'cobble_0'],
+    ['cobble_0', null, 'cobble_0'],
+    ['cobble_0', 'pathBridge_8', 'cobble_0'],
+  ];
+  const stairsOnCourtyard = computeOrthoAutotileUpdates(courtyardGrid, 1, 1, 'stairs');
+  const stairCenter = stairsOnCourtyard.find((u) => u.gx === 1 && u.gy === 1);
+  assert.equal(stairCenter?.key, `pathStairs_m_${ORTHO_DIR_N | ORTHO_DIR_S}_0`);
+
+  // buildEffectivePlatformGrid lets adjacent platforms auto-connect to customized cells stored in platformOverlays
+  const floorGrid: (string | null)[][] = [
+    [null, null, null],
+    ['cobble_0', null, null],
+    [null, null, null],
+  ];
+  const overlayGrid: (string | null)[][] = [
+    [null, null, null],
+    ['pathStairs_m_10_0', null, null],
+    [null, null, null],
+  ];
+  const effective = buildEffectivePlatformGrid(floorGrid, overlayGrid);
+  assert.equal(effective[1][0], 'pathStairs_m_10_0');
+  const extUpdates = computeOrthoAutotileUpdates(effective, 1, 1, 'stairs');
+  const updatedOverlayNeighbor = extUpdates.find((u) => u.gx === 0 && u.gy === 1);
+  assert.equal(updatedOverlayNeighbor?.key, `pathStairs_m_${ORTHO_DIR_E}_0`);
+
+  // Road autotiling over void recognizes platformOverlays as bridged void cells
+  const voidRoadFloor: (string | null)[][] = [
+    [null, null, null],
+    ['cobble_0', null, 'pathDirt_0'],
+    [null, null, null],
+  ];
+  const voidRoadOverlay: (string | null)[][] = [
+    [null, null, null],
+    ['pathBridge_0', null, null],
+    [null, null, null],
+  ];
+  const vMask = [
+    [false, false, false],
+    [true, false, false],
+    [false, false, false],
+  ];
+  const roadUpdates = computeOrthoAutotileUpdates(voidRoadFloor, 1, 1, 'dirt', vMask, {
+    platformOverlays: voidRoadOverlay,
+  });
+  const roadCenter = roadUpdates.find((u) => u.gx === 1 && u.gy === 1);
+  assert.equal(roadCenter?.key, 'pathDirt_0');
+});
+
+test('precipicios (pathCliff), bordes terreno, and Bomberman-exclusive escaleras madera (pathWoodStairs)', () => {
+  // Precipicios category is registered with real Row 7 sprites
+  const cliffCat = ORTHO_TILE_CATEGORIES.find((c) => c.id === 'pathCliff');
+  assert.ok(cliffCat);
+  assert.equal(cliffCat.label, 'Precipicios');
+  const cliffRegions = getOrthoTileRegionsByCategory('pathCliff');
+  assert.equal(cliffRegions.length, 8);
+
+  // Steep cliff faces are non-walkable; stair treads & walkable terrace rims are NOT cliff-blocked
+  assert.equal(isCliffFloorKey('pathCliff_0'), true);
+  assert.equal(isCliffFloorKey('pathCliff_2'), true);
+  assert.equal(isCliffFloorKey('pathCliff_4'), true);
+  assert.equal(isCliffFloorKey('pathCliff_5'), true);
+  assert.equal(isCliffFloorKey('pathEdge_0'), true);
+  assert.equal(isCliffFloorKey('pathEdge_2'), true);
+  assert.equal(isCliffFloorKey('pathEdge_8'), true);
+  assert.equal(isCliffFloorKey('pathEdge_4'), false);
+  assert.equal(isCliffFloorKey('pathEdge_6'), false);
+  assert.equal(isCliffFloorKey('pathEdge_7'), false);
+  assert.equal(isCliffFloorKey('pathCliff_6'), false);
+
+  // Terrain edges & cliffs are preservable overlays when painting custom interior floors
+  assert.equal(isPreservableEdgeKey('pathEdge_4'), true);
+  assert.equal(isPreservableEdgeKey('pathEdge_8'), true);
+  assert.equal(isPreservableEdgeKey('pathCliff_2'), true);
+  assert.equal(isPreservableOverlayKey('pathCliff_5'), true);
+  assert.equal(isPreservableEdgeKey('pathEdge_6'), false);
+
+  // Wooden stairs live in Puentes / Esc., canonicalize cleanly, and autotile in all 4 directions
+  const bridgeRegions = getOrthoTileRegionsByCategory('pathBridge');
+  assert.ok(bridgeRegions.some((r) => r.key === 'pathWoodStairs_0'));
+  assert.ok(bridgeRegions.some((r) => r.key === 'pathWoodStairs_1'));
+  assert.equal(isWoodStairsFloorKey('pathWoodStairs_0'), true);
+  assert.equal(isAnyStairsFloorKey('pathWoodStairs_0'), true);
+  assert.equal(isAnyStairsFloorKey('pathBridge_8'), true);
+  assert.equal(getOrthoFamilyFromKey('pathWoodStairs_0'), 'woodStairs');
+  assert.equal(canonicalizePlatformOverlayKey('pathWoodStairs_0', 1), `pathWoodStairs_m_${ORTHO_DIR_E | ORTHO_DIR_W}_0`);
+  assert.equal(canonicalizePlatformOverlayKey('pathCliff_2', 0), 'pathCliff_2');
+});
+
+

@@ -9,6 +9,7 @@ import {
   getAnyFloorTileDataUrl,
   getAnyFloorTileLabel,
   getCombinedFloorTilesetVersion,
+  getRailedFloorDataUrl,
   subscribeAnyFloorTilesetLoaded,
 } from '../engine/floorSpriteRegistry';
 import {
@@ -16,14 +17,10 @@ import {
   ORTHO_DIR_E,
   ORTHO_DIR_W,
   ORTHO_TILE_CATEGORIES,
-  areOrthoFamiliesCompatible,
-  computeOrthoAutotileUpdates,
-  computeOrthoNeighborsRefresh,
   getOrthoFamilyFromKey,
   getOrthoTileDataUrl,
   getOrthoTileRegion,
   getOrthoTileRegionsByCategory,
-  isBridgeFloorKey,
   isOrthoStraightKey,
   resolveOrthoAutotile,
   type OrthoTileCategory,
@@ -38,21 +35,22 @@ import {
   MIN_CUSTOM_MAP_HEIGHT,
   MIN_CUSTOM_MAP_WIDTH,
   MIN_EDITABLE_LEVEL,
+  applyMapEditorCellAction,
   applyMapShapePreset,
-  autoConnectCustomRails,
   connectAllMapPaths,
   createDefaultCustomMap,
   createMapFromGameLevel,
   deleteLevelOverride,
+  getCellElevation,
   getCustomRailVisualMask,
   getGridLineCells,
   getOrthogonalGridLineCells,
   getMapSpawnPoints,
-  hasVoidCutouts,
+  isCellVoidBridged,
+  isCliffBlockedCell,
   isCustomMapPlayable,
-  isMapSpawnSafeTile,
-  isSpawnSafeTile,
   isVoidCell,
+  isWoodStairsCell,
   listSavedLevelOverrideNumbers,
   loadLevelOverride,
   loadSavedCustomMap,
@@ -68,8 +66,10 @@ import {
   generateRandomMapLayers,
   type CustomMapData,
   type MapShapePreset,
+  type TerrainElevation,
   type RandomGenerationLayers,
   type TileRotation,
+  type ToolMode,
 } from '../game/mapEditor';
 import { directionsToOrthoMask, getEditorRailPorts } from '../game/minecart';
 import { getWorldBiomeForLevel } from '../game/powerups';
@@ -80,20 +80,6 @@ interface MapEditorProps {
   onBack: () => void;
   onPlay: (map: CustomMapData) => void;
 }
-
-type ToolMode =
-  | 'paint'
-  | 'floor'
-  | 'eraseFloor'
-  | 'void'
-  | 'restoreVoid'
-  | 'rotate'
-  | 'rail'
-  | 'eraseRail'
-  | 'spawn1'
-  | 'spawn2'
-  | 'spawn3'
-  | 'spawn4';
 
 const LEVEL_OPTIONS: number[] = Array.from(
   { length: MAX_EDITABLE_LEVEL - MIN_EDITABLE_LEVEL + 1 },
@@ -194,6 +180,8 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
   const [selectedOrthoCategory, setSelectedOrthoCategory] = useState<OrthoTileCategory>('pathDirt');
   const [selectedFloorKey, setSelectedFloorKey] = useState<AnyFloorTileKey>('pathDirt_0');
   const [autoConnectOrtho, setAutoConnectOrtho] = useState<boolean>(true);
+  const [preserveRailings, setPreserveRailings] = useState<boolean>(true);
+  const [selectedElevation, setSelectedElevation] = useState<TerrainElevation>(1);
   const [autoConnectRails, setAutoConnectRails] = useState<boolean>(true);
   const [genLayers, setGenLayers] = useState<RandomGenerationLayers>({
     floors: true,
@@ -322,6 +310,27 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
     return urls;
   }, [atlasVersion, categoryRegions, map.floorTiles, quickFillRegions]);
 
+  const compositeUrls = useMemo(() => {
+    const urls = new Map<string, string>();
+    if (atlasVersion <= 0 || !map.platformOverlays) return urls;
+    for (let y = 0; y < map.height; y++) {
+      const overlayRow = map.platformOverlays[y];
+      if (!overlayRow) continue;
+      for (let x = 0; x < map.width; x++) {
+        const railingKey = overlayRow[x];
+        if (!railingKey) continue;
+        const floorKey = map.floorTiles[y]?.[x] ?? null;
+        const floorRot = map.floorRotations[y]?.[x] ?? 0;
+        const cacheKey = `${floorKey ?? ''}|${floorRot}|${railingKey}`;
+        if (!urls.has(cacheKey)) {
+          const url = getRailedFloorDataUrl(floorKey, floorRot, railingKey, 0);
+          if (url) urls.set(cacheKey, url);
+        }
+      }
+    }
+    return urls;
+  }, [atlasVersion, map.floorRotations, map.floorTiles, map.height, map.platformOverlays, map.width]);
+
   // Cache real pathRail_* sprite data URLs for the unified Rails palette & board grid
   const railSpriteUrls = useMemo(() => {
     const urls = new Map<OrthoTileKey, string>();
@@ -397,386 +406,19 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
     x: number,
     y: number,
     isInitialClick = false
-  ): { next: CustomMapData | null; notice?: string } => {
-    const usesCutouts = hasVoidCutouts(current.voidMask);
-    const cellIsVoid = isVoidCell(current.voidMask, x, y);
-    const protectedSpawn = usesCutouts || Boolean(current.customSpawns)
-      ? isMapSpawnSafeTile(x, y, current.tiles, current.voidMask, current.customSpawns)
-      : isSpawnSafeTile(x, y, current.width, current.height);
-    const existingRail = current.rails.find((r) => r.gx === x && r.gy === y);
-    const isBlockedWall = (cx: number, cy: number) => current.tiles[cy]?.[cx] === TileType.WALL;
-
-    if (mode === 'void') {
-      if (cellIsVoid) return { next: null };
-      const voidMask = current.voidMask.map((row, ry) => (ry === y ? [...row] : row));
-      const tiles = current.tiles.map((row, ry) => (ry === y ? [...row] : row));
-      const rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
-      const floorTiles = current.floorTiles.map((row, ry) => (ry === y ? [...row] : row));
-      const floorRotations = current.floorRotations.map((row, ry) => (ry === y ? [...row] : row));
-      voidMask[y][x] = true;
-      tiles[y][x] = TileType.WALL;
-      rotations[y][x] = 0;
-      floorTiles[y][x] = null;
-      floorRotations[y][x] = 0;
-      const rails = current.rails.filter((r) => r.gx !== x || r.gy !== y);
-      return { next: { ...current, voidMask, tiles, rotations, floorTiles, floorRotations, rails } };
-    }
-
-    if (mode === 'restoreVoid') {
-      if (!cellIsVoid) return { next: null };
-      const voidMask = current.voidMask.map((row, ry) => (ry === y ? [...row] : row));
-      const tiles = current.tiles.map((row, ry) => (ry === y ? [...row] : row));
-      const rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
-      const border = x === 0 || y === 0 || x === current.width - 1 || y === current.height - 1;
-      voidMask[y][x] = false;
-      tiles[y][x] = border ? TileType.WALL : TileType.EMPTY;
-      rotations[y][x] = 0;
-      return { next: { ...current, voidMask, tiles, rotations } };
-    }
-
-    const cellHasBridgeOnVoid = cellIsVoid && isBridgeFloorKey(current.floorTiles[y]?.[x]);
-    const canPlaceBridgeOnVoid = mode === 'floor' && isBridgeFloorKey(selectedFloorKey);
-    const canEditBridgeOnVoid =
-      cellHasBridgeOnVoid &&
-      (mode === 'eraseFloor' || mode === 'rotate' || mode === 'rail' || mode === 'eraseRail');
-
-    if (cellIsVoid && !canPlaceBridgeOnVoid && !canEditBridgeOnVoid) {
-      return {
-        next: null,
-        notice: 'Usá RESTAURAR para recuperar esta casilla recortada o elegí un puente para cruzar el vacío.',
-      };
-    }
-
-    if (mode === 'floor') {
-      const placingBridgeOnVoid = cellIsVoid && isBridgeFloorKey(selectedFloorKey);
-      const isBlockedForFloor = placingBridgeOnVoid
-        ? (cx: number, cy: number) => (cx === x && cy === y ? false : current.tiles[cy]?.[cx] === TileType.WALL)
-        : isBlockedWall;
-      const targetFamily = autoConnectOrtho ? getOrthoFamilyFromKey(selectedFloorKey) : null;
-      if (targetFamily) {
-        const isExplicitShape = !isOrthoStraightKey(selectedFloorKey);
-        let updates = computeOrthoAutotileUpdates(
-          current.floorTiles,
-          x,
-          y,
-          targetFamily,
-          current.voidMask,
-          {
-            floorRotations: current.floorRotations,
-            isBlockedCell: isBlockedForFloor,
-            preferredKey: selectedFloorKey,
-            preferredRotation: rotation,
-            forceExactPiece: isExplicitShape,
-          }
-        );
-
-        const hasUpdateDiff = (cand: typeof updates) =>
-          cand.some(
-            (u) =>
-              current.floorTiles[u.gy][u.gx] !== u.key ||
-              current.floorRotations[u.gy][u.gx] !== u.rotation
-          );
-
-        let anyDiff = hasUpdateDiff(updates) || (placingBridgeOnVoid && current.tiles[y][x] === TileType.WALL);
-
-        // Permissive single-click override: clicking an existing road/cross with a straight
-        // piece or rotated orientation that differs from the current cell lets you reshape it.
-        if (
-          !anyDiff &&
-          !isExplicitShape &&
-          isInitialClick &&
-          areOrthoFamiliesCompatible(getOrthoFamilyFromKey(current.floorTiles[y][x]), targetFamily) &&
-          (current.floorTiles[y][x] !== selectedFloorKey || current.floorRotations[y][x] !== rotation)
-        ) {
-          updates = computeOrthoAutotileUpdates(
-            current.floorTiles,
-            x,
-            y,
-            targetFamily,
-            current.voidMask,
-            {
-              floorRotations: current.floorRotations,
-              isBlockedCell: isBlockedForFloor,
-              preferredKey: selectedFloorKey,
-              preferredRotation: rotation,
-              forceExactPiece: true,
-            }
-          );
-          anyDiff = hasUpdateDiff(updates);
-        }
-
-        if (!anyDiff || updates.length === 0) return { next: null };
-        const floorTiles = current.floorTiles.map((row) => [...row]);
-        const floorRotations = current.floorRotations.map((row) => [...row]);
-        for (const u of updates) {
-          floorTiles[u.gy][u.gx] = u.key;
-          floorRotations[u.gy][u.gx] = u.rotation;
-        }
-        if (placingBridgeOnVoid && current.tiles[y][x] === TileType.WALL) {
-          const tiles = current.tiles.map((row, ry) => (ry === y ? [...row] : row));
-          const rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
-          tiles[y][x] = TileType.EMPTY;
-          rotations[y][x] = 0;
-          return { next: { ...current, tiles, rotations, floorTiles, floorRotations } };
-        }
-        return { next: { ...current, floorTiles, floorRotations } };
-      }
-
-      const floorTiles = current.floorTiles.map((row, ry) => (ry === y ? [...row] : row));
-      const floorRotations = current.floorRotations.map((row, ry) => (ry === y ? [...row] : row));
-      let changedCell = false;
-      if (floorTiles[y][x] !== selectedFloorKey || floorRotations[y][x] !== rotation) {
-        floorTiles[y][x] = selectedFloorKey;
-        floorRotations[y][x] = rotation;
-        changedCell = true;
-      }
-
-      let neighborsUpdated = false;
-      if (autoConnectOrtho) {
-        const updates = computeOrthoNeighborsRefresh(
-          floorTiles,
-          x,
-          y,
-          current.voidMask,
-          { floorRotations, isBlockedCell: isBlockedForFloor }
-        );
-        for (const u of updates) {
-          if (floorTiles[u.gy][u.gx] !== u.key || floorRotations[u.gy][u.gx] !== u.rotation) {
-            floorTiles[u.gy][u.gx] = u.key;
-            floorRotations[u.gy][u.gx] = u.rotation;
-            neighborsUpdated = true;
-          }
-        }
-      }
-
-      const reopenedVoid = placingBridgeOnVoid && current.tiles[y][x] === TileType.WALL;
-      if (!changedCell && !neighborsUpdated && !reopenedVoid) return { next: null };
-      if (reopenedVoid) {
-        const tiles = current.tiles.map((row, ry) => (ry === y ? [...row] : row));
-        const rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
-        tiles[y][x] = TileType.EMPTY;
-        rotations[y][x] = 0;
-        return { next: { ...current, tiles, rotations, floorTiles, floorRotations } };
-      }
-      return { next: { ...current, floorTiles, floorRotations } };
-    }
-
-    if (mode === 'eraseFloor') {
-      const prevKey = current.floorTiles[y][x];
-      if (prevKey === null) return { next: null };
-      const floorTiles = current.floorTiles.map((row) => [...row]);
-      const floorRotations = current.floorRotations.map((row) => [...row]);
-      floorTiles[y][x] = null;
-      floorRotations[y][x] = 0;
-
-      let tiles = current.tiles;
-      let rotations = current.rotations;
-      let rails = current.rails;
-      if (cellHasBridgeOnVoid) {
-        tiles = current.tiles.map((row, ry) => (ry === y ? [...row] : row));
-        rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
-        tiles[y][x] = TileType.WALL;
-        rotations[y][x] = 0;
-        rails = current.rails.filter((r) => r.gx !== x || r.gy !== y);
-        if (autoConnectRails && rails.length !== current.rails.length) {
-          rails = autoConnectCustomRails(rails, { x, y });
-        }
-      }
-
-      // Refresh neighboring orthogonal autotiles so erased junctions/bridges cap cleanly
-      if (autoConnectOrtho) {
-        const updates = computeOrthoNeighborsRefresh(
-          floorTiles,
-          x,
-          y,
-          current.voidMask,
-          { floorRotations, isBlockedCell: (cx, cy) => tiles[cy]?.[cx] === TileType.WALL }
-        );
-        for (const u of updates) {
-          floorTiles[u.gy][u.gx] = u.key;
-          floorRotations[u.gy][u.gx] = u.rotation;
-        }
-      }
-      return { next: { ...current, tiles, rotations, floorTiles, floorRotations, rails } };
-    }
-
-    if (mode === 'rail') {
-      if (protectedSpawn) {
-        return { next: null, notice: 'Las zonas de aparición deben quedar libres.' };
-      }
-      if (current.tiles[y][x] !== TileType.EMPTY) {
-        return { next: null, notice: 'Los rieles se colocan sobre suelo libre o puentes.' };
-      }
-      if (
-        !autoConnectRails &&
-        existingRail &&
-        existingRail.kind === selectedRail &&
-        existingRail.rotation === rotation
-      ) {
-        return { next: null };
-      }
-      const nextRailsRaw = [
-        ...current.rails.filter((r) => r.gx !== x || r.gy !== y),
-        { gx: x, gy: y, kind: selectedRail, rotation },
-      ];
-      const nextRails = autoConnectRails
-        ? autoConnectCustomRails(nextRailsRaw, { x, y })
-        : nextRailsRaw;
-      const unchanged =
-        nextRails.length === current.rails.length &&
-        nextRails.every((nr) => {
-          const prev = current.rails.find((r) => r.gx === nr.gx && r.gy === nr.gy);
-          return prev && prev.kind === nr.kind && prev.rotation === nr.rotation;
-        });
-      if (unchanged) return { next: null };
-      return {
-        next: {
-          ...current,
-          rails: nextRails,
-        },
-      };
-    }
-
-    if (mode === 'eraseRail') {
-      if (!existingRail) return { next: null };
-      const filtered = current.rails.filter((r) => r.gx !== x || r.gy !== y);
-      const nextRails = autoConnectRails ? autoConnectCustomRails(filtered, { x, y }) : filtered;
-      return {
-        next: {
-          ...current,
-          rails: nextRails,
-        },
-      };
-    }
-
-    if (mode === 'rotate') {
-      if (existingRail) {
-        return {
-          next: {
-            ...current,
-            rails: current.rails.map((r) =>
-              r.gx === x && r.gy === y
-                ? { ...r, rotation: ((r.rotation + 1) % 4) as TileRotation }
-                : r
-            ),
-          },
-        };
-      }
-      if (!cellHasBridgeOnVoid && current.tiles[y][x] !== TileType.EMPTY) {
-        const rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
-        rotations[y][x] = ((rotations[y][x] + 1) % 4) as TileRotation;
-        return { next: { ...current, rotations } };
-      }
-      const floorKey = current.floorTiles[y][x];
-      if (floorKey !== null) {
-        const nextRot = ((current.floorRotations[y][x] + 1) % 4) as TileRotation;
-        const floorRotations = current.floorRotations.map((row) => [...row]);
-        const floorTiles = current.floorTiles.map((row) => [...row]);
-        floorRotations[y][x] = nextRot;
-
-        const rotFamily = autoConnectOrtho ? getOrthoFamilyFromKey(floorKey) : null;
-        if (rotFamily) {
-          const isBlockedForRot = cellHasBridgeOnVoid
-            ? (cx: number, cy: number) => (cx === x && cy === y ? false : current.tiles[cy]?.[cx] === TileType.WALL)
-            : isBlockedWall;
-          const updates = computeOrthoAutotileUpdates(
-            current.floorTiles,
-            x,
-            y,
-            rotFamily,
-            current.voidMask,
-            {
-              floorRotations: current.floorRotations,
-              isBlockedCell: isBlockedForRot,
-              preferredKey: floorKey,
-              preferredRotation: nextRot,
-              forceExactPiece: true,
-            }
-          );
-          for (const u of updates) {
-            floorTiles[u.gy][u.gx] = u.key;
-            floorRotations[u.gy][u.gx] = u.rotation;
-          }
-          return { next: { ...current, floorTiles, floorRotations } };
-        }
-        return { next: { ...current, floorRotations } };
-      }
-      return { next: null };
-    }
-
-    if (mode === 'spawn1' || mode === 'spawn2' || mode === 'spawn3' || mode === 'spawn4') {
-      if (cellIsVoid || current.tiles[y][x] === TileType.WALL) {
-        return { next: null, notice: 'Los personajes no pueden reaparecer sobre muros sólidos o vacío.' };
-      }
-      const pIdx = mode === 'spawn1' ? 0 : mode === 'spawn2' ? 1 : mode === 'spawn3' ? 2 : 3;
-      const spawns = [...getMapSpawnPoints(current.tiles, current.voidMask, current.customSpawns)];
-      spawns[pIdx] = { x, y };
-      let tiles = current.tiles;
-      let rotations = current.rotations;
-      let rails = current.rails;
-      if (current.tiles[y][x] === TileType.BLOCK) {
-        tiles = current.tiles.map((row, ry) => (ry === y ? [...row] : row));
-        rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
-        tiles[y][x] = TileType.EMPTY;
-        rotations[y][x] = 0;
-      }
-      if (rails.some((r) => r.gx === x && r.gy === y)) {
-        rails = rails.filter((r) => r.gx !== x || r.gy !== y);
-      }
-      return {
-        next: {
-          ...current,
-          tiles,
-          rotations,
-          rails,
-          customSpawns: spawns,
-        },
-        notice: `Posición de reaparición J${pIdx + 1} ajustada a (${x + 1}, ${y + 1}).`,
-      };
-    }
-
-    // Paint block/wall/empty
-    if (protectedSpawn && selectedTile !== TileType.EMPTY) {
-      return { next: null, notice: 'Mantené libres las zonas de aparición y sus pasillos.' };
-    }
-    if (
-      current.tiles[y][x] === selectedTile &&
-      (selectedTile === TileType.EMPTY || current.rotations[y][x] === rotation)
-    ) {
-      return { next: null };
-    }
-    const prevTile = current.tiles[y][x];
-    const tiles = current.tiles.map((row, ry) => (ry === y ? [...row] : row));
-    const rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
-    tiles[y][x] = selectedTile;
-    rotations[y][x] = selectedTile === TileType.EMPTY ? 0 : rotation;
-    const rails =
-      selectedTile === TileType.EMPTY
-        ? current.rails
-        : current.rails.filter((r) => r.gx !== x || r.gy !== y);
-
-    if (autoConnectOrtho && (prevTile === TileType.WALL || selectedTile === TileType.WALL)) {
-      const floorTiles = current.floorTiles.map((row) => [...row]);
-      const floorRotations = current.floorRotations.map((row) => [...row]);
-      const updates = computeOrthoNeighborsRefresh(
-        floorTiles,
-        x,
-        y,
-        current.voidMask,
-        {
-          floorRotations,
-          isBlockedCell: (cx, cy) => tiles[cy]?.[cx] === TileType.WALL,
-        }
-      );
-      for (const u of updates) {
-        floorTiles[u.gy][u.gx] = u.key;
-        floorRotations[u.gy][u.gx] = u.rotation;
-      }
-      return { next: { ...current, tiles, rotations, rails, floorTiles, floorRotations } };
-    }
-
-    return { next: { ...current, tiles, rotations, rails } };
-  };
+  ): { next: CustomMapData | null; notice?: string } =>
+    applyMapEditorCellAction(current, x, y, {
+      mode,
+      selectedTile,
+      selectedRail,
+      selectedFloorKey,
+      selectedElevation,
+      rotation,
+      autoConnectOrtho,
+      autoConnectRails,
+      preserveRailings,
+      isInitialClick,
+    });
 
   const applyShape = (shape: MapShapePreset) => {
     const next = applyMapShapePreset(map, shape);
@@ -798,7 +440,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
 
   const applySealPerimeter = () => {
     const tiles = map.tiles.map((row) => [...row]);
-    ensureSolidPerimeterWalls(tiles, map.voidMask, map.floorTiles);
+    ensureSolidPerimeterWalls(tiles, map.voidMask, map.floorTiles, map.platformOverlays);
     const rails = map.rails.filter((r) => tiles[r.gy]?.[r.gx] === TileType.EMPTY);
     applyImmediate({ ...map, tiles, rails });
     setStatus('Muros perimetrales asegurados en todos los bordes exteriores y límites sin puente.');
@@ -1269,8 +911,70 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                 </button>
               </div>
 
+              <button
+                type="button"
+                aria-pressed={preserveRailings}
+                onClick={() => setPreserveRailings((prev) => !prev)}
+                title="Al pintar otro suelo sobre escaleras, puentes con baranda, bordes de terreno o precipicios, mantiene sus barandas y precipicios"
+                className={
+                  'mb-2 flex w-full items-center justify-between rounded-md border px-2 py-1.5 text-[10px] font-bold transition ' +
+                  (preserveRailings
+                    ? 'border-amber-300/80 bg-amber-500/15 text-amber-100'
+                    : 'border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800')
+                }
+              >
+                <span>Mantener barandas y precipicios</span>
+                <span className="text-[9px] uppercase tracking-wider">
+                  {preserveRailings ? 'ACTIVO' : 'MANUAL'}
+                </span>
+              </button>
+
+              <div className="mb-2 rounded-md border border-slate-700/90 bg-slate-950/70 p-1.5">
+                <div className="mb-1 flex items-center justify-between">
+                  <span className="text-[9px] font-bold uppercase tracking-wider text-sky-200/90">
+                    Altura del terreno
+                  </span>
+                  <span className="text-[8px] text-slate-400">
+                    {mode === 'elevation' ? 'Pincel activo' : 'Elegí nivel'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1" role="group" aria-label="Altura del terreno">
+                  {([
+                    { level: 0 as TerrainElevation, label: 'Normal', hint: 'Nivel 0 (suelo base)' },
+                    { level: 1 as TerrainElevation, label: 'Elevado', hint: 'Nivel 1 (terraza elevada, requiere escalera)' },
+                    { level: 2 as TerrainElevation, label: 'Superior', hint: 'Nivel 2 (desnivel superior, requiere escalera)' },
+                  ]).map((opt) => {
+                    const active = mode === 'elevation' && selectedElevation === opt.level;
+                    return (
+                      <button
+                        key={opt.level}
+                        type="button"
+                        aria-pressed={active}
+                        title={opt.hint}
+                        onClick={() => {
+                          setSelectedElevation(opt.level);
+                          setMode('elevation');
+                        }}
+                        className={
+                          'rounded border px-1 py-1 text-[9px] font-bold transition ' +
+                          (active
+                            ? opt.level === 2
+                              ? 'border-amber-300 bg-amber-500/25 text-amber-100'
+                              : opt.level === 1
+                                ? 'border-sky-300 bg-sky-500/25 text-sky-100'
+                                : 'border-emerald-300 bg-emerald-500/20 text-emerald-100'
+                            : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800')
+                        }
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <p className="mb-1 text-[9px] font-bold uppercase tracking-wider text-amber-200/90">
-                Pasto, rellenos y caminos (89)
+                Pasto, rellenos, caminos y precipicios
               </p>
               <div
                 className="mb-2 grid grid-cols-2 gap-1"
@@ -1838,10 +1542,19 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                 {map.tiles.map((row, y) =>
                   row.map((tile, x) => {
                     const cellVoid = isVoidCell(map.voidMask, x, y);
-                    const cellBridgedVoid = cellVoid && isBridgeFloorKey(map.floorTiles[y]?.[x]);
+                    const cellBridgedVoid = cellVoid && isCellVoidBridged(map, x, y);
+                    const railingKey =
+                      cellVoid && !cellBridgedVoid ? null : (map.platformOverlays?.[y]?.[x] ?? null);
                     const floorKey = cellVoid && !cellBridgedVoid ? null : (map.floorTiles[y]?.[x] ?? null);
                     const floorRot = map.floorRotations[y]?.[x] ?? 0;
-                    const floorUrl = floorKey ? spriteUrls.get(floorKey) ?? null : null;
+                    const compositeKey = railingKey ? `${floorKey ?? ''}|${floorRot}|${railingKey}` : null;
+                    const compositeUrl = compositeKey ? (compositeUrls.get(compositeKey) ?? null) : null;
+                    const floorUrl = railingKey
+                      ? (compositeUrl ?? getOrthoTileDataUrl(railingKey))
+                      : floorKey
+                        ? (spriteUrls.get(floorKey) ?? null)
+                        : null;
+                    const renderFloorRot = railingKey ? 0 : floorRot;
                     const rail = cellVoid && !cellBridgedVoid ? undefined : railMap.get(`${x},${y}`);
                     const railVisual = rail
                       ? resolveOrthoAutotile('rail', getCustomRailVisualMask(rail, railMap), x, y)
@@ -1850,6 +1563,12 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                     const railHoriz = railVisual
                       ? (railVisual.mask & (ORTHO_DIR_E | ORTHO_DIR_W)) !== 0
                       : false;
+                    const cellElevation = cellVoid && !cellBridgedVoid ? 0 : getCellElevation(map, x, y);
+                    const cellIsCliff =
+                      !cellVoid && isCliffBlockedCell(map.floorTiles, map.platformOverlays, x, y);
+                    const cellIsWoodStairs = isWoodStairsCell(map.floorTiles, map.platformOverlays, x, y);
+                    const southElev = y + 1 < map.height ? getCellElevation(map, x, y + 1) : 0;
+                    const showElevLip = !cellVoid && cellElevation > 0 && cellElevation > southElev;
                     const spawn = cellVoid ? -1 : (spawnLookup.get(`${x},${y}`) ?? -1);
                     const baseLabel = cellBridgedVoid
                       ? 'Puente sobre vacío'
@@ -1859,10 +1578,17 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                           ? 'Muro'
                           : tile === TileType.BLOCK
                             ? 'Bloque rompible'
-                            : 'Suelo';
+                            : cellIsCliff
+                              ? 'Precipicio no transitable'
+                              : cellIsWoodStairs
+                                ? 'Escalera madera (solo bomberman)'
+                                : 'Suelo';
+                    const railingInfo = railingKey ? getAnyFloorTileLabel(railingKey) : null;
                     const floorInfo = floorKey ? getAnyFloorTileLabel(floorKey) : null;
                     const cellLabel = [
                       `Fila ${y + 1}, columna ${x + 1}: ${baseLabel}`,
+                      cellElevation > 0 ? `altura ${cellElevation}` : '',
+                      railingInfo ? `baranda ${railingInfo}` : '',
                       floorInfo ? `sprite ${floorInfo}` : '',
                       rail ? `riel ${rail.kind}` : '',
                     ]
@@ -1881,7 +1607,18 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                         aria-label={cellLabel}
                         title={cellLabel}
                         className="relative aspect-square min-w-0 overflow-hidden rounded-[2px] border p-0"
-                        style={cellVoid ? VOID_CELL_STYLE : tileStyle(TileType.EMPTY, Boolean(floorUrl))}
+                        style={
+                          cellVoid
+                            ? VOID_CELL_STYLE
+                            : {
+                                ...tileStyle(TileType.EMPTY, Boolean(floorUrl)),
+                                ...(cellElevation === 2
+                                  ? { boxShadow: 'inset 0 2px 0 rgba(254,243,199,0.55)' }
+                                  : cellElevation === 1
+                                    ? { boxShadow: 'inset 0 2px 0 rgba(186,230,253,0.42)' }
+                                    : {}),
+                              }
+                        }
                       >
                         {(!cellVoid || cellBridgedVoid) && floorUrl && (
                           <img
@@ -1892,9 +1629,41 @@ export const MapEditor: React.FC<MapEditorProps> = ({ onBack, onPlay }) => {
                             className="pointer-events-none absolute inset-0 h-full w-full object-cover"
                             style={{
                               imageRendering: 'pixelated',
-                              transform: floorRot ? `rotate(${floorRot * 90}deg)` : undefined,
+                              transform: renderFloorRot ? `rotate(${renderFloorRot * 90}deg)` : undefined,
                             }}
                           />
+                        )}
+                        {showElevLip && (
+                          <span
+                            aria-hidden="true"
+                            className={
+                              'pointer-events-none absolute inset-x-0 bottom-0 ' +
+                              (cellElevation === 2
+                                ? 'h-[6px] bg-slate-800/90 border-t border-amber-200/40'
+                                : 'h-[4px] bg-slate-800/80 border-t border-sky-200/35')
+                            }
+                          />
+                        )}
+                        {cellElevation > 0 && !cellVoid && (
+                          <span
+                            aria-hidden="true"
+                            className={
+                              'pointer-events-none absolute right-[2px] top-[2px] rounded px-[2px] text-[7px] font-black leading-tight ' +
+                              (cellElevation === 2
+                                ? 'bg-amber-500/85 text-slate-950'
+                                : 'bg-sky-400/85 text-slate-950')
+                            }
+                          >
+                            +{cellElevation}
+                          </span>
+                        )}
+                        {cellIsCliff && (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute bottom-[2px] left-[2px] rounded bg-rose-950/85 px-[2px] text-[6px] font-black leading-tight text-rose-200"
+                          >
+                            ×
+                          </span>
                         )}
                         {(!cellVoid || cellBridgedVoid) &&
                           tile !== TileType.EMPTY &&

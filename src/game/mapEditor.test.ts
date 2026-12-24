@@ -10,18 +10,24 @@ import {
   LEGACY_CUSTOM_MAP_STORAGE_KEY,
   LEGACY_CUSTOM_MAP_V2_STORAGE_KEY,
   MAP_SHAPE_PRESETS,
+  applyMapEditorCellAction,
   applyMapShapePreset,
   autoConnectCustomRails,
   connectAllMapPaths,
   createDefaultCustomMap,
   createMapFromGameLevel,
   deleteLevelOverride,
+  getCellElevation,
   getCustomRailVisualMask,
   getGridLineCells,
   getOrthogonalGridLineCells,
   getMapSpawnPoints,
   hasVoidCutouts,
+  isAnyStairsCell,
+  isCellVoidBridged,
+  isCliffBlockedCell,
   isCustomMapPlayable,
+  isWoodStairsCell,
   listSavedLevelOverrideNumbers,
   loadLevelOverride,
   loadSavedCustomMap,
@@ -40,7 +46,7 @@ import {
   getMapSpawnSafeTiles,
   type MapStorage,
 } from './mapEditor';
-import { ORTHO_DIR_E, ORTHO_DIR_S, ORTHO_DIR_W } from '../engine/orthogonalAutotileAtlas';
+import { ORTHO_DIR_E, ORTHO_DIR_N, ORTHO_DIR_S, ORTHO_DIR_W } from '../engine/orthogonalAutotileAtlas';
 
 function memoryStorage(initial: Record<string, string> = {}): MapStorage {
   const values = new Map(Object.entries(initial));
@@ -718,6 +724,220 @@ test('ensureSolidPerimeterWalls keeps bridged void cells walkable and persists b
   assert.equal(loaded.tiles[5][7], TileType.EMPTY);
   assert.deepEqual(loaded.rails, [{ gx: 7, gy: 5, kind: 'straight', rotation: 1 }]);
 });
+
+test('custom interior floors inside stone stairs & wooden bridges preserve railings across editing, void bridges, resize and save/load', () => {
+  const storage = memoryStorage();
+  let map = createDefaultCustomMap(16, 16);
+  // Clear a few interior pillars so a 3-way stair junction sits in open space
+  map.tiles[4][4] = TileType.EMPTY;
+  map.tiles[6][4] = TileType.EMPTY;
+
+  // Build a T-shaped stone stairs intersection around (5, 5): N(5,4), S(5,6), W(4,5), center(5,5)
+  for (const pt of [
+    { x: 5, y: 4 },
+    { x: 5, y: 5 },
+    { x: 5, y: 6 },
+    { x: 4, y: 5 },
+  ]) {
+    const res = applyMapEditorCellAction(map, pt.x, pt.y, {
+      mode: 'floor',
+      selectedFloorKey: 'pathBridge_8',
+      preserveRailings: true,
+    });
+    assert.ok(res.next);
+    map = res.next;
+  }
+  assert.equal(map.floorTiles[5][5], `pathStairs_m_${ORTHO_DIR_N | ORTHO_DIR_S | ORTHO_DIR_W}_0`);
+
+  // Paint cobble_0 onto center (5, 5) with preserveRailings: true -> balustrade preserved in platformOverlays!
+  const cobblePaint = applyMapEditorCellAction(map, 5, 5, {
+    mode: 'floor',
+    selectedFloorKey: 'cobble_0',
+    preserveRailings: true,
+    isInitialClick: true,
+  });
+  assert.ok(cobblePaint.next);
+  map = cobblePaint.next;
+  assert.equal(map.floorTiles[5][5], 'cobble_0');
+  assert.equal(
+    map.platformOverlays?.[5]?.[5],
+    `pathStairs_m_${ORTHO_DIR_N | ORTHO_DIR_S | ORTHO_DIR_W}_0`
+  );
+  // Neighboring plain stair at (4, 5) stays stair-connected cleanly
+  assert.equal(map.floorTiles[5][4], `pathStairs_m_${ORTHO_DIR_E}_0`);
+
+  // Extend the stair east to (6, 5) -> customized center (5, 5) auto-updates its platformOverlay to 4-way cross while keeping cobble_0!
+  const extendEast = applyMapEditorCellAction(map, 6, 5, {
+    mode: 'floor',
+    selectedFloorKey: 'pathBridge_8',
+    preserveRailings: true,
+  });
+  assert.ok(extendEast.next);
+  map = extendEast.next;
+  assert.equal(map.floorTiles[5][5], 'cobble_0');
+  assert.equal(
+    map.platformOverlays?.[5]?.[5],
+    `pathStairs_m_${ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_S | ORTHO_DIR_W}_0`
+  );
+
+  // Swap railing style on (5, 5) from stone stairs -> wooden bridge while keeping cobble_0 interior
+  const swapToWood = applyMapEditorCellAction(map, 5, 5, {
+    mode: 'floor',
+    selectedFloorKey: 'pathBridge_0',
+    preserveRailings: true,
+    isInitialClick: true,
+  });
+  assert.ok(swapToWood.next);
+  map = swapToWood.next;
+  assert.equal(map.floorTiles[5][5], 'cobble_0');
+  assert.equal(
+    map.platformOverlays?.[5]?.[5],
+    `pathBridge_m_${ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_S | ORTHO_DIR_W}_0`
+  );
+
+  // Rotate custom interior floor inside (5, 5) preserves railing overlay
+  const rotCustom = applyMapEditorCellAction(map, 5, 5, {
+    mode: 'rotate',
+    preserveRailings: true,
+  });
+  assert.ok(rotCustom.next);
+  map = rotCustom.next;
+  assert.equal(map.floorTiles[5][5], 'cobble_0');
+  assert.equal(map.floorRotations[5][5], 1);
+  assert.equal(
+    map.platformOverlays?.[5]?.[5],
+    `pathBridge_m_${ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_S | ORTHO_DIR_W}_0`
+  );
+
+  // Void bridge customization: carve a 3-cell vertical moat at x=9 (y=4..6) -> bridge (9, 5) -> paint fortress_0 inside -> stays bridged/walkable over void!
+  for (const vy of [4, 5, 6]) {
+    map = applyMapEditorCellAction(map, 9, vy, { mode: 'void' }).next!;
+  }
+  assert.equal(map.voidMask[5][9], true);
+  map = applyMapEditorCellAction(map, 9, 5, {
+    mode: 'floor',
+    selectedFloorKey: 'pathBridge_0',
+    preserveRailings: true,
+  }).next!;
+  assert.equal(map.tiles[5][9], TileType.EMPTY);
+  map = applyMapEditorCellAction(map, 9, 5, {
+    mode: 'floor',
+    selectedFloorKey: 'fortress_0',
+    preserveRailings: true,
+  }).next!;
+  assert.equal(map.floorTiles[5][9], 'fortress_0');
+  assert.equal(map.platformOverlays?.[5]?.[9], 'pathBridge_0');
+  assert.equal(isCellVoidBridged(map, 9, 5), true);
+  assert.equal(map.tiles[5][9], TileType.EMPTY);
+
+  // Save/load & resize preserve platformOverlays and custom void bridge floors
+  assert.equal(saveCustomMap(map, storage), true);
+  const loaded = loadSavedCustomMap(storage);
+  assert.ok(loaded);
+  assert.equal(loaded.floorTiles[5][5], 'cobble_0');
+  assert.equal(
+    loaded.platformOverlays?.[5]?.[5],
+    `pathBridge_m_${ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_S | ORTHO_DIR_W}_0`
+  );
+  assert.equal(loaded.floorTiles[5][9], 'fortress_0');
+  assert.equal(loaded.platformOverlays?.[5]?.[9], 'pathBridge_0');
+  assert.equal(loaded.tiles[5][9], TileType.EMPTY);
+
+  const resized = resizeCustomMap(loaded, 20, 20);
+  assert.equal(resized.floorTiles[5][5], 'cobble_0');
+  assert.equal(resized.platformOverlays?.[5]?.[9], 'pathBridge_0');
+  assert.equal(connectAllMapPaths(resized).floorTiles[5][5], 'cobble_0');
+
+  // Single initial click with same platform family resets customized cell back to plain bridge
+  const resetPlain = applyMapEditorCellAction(loaded, 5, 5, {
+    mode: 'floor',
+    selectedFloorKey: 'pathBridge_0',
+    preserveRailings: true,
+    isInitialClick: true,
+  });
+  assert.ok(resetPlain.next);
+  assert.equal(resetPlain.next.platformOverlays?.[5]?.[5] ?? null, null);
+  assert.equal(
+    resetPlain.next.floorTiles[5][5],
+    `pathBridge_m_${ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_S | ORTHO_DIR_W}_0`
+  );
+
+  // Erasing void bridge clears both floorTiles and platformOverlays, restoring WALL
+  const erasedVoid = applyMapEditorCellAction(loaded, 9, 5, { mode: 'eraseFloor' });
+  assert.ok(erasedVoid.next);
+  assert.equal(erasedVoid.next.floorTiles[5][9], null);
+  assert.equal(erasedVoid.next.platformOverlays?.[5]?.[9] ?? null, null);
+  assert.equal(erasedVoid.next.tiles[5][9], TileType.WALL);
+
+  // preserveRailings: false overwrites plain stair cleanly and caps neighboring stair
+  const overwriteNoKeep = applyMapEditorCellAction(loaded, 5, 4, {
+    mode: 'floor',
+    selectedFloorKey: 'cobble_0',
+    preserveRailings: false,
+  });
+  assert.ok(overwriteNoKeep.next);
+  assert.equal(overwriteNoKeep.next.floorTiles[4][5], 'cobble_0');
+  assert.equal(overwriteNoKeep.next.platformOverlays?.[4]?.[5] ?? null, null);
+});
+
+test('precipicios, bordes terreno preservation, escaleras madera, and 3-tier elevation persist across resize and save/load', () => {
+  const storage = memoryStorage();
+  let map = createDefaultCustomMap(15, 13);
+  for (let y = 1; y < 12; y++) {
+    for (let x = 1; x < 14; x++) {
+      map.tiles[y][x] = TileType.EMPTY;
+    }
+  }
+
+  // Paint a stone cliff at (4, 4) -> non-walkable; paint custom floor cobble_0 over it with preserveRailings: true -> cliff kept!
+  map = applyMapEditorCellAction(map, 4, 4, {
+    mode: 'floor',
+    selectedFloorKey: 'pathCliff_2',
+    preserveRailings: true,
+  }).next!;
+  assert.equal(isCliffBlockedCell(map.floorTiles, map.platformOverlays, 4, 4), true);
+
+  map = applyMapEditorCellAction(map, 4, 4, {
+    mode: 'floor',
+    selectedFloorKey: 'cobble_0',
+    preserveRailings: true,
+    isInitialClick: true,
+  }).next!;
+  assert.equal(map.floorTiles[4][4], 'cobble_0');
+  assert.equal(map.platformOverlays?.[4]?.[4], 'pathCliff_2');
+  assert.equal(isCliffBlockedCell(map.floorTiles, map.platformOverlays, 4, 4), true);
+
+  // Paint wooden stairs at (5, 4) -> recognized as wood stairs & stairs
+  map = applyMapEditorCellAction(map, 5, 4, {
+    mode: 'floor',
+    selectedFloorKey: 'pathWoodStairs_0',
+    preserveRailings: true,
+  }).next!;
+  assert.equal(isWoodStairsCell(map.floorTiles, map.platformOverlays, 5, 4), true);
+  assert.equal(isAnyStairsCell(map.floorTiles, map.platformOverlays, 5, 4), true);
+
+  // Paint 3-tier elevation: elevated (1) at (5, 3) and upper terrace (2) at (5, 2)
+  map = applyMapEditorCellAction(map, 5, 3, { mode: 'elevation', selectedElevation: 1 }).next!;
+  map = applyMapEditorCellAction(map, 5, 2, { mode: 'elevation', selectedElevation: 2 }).next!;
+  assert.equal(getCellElevation(map, 5, 3), 1);
+  assert.equal(getCellElevation(map, 5, 2), 2);
+  assert.equal(getCellElevation(map, 5, 4), 0);
+
+  // Save/load and resize preserve platformOverlays (cliff) & elevationMap (0/1/2)
+  assert.equal(saveCustomMap(map, storage), true);
+  const loaded = loadSavedCustomMap(storage);
+  assert.ok(loaded);
+  assert.equal(loaded.platformOverlays?.[4]?.[4], 'pathCliff_2');
+  assert.equal(getCellElevation(loaded, 5, 3), 1);
+  assert.equal(getCellElevation(loaded, 5, 2), 2);
+
+  const resized = resizeCustomMap(loaded, 18, 16);
+  assert.equal(getCellElevation(resized, 5, 3), 1);
+  assert.equal(getCellElevation(resized, 5, 2), 2);
+  assert.equal(isCliffBlockedCell(resized.floorTiles, resized.platformOverlays, 4, 4), true);
+});
+
+
 
 
 

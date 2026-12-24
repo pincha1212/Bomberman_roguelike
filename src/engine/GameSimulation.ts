@@ -2,12 +2,17 @@ import { createRng, generateArcadeStage } from '../game/dungeon';
 import {
   getMapSpawnPoints,
   hasVoidCutouts,
+  isAnyStairsCell,
+  isCliffBlockedCell,
   isCustomMapPlayable,
+  isWoodStairsCell,
   loadLevelOverride,
   normalizeCustomMapData,
   type CustomMapData,
+  type TerrainElevation,
 } from '../game/mapEditor';
 import type { AnyFloorTileKey } from './floorSpriteRegistry';
+import type { OrthoTileKey } from './orthogonalAutotileAtlas';
 import { getBotRosterExcluding, getCharacterDef } from '../game/characters';
 import { ExplosionAfterglow } from '../game/lighting';
 import {
@@ -290,6 +295,10 @@ export class GameSimulation {
   private tileRotations: number[][] = [];
   private floorSprites: (AnyFloorTileKey | null)[][] = [];
   private floorRotations: number[][] = [];
+  private platformOverlays: (OrthoTileKey | null)[][] = [];
+  private elevationMap: TerrainElevation[][] = [];
+  private cliffBlockedKeys = new Set<string>();
+  private woodStairsBlockedKeys = new Set<string>();
   private voidMask: boolean[][] = [];
   private activeCustomMap: CustomMapData | null = null;
   /** Extended collision grid used only by players and their bombs on the main floor. */
@@ -1398,6 +1407,67 @@ export class GameSimulation {
     return blocked;
   }
 
+  private getElevationAt(gx: number, gy: number): TerrainElevation {
+    const v = this.elevationMap?.[gy]?.[gx];
+    return v === 1 || v === 2 ? v : 0;
+  }
+
+  private rebuildTerrainRuleSets(): void {
+    this.cliffBlockedKeys.clear();
+    this.woodStairsBlockedKeys.clear();
+    const h = this.tiles.length;
+    const w = this.tiles[0]?.length ?? 0;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (isCliffBlockedCell(this.floorSprites, this.platformOverlays, x, y)) {
+          this.cliffBlockedKeys.add(`${x},${y}`);
+        } else if (isWoodStairsCell(this.floorSprites, this.platformOverlays, x, y)) {
+          this.woodStairsBlockedKeys.add(`${x},${y}`);
+        }
+      }
+    }
+  }
+
+  private getTerrainBlockedRectsForPlayer(
+    x: number,
+    y: number,
+    width: number,
+    height: number
+  ): Array<{ x: number; y: number; width: number; height: number }> {
+    const rects: Array<{ x: number; y: number; width: number; height: number }> = [];
+    if (this.cliffBlockedKeys.size === 0 && this.elevationMap.length === 0) return rects;
+    const h = this.tiles.length;
+    const w = this.tiles[0]?.length ?? 0;
+    const cx = Math.floor((x + width / 2) / TILE_SIZE);
+    const cy = Math.floor((y + height / 2) / TILE_SIZE);
+    const curElev = this.getElevationAt(cx, cy);
+    const curOnStairs = isAnyStairsCell(this.floorSprites, this.platformOverlays, cx, cy);
+    const hasElev = this.elevationMap.length > 0;
+
+    for (let dy = -2; dy <= 2; dy++) {
+      const ny = cy + dy;
+      if (ny < 0 || ny >= h) continue;
+      for (let dx = -2; dx <= 2; dx++) {
+        const nx = cx + dx;
+        if (nx < 0 || nx >= w) continue;
+        if (nx === cx && ny === cy) continue;
+        const isCliff = this.cliffBlockedKeys.has(`${nx},${ny}`);
+        let isSteepDrop = false;
+        if (!isCliff && hasElev && Math.abs(dx) <= 1 && Math.abs(dy) <= 1) {
+          const nElev = this.getElevationAt(nx, ny);
+          if (nElev !== curElev) {
+            const nextOnStairs = isAnyStairsCell(this.floorSprites, this.platformOverlays, nx, ny);
+            isSteepDrop = !curOnStairs && !nextOnStairs;
+          }
+        }
+        if (isCliff || isSteepDrop) {
+          rects.push({ x: nx * TILE_SIZE, y: ny * TILE_SIZE, width: TILE_SIZE, height: TILE_SIZE });
+        }
+      }
+    }
+    return rects;
+  }
+
   private loadLevel(level: number, seed: string): void {
     const modeDef = getGameModeDef(this.gameMode);
     const isPvpMode = this.gameMode === 'ffa' || this.gameMode === 'teams2v2';
@@ -1462,8 +1532,15 @@ export class GameSimulation {
       : generated.tiles.map((row) => row.map(() => 0));
     this.floorSprites = activeMap ? activeMap.floorTiles.map((row) => [...row]) : [];
     this.floorRotations = activeMap ? activeMap.floorRotations.map((row) => [...row]) : [];
+    this.platformOverlays = activeMap?.platformOverlays
+      ? activeMap.platformOverlays.map((row) => [...row])
+      : [];
+    this.elevationMap = activeMap?.elevationMap
+      ? activeMap.elevationMap.map((row) => [...row])
+      : [];
     this.voidMask = activeMap ? activeMap.voidMask.map((row) => [...row]) : [];
     this.tiles = generated.tiles;
+    this.rebuildTerrainRuleSets();
     this.platform = generated.platform ?? null;
     this.castleLayout = generated.castleLayout ?? null;
     this.connectedGroundTiles = createConnectedGroundLayer(this.tiles, this.platform);
@@ -2757,8 +2834,13 @@ export class GameSimulation {
     const movementTiles = this.getTilesForFloorLevel(activeFloorLevel);
     const activeBombs = this.bombs.filter((bomb) => (bomb.floorLevel ?? 0) === activeFloorLevel);
     const assistMarginPx = 20;
+    const terrainBlockers =
+      activeFloorLevel === 0
+        ? this.getTerrainBlockedRectsForPlayer(p.x, p.y, p.width, p.height)
+        : [];
     const botEnemyBlockers = activeFloorLevel === 0 && p.controlSlot === 'ai'
       ? [
+          ...terrainBlockers,
           ...this.enemies
             .filter((enemy) => !enemy.dying && !enemy.isJumping)
             .map((enemy) => ({ x: enemy.x + 3, y: enemy.y + 3, width: enemy.width - 6, height: enemy.height - 6 })),
@@ -2766,7 +2848,7 @@ export class GameSimulation {
             ? [{ x: this.boss.x + 4, y: this.boss.y + 4, width: this.boss.width - 8, height: this.boss.height - 8 }]
             : []),
         ]
-      : [];
+      : terrainBlockers;
     const moveVec = primaryDir ? DIR_VECTOR[primaryDir] : { dx: 0, dy: 0 };
     let res = movePlayerWithCornerAssist({
       tiles: movementTiles,
@@ -4272,7 +4354,9 @@ export class GameSimulation {
             this.tileRotations,
             this.floorSprites,
             this.floorRotations,
-            this.voidMask
+            this.voidMask,
+            this.platformOverlays,
+            this.elevationMap
           );
         }
       } else {
@@ -4541,6 +4625,24 @@ export class GameSimulation {
       const minecartWalls = getMinecartObstacleTileKeys(this.minecarts, enemyFloorLevel);
       if (enemyFloorLevel === 0) {
         for (const key of blockedConnectorTiles) minecartWalls.add(key);
+        for (const key of this.cliffBlockedKeys) minecartWalls.add(key);
+        for (const key of this.woodStairsBlockedKeys) minecartWalls.add(key);
+        if (this.elevationMap.length > 0) {
+          const egxBase = Math.floor((e.x + e.width / 2) / TILE_SIZE);
+          const egyBase = Math.floor((e.y + e.height / 2) / TILE_SIZE);
+          const eElev = this.getElevationAt(egxBase, egyBase);
+          const eOnStairs = isAnyStairsCell(this.floorSprites, this.platformOverlays, egxBase, egyBase);
+          for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]] as const) {
+            const nx = egxBase + dx;
+            const ny = egyBase + dy;
+            if (this.getElevationAt(nx, ny) !== eElev) {
+              const nextStairs = isAnyStairsCell(this.floorSprites, this.platformOverlays, nx, ny);
+              if (!eOnStairs && !nextStairs) {
+                minecartWalls.add(`${nx},${ny}`);
+              }
+            }
+          }
+        }
       }
       e.hitFlashMs = Math.max(0, e.hitFlashMs - dtMs);
       e.actionCooldownMs = Math.max(0, (e.actionCooldownMs ?? 0) - dtMs);
@@ -6063,6 +6165,8 @@ export class GameSimulation {
       tileRotations: this.tileRotations,
       floorSprites: this.floorSprites,
       floorRotations: this.floorRotations,
+      platformOverlays: this.platformOverlays,
+      elevationMap: this.elevationMap,
       voidMask: this.voidMask,
       platform: this.platform,
       castleLayout: this.castleLayout,

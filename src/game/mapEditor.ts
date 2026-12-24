@@ -1,14 +1,27 @@
 import { mapArenaSurfaceToFloorTileKey } from '../engine/floorTilesetAtlas';
 import { type AnyFloorTileKey, isAnyFloorTileKey } from '../engine/floorSpriteRegistry';
 import {
+  areOrthoFamiliesCompatible,
+  buildEffectivePlatformGrid,
+  canonicalizePlatformOverlayKey,
+  computeOrthoAutotileUpdates,
   computeOrthoBoardReconnectUpdates,
   computeOrthoCornerMask,
   computeOrthoMask,
+  computeOrthoNeighborsRefresh,
   getOrthoFamilyFromKey,
+  isAnyStairsFloorKey,
   isBridgeFloorKey,
+  isCliffFloorKey,
+  isOrthoStraightKey,
+  isPlatformFamily,
+  isPreservableOverlayKey,
+  isRailedPlatformKey,
+  isWoodStairsFloorKey,
   resolveOrthoAutotile,
   resolveOrthoBlobAutotile,
   type OrthoAutotileFamily,
+  type OrthoTileKey,
 } from '../engine/orthogonalAutotileAtlas';
 import {
   generateArcadeStage,
@@ -22,6 +35,23 @@ import {
 } from './minecart';
 import { isBossStage } from './rules';
 import { TileType, type CustomRailTile, type Direction, type EditorRailKind, type GridPoint } from './types';
+
+export type ToolMode =
+  | 'paint'
+  | 'floor'
+  | 'eraseFloor'
+  | 'void'
+  | 'restoreVoid'
+  | 'rotate'
+  | 'rail'
+  | 'eraseRail'
+  | 'spawn1'
+  | 'spawn2'
+  | 'spawn3'
+  | 'spawn4'
+  | 'elevation';
+
+export type TerrainElevation = 0 | 1 | 2;
 
 export const CUSTOM_MAP_WIDTH = 30;
 export const CUSTOM_MAP_HEIGHT = 26;
@@ -75,6 +105,8 @@ export interface CustomMapData {
   rotations: TileRotation[][];
   floorTiles: (AnyFloorTileKey | null)[][];
   floorRotations: TileRotation[][];
+  platformOverlays?: (OrthoTileKey | null)[][];
+  elevationMap?: TerrainElevation[][];
   voidMask: boolean[][];
   rails: CustomRailTile[];
   customSpawns?: GridPoint[];
@@ -97,6 +129,111 @@ export function createEmptyFloorGrid(
   fill: AnyFloorTileKey | null = null
 ): (AnyFloorTileKey | null)[][] {
   return Array.from({ length: height }, () => Array.from({ length: width }, () => fill));
+}
+
+export function createEmptyPlatformOverlayGrid(
+  width: number,
+  height: number
+): (OrthoTileKey | null)[][] {
+  return Array.from({ length: height }, () => Array.from({ length: width }, () => null));
+}
+
+function clonePlatformOverlayGrid(
+  map: Pick<CustomMapData, 'width' | 'height' | 'platformOverlays'>
+): (OrthoTileKey | null)[][] {
+  if (!map.platformOverlays) {
+    return createEmptyPlatformOverlayGrid(map.width, map.height);
+  }
+  return Array.from({ length: map.height }, (_, y) =>
+    Array.from({ length: map.width }, (_, x) => map.platformOverlays?.[y]?.[x] ?? null)
+  );
+}
+
+function compactPlatformOverlays(
+  overlays: (OrthoTileKey | null)[][]
+): (OrthoTileKey | null)[][] | undefined {
+  return overlays.some((row) => row.some((cell) => cell !== null)) ? overlays : undefined;
+}
+
+export function createEmptyElevationGrid(
+  width: number,
+  height: number
+): TerrainElevation[][] {
+  return Array.from({ length: height }, () => Array.from({ length: width }, () => 0 as TerrainElevation));
+}
+
+function cloneElevationGrid(
+  map: Pick<CustomMapData, 'width' | 'height' | 'elevationMap'>
+): TerrainElevation[][] {
+  if (!map.elevationMap) {
+    return createEmptyElevationGrid(map.width, map.height);
+  }
+  return Array.from({ length: map.height }, (_, y) =>
+    Array.from({ length: map.width }, (_, x) => {
+      const v = map.elevationMap?.[y]?.[x];
+      return v === 1 || v === 2 ? v : (0 as TerrainElevation);
+    })
+  );
+}
+
+function compactElevationMap(grid: TerrainElevation[][]): TerrainElevation[][] | undefined {
+  return grid.some((row) => row.some((v) => v > 0)) ? grid : undefined;
+}
+
+export function getCellElevation(
+  map: Pick<CustomMapData, 'elevationMap'> | undefined | null,
+  x: number,
+  y: number
+): TerrainElevation {
+  const v = map?.elevationMap?.[y]?.[x];
+  return v === 1 || v === 2 ? v : 0;
+}
+
+export function isCliffBlockedCell(
+  floorTiles: readonly (readonly (string | null)[])[] | undefined,
+  platformOverlays: readonly (readonly (string | null)[])[] | undefined,
+  x: number,
+  y: number
+): boolean {
+  const overlay = platformOverlays?.[y]?.[x] ?? null;
+  if (overlay && isCliffFloorKey(overlay)) return true;
+  if (overlay && isBridgeFloorKey(overlay)) return false;
+  return isCliffFloorKey(floorTiles?.[y]?.[x] ?? null);
+}
+
+export function isWoodStairsCell(
+  floorTiles: readonly (readonly (string | null)[])[] | undefined,
+  platformOverlays: readonly (readonly (string | null)[])[] | undefined,
+  x: number,
+  y: number
+): boolean {
+  return (
+    isWoodStairsFloorKey(floorTiles?.[y]?.[x] ?? null) ||
+    isWoodStairsFloorKey(platformOverlays?.[y]?.[x] ?? null)
+  );
+}
+
+export function isAnyStairsCell(
+  floorTiles: readonly (readonly (string | null)[])[] | undefined,
+  platformOverlays: readonly (readonly (string | null)[])[] | undefined,
+  x: number,
+  y: number
+): boolean {
+  return (
+    isAnyStairsFloorKey(floorTiles?.[y]?.[x] ?? null) ||
+    isAnyStairsFloorKey(platformOverlays?.[y]?.[x] ?? null)
+  );
+}
+
+export function isCellVoidBridged(
+  map: Pick<CustomMapData, 'floorTiles' | 'platformOverlays'>,
+  x: number,
+  y: number
+): boolean {
+  return (
+    isBridgeFloorKey(map.floorTiles?.[y]?.[x]) ||
+    isBridgeFloorKey(map.platformOverlays?.[y]?.[x])
+  );
 }
 
 export function createEmptyRotationGrid(width: number, height: number): TileRotation[][] {
@@ -489,6 +626,7 @@ export function applyMapShapePreset(
   const rotations = map.rotations.map((row) => [...row]);
   const floorTiles = map.floorTiles.map((row) => [...row]);
   const floorRotations = map.floorRotations.map((row) => [...row]);
+  const platformOverlays = clonePlatformOverlayGrid(map);
 
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
@@ -496,6 +634,7 @@ export function applyMapShapePreset(
         rotations[y][x] = 0;
         floorTiles[y][x] = null;
         floorRotations[y][x] = 0;
+        platformOverlays[y][x] = null;
       }
     }
   }
@@ -573,13 +712,14 @@ export function applyMapShapePreset(
     )
     .map((r) => ({ ...r }));
 
-  ensureSolidPerimeterWalls(tiles);
+  ensureSolidPerimeterWalls(tiles, voidMask, floorTiles, platformOverlays);
   return {
     ...map,
     tiles,
     rotations,
     floorTiles,
     floorRotations,
+    platformOverlays: compactPlatformOverlays(platformOverlays),
     voidMask,
     rails,
   };
@@ -626,18 +766,24 @@ export function trimMapToActiveBounds(map: CustomMapData): CustomMapData {
   const rotations = createEmptyRotationGrid(width, height);
   const floorTiles = createEmptyFloorGrid(width, height);
   const floorRotations = createEmptyRotationGrid(width, height);
+  const platformOverlays = createEmptyPlatformOverlayGrid(width, height);
+  const elevationMap = createEmptyElevationGrid(width, height);
 
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const sx = x + offsetX;
       const sy = y + offsetY;
       const cellVoid = isVoidCell(map.voidMask, sx, sy);
-      const bridgeOnVoid = cellVoid && isBridgeFloorKey(map.floorTiles[sy]?.[sx]);
+      const bridgeOnVoid = cellVoid && isCellVoidBridged(map, sx, sy);
       voidMask[y][x] = cellVoid;
       tiles[y][x] = cellVoid && !bridgeOnVoid ? TileType.WALL : (map.tiles[sy]?.[sx] ?? TileType.WALL);
       rotations[y][x] = cellVoid && !bridgeOnVoid ? 0 : (map.rotations[sy]?.[sx] ?? 0);
       floorTiles[y][x] = !cellVoid || bridgeOnVoid ? (map.floorTiles[sy]?.[sx] ?? null) : null;
       floorRotations[y][x] = !cellVoid || bridgeOnVoid ? (map.floorRotations[sy]?.[sx] ?? 0) : 0;
+      platformOverlays[y][x] =
+        !cellVoid || bridgeOnVoid ? (map.platformOverlays?.[sy]?.[sx] ?? null) : null;
+      elevationMap[y][x] =
+        !cellVoid || bridgeOnVoid ? getCellElevation(map, sx, sy) : 0;
     }
   }
 
@@ -649,7 +795,7 @@ export function trimMapToActiveBounds(map: CustomMapData): CustomMapData {
         r.gy > 0 &&
         r.gx < width - 1 &&
         r.gy < height - 1 &&
-        (!voidMask[r.gy]?.[r.gx] || isBridgeFloorKey(floorTiles[r.gy]?.[r.gx])) &&
+        (!voidMask[r.gy]?.[r.gx] || isCellVoidBridged({ floorTiles, platformOverlays }, r.gx, r.gy)) &&
         tiles[r.gy]?.[r.gx] === TileType.EMPTY
     );
 
@@ -661,6 +807,8 @@ export function trimMapToActiveBounds(map: CustomMapData): CustomMapData {
     rotations,
     floorTiles,
     floorRotations,
+    platformOverlays: compactPlatformOverlays(platformOverlays),
+    elevationMap: compactElevationMap(elevationMap),
     voidMask,
     rails,
   };
@@ -678,17 +826,20 @@ function resolveStorage(storage?: MapStorage): MapStorage | null {
 export function ensureSolidPerimeterWalls(
   tiles: TileType[][],
   voidMask?: boolean[][],
-  floorTiles?: (AnyFloorTileKey | null)[][]
+  floorTiles?: (AnyFloorTileKey | null)[][],
+  platformOverlays?: (OrthoTileKey | null)[][]
 ): void {
   const height = tiles.length;
   const width = tiles[0]?.length ?? 0;
+  const isBridged = (x: number, y: number) =>
+    isBridgeFloorKey(floorTiles?.[y]?.[x]) || isBridgeFloorKey(platformOverlays?.[y]?.[x]);
   const isUnbridgedVoid = (x: number, y: number) =>
-    isVoidCell(voidMask, x, y) && !isBridgeFloorKey(floorTiles?.[y]?.[x]);
+    isVoidCell(voidMask, x, y) && !isBridged(x, y);
 
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       if (isVoidCell(voidMask, x, y)) {
-        if (isBridgeFloorKey(floorTiles?.[y]?.[x])) {
+        if (isBridged(x, y)) {
           if (tiles[y][x] === TileType.WALL) tiles[y][x] = TileType.EMPTY;
         } else {
           tiles[y][x] = TileType.WALL;
@@ -714,7 +865,8 @@ function clearSpawnAreas(
   rotations: TileRotation[][],
   voidMask?: boolean[][],
   customSpawns?: GridPoint[],
-  floorTiles?: (AnyFloorTileKey | null)[][]
+  floorTiles?: (AnyFloorTileKey | null)[][],
+  platformOverlays?: (OrthoTileKey | null)[][]
 ): void {
   for (const p of getMapSpawnSafeTiles(tiles, voidMask, customSpawns)) {
     if (!isVoidCell(voidMask, p.x, p.y)) {
@@ -722,7 +874,7 @@ function clearSpawnAreas(
       rotations[p.y][p.x] = 0;
     }
   }
-  ensureSolidPerimeterWalls(tiles, voidMask, floorTiles);
+  ensureSolidPerimeterWalls(tiles, voidMask, floorTiles, platformOverlays);
 }
 
 export function createDefaultCustomMap(
@@ -846,9 +998,54 @@ function applyFloorStyleForGrid(
 export function connectAllMapPaths(map: CustomMapData): CustomMapData {
   const floorTiles = map.floorTiles.map((row) => [...row]);
   const floorRotations = map.floorRotations.map((row) => [...row]);
+  const hasOverlays = Boolean(map.platformOverlays?.some((row) => row.some((cell) => cell !== null)));
+  const platformOverlays = clonePlatformOverlayGrid(map);
+  const isBlockedCell = (x: number, y: number) => map.tiles[y]?.[x] === TileType.WALL;
+
+  if (hasOverlays) {
+    let changed = false;
+    const effectivePlatforms = buildEffectivePlatformGrid(floorTiles, platformOverlays);
+    const platformUpdates = computeOrthoBoardReconnectUpdates(effectivePlatforms, map.voidMask, {
+      floorRotations,
+      isBlockedCell,
+    });
+    for (const u of platformUpdates) {
+      if (platformOverlays[u.gy][u.gx] !== null) {
+        const canonical = canonicalizePlatformOverlayKey(u.key, u.rotation);
+        if (canonical && platformOverlays[u.gy][u.gx] !== canonical) {
+          platformOverlays[u.gy][u.gx] = canonical;
+          changed = true;
+        }
+      } else if (isBridgeFloorKey(floorTiles[u.gy][u.gx])) {
+        if (floorTiles[u.gy][u.gx] !== u.key || floorRotations[u.gy][u.gx] !== u.rotation) {
+          floorTiles[u.gy][u.gx] = u.key;
+          floorRotations[u.gy][u.gx] = u.rotation;
+          changed = true;
+        }
+      }
+    }
+
+    const roadUpdates = computeOrthoBoardReconnectUpdates(floorTiles, map.voidMask, {
+      floorRotations,
+      platformOverlays,
+      isBlockedCell,
+    });
+    for (const u of roadUpdates) {
+      if (isBridgeFloorKey(floorTiles[u.gy][u.gx])) continue;
+      if (floorTiles[u.gy][u.gx] !== u.key || floorRotations[u.gy][u.gx] !== u.rotation) {
+        floorTiles[u.gy][u.gx] = u.key;
+        floorRotations[u.gy][u.gx] = u.rotation;
+        changed = true;
+      }
+    }
+    return changed
+      ? { ...map, floorTiles, floorRotations, platformOverlays: compactPlatformOverlays(platformOverlays) }
+      : map;
+  }
+
   const updates = computeOrthoBoardReconnectUpdates(floorTiles, map.voidMask, {
     floorRotations,
-    isBlockedCell: (x, y) => map.tiles[y]?.[x] === TileType.WALL,
+    isBlockedCell,
   });
 
   let changed = false;
@@ -906,7 +1103,7 @@ export function generateRandomDestructibleBlocks(map: CustomMapData): CustomMapD
     }
   }
 
-  ensureSolidPerimeterWalls(tiles, voidMask, map.floorTiles);
+  ensureSolidPerimeterWalls(tiles, voidMask, map.floorTiles, map.platformOverlays);
   return {
     ...map,
     tiles,
@@ -1002,11 +1199,11 @@ export function generateRandomWalls(map: CustomMapData): CustomMapData {
   );
   const rotations = map.rotations.map((row) => [...row]);
 
-  ensureSolidPerimeterWalls(tiles, voidMask, map.floorTiles);
+  ensureSolidPerimeterWalls(tiles, voidMask, map.floorTiles, map.platformOverlays);
   const { spawnPoints, spawnSafeSet } = buildSpawnSafeSet(tiles, voidMask, map.customSpawns);
 
   const isUnbridgedVoid = (x: number, y: number): boolean =>
-    isVoidCell(voidMask, x, y) && !isBridgeFloorKey(map.floorTiles[y]?.[x]);
+    isVoidCell(voidMask, x, y) && !isCellVoidBridged(map, x, y);
 
   const isBorderOrVoidWall = (x: number, y: number): boolean =>
     x <= 0 ||
@@ -1035,7 +1232,7 @@ export function generateRandomWalls(map: CustomMapData): CustomMapData {
   }
   for (let by = 0; by < height; by++) {
     for (let bx = 0; bx < width; bx++) {
-      if (isBridgeFloorKey(map.floorTiles[by]?.[bx])) {
+      if (isCellVoidBridged(map, bx, by)) {
         reservedOpenKeys.add(`${bx},${by}`);
         reservedOpenKeys.add(`${bx + 1},${by}`);
         reservedOpenKeys.add(`${bx - 1},${by}`);
@@ -1277,7 +1474,7 @@ export function generateRandomWalls(map: CustomMapData): CustomMapData {
     }
   }
 
-  ensureSolidPerimeterWalls(tiles, voidMask, map.floorTiles);
+  ensureSolidPerimeterWalls(tiles, voidMask, map.floorTiles, map.platformOverlays);
   const rails = map.rails.filter((r) => tiles[r.gy]?.[r.gx] === TileType.EMPTY);
   return {
     ...map,
@@ -1304,7 +1501,7 @@ export function generateRandomFloors(map: CustomMapData, seedInput?: string | nu
     for (const row of map.floorTiles) {
       for (const k of row) {
         const f = getOrthoFamilyFromKey(k);
-        if (f && f !== 'bridge') counts.set(f, (counts.get(f) ?? 0) + 1);
+        if (f && f !== 'bridge' && f !== 'stairs') counts.set(f, (counts.get(f) ?? 0) + 1);
       }
     }
     let dominant: OrthoAutotileFamily | null = null;
@@ -1321,20 +1518,25 @@ export function generateRandomFloors(map: CustomMapData, seedInput?: string | nu
 
   const voidMask = map.voidMask ? map.voidMask.map((row) => [...row]) : createEmptyVoidMask(map.width, map.height);
   const { floorTiles, floorRotations } = applyFloorStyleForGrid(map.tiles, voidMask, chosenFamily);
+  const platformOverlays = clonePlatformOverlayGrid(map);
   let preservedVoidBridge = false;
   for (let y = 0; y < map.height; y++) {
     for (let x = 0; x < map.width; x++) {
-      if (isVoidCell(voidMask, x, y) && isBridgeFloorKey(map.floorTiles[y]?.[x])) {
-        floorTiles[y][x] = map.floorTiles[y][x];
+      if (platformOverlays[y][x] !== null) {
+        preservedVoidBridge = true;
+      }
+      if (isVoidCell(voidMask, x, y) && isCellVoidBridged(map, x, y)) {
+        floorTiles[y][x] = map.floorTiles[y]?.[x] ?? null;
         floorRotations[y][x] = map.floorRotations[y]?.[x] ?? 0;
         preservedVoidBridge = true;
       }
     }
   }
-  const updated = {
+  const updated: CustomMapData = {
     ...map,
     floorTiles,
     floorRotations,
+    platformOverlays: compactPlatformOverlays(platformOverlays),
   };
   return preservedVoidBridge ? connectAllMapPaths(updated) : updated;
 }
@@ -1369,6 +1571,7 @@ export function generateRandomMapLayers(
     rotations: map.rotations.map((row) => [...row]),
     floorTiles: map.floorTiles.map((row) => [...row]),
     floorRotations: map.floorRotations.map((row) => [...row]),
+    platformOverlays: compactPlatformOverlays(clonePlatformOverlayGrid(map)),
     voidMask,
     rails: map.rails.map((r) => ({ ...r })),
   };
@@ -1397,7 +1600,7 @@ export function generateRandomMapLayers(
     current = connectAllMapPaths(current);
   }
 
-  ensureSolidPerimeterWalls(current.tiles, current.voidMask, current.floorTiles);
+  ensureSolidPerimeterWalls(current.tiles, current.voidMask, current.floorTiles, current.platformOverlays);
   return current;
 }
 
@@ -1612,15 +1815,21 @@ export function resizeCustomMap(
   const rotations = createEmptyRotationGrid(width, height);
   const floorTiles = createEmptyFloorGrid(width, height);
   const floorRotations = createEmptyRotationGrid(width, height);
+  const platformOverlays = createEmptyPlatformOverlayGrid(width, height);
+  const elevationMap = createEmptyElevationGrid(width, height);
   const voidMask = createEmptyVoidMask(width, height);
 
   for (let y = 0; y < Math.min(value.height, height); y++) {
     for (let x = 0; x < Math.min(value.width, width); x++) {
       const wasVoid = isVoidCell(value.voidMask, x, y);
-      const bridgeOnVoid = wasVoid && isBridgeFloorKey(value.floorTiles?.[y]?.[x]);
+      const bridgeOnVoid = wasVoid && isCellVoidBridged(value, x, y);
       voidMask[y][x] = wasVoid;
       floorTiles[y][x] = !wasVoid || bridgeOnVoid ? (value.floorTiles?.[y]?.[x] ?? null) : null;
       floorRotations[y][x] = !wasVoid || bridgeOnVoid ? (value.floorRotations?.[y]?.[x] ?? 0) : 0;
+      platformOverlays[y][x] =
+        !wasVoid || bridgeOnVoid ? (value.platformOverlays?.[y]?.[x] ?? null) : null;
+      elevationMap[y][x] =
+        !wasVoid || bridgeOnVoid ? getCellElevation(value, x, y) : 0;
       if (wasVoid && !bridgeOnVoid) {
         tiles[y][x] = TileType.WALL;
         continue;
@@ -1640,7 +1849,7 @@ export function resizeCustomMap(
     }
   }
   if (!hasVoidCutouts(voidMask)) {
-    clearSpawnAreas(tiles, rotations, voidMask, value.customSpawns, floorTiles);
+    clearSpawnAreas(tiles, rotations, voidMask, value.customSpawns, floorTiles, platformOverlays);
   }
   const spawnKeys = new Set(getMapSpawnSafeTiles(tiles, voidMask).map((p) => `${p.x},${p.y}`));
   const rails = value.rails
@@ -1650,13 +1859,14 @@ export function resizeCustomMap(
         r.gy > 0 &&
         r.gx < width - 1 &&
         r.gy < height - 1 &&
-        (!voidMask[r.gy]?.[r.gx] || isBridgeFloorKey(floorTiles[r.gy]?.[r.gx])) &&
+        (!voidMask[r.gy]?.[r.gx] || isCellVoidBridged({ floorTiles, platformOverlays }, r.gx, r.gy)) &&
         tiles[r.gy]?.[r.gx] === TileType.EMPTY &&
         !spawnKeys.has(`${r.gx},${r.gy}`)
     )
     .map((r) => ({ ...r }));
 
-  ensureSolidPerimeterWalls(tiles, voidMask, floorTiles);
+  ensureSolidPerimeterWalls(tiles, voidMask, floorTiles, platformOverlays);
+  const compactedElevations = compactElevationMap(elevationMap);
   return {
     version: 3,
     name: value.name,
@@ -1666,6 +1876,8 @@ export function resizeCustomMap(
     rotations,
     floorTiles,
     floorRotations,
+    platformOverlays: compactPlatformOverlays(platformOverlays),
+    ...(compactedElevations ? { elevationMap: compactedElevations } : {}),
     voidMask,
     rails,
     customSpawns: value.customSpawns,
@@ -1688,6 +1900,8 @@ export function normalizeCustomMapData(value: unknown): CustomMapData | null {
     rotations?: unknown;
     floorTiles?: unknown;
     floorRotations?: unknown;
+    platformOverlays?: unknown;
+    elevationMap?: unknown;
     voidMask?: unknown;
     rails?: unknown;
     targetLevel?: unknown;
@@ -1754,6 +1968,41 @@ export function normalizeCustomMapData(value: unknown): CustomMapData | null {
     }
   }
 
+  // Optional railing platform overlays (allows custom interior floors inside stone stairs & wooden bridges)
+  const platformOverlays = createEmptyPlatformOverlayGrid(width, height);
+  if (c.platformOverlays !== undefined) {
+    if (!Array.isArray(c.platformOverlays) || c.platformOverlays.length !== height) return null;
+    for (let y = 0; y < height; y++) {
+      const row = c.platformOverlays[y];
+      if (!Array.isArray(row) || row.length !== width) return null;
+      for (let x = 0; x < width; x++) {
+        const cell = row[x];
+        if (cell === null || cell === undefined) {
+          platformOverlays[y][x] = null;
+        } else if (isPreservableOverlayKey(cell)) {
+          platformOverlays[y][x] = canonicalizePlatformOverlayKey(cell, 0);
+        } else {
+          return null;
+        }
+      }
+    }
+  }
+
+  // Optional 3-tier terrain elevation layer (0 = normal, 1 = elevated, 2 = upper terrace)
+  const elevationMap = createEmptyElevationGrid(width, height);
+  if (c.elevationMap !== undefined) {
+    if (!Array.isArray(c.elevationMap) || c.elevationMap.length !== height) return null;
+    for (let y = 0; y < height; y++) {
+      const row = c.elevationMap[y];
+      if (!Array.isArray(row) || row.length !== width) return null;
+      for (let x = 0; x < width; x++) {
+        const v = row[x];
+        if (v !== 0 && v !== 1 && v !== 2) return null;
+        elevationMap[y][x] = v as TerrainElevation;
+      }
+    }
+  }
+
   // Optional floor sprite layer (migrates cleanly as null for v1/v2; bridges stay allowed over void)
   const floorTiles = createEmptyFloorGrid(width, height);
   if (c.floorTiles !== undefined) {
@@ -1766,7 +2015,8 @@ export function normalizeCustomMapData(value: unknown): CustomMapData | null {
         if (cell === null || cell === undefined) {
           floorTiles[y][x] = null;
         } else if (isAnyFloorTileKey(cell)) {
-          floorTiles[y][x] = voidMask[y][x] && !isBridgeFloorKey(cell) ? null : cell;
+          const voidBridged = isBridgeFloorKey(cell) || isBridgeFloorKey(platformOverlays[y][x]);
+          floorTiles[y][x] = voidMask[y][x] && !voidBridged ? null : cell;
         } else {
           return null;
         }
@@ -1783,7 +2033,7 @@ export function normalizeCustomMapData(value: unknown): CustomMapData | null {
       for (let x = 0; x < width; x++) {
         const rot = row[x];
         if (!Number.isInteger(rot) || rot < 0 || rot > 3) return null;
-        const keepVoidBridge = voidMask[y][x] && isBridgeFloorKey(floorTiles[y][x]);
+        const keepVoidBridge = voidMask[y][x] && isCellVoidBridged({ floorTiles, platformOverlays }, x, y);
         floorRotations[y][x] = voidMask[y][x] && !keepVoidBridge ? 0 : (rot as TileRotation);
       }
     }
@@ -1793,7 +2043,7 @@ export function normalizeCustomMapData(value: unknown): CustomMapData | null {
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       if (!voidMask[y][x]) continue;
-      if (isBridgeFloorKey(floorTiles[y][x])) {
+      if (isCellVoidBridged({ floorTiles, platformOverlays }, x, y)) {
         if (tiles[y][x] === TileType.WALL) {
           tiles[y][x] = TileType.EMPTY;
           rotations[y][x] = 0;
@@ -1817,7 +2067,7 @@ export function normalizeCustomMapData(value: unknown): CustomMapData | null {
     const r = item as Partial<CustomRailTile>;
     const gx = r.gx as number;
     const gy = r.gy as number;
-    const isVoidBridgedCell = voidMask[gy]?.[gx] && isBridgeFloorKey(floorTiles[gy]?.[gx]);
+    const isVoidBridgedCell = voidMask[gy]?.[gx] && isCellVoidBridged({ floorTiles, platformOverlays }, gx, gy);
     if (
       !Number.isInteger(r.gx) ||
       !Number.isInteger(r.gy) ||
@@ -1882,6 +2132,8 @@ export function normalizeCustomMapData(value: unknown): CustomMapData | null {
   }
 
   const name = typeof c.name === 'string' ? c.name.trim().slice(0, 32) : '';
+  const compactedOverlays = compactPlatformOverlays(platformOverlays);
+  const compactedElevations = compactElevationMap(elevationMap);
   return {
     version: 3,
     name: name || (targetLevel ? `Nivel ${targetLevel}` : 'Mi mapa'),
@@ -1891,6 +2143,8 @@ export function normalizeCustomMapData(value: unknown): CustomMapData | null {
     rotations,
     floorTiles,
     floorRotations,
+    ...(compactedOverlays ? { platformOverlays: compactedOverlays } : {}),
+    ...(compactedElevations ? { elevationMap: compactedElevations } : {}),
     voidMask,
     rails,
     customSpawns,
@@ -1933,6 +2187,872 @@ export function saveCustomMap(value: unknown, storage?: MapStorage): boolean {
     return false;
   }
 }
+
+export interface MapEditorCellActionOptions {
+  mode: ToolMode;
+  selectedTile?: TileType;
+  selectedRail?: EditorRailKind;
+  selectedFloorKey?: AnyFloorTileKey;
+  selectedElevation?: TerrainElevation;
+  rotation?: TileRotation;
+  autoConnectOrtho?: boolean;
+  autoConnectRails?: boolean;
+  preserveRailings?: boolean;
+  isInitialClick?: boolean;
+}
+
+export interface MapEditorCellActionResult {
+  next: CustomMapData | null;
+  notice?: string;
+}
+
+function applyPlatformAndRoadNeighborRefresh(
+  floorTiles: (AnyFloorTileKey | null)[][],
+  floorRotations: TileRotation[][],
+  platformOverlays: (OrthoTileKey | null)[][],
+  voidMask: boolean[][],
+  isBlocked: (cx: number, cy: number) => boolean,
+  cx: number,
+  cy: number
+): boolean {
+  let updated = false;
+  const effectivePlatforms = buildEffectivePlatformGrid(floorTiles, platformOverlays);
+  const platformUpdates = computeOrthoNeighborsRefresh(effectivePlatforms, cx, cy, voidMask, {
+    floorRotations,
+    isBlockedCell: isBlocked,
+  });
+  for (const u of platformUpdates) {
+    if (u.gx === cx && u.gy === cy) continue;
+    if (platformOverlays[u.gy][u.gx] !== null) {
+      if (isCliffFloorKey(platformOverlays[u.gy][u.gx])) continue;
+      const canonical = canonicalizePlatformOverlayKey(u.key, u.rotation);
+      if (canonical && platformOverlays[u.gy][u.gx] !== canonical) {
+        platformOverlays[u.gy][u.gx] = canonical;
+        updated = true;
+      }
+    } else if (isBridgeFloorKey(floorTiles[u.gy][u.gx])) {
+      if (floorTiles[u.gy][u.gx] !== u.key || floorRotations[u.gy][u.gx] !== u.rotation) {
+        floorTiles[u.gy][u.gx] = u.key;
+        floorRotations[u.gy][u.gx] = u.rotation;
+        updated = true;
+      }
+    }
+  }
+
+  const roadUpdates = computeOrthoNeighborsRefresh(floorTiles, cx, cy, voidMask, {
+    floorRotations,
+    platformOverlays,
+    isBlockedCell: isBlocked,
+  });
+  for (const u of roadUpdates) {
+    if (u.gx === cx && u.gy === cy) continue;
+    if (isBridgeFloorKey(floorTiles[u.gy][u.gx]) || isCliffFloorKey(floorTiles[u.gy][u.gx])) continue;
+    if (floorTiles[u.gy][u.gx] !== u.key || floorRotations[u.gy][u.gx] !== u.rotation) {
+      floorTiles[u.gy][u.gx] = u.key;
+      floorRotations[u.gy][u.gx] = u.rotation;
+      updated = true;
+    }
+  }
+  return updated;
+}
+
+export function applyMapEditorCellAction(
+  current: CustomMapData,
+  x: number,
+  y: number,
+  opts: MapEditorCellActionOptions
+): MapEditorCellActionResult {
+  if (x < 0 || y < 0 || x >= current.width || y >= current.height) {
+    return { next: null };
+  }
+
+  const mode = opts.mode;
+  const selectedTile = opts.selectedTile ?? TileType.BLOCK;
+  const selectedRail = opts.selectedRail ?? 'straight';
+  const selectedFloorKey: AnyFloorTileKey = opts.selectedFloorKey ?? 'pathDirt_0';
+  const selectedElevation: TerrainElevation = opts.selectedElevation ?? 0;
+  const rotation: TileRotation = opts.rotation ?? 0;
+  const autoConnectOrtho = opts.autoConnectOrtho ?? true;
+  const autoConnectRails = opts.autoConnectRails ?? true;
+  const preserveRailings = opts.preserveRailings ?? true;
+  const isInitialClick = opts.isInitialClick ?? false;
+
+  const usesCutouts = hasVoidCutouts(current.voidMask);
+  const cellIsVoid = isVoidCell(current.voidMask, x, y);
+  const protectedSpawn =
+    usesCutouts || Boolean(current.customSpawns)
+      ? isMapSpawnSafeTile(x, y, current.tiles, current.voidMask, current.customSpawns)
+      : isSpawnSafeTile(x, y, current.width, current.height);
+  const existingRail = current.rails.find((r) => r.gx === x && r.gy === y);
+  const isBlockedWall = (cx: number, cy: number) => current.tiles[cy]?.[cx] === TileType.WALL;
+
+  if (mode === 'void') {
+    if (cellIsVoid) return { next: null };
+    const voidMask = current.voidMask.map((row, ry) => (ry === y ? [...row] : row));
+    const tiles = current.tiles.map((row, ry) => (ry === y ? [...row] : row));
+    const rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
+    const floorTiles = current.floorTiles.map((row) => [...row]);
+    const floorRotations = current.floorRotations.map((row) => [...row]);
+    const platformOverlays = clonePlatformOverlayGrid(current);
+    voidMask[y][x] = true;
+    tiles[y][x] = TileType.WALL;
+    rotations[y][x] = 0;
+    floorTiles[y][x] = null;
+    floorRotations[y][x] = 0;
+    platformOverlays[y][x] = null;
+    const elevationMap = cloneElevationGrid(current);
+    elevationMap[y][x] = 0;
+    const rails = current.rails.filter((r) => r.gx !== x || r.gy !== y);
+    if (autoConnectOrtho) {
+      applyPlatformAndRoadNeighborRefresh(
+        floorTiles,
+        floorRotations,
+        platformOverlays,
+        voidMask,
+        (cx, cy) => tiles[cy]?.[cx] === TileType.WALL,
+        x,
+        y
+      );
+    }
+    return {
+      next: {
+        ...current,
+        voidMask,
+        tiles,
+        rotations,
+        floorTiles,
+        floorRotations,
+        platformOverlays: compactPlatformOverlays(platformOverlays),
+        elevationMap: compactElevationMap(elevationMap),
+        rails,
+      },
+    };
+  }
+
+  if (mode === 'restoreVoid') {
+    if (!cellIsVoid) return { next: null };
+    const voidMask = current.voidMask.map((row, ry) => (ry === y ? [...row] : row));
+    const tiles = current.tiles.map((row, ry) => (ry === y ? [...row] : row));
+    const rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
+    const border = x === 0 || y === 0 || x === current.width - 1 || y === current.height - 1;
+    voidMask[y][x] = false;
+    tiles[y][x] = border ? TileType.WALL : TileType.EMPTY;
+    rotations[y][x] = 0;
+    if (autoConnectOrtho) {
+      const floorTiles = current.floorTiles.map((row) => [...row]);
+      const floorRotations = current.floorRotations.map((row) => [...row]);
+      const platformOverlays = clonePlatformOverlayGrid(current);
+      if (
+        applyPlatformAndRoadNeighborRefresh(
+          floorTiles,
+          floorRotations,
+          platformOverlays,
+          voidMask,
+          (cx, cy) => tiles[cy]?.[cx] === TileType.WALL,
+          x,
+          y
+        )
+      ) {
+        return {
+          next: {
+            ...current,
+            voidMask,
+            tiles,
+            rotations,
+            floorTiles,
+            floorRotations,
+            platformOverlays: compactPlatformOverlays(platformOverlays),
+          },
+        };
+      }
+    }
+    return { next: { ...current, voidMask, tiles, rotations } };
+  }
+
+  if (mode === 'elevation') {
+    if (cellIsVoid && !isCellVoidBridged(current, x, y)) {
+      return {
+        next: null,
+        notice: 'Usá RESTAURAR para recuperar esta casilla recortada antes de ajustar altura.',
+      };
+    }
+    const elevationMap = cloneElevationGrid(current);
+    if (elevationMap[y][x] === selectedElevation) return { next: null };
+    elevationMap[y][x] = selectedElevation;
+    return {
+      next: {
+        ...current,
+        elevationMap: compactElevationMap(elevationMap),
+      },
+    };
+  }
+
+  const existingOverlay = current.platformOverlays?.[y]?.[x] ?? null;
+  const existingFloor = current.floorTiles[y]?.[x] ?? null;
+  const activeRailingKey: OrthoTileKey | null =
+    existingOverlay ??
+    (isPreservableOverlayKey(existingFloor)
+      ? canonicalizePlatformOverlayKey(existingFloor, current.floorRotations[y]?.[x] ?? 0)
+      : null);
+
+  const cellHasBridgeOnVoid = cellIsVoid && isCellVoidBridged(current, x, y);
+  const canCustomizeBridgedVoidFloor =
+    mode === 'floor' &&
+    cellHasBridgeOnVoid &&
+    preserveRailings &&
+    activeRailingKey !== null &&
+    isRailedPlatformKey(activeRailingKey);
+  const canPlaceBridgeOnVoid = mode === 'floor' && isBridgeFloorKey(selectedFloorKey);
+  const canEditBridgeOnVoid =
+    cellHasBridgeOnVoid &&
+    (mode === 'eraseFloor' || mode === 'rotate' || mode === 'rail' || mode === 'eraseRail');
+
+  if (cellIsVoid && !canPlaceBridgeOnVoid && !canCustomizeBridgedVoidFloor && !canEditBridgeOnVoid) {
+    return {
+      next: null,
+      notice:
+        'Usá RESTAURAR para recuperar esta casilla recortada o elegí un puente para cruzar el vacío.',
+    };
+  }
+
+  if (mode === 'floor') {
+    const targetRawFamily = getOrthoFamilyFromKey(selectedFloorKey);
+    const targetFamily = autoConnectOrtho && targetRawFamily !== 'cliff' ? targetRawFamily : null;
+    const paintingPlatform = isPlatformFamily(targetRawFamily);
+    const paintingEdgeOrCliff = isPreservableOverlayKey(selectedFloorKey) && !isRailedPlatformKey(selectedFloorKey);
+    const placingBridgeOnVoid =
+      cellIsVoid && (isBridgeFloorKey(selectedFloorKey) || (preserveRailings && isRailedPlatformKey(activeRailingKey)));
+    const isBlockedForFloor = placingBridgeOnVoid
+      ? (cx: number, cy: number) => (cx === x && cy === y ? false : current.tiles[cy]?.[cx] === TileType.WALL)
+      : isBlockedWall;
+
+    // Case A: Painting a non-platform floor inside an existing railed structure, terrain edge, or cliff
+    if (!paintingPlatform && !paintingEdgeOrCliff && preserveRailings && activeRailingKey !== null) {
+      const floorTiles = current.floorTiles.map((row) => [...row]);
+      const floorRotations = current.floorRotations.map((row) => [...row]);
+      const platformOverlays = clonePlatformOverlayGrid(current);
+      const overlayAddedOrChanged = platformOverlays[y][x] !== activeRailingKey;
+      platformOverlays[y][x] = activeRailingKey;
+
+      let floorChanged = false;
+      if (targetFamily) {
+        const isExplicitShape = !isOrthoStraightKey(selectedFloorKey);
+        let updates = computeOrthoAutotileUpdates(
+          current.floorTiles,
+          x,
+          y,
+          targetFamily,
+          current.voidMask,
+          {
+            floorRotations: current.floorRotations,
+            platformOverlays,
+            isBlockedCell: isBlockedForFloor,
+            preferredKey: selectedFloorKey,
+            preferredRotation: rotation,
+            forceExactPiece: isExplicitShape,
+          }
+        );
+
+        const isApplicableUpdate = (u: (typeof updates)[number]) =>
+          (u.gx === x && u.gy === y) || !isBridgeFloorKey(current.floorTiles[u.gy]?.[u.gx]);
+        const hasDiff = (cand: typeof updates) =>
+          cand.some(
+            (u) =>
+              isApplicableUpdate(u) &&
+              (floorTiles[u.gy][u.gx] !== u.key || floorRotations[u.gy][u.gx] !== u.rotation)
+          );
+
+        if (
+          !hasDiff(updates) &&
+          !isExplicitShape &&
+          isInitialClick &&
+          areOrthoFamiliesCompatible(getOrthoFamilyFromKey(existingFloor), targetFamily) &&
+          (existingFloor !== selectedFloorKey || current.floorRotations[y][x] !== rotation)
+        ) {
+          updates = computeOrthoAutotileUpdates(
+            current.floorTiles,
+            x,
+            y,
+            targetFamily,
+            current.voidMask,
+            {
+              floorRotations: current.floorRotations,
+              platformOverlays,
+              isBlockedCell: isBlockedForFloor,
+              preferredKey: selectedFloorKey,
+              preferredRotation: rotation,
+              forceExactPiece: true,
+            }
+          );
+        }
+
+        for (const u of updates) {
+          if (!isApplicableUpdate(u)) continue;
+          if (floorTiles[u.gy][u.gx] !== u.key || floorRotations[u.gy][u.gx] !== u.rotation) {
+            floorTiles[u.gy][u.gx] = u.key;
+            floorRotations[u.gy][u.gx] = u.rotation;
+            floorChanged = true;
+          }
+        }
+      } else {
+        if (floorTiles[y][x] !== selectedFloorKey || floorRotations[y][x] !== rotation) {
+          floorTiles[y][x] = selectedFloorKey;
+          floorRotations[y][x] = rotation;
+          floorChanged = true;
+        }
+        if (autoConnectOrtho) {
+          const roadUpdates = computeOrthoNeighborsRefresh(
+            floorTiles,
+            x,
+            y,
+            current.voidMask,
+            { floorRotations, platformOverlays, isBlockedCell: isBlockedForFloor }
+          );
+          for (const u of roadUpdates) {
+            if (isBridgeFloorKey(floorTiles[u.gy][u.gx]) || isCliffFloorKey(floorTiles[u.gy][u.gx])) continue;
+            if (floorTiles[u.gy][u.gx] !== u.key || floorRotations[u.gy][u.gx] !== u.rotation) {
+              floorTiles[u.gy][u.gx] = u.key;
+              floorRotations[u.gy][u.gx] = u.rotation;
+              floorChanged = true;
+            }
+          }
+        }
+      }
+
+      const reopenedVoid = placingBridgeOnVoid && current.tiles[y][x] === TileType.WALL;
+      if (!overlayAddedOrChanged && !floorChanged && !reopenedVoid) return { next: null };
+
+      if (reopenedVoid) {
+        const tiles = current.tiles.map((row, ry) => (ry === y ? [...row] : row));
+        const rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
+        tiles[y][x] = TileType.EMPTY;
+        rotations[y][x] = 0;
+        return {
+          next: {
+            ...current,
+            tiles,
+            rotations,
+            floorTiles,
+            floorRotations,
+            platformOverlays: compactPlatformOverlays(platformOverlays),
+          },
+        };
+      }
+
+      return {
+        next: {
+          ...current,
+          floorTiles,
+          floorRotations,
+          platformOverlays: compactPlatformOverlays(platformOverlays),
+        },
+      };
+    }
+
+    // Case B: Painting a platform (bridge <-> stairs <-> woodStairs) or cliff/edge onto an already-customized cell
+    if ((paintingPlatform || paintingEdgeOrCliff) && preserveRailings && existingOverlay !== null) {
+      const overlayFamily = getOrthoFamilyFromKey(existingOverlay);
+      const swapOrDragPreserve =
+        (paintingEdgeOrCliff ? existingOverlay !== selectedFloorKey : targetRawFamily !== overlayFamily) ||
+        !isInitialClick;
+      if (swapOrDragPreserve && targetRawFamily) {
+        const floorTiles = current.floorTiles.map((row) => [...row]);
+        const floorRotations = current.floorRotations.map((row) => [...row]);
+        const platformOverlays = clonePlatformOverlayGrid(current);
+        let changed = false;
+
+        if (targetFamily) {
+          const effectivePlatforms = buildEffectivePlatformGrid(floorTiles, platformOverlays);
+          const isExplicitShape = !isOrthoStraightKey(selectedFloorKey);
+          const updates = computeOrthoAutotileUpdates(
+            effectivePlatforms,
+            x,
+            y,
+            targetFamily,
+            current.voidMask,
+            {
+              floorRotations,
+              isBlockedCell: isBlockedForFloor,
+              preferredKey: selectedFloorKey,
+              preferredRotation: rotation,
+              forceExactPiece: isExplicitShape,
+            }
+          );
+          for (const u of updates) {
+            if (u.gx === x && u.gy === y) {
+              const canonical = canonicalizePlatformOverlayKey(u.key, u.rotation);
+              if (canonical && platformOverlays[y][x] !== canonical) {
+                platformOverlays[y][x] = canonical;
+                changed = true;
+              }
+            } else if (platformOverlays[u.gy][u.gx] !== null) {
+              const canonical = canonicalizePlatformOverlayKey(u.key, u.rotation);
+              if (canonical && platformOverlays[u.gy][u.gx] !== canonical) {
+                platformOverlays[u.gy][u.gx] = canonical;
+                changed = true;
+              }
+            } else if (floorTiles[u.gy][u.gx] !== u.key || floorRotations[u.gy][u.gx] !== u.rotation) {
+              floorTiles[u.gy][u.gx] = u.key;
+              floorRotations[u.gy][u.gx] = u.rotation;
+              changed = true;
+            }
+          }
+        } else {
+          const canonical = canonicalizePlatformOverlayKey(selectedFloorKey, rotation);
+          if (canonical && platformOverlays[y][x] !== canonical) {
+            platformOverlays[y][x] = canonical;
+            changed = true;
+          }
+        }
+
+        if (!changed) return { next: null };
+        return {
+          next: {
+            ...current,
+            floorTiles,
+            floorRotations,
+            platformOverlays: compactPlatformOverlays(platformOverlays),
+          },
+        };
+      }
+      // Same platform family + single click on customized cell -> fall through to reset overlay back to plain platform!
+    }
+
+    // Case C: Standard painting (normal floors, non-customized platforms, single-click reset, or preserveRailings=false)
+    const platformOverlaysBase = clonePlatformOverlayGrid(current);
+    const clearedExistingOverlay = platformOverlaysBase[y][x] !== null;
+    platformOverlaysBase[y][x] = null;
+
+    if (targetFamily) {
+      const isPlatformTarget = isPlatformFamily(targetFamily);
+      const sourceGrid = isPlatformTarget
+        ? buildEffectivePlatformGrid(current.floorTiles, platformOverlaysBase)
+        : current.floorTiles;
+      const isExplicitShape = !isOrthoStraightKey(selectedFloorKey);
+      let updates = computeOrthoAutotileUpdates(
+        sourceGrid,
+        x,
+        y,
+        targetFamily,
+        current.voidMask,
+        {
+          floorRotations: current.floorRotations,
+          platformOverlays: isPlatformTarget ? undefined : platformOverlaysBase,
+          isBlockedCell: isBlockedForFloor,
+          preferredKey: selectedFloorKey,
+          preferredRotation: rotation,
+          forceExactPiece: isExplicitShape,
+        }
+      );
+
+      const hasUpdateDiff = (cand: typeof updates) =>
+        cand.some((u) => {
+          if (u.gx === x && u.gy === y) {
+            return (
+              clearedExistingOverlay ||
+              current.floorTiles[u.gy][u.gx] !== u.key ||
+              current.floorRotations[u.gy][u.gx] !== u.rotation
+            );
+          }
+          if (platformOverlaysBase[u.gy][u.gx] !== null) {
+            const canonical = canonicalizePlatformOverlayKey(u.key, u.rotation);
+            return Boolean(canonical && platformOverlaysBase[u.gy][u.gx] !== canonical);
+          }
+          return (
+            current.floorTiles[u.gy][u.gx] !== u.key ||
+            current.floorRotations[u.gy][u.gx] !== u.rotation
+          );
+        });
+
+      let anyDiff =
+        hasUpdateDiff(updates) || (placingBridgeOnVoid && current.tiles[y][x] === TileType.WALL);
+
+      if (
+        !anyDiff &&
+        !isExplicitShape &&
+        isInitialClick &&
+        areOrthoFamiliesCompatible(getOrthoFamilyFromKey(current.floorTiles[y][x]), targetFamily) &&
+        (current.floorTiles[y][x] !== selectedFloorKey || current.floorRotations[y][x] !== rotation)
+      ) {
+        updates = computeOrthoAutotileUpdates(
+          sourceGrid,
+          x,
+          y,
+          targetFamily,
+          current.voidMask,
+          {
+            floorRotations: current.floorRotations,
+            platformOverlays: isPlatformTarget ? undefined : platformOverlaysBase,
+            isBlockedCell: isBlockedForFloor,
+            preferredKey: selectedFloorKey,
+            preferredRotation: rotation,
+            forceExactPiece: true,
+          }
+        );
+        anyDiff = hasUpdateDiff(updates);
+      }
+
+      if (!anyDiff || updates.length === 0) return { next: null };
+
+      const floorTiles = current.floorTiles.map((row) => [...row]);
+      const floorRotations = current.floorRotations.map((row) => [...row]);
+      for (const u of updates) {
+        if (u.gx === x && u.gy === y) {
+          floorTiles[y][x] = u.key;
+          floorRotations[y][x] = u.rotation;
+          platformOverlaysBase[y][x] = null;
+        } else if (platformOverlaysBase[u.gy][u.gx] !== null) {
+          const canonical = canonicalizePlatformOverlayKey(u.key, u.rotation);
+          if (canonical) platformOverlaysBase[u.gy][u.gx] = canonical;
+        } else {
+          floorTiles[u.gy][u.gx] = u.key;
+          floorRotations[u.gy][u.gx] = u.rotation;
+        }
+      }
+
+      if (clearedExistingOverlay && !isPlatformTarget) {
+        applyPlatformAndRoadNeighborRefresh(
+          floorTiles,
+          floorRotations,
+          platformOverlaysBase,
+          current.voidMask,
+          isBlockedForFloor,
+          x,
+          y
+        );
+      }
+
+      const compactedOverlays = compactPlatformOverlays(platformOverlaysBase);
+      if (placingBridgeOnVoid && current.tiles[y][x] === TileType.WALL) {
+        const tiles = current.tiles.map((row, ry) => (ry === y ? [...row] : row));
+        const rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
+        tiles[y][x] = TileType.EMPTY;
+        rotations[y][x] = 0;
+        return {
+          next: {
+            ...current,
+            tiles,
+            rotations,
+            floorTiles,
+            floorRotations,
+            platformOverlays: compactedOverlays,
+          },
+        };
+      }
+      return {
+        next: {
+          ...current,
+          floorTiles,
+          floorRotations,
+          platformOverlays: compactedOverlays,
+        },
+      };
+    }
+
+    const floorTiles = current.floorTiles.map((row) => [...row]);
+    const floorRotations = current.floorRotations.map((row) => [...row]);
+    let changedCell = clearedExistingOverlay;
+    if (floorTiles[y][x] !== selectedFloorKey || floorRotations[y][x] !== rotation) {
+      floorTiles[y][x] = selectedFloorKey;
+      floorRotations[y][x] = rotation;
+      changedCell = true;
+    }
+
+    let neighborsUpdated = false;
+    if (autoConnectOrtho) {
+      neighborsUpdated = applyPlatformAndRoadNeighborRefresh(
+        floorTiles,
+        floorRotations,
+        platformOverlaysBase,
+        current.voidMask,
+        isBlockedForFloor,
+        x,
+        y
+      );
+    }
+
+    const reopenedVoid = placingBridgeOnVoid && current.tiles[y][x] === TileType.WALL;
+    if (!changedCell && !neighborsUpdated && !reopenedVoid) return { next: null };
+
+    const compactedOverlays = compactPlatformOverlays(platformOverlaysBase);
+    if (reopenedVoid) {
+      const tiles = current.tiles.map((row, ry) => (ry === y ? [...row] : row));
+      const rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
+      tiles[y][x] = TileType.EMPTY;
+      rotations[y][x] = 0;
+      return {
+        next: {
+          ...current,
+          tiles,
+          rotations,
+          floorTiles,
+          floorRotations,
+          platformOverlays: compactedOverlays,
+        },
+      };
+    }
+    return {
+      next: {
+        ...current,
+        floorTiles,
+        floorRotations,
+        platformOverlays: compactedOverlays,
+      },
+    };
+  }
+
+  if (mode === 'eraseFloor') {
+    const prevKey = current.floorTiles[y][x];
+    const prevOverlay = current.platformOverlays?.[y]?.[x] ?? null;
+    if (prevKey === null && prevOverlay === null) return { next: null };
+    const floorTiles = current.floorTiles.map((row) => [...row]);
+    const floorRotations = current.floorRotations.map((row) => [...row]);
+    const platformOverlays = clonePlatformOverlayGrid(current);
+    floorTiles[y][x] = null;
+    floorRotations[y][x] = 0;
+    platformOverlays[y][x] = null;
+
+    let tiles = current.tiles;
+    let rotations = current.rotations;
+    let rails = current.rails;
+    if (cellHasBridgeOnVoid) {
+      tiles = current.tiles.map((row, ry) => (ry === y ? [...row] : row));
+      rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
+      tiles[y][x] = TileType.WALL;
+      rotations[y][x] = 0;
+      rails = current.rails.filter((r) => r.gx !== x || r.gy !== y);
+      if (autoConnectRails && rails.length !== current.rails.length) {
+        rails = autoConnectCustomRails(rails, { x, y });
+      }
+    }
+
+    if (autoConnectOrtho) {
+      applyPlatformAndRoadNeighborRefresh(
+        floorTiles,
+        floorRotations,
+        platformOverlays,
+        current.voidMask,
+        (cx, cy) => tiles[cy]?.[cx] === TileType.WALL,
+        x,
+        y
+      );
+    }
+    return {
+      next: {
+        ...current,
+        tiles,
+        rotations,
+        floorTiles,
+        floorRotations,
+        platformOverlays: compactPlatformOverlays(platformOverlays),
+        rails,
+      },
+    };
+  }
+
+  if (mode === 'rail') {
+    if (protectedSpawn) {
+      return { next: null, notice: 'Las zonas de aparición deben quedar libres.' };
+    }
+    if (current.tiles[y][x] !== TileType.EMPTY) {
+      return { next: null, notice: 'Los rieles se colocan sobre suelo libre o puentes.' };
+    }
+    if (
+      !autoConnectRails &&
+      existingRail &&
+      existingRail.kind === selectedRail &&
+      existingRail.rotation === rotation
+    ) {
+      return { next: null };
+    }
+    const nextRailsRaw = [
+      ...current.rails.filter((r) => r.gx !== x || r.gy !== y),
+      { gx: x, gy: y, kind: selectedRail, rotation },
+    ];
+    const nextRails = autoConnectRails
+      ? autoConnectCustomRails(nextRailsRaw, { x, y })
+      : nextRailsRaw;
+    const unchanged =
+      nextRails.length === current.rails.length &&
+      nextRails.every((nr) => {
+        const prev = current.rails.find((r) => r.gx === nr.gx && r.gy === nr.gy);
+        return prev && prev.kind === nr.kind && prev.rotation === nr.rotation;
+      });
+    if (unchanged) return { next: null };
+    return {
+      next: {
+        ...current,
+        rails: nextRails,
+      },
+    };
+  }
+
+  if (mode === 'eraseRail') {
+    if (!existingRail) return { next: null };
+    const filtered = current.rails.filter((r) => r.gx !== x || r.gy !== y);
+    const nextRails = autoConnectRails ? autoConnectCustomRails(filtered, { x, y }) : filtered;
+    return {
+      next: {
+        ...current,
+        rails: nextRails,
+      },
+    };
+  }
+
+  if (mode === 'rotate') {
+    if (existingRail) {
+      return {
+        next: {
+          ...current,
+          rails: current.rails.map((r) =>
+            r.gx === x && r.gy === y
+              ? { ...r, rotation: ((r.rotation + 1) % 4) as TileRotation }
+              : r
+          ),
+        },
+      };
+    }
+    if (!cellHasBridgeOnVoid && current.tiles[y][x] !== TileType.EMPTY) {
+      const rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
+      rotations[y][x] = ((rotations[y][x] + 1) % 4) as TileRotation;
+      return { next: { ...current, rotations } };
+    }
+    const floorKey = current.floorTiles[y][x];
+    if (floorKey !== null) {
+      const nextRot = ((current.floorRotations[y][x] + 1) % 4) as TileRotation;
+      const floorRotations = current.floorRotations.map((row) => [...row]);
+      const floorTiles = current.floorTiles.map((row) => [...row]);
+      const platformOverlays = clonePlatformOverlayGrid(current);
+      floorRotations[y][x] = nextRot;
+
+      if (platformOverlays[y][x] !== null) {
+        return { next: { ...current, floorRotations } };
+      }
+
+      const rotFamily = autoConnectOrtho ? getOrthoFamilyFromKey(floorKey) : null;
+      if (rotFamily) {
+        const isBlockedForRot = cellHasBridgeOnVoid
+          ? (cx: number, cy: number) => (cx === x && cy === y ? false : current.tiles[cy]?.[cx] === TileType.WALL)
+          : isBlockedWall;
+        const isPlatformRot = isPlatformFamily(rotFamily);
+        const updates = computeOrthoAutotileUpdates(
+          isPlatformRot ? buildEffectivePlatformGrid(current.floorTiles, platformOverlays) : current.floorTiles,
+          x,
+          y,
+          rotFamily,
+          current.voidMask,
+          {
+            floorRotations: current.floorRotations,
+            platformOverlays: isPlatformRot ? undefined : platformOverlays,
+            isBlockedCell: isBlockedForRot,
+            preferredKey: floorKey,
+            preferredRotation: nextRot,
+            forceExactPiece: true,
+          }
+        );
+        for (const u of updates) {
+          if ((u.gx !== x || u.gy !== y) && platformOverlays[u.gy][u.gx] !== null) {
+            const canonical = canonicalizePlatformOverlayKey(u.key, u.rotation);
+            if (canonical) platformOverlays[u.gy][u.gx] = canonical;
+          } else {
+            floorTiles[u.gy][u.gx] = u.key;
+            floorRotations[u.gy][u.gx] = u.rotation;
+          }
+        }
+        return {
+          next: {
+            ...current,
+            floorTiles,
+            floorRotations,
+            platformOverlays: compactPlatformOverlays(platformOverlays),
+          },
+        };
+      }
+      return { next: { ...current, floorRotations } };
+    }
+    return { next: null };
+  }
+
+  if (mode === 'spawn1' || mode === 'spawn2' || mode === 'spawn3' || mode === 'spawn4') {
+    if (cellIsVoid || current.tiles[y][x] === TileType.WALL) {
+      return { next: null, notice: 'Los personajes no pueden reaparecer sobre muros sólidos o vacío.' };
+    }
+    const pIdx = mode === 'spawn1' ? 0 : mode === 'spawn2' ? 1 : mode === 'spawn3' ? 2 : 3;
+    const spawns = [...getMapSpawnPoints(current.tiles, current.voidMask, current.customSpawns)];
+    spawns[pIdx] = { x, y };
+    let tiles = current.tiles;
+    let rotations = current.rotations;
+    let rails = current.rails;
+    if (current.tiles[y][x] === TileType.BLOCK) {
+      tiles = current.tiles.map((row, ry) => (ry === y ? [...row] : row));
+      rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
+      tiles[y][x] = TileType.EMPTY;
+      rotations[y][x] = 0;
+    }
+    if (rails.some((r) => r.gx === x && r.gy === y)) {
+      rails = rails.filter((r) => r.gx !== x || r.gy !== y);
+    }
+    return {
+      next: {
+        ...current,
+        tiles,
+        rotations,
+        rails,
+        customSpawns: spawns,
+      },
+      notice: `Posición de reaparición J${pIdx + 1} ajustada a (${x + 1}, ${y + 1}).`,
+    };
+  }
+
+  // Paint block/wall/empty
+  if (protectedSpawn && selectedTile !== TileType.EMPTY) {
+    return { next: null, notice: 'Mantené libres las zonas de aparición y sus pasillos.' };
+  }
+  if (
+    current.tiles[y][x] === selectedTile &&
+    (selectedTile === TileType.EMPTY || current.rotations[y][x] === rotation)
+  ) {
+    return { next: null };
+  }
+  const prevTile = current.tiles[y][x];
+  const tiles = current.tiles.map((row, ry) => (ry === y ? [...row] : row));
+  const rotations = current.rotations.map((row, ry) => (ry === y ? [...row] : row));
+  tiles[y][x] = selectedTile;
+  rotations[y][x] = selectedTile === TileType.EMPTY ? 0 : rotation;
+  const rails =
+    selectedTile === TileType.EMPTY
+      ? current.rails
+      : current.rails.filter((r) => r.gx !== x || r.gy !== y);
+
+  if (autoConnectOrtho && (prevTile === TileType.WALL || selectedTile === TileType.WALL)) {
+    const floorTiles = current.floorTiles.map((row) => [...row]);
+    const floorRotations = current.floorRotations.map((row) => [...row]);
+    const platformOverlays = clonePlatformOverlayGrid(current);
+    applyPlatformAndRoadNeighborRefresh(
+      floorTiles,
+      floorRotations,
+      platformOverlays,
+      current.voidMask,
+      (cx, cy) => tiles[cy]?.[cx] === TileType.WALL,
+      x,
+      y
+    );
+    return {
+      next: {
+        ...current,
+        tiles,
+        rotations,
+        rails,
+        floorTiles,
+        floorRotations,
+        platformOverlays: compactPlatformOverlays(platformOverlays),
+      },
+    };
+  }
+
+  return { next: { ...current, tiles, rotations, rails } };
+}
+
 
 export function loadSavedCustomMap(storage?: MapStorage): CustomMapData | null {
   const target = resolveStorage(storage);

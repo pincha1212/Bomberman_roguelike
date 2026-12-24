@@ -93,10 +93,11 @@ import {
 import {
   type AnyFloorTileKey,
   drawAnyFloorSpriteTile2D,
+  drawRailedFloorComposite2D,
   getCombinedFloorTilesetVersion,
   isTransparentFloorOverlayKey,
 } from './floorSpriteRegistry';
-import { isBridgeFloorKey } from './orthogonalAutotileAtlas';
+import { isAnyStairsFloorKey, isBridgeFloorKey, type OrthoTileKey } from './orthogonalAutotileAtlas';
 
 function drawAtTileRotation2D(ctx: CanvasRenderingContext2D, px: number, py: number, rotation: number, draw: (x: number, y: number) => void): void {
   const turns = ((Math.trunc(rotation) % 4) + 4) % 4;
@@ -116,6 +117,8 @@ export interface RenderFrameInput {
   tileRotations?: number[][];
   floorSprites?: (AnyFloorTileKey | null)[][];
   floorRotations?: number[][];
+  platformOverlays?: (OrthoTileKey | null)[][];
+  elevationMap?: number[][];
   voidMask?: boolean[][];
   platform?: RaisedPlatformLayer | null;
   castleLayout?: CastleCourtyardLayout | null;
@@ -365,7 +368,9 @@ export class CanvasGameRenderer {
     tileRotations?: number[][],
     floorSprites?: (AnyFloorTileKey | null)[][],
     floorRotations?: number[][],
-    voidMask?: boolean[][]
+    voidMask?: boolean[][],
+    platformOverlays?: (OrthoTileKey | null)[][],
+    elevationMap?: number[][]
   ): void {
     const tCtx = this.terrainCtx;
     const gridH = tiles.length;
@@ -379,7 +384,9 @@ export class CanvasGameRenderer {
 
     const isVoid = (x: number, y: number) => Boolean(voidMask?.[y]?.[x]);
     const isVoidBridged = (x: number, y: number) =>
-      isVoid(x, y) && isBridgeFloorKey(floorSprites?.[y]?.[x] ?? null);
+      isVoid(x, y) &&
+      (isBridgeFloorKey(floorSprites?.[y]?.[x] ?? null) ||
+        isBridgeFloorKey(platformOverlays?.[y]?.[x] ?? null));
 
     tCtx.save();
     tCtx.translate(TERRAIN_PADDING_PX, TERRAIN_PADDING_PX);
@@ -399,15 +406,53 @@ export class CanvasGameRenderer {
       (maxY - minY + 1) * TILE_SIZE
     );
 
-    // Pass 1: Biome floor tiles (draw bridges directly over transparent void abyss)
+    // Pass 1: Biome floor tiles (draw bridges & railed custom floors directly over ground or void abyss)
     for (let ty = minY; ty <= maxY; ty++) {
       for (let tx = minX; tx <= maxX; tx++) {
         const customFloorKey = floorSprites?.[ty]?.[tx] ?? null;
+        const railingKey = platformOverlays?.[ty]?.[tx] ?? null;
         if (isVoid(tx, ty)) {
-          if (isBridgeFloorKey(customFloorKey) && customFloorKey) {
+          if (railingKey) {
+            if (
+              !drawRailedFloorComposite2D(
+                tCtx,
+                customFloorKey,
+                floorRotations?.[ty]?.[tx] ?? 0,
+                railingKey,
+                0,
+                tx * TILE_SIZE,
+                ty * TILE_SIZE,
+                TILE_SIZE
+              )
+            ) {
+              drawAnyFloorSpriteTile2D(tCtx, railingKey, tx * TILE_SIZE, ty * TILE_SIZE, 0, TILE_SIZE);
+            }
+          } else if (isBridgeFloorKey(customFloorKey) && customFloorKey) {
             drawAnyFloorSpriteTile2D(tCtx, customFloorKey, tx * TILE_SIZE, ty * TILE_SIZE, floorRotations?.[ty]?.[tx] ?? 0, TILE_SIZE);
           }
           continue;
+        }
+        if (railingKey) {
+          if (castleLayout) {
+            drawCastleFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, castleLayout);
+          } else if (!drawFloorSpriteTile2D(tCtx, pickFloorGrassKey(tx, ty), tx * TILE_SIZE, ty * TILE_SIZE, 0, TILE_SIZE)) {
+            drawFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
+          }
+          if (
+            drawRailedFloorComposite2D(
+              tCtx,
+              customFloorKey,
+              floorRotations?.[ty]?.[tx] ?? 0,
+              railingKey,
+              0,
+              tx * TILE_SIZE,
+              ty * TILE_SIZE,
+              TILE_SIZE
+            ) ||
+            drawAnyFloorSpriteTile2D(tCtx, railingKey, tx * TILE_SIZE, ty * TILE_SIZE, 0, TILE_SIZE)
+          ) {
+            continue;
+          }
         }
         if (customFloorKey) {
           if (isTransparentFloorOverlayKey(customFloorKey)) {
@@ -495,6 +540,58 @@ export class CanvasGameRenderer {
           if (tx + 1 < gridW && isVoid(tx + 1, ty) && !isVoidBridged(tx + 1, ty)) {
             tCtx.fillStyle = 'rgba(0,0,0,0.45)';
             tCtx.fillRect(x + TILE_SIZE, y, 5, TILE_SIZE);
+          }
+        }
+      }
+    }
+
+    // Pass 3.6: 3-tier terrain elevation rims, stone drop faces, and cast shadows
+    if (elevationMap && elevationMap.length > 0) {
+      const getElev = (x: number, y: number) => {
+        const v = elevationMap[y]?.[x];
+        return v === 1 || v === 2 ? v : 0;
+      };
+      for (let ty = minY; ty <= maxY; ty++) {
+        for (let tx = minX; tx <= maxX; tx++) {
+          const elev = getElev(tx, ty);
+          if (elev <= 0 || isVoid(tx, ty)) continue;
+          const x = tx * TILE_SIZE;
+          const y = ty * TILE_SIZE;
+          tCtx.fillStyle = elev === 2 ? 'rgba(255, 248, 220, 0.12)' : 'rgba(255, 255, 255, 0.06)';
+          tCtx.fillRect(x, y, TILE_SIZE, TILE_SIZE);
+          if (getElev(tx, ty - 1) < elev) {
+            tCtx.fillStyle = elev === 2 ? 'rgba(254, 243, 199, 0.42)' : 'rgba(226, 232, 240, 0.30)';
+            tCtx.fillRect(x, y, TILE_SIZE, 2);
+          }
+          if (getElev(tx - 1, ty) < elev) {
+            tCtx.fillStyle = 'rgba(226, 232, 240, 0.22)';
+            tCtx.fillRect(x, y, 2, TILE_SIZE);
+          }
+          if (getElev(tx + 1, ty) < elev) {
+            tCtx.fillStyle = 'rgba(15, 23, 42, 0.42)';
+            tCtx.fillRect(x + TILE_SIZE - 2, y, 2, TILE_SIZE);
+            tCtx.fillStyle = 'rgba(2, 6, 23, 0.26)';
+            tCtx.fillRect(x + TILE_SIZE, y, elev * 3, TILE_SIZE);
+          }
+          const curIsStairs =
+            isAnyStairsFloorKey(platformOverlays?.[ty]?.[tx]) ||
+            isAnyStairsFloorKey(floorSprites?.[ty]?.[tx]);
+          const southIsStairs =
+            isAnyStairsFloorKey(platformOverlays?.[ty + 1]?.[tx]) ||
+            isAnyStairsFloorKey(floorSprites?.[ty + 1]?.[tx]);
+          const southDiff = elev - getElev(tx, ty + 1);
+          if (southDiff > 0 && !(curIsStairs && southIsStairs)) {
+            const skirtH = southDiff * 6;
+            tCtx.fillStyle = elev === 2 ? '#334155' : '#475569';
+            tCtx.fillRect(x, y + TILE_SIZE - 2, TILE_SIZE, skirtH);
+            tCtx.fillStyle = 'rgba(15, 23, 42, 0.55)';
+            for (let syOffset = 3; syOffset < skirtH; syOffset += 4) {
+              tCtx.fillRect(x, y + TILE_SIZE - 2 + syOffset, TILE_SIZE, 1);
+            }
+            tCtx.fillStyle = '#1e293b';
+            tCtx.fillRect(x, y + TILE_SIZE - 2 + Math.max(2, skirtH - 3), TILE_SIZE, 3);
+            tCtx.fillStyle = 'rgba(2, 6, 23, 0.35)';
+            tCtx.fillRect(x, y + TILE_SIZE - 2 + skirtH, TILE_SIZE, 4);
           }
         }
       }
@@ -649,14 +746,18 @@ export class CanvasGameRenderer {
     tileRotations?: number[][],
     floorSprites?: (AnyFloorTileKey | null)[][],
     floorRotations?: number[][],
-    voidMask?: boolean[][]
+    voidMask?: boolean[][],
+    platformOverlays?: (OrthoTileKey | null)[][],
+    elevationMap?: number[][]
   ): void {
     const gridH = tiles.length;
     const gridW = tiles[0]?.length ?? 0;
     if (gridW === 0 || gridH === 0) return;
     const isVoid = (x: number, y: number) => Boolean(voidMask?.[y]?.[x]);
     const isVoidBridged = (x: number, y: number) =>
-      isVoid(x, y) && isBridgeFloorKey(floorSprites?.[y]?.[x] ?? null);
+      isVoid(x, y) &&
+      (isBridgeFloorKey(floorSprites?.[y]?.[x] ?? null) ||
+        isBridgeFloorKey(platformOverlays?.[y]?.[x] ?? null));
 
     const spriteVersion = getTerrainSpriteVersion();
     const castleSpriteVersion = getCastleSpriteVersion();
@@ -706,14 +807,53 @@ export class CanvasGameRenderer {
       for (let gx = -TERRAIN_PADDING_TILES; gx < gridW + TERRAIN_PADDING_TILES; gx++) {
         const inside = gx >= 0 && gy >= 0 && gx < gridW && gy < gridH;
         if (inside && isVoid(gx, gy)) {
-          const bridgeKey = floorSprites?.[gy]?.[gx] ?? null;
-          if (isBridgeFloorKey(bridgeKey) && bridgeKey) {
-            drawAnyFloorSpriteTile2D(tCtx, bridgeKey, gx * TILE_SIZE, gy * TILE_SIZE, floorRotations?.[gy]?.[gx] ?? 0, TILE_SIZE);
+          const customFloorKey = floorSprites?.[gy]?.[gx] ?? null;
+          const railingKey = platformOverlays?.[gy]?.[gx] ?? null;
+          if (railingKey) {
+            if (
+              !drawRailedFloorComposite2D(
+                tCtx,
+                customFloorKey,
+                floorRotations?.[gy]?.[gx] ?? 0,
+                railingKey,
+                0,
+                gx * TILE_SIZE,
+                gy * TILE_SIZE,
+                TILE_SIZE
+              )
+            ) {
+              drawAnyFloorSpriteTile2D(tCtx, railingKey, gx * TILE_SIZE, gy * TILE_SIZE, 0, TILE_SIZE);
+            }
+          } else if (isBridgeFloorKey(customFloorKey) && customFloorKey) {
+            drawAnyFloorSpriteTile2D(tCtx, customFloorKey, gx * TILE_SIZE, gy * TILE_SIZE, floorRotations?.[gy]?.[gx] ?? 0, TILE_SIZE);
           }
           continue;
         }
         if (inside) {
           const customFloorKey = floorSprites?.[gy]?.[gx] ?? null;
+          const railingKey = platformOverlays?.[gy]?.[gx] ?? null;
+          if (railingKey) {
+            if (castleLayout) {
+              drawCastleFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, castleLayout);
+            } else if (!drawFloorSpriteTile2D(tCtx, pickFloorGrassKey(gx, gy), gx * TILE_SIZE, gy * TILE_SIZE, 0, TILE_SIZE)) {
+              drawFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, wallTheme, gridW, gridH);
+            }
+            if (
+              drawRailedFloorComposite2D(
+                tCtx,
+                customFloorKey,
+                floorRotations?.[gy]?.[gx] ?? 0,
+                railingKey,
+                0,
+                gx * TILE_SIZE,
+                gy * TILE_SIZE,
+                TILE_SIZE
+              ) ||
+              drawAnyFloorSpriteTile2D(tCtx, railingKey, gx * TILE_SIZE, gy * TILE_SIZE, 0, TILE_SIZE)
+            ) {
+              continue;
+            }
+          }
           if (customFloorKey) {
             if (isTransparentFloorOverlayKey(customFloorKey)) {
               if (castleLayout) {
@@ -823,6 +963,58 @@ export class CanvasGameRenderer {
           if (eastOutside) {
             tCtx.fillStyle = 'rgba(2, 6, 23, 0.55)';
             tCtx.fillRect(x + TILE_SIZE, y, 6, TILE_SIZE + (southOutside ? 10 : 0));
+          }
+        }
+      }
+    }
+
+    // Pass 3.6: 3-tier terrain elevation rims, stone drop faces, and cast shadows
+    if (elevationMap && elevationMap.length > 0) {
+      const getElev = (x: number, y: number) => {
+        const v = elevationMap[y]?.[x];
+        return v === 1 || v === 2 ? v : 0;
+      };
+      for (let gy = 0; gy < gridH; gy++) {
+        for (let gx = 0; gx < gridW; gx++) {
+          const elev = getElev(gx, gy);
+          if (elev <= 0 || isVoid(gx, gy)) continue;
+          const x = gx * TILE_SIZE;
+          const y = gy * TILE_SIZE;
+          tCtx.fillStyle = elev === 2 ? 'rgba(255, 248, 220, 0.12)' : 'rgba(255, 255, 255, 0.06)';
+          tCtx.fillRect(x, y, TILE_SIZE, TILE_SIZE);
+          if (getElev(gx, gy - 1) < elev) {
+            tCtx.fillStyle = elev === 2 ? 'rgba(254, 243, 199, 0.42)' : 'rgba(226, 232, 240, 0.30)';
+            tCtx.fillRect(x, y, TILE_SIZE, 2);
+          }
+          if (getElev(gx - 1, gy) < elev) {
+            tCtx.fillStyle = 'rgba(226, 232, 240, 0.22)';
+            tCtx.fillRect(x, y, 2, TILE_SIZE);
+          }
+          if (getElev(gx + 1, gy) < elev) {
+            tCtx.fillStyle = 'rgba(15, 23, 42, 0.42)';
+            tCtx.fillRect(x + TILE_SIZE - 2, y, 2, TILE_SIZE);
+            tCtx.fillStyle = 'rgba(2, 6, 23, 0.26)';
+            tCtx.fillRect(x + TILE_SIZE, y, elev * 3, TILE_SIZE);
+          }
+          const curIsStairs =
+            isAnyStairsFloorKey(platformOverlays?.[gy]?.[gx]) ||
+            isAnyStairsFloorKey(floorSprites?.[gy]?.[gx]);
+          const southIsStairs =
+            isAnyStairsFloorKey(platformOverlays?.[gy + 1]?.[gx]) ||
+            isAnyStairsFloorKey(floorSprites?.[gy + 1]?.[gx]);
+          const southDiff = elev - getElev(gx, gy + 1);
+          if (southDiff > 0 && !(curIsStairs && southIsStairs)) {
+            const skirtH = southDiff * 6;
+            tCtx.fillStyle = elev === 2 ? '#334155' : '#475569';
+            tCtx.fillRect(x, y + TILE_SIZE - 2, TILE_SIZE, skirtH);
+            tCtx.fillStyle = 'rgba(15, 23, 42, 0.55)';
+            for (let syOffset = 3; syOffset < skirtH; syOffset += 4) {
+              tCtx.fillRect(x, y + TILE_SIZE - 2 + syOffset, TILE_SIZE, 1);
+            }
+            tCtx.fillStyle = '#1e293b';
+            tCtx.fillRect(x, y + TILE_SIZE - 2 + Math.max(2, skirtH - 3), TILE_SIZE, 3);
+            tCtx.fillStyle = 'rgba(2, 6, 23, 0.35)';
+            tCtx.fillRect(x, y + TILE_SIZE - 2 + skirtH, TILE_SIZE, 4);
           }
         }
       }
@@ -948,6 +1140,8 @@ export class CanvasGameRenderer {
       tileRotations,
       floorSprites,
       floorRotations,
+      platformOverlays,
+      elevationMap,
       voidMask,
       platform = null,
       castleLayout = null,
@@ -993,7 +1187,7 @@ export class CanvasGameRenderer {
       : groundWorldH;
     const worldH = Math.max(groundWorldH, platformWorldBottom);
 
-    this.ensureTerrainCache(tiles, gridRevision, mapSalt, dirtTiles, wallTheme, castleLayout, tileRotations, floorSprites, floorRotations, voidMask);
+    this.ensureTerrainCache(tiles, gridRevision, mapSalt, dirtTiles, wallTheme, castleLayout, tileRotations, floorSprites, floorRotations, voidMask, platformOverlays, elevationMap);
     this.updateParticles(dtSec);
     const { topInset } = this.updateCamera2D(
       phase,
@@ -1787,9 +1981,13 @@ export class CanvasGameRenderer {
         const bomberGx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
         const bomberGy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
         const bomberOffsetX = floorOffsetXFor(bomberFloor);
+        const bomberElev =
+          bomberFloor === 0 && elevationMap?.[bomberGy]?.[bomberGx]
+            ? (elevationMap[bomberGy][bomberGx] === 2 ? 2 : elevationMap[bomberGy][bomberGx] === 1 ? 1 : 0)
+            : 0;
         const bomberOffsetY = bomberFloor === 1
           ? floorOffsetYFor(1)
-          : -(bp.accessVisualOffsetPx ?? 0);
+          : -(bp.accessVisualOffsetPx ?? 0) - bomberElev * 5;
 
         const isPrimaryOrAlly =
           bomberFloor === playerFloorLevel &&

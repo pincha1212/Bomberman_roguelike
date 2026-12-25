@@ -338,3 +338,44 @@ test('autoGenerateEdgeStairs ignores flanking wall pillars to skip outer corners
   }
 });
 
+test('30x30 player glides smoothly into edgeDirt, asymmetric edgeTerrace, and bridge corridors without wedging', () => {
+  const tiles = emptyTiles(9, 7);
+  const floors: (string | null)[][] = Array.from({ length: 7 }, () =>
+    Array.from({ length: 9 }, () => null)
+  );
+  const rots: number[][] = Array.from({ length: 7 }, () => Array.from({ length: 9 }, () => 0));
+
+  // Corridor row y=3: (2,3) entry -> (3,3) edgeDirt (n=8,s=8) -> (4,3) asymmetric edgeTerrace (n=6,s=8) -> (5,3) bridge (n=7,s=7)
+  floors[3][3] = 'pathEdge_d_10_0';
+  floors[3][4] = 'pathEdge_t_10_0';
+  floors[3][5] = 'pathBridge_0';
+  const grid = buildTerrainBarrierGrid(floors, rots);
+
+  // Start slightly off-center (+4px down) in open tile (2,3) and walk right through all three constrained corridors
+  let px = 2 * TILE_SIZE + 9;
+  let py = 3 * TILE_SIZE + 13;
+  for (let step = 0; step < 30; step++) {
+    const res = movePlayerWithCornerAssist({
+      tiles,
+      x: px,
+      y: py,
+      width: 30,
+      height: 30,
+      dx: 1,
+      dy: 0,
+      stepPx: 6,
+      assistMarginPx: 20,
+      bombs: [],
+      ignoreBombIds: new Set(),
+      insetPx: 2,
+      barrierInsetPx: 1.5,
+      blockedRects: grid.getNearbyBarrierRects(px, py, 30, 30, 18),
+    });
+    assert.equal(res.moved, true, `Player stalled on step ${step} at x=${px.toFixed(1)}, y=${py.toFixed(1)}`);
+    px = res.x;
+    py = res.y;
+  }
+  assert.ok(px >= 5 * TILE_SIZE + 20, `Expected player to cross through bridge at x>=260, got ${px}`);
+});
+
+

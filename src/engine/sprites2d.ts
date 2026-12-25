@@ -41,6 +41,7 @@ import { BOMB_VARIANTS, computeBombExplosionCells, getEffectiveBombRange } from 
 import { getCharacterDef } from '../game/characters';
 import { DESTRUCTIBLE_VARIANT_COUNT } from '../game/dungeon';
 import { PET_VARIANTS, powerupIdToPetVariant } from '../game/pets';
+import { BOSS_CONFIG } from '../game/rules';
 import {
   BaseArenaPalette,
   CLASSIC_ARENA_PALETTE,
@@ -1406,7 +1407,15 @@ function getVariantBeastCanvas(variant: PetVariantId): HTMLCanvasElement | null 
 function processBeastSpriteImage(): void {
   if (!userBeastRawImage) return;
   try {
-    userBeastSpriteCanvas = createMagentaKeyedCanvas(userBeastRawImage);
+    const amberRows: readonly (readonly PetCellPick[])[] = [
+      [0, 1, 2, 3].map((c) => ({ srcRow: 0, srcCol: c })),
+      [0, 1, 2, 3].map((c) => ({ srcRow: 1, srcCol: c })),
+      [0, 1, 2, 3].map((c) => ({ srcRow: 2, srcCol: c })),
+      [0, 1, 2, 3].map((c) => ({ srcRow: 3, srcCol: c })),
+    ];
+    userBeastSpriteCanvas =
+      buildNormalizedPet4x4Atlas(userBeastRawImage, amberRows, 0.025) ??
+      createMagentaKeyedCanvas(userBeastRawImage);
     notifySpriteSheetsReady();
   } catch {
     // Ignored if canvas cross-origin or security restriction
@@ -4060,8 +4069,12 @@ export function drawBomb2D(
   if (bomb.state === 'CARRIED') {
     if (player.carryingBombId === bomb.id) {
       const carryBob = player.isMoving ? Math.abs(Math.cos(player.walkCycle)) * 2.2 : 0;
-      const isMountedCarry = Boolean((player.pet && player.pet.status === 'healthy' && player.pet.mounted) || player.mount);
-      const layout = isMountedCarry ? getMountedRiderLayout(player.dir, player.isMoving, player.walkCycle) : null;
+      const activeMountedPet = player.pet && player.pet.status === 'healthy' && player.pet.mounted ? player.pet : null;
+      const isMountedCarry = Boolean(activeMountedPet || player.mount);
+      const petVariant: PetVariantId = activeMountedPet ? activeMountedPet.variant : 'amber';
+      const layout = isMountedCarry
+        ? getMountedRiderLayout(player.dir, player.isMoving, player.walkCycle, petVariant)
+        : null;
       drawX = player.x + player.width / 2 + (layout ? layout.riderOffsetX * 0.7 : 0);
       drawY =
         player.y +
@@ -4753,38 +4766,46 @@ function drawBeastSaddleOverlay(
   layout: ReturnType<typeof getMountedRiderLayout>,
   hopBob: number
 ): void {
+  // On front-facing mounts, the rider sits behind the beast's head/shoulders so
+  // drawing a saddle ellipse in front would occlude the mount's face or eyes.
+  if (layout.riderBehindBeast || dir === 'down') return;
+
   const sx = cx + layout.saddleAnchorX;
   const sy = cy + layout.saddleAnchorY - hopBob;
 
   ctx.save();
-  // Soft contact shadow cast by the seated rider onto the beast's back
-  ctx.fillStyle = 'rgba(11, 16, 32, 0.34)';
+  // Soft contact shadow cast by the seated rider onto the mount's back/shell
+  ctx.fillStyle = 'rgba(11, 16, 32, 0.36)';
   ctx.beginPath();
-  ctx.ellipse(sx, sy + 2, layout.saddleWidth * 0.56, layout.saddleHeight * 0.58, 0, 0, Math.PI * 2);
+  ctx.ellipse(sx, sy + 1.5, layout.saddleWidth * 0.54, layout.saddleHeight * 0.56, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Leather saddle pad + stitched rim so rider reads as seated *inside* the mount
+  // Compact saddle pad + stitched rim so rider reads as anchored in the mount
   ctx.fillStyle = '#5b3416';
   ctx.strokeStyle = OUTLINE;
-  ctx.lineWidth = 1.6;
+  ctx.lineWidth = 1.4;
   ctx.beginPath();
-  ctx.ellipse(sx, sy, layout.saddleWidth * 0.52, layout.saddleHeight * 0.52, 0, 0, Math.PI * 2);
+  ctx.ellipse(sx, sy, layout.saddleWidth * 0.48, layout.saddleHeight * 0.48, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
 
-  // Accent strap/blanket trim matching the Louie variant
+  // Variant-colored saddle trim
   ctx.fillStyle = petAccentColor;
-  ctx.globalAlpha = 0.8;
-  ctx.fillRect(Math.round(sx - layout.saddleWidth * 0.28), Math.round(sy - 1.5), Math.round(layout.saddleWidth * 0.56), 3);
+  ctx.globalAlpha = 0.86;
+  ctx.fillRect(
+    Math.round(sx - layout.saddleWidth * 0.24),
+    Math.round(sy - 1),
+    Math.round(layout.saddleWidth * 0.48),
+    2.5
+  );
 
-  // Subtle side girth strap hinting at saddle cinch on profile views
   if (dir === 'left' || dir === 'right') {
-    ctx.globalAlpha = 0.72;
+    ctx.globalAlpha = 0.65;
     ctx.strokeStyle = '#3f220e';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.moveTo(sx, sy + 2);
-    ctx.lineTo(sx, sy + 11);
+    ctx.lineTo(sx, sy + 8);
     ctx.stroke();
   }
   ctx.restore();
@@ -4928,9 +4949,6 @@ function drawPlayerActionOrWalkSprite(
   // 2. Transient actions (grab/hold, kick, throw)
   if (pose.mode !== 'walk') {
     const actionSprite = getCharacterActionPoseSprite(characterId, pose.mode, pose.actionDir);
-    const seatedSprite = pose.useSeatedLowerHalf
-      ? getCharacterActionPoseSprite(characterId, 'seated', dir)
-      : null;
 
     // Slight dynamic tilt for up/down kicks & throws or animated grab hoist bounce
     let extraTilt = tiltRad;
@@ -4956,23 +4974,7 @@ function drawPlayerActionOrWalkSprite(
       }
     }
 
-    if (pose.useSeatedLowerHalf && seatedSprite && actionSprite) {
-      // Keep the character firmly seated in the saddle while upper torso hoists or throws!
-      drawCharacterPoseCanvas(ctx, seatedSprite, cx, feetBaseY, scale, alpha, hitFlash, tiltRad, 'lower');
-      drawCharacterPoseCanvas(
-        ctx,
-        actionSprite,
-        cx,
-        feetBaseY - extraLiftY,
-        scale,
-        alpha,
-        hitFlash,
-        extraTilt,
-        'upper'
-      );
-      return;
-    }
-
+    // Draw the full intact action sprite cleanly without slicing across the waist
     if (actionSprite) {
       drawCharacterPoseCanvas(
         ctx,
@@ -5030,6 +5032,133 @@ function drawPlayerActionOrWalkSprite(
   drawAuthenticPlayerSprite(ctx, cx, feetBaseY, dir, walkCycle, isMoving, alpha, hitFlash, characterId);
 }
 
+function drawMountedHeroAndBeast2D(
+  ctx: CanvasRenderingContext2D,
+  params: {
+    cx: number;
+    effectiveCy: number;
+    dir: Direction;
+    walkCycle: number;
+    isMoving: boolean;
+    isJumping: boolean;
+    isDashing: boolean;
+    alpha: number;
+    isHit: boolean;
+    charId: CharacterId;
+    skinFilter: string;
+    petVariant: PetVariantId;
+    petAccentColor: string;
+    pose: ReturnType<typeof resolvePlayerSpritePose>;
+    timeMs: number;
+    isGhost?: boolean;
+  }
+): void {
+  const {
+    cx,
+    effectiveCy,
+    dir,
+    walkCycle,
+    isMoving,
+    isJumping,
+    isDashing,
+    alpha,
+    isHit,
+    charId,
+    skinFilter,
+    petVariant,
+    petAccentColor,
+    pose,
+    timeMs,
+    isGhost = false,
+  } = params;
+  const layout = getMountedRiderLayout(dir, isMoving, walkCycle, petVariant);
+  const hopBob = isGhost
+    ? 0
+    : isJumping
+      ? -2
+      : isMoving
+        ? Math.abs(Math.cos(walkCycle)) * 2.4
+        : Math.sin(timeMs * 0.006) * 0.85;
+  const riderLagBob = isGhost
+    ? 0
+    : isJumping
+      ? -2
+      : isMoving
+        ? Math.abs(Math.cos(walkCycle - 0.35)) * 2.0
+        : hopBob * 0.9;
+
+  const riderX = cx + layout.riderOffsetX;
+  const riderFeetY = effectiveCy + layout.riderFeetOffsetY - riderLagBob;
+
+  // Dynamic gallop / dash aura rim under the mount
+  if (!isGhost && (isMoving || isDashing)) {
+    const pulse = 0.55 + 0.45 * Math.sin(timeMs * 0.02);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = petAccentColor;
+    ctx.globalAlpha = (isDashing ? 0.55 : 0.24) * pulse;
+    ctx.lineWidth = isDashing ? 2.4 : 1.5;
+    ctx.beginPath();
+    ctx.ellipse(cx, effectiveCy + layout.beastOffsetY - 2, isDashing ? 25 : 21, 7, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  const drawRiderLayer = () => {
+    if (skinFilter !== 'none') {
+      ctx.save();
+      ctx.filter = skinFilter;
+    }
+    drawPlayerActionOrWalkSprite(
+      ctx,
+      riderX,
+      riderFeetY,
+      dir,
+      walkCycle,
+      isMoving,
+      alpha,
+      isHit,
+      charId,
+      pose,
+      layout.riderScale,
+      layout.gallopLeanRad
+    );
+    if (!isGhost) {
+      drawCharacterCrestOverlay(ctx, charId, riderX, riderFeetY - 40, dir, timeMs);
+    }
+    if (skinFilter !== 'none') {
+      ctx.restore();
+    }
+  };
+
+  const drawBeastLayer = () => {
+    drawAuthenticBeastSprite(
+      ctx,
+      cx,
+      effectiveCy + layout.beastOffsetY - hopBob,
+      dir,
+      walkCycle,
+      isMoving,
+      alpha,
+      isHit,
+      petVariant
+    );
+  };
+
+  if (layout.riderBehindBeast) {
+    // Front-facing view: Rider sits behind the mount's face/ears/chest
+    drawRiderLayer();
+    drawBeastLayer();
+  } else {
+    // Side & back views: Beast draws first, saddle anchors rider, Rider sits on top
+    drawBeastLayer();
+    if (!isGhost) {
+      drawBeastSaddleOverlay(ctx, cx, effectiveCy, dir, petAccentColor, layout, hopBob);
+    }
+    drawRiderLayer();
+  }
+}
+
 export function drawPlayer2D(
   ctx: CanvasRenderingContext2D,
   player: PlayerState,
@@ -5061,35 +5190,30 @@ export function drawPlayer2D(
     const gCx = ghost.x + player.width / 2;
     const gCy = ghost.y + player.height / 2;
     if (isMounted) {
-      const gLayout = getMountedRiderLayout(ghost.dir, true, 0);
-      drawAuthenticBeastSprite(ctx, gCx, gCy + gLayout.beastOffsetY, ghost.dir, 0, false, ghostAlpha, false, petVariant);
       const seatedGhostPose = resolvePlayerSpritePose({
         dir: ghost.dir,
         isMounted: true,
         carryingBomb: false,
         actionAnim: null,
       });
-      if (skinFilter !== 'none') {
-        ctx.save();
-        ctx.filter = skinFilter;
-      }
-      drawPlayerActionOrWalkSprite(
-        ctx,
-        gCx + gLayout.riderOffsetX,
-        gCy + gLayout.riderFeetOffsetY,
-        ghost.dir,
-        0,
-        false,
-        ghostAlpha,
-        false,
+      drawMountedHeroAndBeast2D(ctx, {
+        cx: gCx,
+        effectiveCy: gCy,
+        dir: ghost.dir,
+        walkCycle: 0,
+        isMoving: false,
+        isJumping: false,
+        isDashing: false,
+        alpha: ghostAlpha,
+        isHit: false,
         charId,
-        seatedGhostPose,
-        gLayout.riderScale,
-        gLayout.gallopLeanRad
-      );
-      if (skinFilter !== 'none') {
-        ctx.restore();
-      }
+        skinFilter,
+        petVariant,
+        petAccentColor: petDef.accentColor,
+        pose: seatedGhostPose,
+        timeMs,
+        isGhost: true,
+      });
     } else {
       if (skinFilter !== 'none') {
         ctx.save();
@@ -5169,6 +5293,20 @@ export function drawPlayer2D(
     ctx.stroke();
   }
 
+  if (player.isDashing) {
+    const dashPulse = 0.72 + 0.28 * Math.sin(timeMs * 0.04);
+    ctx.save();
+    ctx.strokeStyle = skinColors.glow;
+    ctx.fillStyle = `${skinColors.glow}26`;
+    ctx.lineWidth = 2.1;
+    ctx.globalAlpha = 0.78 * dashPulse;
+    ctx.beginPath();
+    ctx.ellipse(cx, effectiveCy + 6, isMounted ? 26 : 21, isMounted ? 14 : 11, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
   if (player.godMode) {
     ctx.strokeStyle = '#34d399';
     ctx.lineWidth = 2.2;
@@ -5177,64 +5315,45 @@ export function drawPlayer2D(
     ctx.stroke();
   }
 
+  const dashLeanRad =
+    player.isDashing && !isMounted
+      ? player.dir === 'right'
+        ? 0.14
+        : player.dir === 'left'
+          ? -0.14
+          : 0
+      : 0;
   ctx.translate(cx, effectiveCy + 4);
+  if (dashLeanRad !== 0) {
+    ctx.rotate(dashLeanRad);
+  }
   ctx.scale(player.squashX, player.squashY);
   ctx.translate(-cx, -(effectiveCy + 4));
 
   const isHit = player.hitFlashMs > 0 && Math.floor(timeMs / 45) % 2 === 0;
 
   if (isMounted) {
-    const layout = getMountedRiderLayout(player.dir, player.isMoving, player.walkCycle);
-    const hopBob = player.isJumping
-      ? -2
-      : player.isMoving
-        ? Math.abs(Math.cos(player.walkCycle)) * 2.4
-        : Math.sin(timeMs * 0.006) * 0.85;
-    // Slight secondary delayed bounce so rider settles naturally into the saddle
-    const riderLagBob = player.isJumping
-      ? -2
-      : player.isMoving
-        ? Math.abs(Math.cos(player.walkCycle - 0.35)) * 2.1
-        : hopBob * 0.9;
-
+    const layout = getMountedRiderLayout(player.dir, player.isMoving, player.walkCycle, petVariant);
     const riderX = cx + layout.riderOffsetX;
-    const riderFeetY = effectiveCy + layout.riderFeetOffsetY - riderLagBob;
+    const riderFeetY = effectiveCy + layout.riderFeetOffsetY;
 
-    drawAuthenticBeastSprite(
-      ctx,
+    drawMountedHeroAndBeast2D(ctx, {
       cx,
-      effectiveCy + layout.beastOffsetY - hopBob,
-      player.dir,
-      player.walkCycle,
-      player.isMoving,
-      1,
-      isHit,
-      petVariant
-    );
-    drawBeastSaddleOverlay(ctx, cx, effectiveCy, player.dir, petDef.accentColor, layout, hopBob);
-
-    if (skinFilter !== 'none') {
-      ctx.save();
-      ctx.filter = skinFilter;
-    }
-    drawPlayerActionOrWalkSprite(
-      ctx,
-      riderX,
-      riderFeetY,
-      player.dir,
-      player.walkCycle,
-      player.isMoving,
-      1,
+      effectiveCy,
+      dir: player.dir,
+      walkCycle: player.walkCycle,
+      isMoving: player.isMoving,
+      isJumping: Boolean(player.isJumping),
+      isDashing: Boolean(player.isDashing),
+      alpha: 1,
       isHit,
       charId,
-      activePose,
-      layout.riderScale,
-      layout.gallopLeanRad
-    );
-    drawCharacterCrestOverlay(ctx, charId, riderX, riderFeetY - 40, player.dir, timeMs);
-    if (skinFilter !== 'none') {
-      ctx.restore();
-    }
+      skinFilter,
+      petVariant,
+      petAccentColor: petDef.accentColor,
+      pose: activePose,
+      timeMs,
+    });
 
     if (activePose.mode === 'kick' || activePose.mode === 'throwRelease' || activePose.mode === 'grab') {
       drawActionMotionFx2D(
@@ -5249,10 +5368,10 @@ export function drawPlayer2D(
     }
 
     if (activeMountedPet && activeMountedPet.level >= 3) {
-      drawPetLevelCrown(ctx, cx, effectiveCy - 36, petDef.accentColor, timeMs);
+      drawPetLevelCrown(ctx, cx, effectiveCy + layout.riderFeetOffsetY - 44, petDef.accentColor, timeMs);
     }
     if (activeMountedPet?.dangerAlert) {
-      drawPetDangerAlertBadge(ctx, cx + 16, effectiveCy - 26, timeMs);
+      drawPetDangerAlertBadge(ctx, cx + 16, effectiveCy - 28, timeMs);
     }
   } else {
     if (skinFilter !== 'none') {
@@ -5855,7 +5974,8 @@ export function drawBoss2D(ctx: CanvasRenderingContext2D, boss: BossEntity, time
 
   ctx.save();
   const cx = boss.x + boss.width / 2;
-  const feetBaseY = boss.y + boss.height + 14;
+  const cy = boss.y + boss.height / 2;
+  const feetBaseY = cy + 42;
   if (boss.defeated) {
     ctx.globalAlpha = Math.max(0, boss.koTimerMs / 600);
   }
@@ -5884,15 +6004,66 @@ export function drawBoss2D(ctx: CanvasRenderingContext2D, boss: BossEntity, time
     ctx.stroke();
   }
 
+  // Telegraph ground reticle & converging shock ring when boss rears up in windup
+  if (!boss.defeated && boss.aiState === 'windup') {
+    const maxWindup = Math.max(1, BOSS_CONFIG.windupDurationMs[boss.phase] ?? 650);
+    const windupProg = 1 - Math.max(0, Math.min(1, boss.aiStateTimerMs / maxWindup));
+    const convergeRadius = 64 - windupProg * 28;
+    ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, ${(0.34 + windupProg * 0.52).toFixed(3)})`;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.ellipse(cx, feetBaseY - 4, convergeRadius, convergeRadius * 0.36, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Inner cross-fang ticks
+    for (let t = 0; t < 4; t++) {
+      const ang = (Math.PI / 4) + (t * Math.PI) / 2 + windupProg * 0.5;
+      const rx = cx + Math.cos(ang) * (convergeRadius + 6);
+      const ry = feetBaseY - 4 + Math.sin(ang) * (convergeRadius * 0.36 + 3);
+      ctx.beginPath();
+      ctx.moveTo(rx, ry);
+      ctx.lineTo(cx + Math.cos(ang) * (convergeRadius - 7), feetBaseY - 4 + Math.sin(ang) * (convergeRadius * 0.36 - 3));
+      ctx.stroke();
+    }
+  }
+
+  // High-speed directional dash streaks behind boss during lunge / chase
+  if (!boss.defeated && (boss.aiState === 'lunge' || boss.aiState === 'chase') && boss.isMoving) {
+    const moveVec =
+      boss.aiState === 'lunge'
+        ? { x: boss.lungeDirX, y: boss.lungeDirY }
+        : boss.dir === 'right'
+          ? { x: 1, y: 0 }
+          : boss.dir === 'left'
+            ? { x: -1, y: 0 }
+            : boss.dir === 'up'
+              ? { x: 0, y: -1 }
+              : { x: 0, y: 1 };
+    const streakLen = boss.aiState === 'lunge' ? 42 : 22;
+    const streakAlpha = boss.aiState === 'lunge' ? 0.52 : 0.24;
+    ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, ${streakAlpha})`;
+    ctx.lineWidth = boss.aiState === 'lunge' ? 3.2 : 2.0;
+    for (let s = -1; s <= 1; s++) {
+      const perpX = -moveVec.y * s * 14;
+      const perpY = moveVec.x * s * 10;
+      const sx = cx + perpX - moveVec.x * 16;
+      const sy = cy + 6 + perpY - moveVec.y * 16;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(sx - moveVec.x * streakLen, sy - moveVec.y * streakLen);
+      ctx.stroke();
+    }
+  }
+
   // Subtle biome phase aura shadow ring (intensifies in rhythm & tint across Phases 1 -> 2 -> 3)
   if (!boss.defeated && phaseVisual.ringAlphaBase > 0) {
     const ringAlpha =
       boss.aiState === 'lunge'
-        ? phaseVisual.ringAlphaBase + 0.1 + phasePulse * 0.14
+        ? phaseVisual.ringAlphaBase + 0.14 + phasePulse * 0.16
         : boss.aiState === 'windup'
-          ? phaseVisual.ringAlphaBase + 0.06 + phasePulse * 0.18
+          ? phaseVisual.ringAlphaBase + 0.08 + phasePulse * 0.2
           : phaseVisual.ringAlphaBase + phasePulse * 0.12;
-    ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, ${Math.min(0.54, ringAlpha)})`;
+    ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, ${Math.min(0.58, ringAlpha)})`;
     ctx.beginPath();
     ctx.ellipse(
       cx,
@@ -5905,10 +6076,10 @@ export function drawBoss2D(ctx: CanvasRenderingContext2D, boss: BossEntity, time
     );
     ctx.fill();
 
-    // Subtle outer resonance ring exclusively in enraged Phase 3
-    if (phaseVisual.showOuterRing) {
-      ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, ${(0.18 + phasePulse * 0.24).toFixed(3)})`;
-      ctx.lineWidth = 1.6;
+    // Subtle outer resonance ring exclusively in enraged Phase 3 or during lunge
+    if (phaseVisual.showOuterRing || boss.aiState === 'lunge') {
+      ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, ${(0.22 + phasePulse * 0.26).toFixed(3)})`;
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.ellipse(
         cx,
@@ -6097,17 +6268,53 @@ export function drawConveyorBelt2D(
 
   if (conveyorBeltSprite) {
     ctx.drawImage(conveyorBeltSprite, -TILE_SIZE / 2, -TILE_SIZE / 2, TILE_SIZE, TILE_SIZE);
-    // Subtle animated directional pulse over the real sprite treads
+  } else {
+    // Fallback industrial track base
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(-22, -16, 44, 32);
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(-20, -12, 40, 24);
+  }
+
+  // Animated tread slats & glowing directional chevrons moving at exact belt speed
+  const scrollPx = ((animTimeMs * (belt.speedPxPerSec / 1000)) % 14 + 14) % 14;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(-20, -11, 40, 22);
+  ctx.clip();
+
+  // Rolling tread bars
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.32)';
+  for (let x = scrollPx - 28; x <= 26; x += 14) {
+    ctx.fillRect(x, -11, 2.5, 22);
+  }
+
+  // Glowing golden chevrons pointing strictly in belt flow direction
+  ctx.globalCompositeOperation = 'lighter';
+  const pulse = 0.72 + 0.28 * Math.sin(animTimeMs * 0.009 + belt.gx * 0.7 + belt.gy * 0.5);
+  ctx.strokeStyle = `rgba(253, 224, 71, ${(0.52 * pulse).toFixed(3)})`;
+  ctx.lineWidth = 2.4;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (let x = scrollPx - 24; x <= 28; x += 14) {
     ctx.beginPath();
-    ctx.rect(-20, -10, 40, 20);
-    ctx.clip();
-    const scroll = ((animTimeMs * (belt.speedPxPerSec / 1000)) % 16) - 16;
-    ctx.fillStyle = 'rgba(254, 240, 138, 0.28)';
-    for (let x = scroll; x <= 26; x += 16) {
-      ctx.fillRect(x, -9, 3, 18);
-    }
-    ctx.restore();
-    return;
+    ctx.moveTo(x - 4, -6.5);
+    ctx.lineTo(x + 2.5, 0);
+    ctx.lineTo(x - 4, 6.5);
+    ctx.stroke();
+  }
+
+  // Subtle amber edge guide glow
+  ctx.fillStyle = `rgba(251, 146, 60, ${(0.22 * pulse).toFixed(3)})`;
+  ctx.fillRect(14, -10, 6, 20);
+  ctx.restore();
+
+  // Spinning side roller glints along top & bottom track rails
+  const glintShift = ((animTimeMs * 0.06) % 12 + 12) % 12;
+  ctx.fillStyle = 'rgba(226, 232, 240, 0.5)';
+  for (let rx = -18 + glintShift; rx <= 18; rx += 12) {
+    ctx.fillRect(rx - 1, -15, 2, 2);
+    ctx.fillRect(rx - 1, 13, 2, 2);
   }
 
   ctx.restore();

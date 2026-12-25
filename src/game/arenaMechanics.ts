@@ -107,6 +107,10 @@ export function generateArenaMechanics(params: {
   for (const bt of blockedTiles) {
     occupied.add(`${bt.x},${bt.y}`);
   }
+  const blockedTileSet = new Set<string>();
+  for (const bt of blockedTiles) {
+    blockedTileSet.add(`${bt.x},${bt.y}`);
+  }
   const isNearSpawn = (x: number, y: number, minDist: number) =>
     spawnPoints.some((sp) => Math.abs(x - sp.x) + Math.abs(y - sp.y) < minDist);
 
@@ -143,10 +147,10 @@ export function generateArenaMechanics(params: {
     }
     if (!valid) continue;
 
-    // Ensure the exit tile isn't immediately blocked by a solid wall if length === 2
+    // Ensure the exit tile isn't blocked by a solid wall or reserved hazard/connector void
     const endX = startX + dx * len;
     const endY = startY + dy * len;
-    if (tiles[endY]?.[endX] === TileType.WALL) continue;
+    if (tiles[endY]?.[endX] === TileType.WALL || blockedTileSet.has(`${endX},${endY}`)) continue;
 
     for (const c of cells) {
       occupied.add(`${c.x},${c.y}`);
@@ -209,15 +213,19 @@ export interface ConveyorBombStepResult {
   gx: number;
   gy: number;
   belt: ConveyorBelt | null;
+  carryDir: Direction | null;
+  finishedExit: boolean;
 }
 
 /**
  * Advances an IDLE bomb resting on a conveyor belt while preventing clipping into
  * solid walls, destructible blocks, or other bombs. Chaining onto adjacent belts
- * or directly into a geyser tile happens naturally as its (gx, gy) updates.
+ * or directly into a geyser tile happens naturally as its (gx, gy) updates, and
+ * exiting off the final belt carries the bomb smoothly to the exact center of the
+ * adjacent open tile.
  */
 export function stepConveyorPushBomb(params: {
-  bomb: Pick<BombEntity, 'id' | 'px' | 'py' | 'gx' | 'gy' | 'state' | 'floorLevel'>;
+  bomb: Pick<BombEntity, 'id' | 'px' | 'py' | 'gx' | 'gy' | 'state' | 'floorLevel' | 'conveyorCarryDir'>;
   conveyors: readonly ConveyorBelt[];
   tiles: TileType[][];
   otherBombs: readonly Pick<BombEntity, 'id' | 'gx' | 'gy' | 'state'>[];
@@ -233,18 +241,117 @@ export function stepConveyorPushBomb(params: {
     gx: bomb.gx,
     gy: bomb.gy,
     belt: null,
+    carryDir: null,
+    finishedExit: false,
   };
   if (bomb.state !== 'IDLE' || dtSec <= 0) return fallback;
 
+  const floorLevel = (bomb.floorLevel ?? 0) as FloorLevel;
   const gx = Math.floor(bomb.px / TILE_SIZE);
   const gy = Math.floor(bomb.py / TILE_SIZE);
-  const belt = findConveyorAtTile(conveyors, gx, gy, (bomb.floorLevel ?? 0) as FloorLevel);
-  if (!belt) return fallback;
+  const tileCenterX = gx * TILE_SIZE + TILE_SIZE / 2;
+  const tileCenterY = gy * TILE_SIZE + TILE_SIZE / 2;
+  const belt = findConveyorAtTile(conveyors, gx, gy, floorLevel);
+
+  if (!belt) {
+    // Carry-over onto the adjacent exit tile until reaching its exact center
+    let carryDir: Direction | null = null;
+    let feedingBelt: ConveyorBelt | null = null;
+
+    if (bomb.conveyorCarryDir) {
+      const { dx, dy } = directionToVector(bomb.conveyorCarryDir);
+      const prev = findConveyorAtTile(conveyors, gx - dx, gy - dy, floorLevel);
+      if (prev && prev.dir === bomb.conveyorCarryDir) {
+        carryDir = bomb.conveyorCarryDir;
+        feedingBelt = prev;
+      }
+    } else if (bomb.conveyorCarryDir === undefined) {
+      // Legacy fallback when caller does not propagate bomb.conveyorCarryDir:
+      // only engage if bomb clearly crossed a feeding belt seam before reaching exit center
+      for (const candidateDir of ['right', 'left', 'down', 'up'] as const) {
+        const { dx, dy } = directionToVector(candidateDir);
+        const prev = findConveyorAtTile(conveyors, gx - dx, gy - dy, floorLevel);
+        if (!prev || prev.dir !== candidateDir) continue;
+        const rem = (tileCenterX - bomb.px) * dx + (tileCenterY - bomb.py) * dy;
+        if (rem > 0.5) {
+          carryDir = candidateDir;
+          feedingBelt = prev;
+          break;
+        }
+      }
+    }
+
+    if (!carryDir) return fallback;
+
+    const tile = tiles[gy]?.[gx];
+    const tileBlocked =
+      tile === undefined ||
+      tile !== TileType.EMPTY ||
+      (blockedTileKeys?.has(`${gx},${gy}`) ?? false) ||
+      otherBombs.some(
+        (b) =>
+          b.id !== bomb.id &&
+          b.state !== 'CARRIED' &&
+          b.state !== 'THROWN' &&
+          b.gx === gx &&
+          b.gy === gy
+      );
+    if (tileBlocked) {
+      return { ...fallback, blocked: true };
+    }
+
+    const { dx, dy } = directionToVector(carryDir);
+    const remForward = (tileCenterX - bomb.px) * dx + (tileCenterY - bomb.py) * dy;
+    if (remForward <= 0.01 && Math.abs(bomb.px - tileCenterX) <= 0.5 && Math.abs(bomb.py - tileCenterY) <= 0.5) {
+      return {
+        moved: bomb.px !== tileCenterX || bomb.py !== tileCenterY,
+        blocked: false,
+        px: tileCenterX,
+        py: tileCenterY,
+        gx,
+        gy,
+        belt: null,
+        carryDir: null,
+        finishedExit: true,
+      };
+    }
+
+    const speed = feedingBelt?.speedPxPerSec ?? CONVEYOR_SPEED_DEFAULT;
+    const step = speed * dtSec;
+    const advance = Math.max(0, Math.min(remForward, step));
+    let nextPx = bomb.px + dx * advance;
+    let nextPy = bomb.py + dy * advance;
+    const alignStep = Math.min(step * 0.9, 6);
+    if (dx !== 0) {
+      const offY = tileCenterY - nextPy;
+      nextPy += Math.sign(offY) * Math.min(Math.abs(offY), alignStep);
+    } else {
+      const offX = tileCenterX - nextPx;
+      nextPx += Math.sign(offX) * Math.min(Math.abs(offX), alignStep);
+    }
+
+    const remAfter = (tileCenterX - nextPx) * dx + (tileCenterY - nextPy) * dy;
+    const reachedCenter = remAfter <= 0.35 && Math.abs(nextPx - tileCenterX) <= 0.6 && Math.abs(nextPy - tileCenterY) <= 0.6;
+    if (reachedCenter) {
+      nextPx = tileCenterX;
+      nextPy = tileCenterY;
+    }
+
+    return {
+      moved: nextPx !== bomb.px || nextPy !== bomb.py,
+      blocked: false,
+      px: nextPx,
+      py: nextPy,
+      gx,
+      gy,
+      belt: null,
+      carryDir: reachedCenter ? null : carryDir,
+      finishedExit: reachedCenter,
+    };
+  }
 
   const { dx, dy } = directionToVector(belt.dir);
   const step = belt.speedPxPerSec * dtSec;
-  const tileCenterX = gx * TILE_SIZE + TILE_SIZE / 2;
-  const tileCenterY = gy * TILE_SIZE + TILE_SIZE / 2;
 
   // Gently center bomb on the perpendicular axis so it rides straight into the next tile / geyser
   let nextPx = bomb.px + dx * step;
@@ -286,12 +393,16 @@ export function stepConveyorPushBomb(params: {
         gx,
         gy,
         belt,
+        carryDir: null,
+        finishedExit: false,
       };
     }
   }
 
   const nextGx = Math.floor(nextPx / TILE_SIZE);
   const nextGy = Math.floor(nextPy / TILE_SIZE);
+  const nextBelt = findConveyorAtTile(conveyors, nextGx, nextGy, floorLevel);
+  const carryDir: Direction | null = nextBelt ? nextBelt.dir : belt.dir;
   return {
     moved: nextPx !== bomb.px || nextPy !== bomb.py,
     blocked: false,
@@ -300,7 +411,217 @@ export function stepConveyorPushBomb(params: {
     gx: nextGx,
     gy: nextGy,
     belt,
+    carryDir,
+    finishedExit: false,
   };
+}
+
+export interface ConveyorCarryState {
+  dir: Direction;
+  targetCx: number;
+  targetCy: number;
+  speedPxPerSec: number;
+  floorLevel: FloorLevel;
+}
+
+export interface ConveyorEntityStepResult {
+  x: number;
+  y: number;
+  moved: boolean;
+  onBelt: ConveyorBelt | null;
+  carryState: ConveyorCarryState | null;
+  finishedExit: boolean;
+}
+
+/**
+ * Advances a grounded entity (player or enemy) along conveyor belts and smoothly
+ * carries it off the final belt tile all the way to the exact center of the
+ * adjacent open exit tile.
+ */
+export function stepConveyorCarryEntity(params: {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  floorLevel: FloorLevel;
+  conveyors: readonly ConveyorBelt[];
+  tiles: TileType[][];
+  dtSec: number;
+  speedMultiplier?: number;
+  carryState?: ConveyorCarryState | null;
+  manualInputDir?: { dx: number; dy: number } | null;
+  canOccupy: (nx: number, ny: number) => boolean;
+}): ConveyorEntityStepResult {
+  const {
+    x,
+    y,
+    width,
+    height,
+    floorLevel,
+    conveyors,
+    tiles,
+    dtSec,
+    speedMultiplier = CONVEYOR_ENTITY_SPEED_MULT,
+    carryState = null,
+    manualInputDir = null,
+    canOccupy,
+  } = params;
+
+  const unchanged: ConveyorEntityStepResult = {
+    x,
+    y,
+    moved: false,
+    onBelt: null,
+    carryState: null,
+    finishedExit: false,
+  };
+  if (dtSec <= 0 || conveyors.length === 0) return unchanged;
+
+  const cx = x + width / 2;
+  const cy = y + height / 2;
+  const gx = Math.floor(cx / TILE_SIZE);
+  const gy = Math.floor(cy / TILE_SIZE);
+  const belt = findConveyorAtTile(conveyors, gx, gy, floorLevel);
+
+  if (belt) {
+    const { dx, dy } = directionToVector(belt.dir);
+    const step = belt.speedPxPerSec * speedMultiplier * dtSec;
+    const tileCenterX = (gx + 0.5) * TILE_SIZE;
+    const tileCenterY = (gy + 0.5) * TILE_SIZE;
+
+    let nx = x + dx * step;
+    let ny = y + dy * step;
+    const alignStep = Math.min(step * 0.5, 2.2);
+    if (dx !== 0) {
+      const offY = tileCenterY - (ny + height / 2);
+      ny += Math.sign(offY) * Math.min(Math.abs(offY), alignStep);
+    } else {
+      const offX = tileCenterX - (nx + width / 2);
+      nx += Math.sign(offX) * Math.min(Math.abs(offX), alignStep);
+    }
+
+    let movedX = x;
+    let movedY = y;
+    let moved = false;
+    if (canOccupy(nx, ny)) {
+      movedX = nx;
+      movedY = ny;
+      moved = true;
+    } else {
+      const pureX = x + dx * step;
+      const pureY = y + dy * step;
+      if (canOccupy(pureX, pureY)) {
+        movedX = pureX;
+        movedY = pureY;
+        moved = true;
+      }
+    }
+
+    if (!moved) {
+      return {
+        x,
+        y,
+        moved: false,
+        onBelt: belt,
+        carryState: null,
+        finishedExit: false,
+      };
+    }
+
+    const exitGx = gx + dx;
+    const exitGy = gy + dy;
+    const aheadBelt = findConveyorAtTile(conveyors, exitGx, exitGy, floorLevel);
+    const exitTile = tiles[exitGy]?.[exitGx];
+    const nextCarry: ConveyorCarryState | null =
+      !aheadBelt && exitTile === TileType.EMPTY
+        ? {
+            dir: belt.dir,
+            targetCx: (exitGx + 0.5) * TILE_SIZE,
+            targetCy: (exitGy + 0.5) * TILE_SIZE,
+            speedPxPerSec: belt.speedPxPerSec,
+            floorLevel,
+          }
+        : null;
+
+    return {
+      x: movedX,
+      y: movedY,
+      moved: true,
+      onBelt: belt,
+      carryState: nextCarry,
+      finishedExit: false,
+    };
+  }
+
+  // Carry-over phase: entity just rode off the final belt tile onto the open adjacent exit tile
+  if (carryState && carryState.floorLevel === floorLevel) {
+    const { dx, dy } = directionToVector(carryState.dir);
+    if (manualInputDir && manualInputDir.dx * dx + manualInputDir.dy * dy < -0.5) {
+      return unchanged;
+    }
+
+    const remForward = (carryState.targetCx - cx) * dx + (carryState.targetCy - cy) * dy;
+    if (remForward < -TILE_SIZE * 0.6) {
+      return unchanged;
+    }
+
+    const step = carryState.speedPxPerSec * speedMultiplier * dtSec;
+    const advance = Math.max(0, Math.min(remForward, step));
+    let nx = x + dx * advance;
+    let ny = y + dy * advance;
+    const alignStep = Math.min(step * 0.65, 2.8);
+    if (dx !== 0) {
+      const offY = carryState.targetCy - (ny + height / 2);
+      ny += Math.sign(offY) * Math.min(Math.abs(offY), alignStep);
+    } else {
+      const offX = carryState.targetCx - (nx + width / 2);
+      nx += Math.sign(offX) * Math.min(Math.abs(offX), alignStep);
+    }
+
+    if (!canOccupy(nx, ny)) {
+      const pureX = x + dx * advance;
+      const pureY = y + dy * advance;
+      if (!canOccupy(pureX, pureY)) {
+        return unchanged;
+      }
+      nx = pureX;
+      ny = pureY;
+    }
+
+    const nextCx = nx + width / 2;
+    const nextCy = ny + height / 2;
+    const remAfter = (carryState.targetCx - nextCx) * dx + (carryState.targetCy - nextCy) * dy;
+    const perpOffset =
+      dx !== 0 ? Math.abs(carryState.targetCy - nextCy) : Math.abs(carryState.targetCx - nextCx);
+
+    if (remAfter <= 0.35 && perpOffset <= 1.0) {
+      const snapX = carryState.targetCx - width / 2;
+      const snapY = carryState.targetCy - height / 2;
+      if (canOccupy(snapX, snapY)) {
+        nx = snapX;
+        ny = snapY;
+      }
+      return {
+        x: nx,
+        y: ny,
+        moved: true,
+        onBelt: null,
+        carryState: null,
+        finishedExit: true,
+      };
+    }
+
+    return {
+      x: nx,
+      y: ny,
+      moved: nx !== x || ny !== y,
+      onBelt: null,
+      carryState,
+      finishedExit: false,
+    };
+  }
+
+  return unchanged;
 }
 
 export interface TrapStepEvents {

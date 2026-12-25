@@ -5,7 +5,9 @@ import {
   buildCollapseRingTiles,
   chooseEnemyDirection,
   computeExplosionCells,
+  findBossPathNextStep,
   findMountJumpLandingTile,
+  findReachableBossStalkTile,
   findTrampolineLandingTile,
   findGeyserBombRandomLandingTile,
   getBossPhase,
@@ -31,7 +33,7 @@ import {
   resolvePlayablePlayerSpawns,
 } from './rules';
 import { WORLD_BIOMES, activateCapability, getWorldBiomeForLevel } from './powerups';
-import { BotPersonalityId, BombEntity, EnemyEntity, TileType } from './types';
+import { BotPersonalityId, BombEntity, EnemyEntity, TILE_SIZE, TileType } from './types';
 
 function getOverlapAreaForTest(x: number, y: number, width: number, height: number, rect: { x: number; y: number; width: number; height: number }): number {
   return Math.max(0, Math.min(x + width, rect.x + rect.width) - Math.max(x, rect.x)) *
@@ -879,4 +881,68 @@ test('resolvePlayablePlayerSpawns relocates spawns off walls, blocks, hazards, a
     seen.add(k);
   }
 });
+
+test('findBossPathNextStep routes cleanly around WALL pillars, prefers open corridors, and traverses BLOCKs when needed', () => {
+  const grid = makeOpenGrid(9);
+  // Wall pillar barrier at x=4 with 1-tile open gap at y=2 and 1-tile BLOCK-filled corridor at y=5
+  for (let y = 1; y <= 7; y++) {
+    if (y !== 2 && y !== 5) grid[y][4] = TileType.WALL;
+  }
+  grid[5][4] = TileType.BLOCK;
+
+  // From (3,5) to (5,5): smashing through 1 BLOCK at (4,5) costs 1 + 1.45 = 2.45 (< detouring via y=2 which costs 7)
+  const smashStep = findBossPathNextStep(grid, { x: 3, y: 5 }, { x: 5, y: 5 });
+  assert.ok(smashStep);
+  assert.equal(smashStep.dir, 'right');
+  assert.deepEqual(smashStep.nextTile, { x: 4, y: 5 });
+
+  // From (2,2) to (4,1): stepping through BLOCK at (3,2) costs 1.45 + 1 + 1 = 3.45,
+  // whereas turning up through open lane (2,1)->(3,1)->(4,1) costs 3.0 -> boss prefers clean open lane!
+  const corridorGrid = makeOpenGrid(9);
+  corridorGrid[2][3] = TileType.BLOCK;
+  const openPreferStep = findBossPathNextStep(corridorGrid, { x: 2, y: 2 }, { x: 4, y: 1 });
+  assert.ok(openPreferStep);
+  assert.equal(openPreferStep.dir, 'up', 'Boss should choose clean open lane (cost 3) over smashing BLOCK corner (cost 3.45)');
+
+  // findReachableBossStalkTile picks reachable corridor destinations even across BLOCKs
+  const stalk = findReachableBossStalkTile(grid, { x: 2, y: 5 }, { minManhattanDist: 3, rng: () => 0.5 });
+  assert.notEqual(grid[stalk.y][stalk.x], TileType.WALL);
+});
+
+test('32x32 boss glides cleanly through 1-tile corridors between WALL pillars and ignores BLOCK obstacles', () => {
+  const grid = makeOpenGrid(9);
+  // 1-tile vertical corridor at x=4 bounded by WALL pillars on x=3 and x=5, with destructible BLOCK inside (4,3)
+  for (let y = 2; y <= 5; y++) {
+    grid[y][3] = TileType.WALL;
+    grid[y][5] = TileType.WALL;
+  }
+  grid[3][4] = TileType.BLOCK;
+
+  // Start slightly misaligned (+7px right of corridor center) below the 1-tile pillar entrance and move UP
+  let bx = 4 * TILE_SIZE + 15;
+  let by = 6 * TILE_SIZE + 8;
+  for (let step = 0; step < 35; step++) {
+    const res = movePlayerWithCornerAssist({
+      tiles: grid,
+      x: bx,
+      y: by,
+      width: 32,
+      height: 32,
+      dx: 0,
+      dy: -1,
+      stepPx: 6,
+      assistMarginPx: 24,
+      bombs: [],
+      ignoreBombIds: new Set(),
+      insetPx: 2,
+      ignoreBlocks: true,
+      barrierInsetPx: 2,
+    });
+    assert.equal(res.moved, true, `32x32 boss jammed in 1-tile corridor at step ${step}`);
+    bx = res.x;
+    by = res.y;
+  }
+  assert.ok(by <= 2 * TILE_SIZE + 16, `Expected boss to pass completely through 1-tile corridor past BLOCK, got y=${by}`);
+});
+
 

@@ -725,73 +725,139 @@ export interface MountedRiderLayout {
   carriedBombOffsetY: number;
 }
 
+export interface MountedVariantTuning {
+  downBeastY: number;
+  downRiderY: number;
+  upBeastY: number;
+  upRiderY: number;
+  sideBeastY: number;
+  sideRiderX: number;
+  sideRiderY: number;
+  sideSaddleX: number;
+  sideSaddleY: number;
+  riderScale: number;
+}
+
+const MOUNTED_VARIANT_TUNING: Record<PetVariantId, MountedVariantTuning> = {
+  amber: {
+    downBeastY: 26,
+    downRiderY: -2,
+    upBeastY: 25,
+    upRiderY: 2,
+    sideBeastY: 25,
+    sideRiderX: 5,
+    sideRiderY: 1,
+    sideSaddleX: 4,
+    sideSaddleY: -2,
+    riderScale: 0.9,
+  },
+  crimson: {
+    downBeastY: 27,
+    downRiderY: -6,
+    upBeastY: 26,
+    upRiderY: -2,
+    sideBeastY: 26,
+    sideRiderX: 6,
+    sideRiderY: -1,
+    sideSaddleX: 5,
+    sideSaddleY: -4,
+    riderScale: 0.88,
+  },
+  cyan: {
+    downBeastY: 26,
+    downRiderY: -2,
+    upBeastY: 25,
+    upRiderY: 2,
+    sideBeastY: 25,
+    sideRiderX: 3,
+    sideRiderY: 0,
+    sideSaddleX: 3,
+    sideSaddleY: -3,
+    riderScale: 0.9,
+  },
+  emerald: {
+    downBeastY: 26,
+    downRiderY: -3,
+    upBeastY: 25,
+    upRiderY: -1,
+    sideBeastY: 25,
+    sideRiderX: 4,
+    sideRiderY: -2,
+    sideSaddleX: 4,
+    sideSaddleY: -5,
+    riderScale: 0.9,
+  },
+};
+
 /**
- * Pure geometric layout placing a seated Bomberman snugly inside the horned
- * companion's saddle across all 4 facing directions.
+ * Pure geometric layout placing a seated Bomberman snugly inside each companion's
+ * saddle across all 4 facing directions and all 4 mount silhouettes.
  */
 export function getMountedRiderLayout(
   dir: Direction,
   isMoving: boolean,
-  walkCycle: number
+  walkCycle: number,
+  variant: PetVariantId = 'amber'
 ): MountedRiderLayout {
+  const tuning = MOUNTED_VARIANT_TUNING[variant] ?? MOUNTED_VARIANT_TUNING.amber;
   const leanWave = isMoving ? Math.sin(walkCycle * 1.15) * 0.035 : 0;
 
   switch (dir) {
     case 'down':
       return {
-        beastOffsetY: 25,
+        beastOffsetY: tuning.downBeastY,
         riderOffsetX: 0,
-        riderFeetOffsetY: 9,
-        riderScale: 0.94,
-        riderBehindBeast: false,
+        riderFeetOffsetY: tuning.downRiderY,
+        riderScale: tuning.riderScale * 0.98,
+        riderBehindBeast: true,
         saddleAnchorX: 0,
-        saddleAnchorY: -10,
-        saddleWidth: 24,
-        saddleHeight: 8,
-        gallopLeanRad: leanWave * 0.6,
-        carriedBombOffsetY: -41,
+        saddleAnchorY: tuning.downRiderY - 2,
+        saddleWidth: 18,
+        saddleHeight: 6,
+        gallopLeanRad: leanWave * 0.55,
+        carriedBombOffsetY: tuning.downRiderY - 40,
       };
     case 'up':
       return {
-        beastOffsetY: 24,
+        beastOffsetY: tuning.upBeastY,
         riderOffsetX: 0,
-        riderFeetOffsetY: 7,
-        riderScale: 0.94,
+        riderFeetOffsetY: tuning.upRiderY,
+        riderScale: tuning.riderScale * 0.98,
         riderBehindBeast: false,
         saddleAnchorX: 0,
-        saddleAnchorY: -6,
-        saddleWidth: 26,
-        saddleHeight: 9,
+        saddleAnchorY: tuning.upRiderY - 2,
+        saddleWidth: 22,
+        saddleHeight: 7,
         gallopLeanRad: leanWave * 0.5,
-        carriedBombOffsetY: -42,
+        carriedBombOffsetY: tuning.upRiderY - 41,
       };
     case 'left':
       return {
-        beastOffsetY: 24,
-        riderOffsetX: 6,
-        riderFeetOffsetY: 8,
-        riderScale: 0.95,
+        beastOffsetY: tuning.sideBeastY,
+        riderOffsetX: tuning.sideRiderX,
+        riderFeetOffsetY: tuning.sideRiderY,
+        riderScale: tuning.riderScale,
         riderBehindBeast: false,
-        saddleAnchorX: 5,
-        saddleAnchorY: -6,
-        saddleWidth: 22,
-        saddleHeight: 9,
+        saddleAnchorX: tuning.sideSaddleX,
+        saddleAnchorY: tuning.sideSaddleY,
+        saddleWidth: 19,
+        saddleHeight: 7,
         gallopLeanRad: (isMoving ? -0.055 : -0.015) + leanWave * 0.65,
-        carriedBombOffsetY: -41,
+        carriedBombOffsetY: tuning.sideRiderY - 41,
       };
     case 'right':
       return {
-        beastOffsetY: 24,
-        riderOffsetX: -6,
-        riderFeetOffsetY: 8,
-        riderScale: 0.95,
+        beastOffsetY: tuning.sideBeastY,
+        riderOffsetX: -tuning.sideRiderX,
+        riderFeetOffsetY: tuning.sideRiderY,
+        riderScale: tuning.riderScale,
         riderBehindBeast: false,
-        saddleAnchorX: -5,
-        saddleAnchorY: -6,
-        saddleWidth: 22,
-        saddleHeight: 9,
+        saddleAnchorX: -tuning.sideSaddleX,
+        saddleAnchorY: tuning.sideSaddleY,
+        saddleWidth: 19,
+        saddleHeight: 7,
         gallopLeanRad: (isMoving ? 0.055 : 0.015) + leanWave * 0.65,
-        carriedBombOffsetY: -41,
+        carriedBombOffsetY: tuning.sideRiderY - 41,
       };
   }
 }

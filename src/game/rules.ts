@@ -650,6 +650,7 @@ export function canOccupyTile(
   gy: number,
   options: {
     canFly?: boolean;
+    ignoreBlocks?: boolean;
     bombs?: BombEntity[];
     ignoreBombIds?: Set<string>;
     blockedTileKeys?: ReadonlySet<string>;
@@ -660,7 +661,7 @@ export function canOccupyTile(
   if (gx < 0 || gy < 0 || gx >= width || gy >= height) return false;
   const tile = tiles[gy][gx];
   if (tile === TileType.WALL) return false;
-  if (!options.canFly && tile === TileType.BLOCK) return false;
+  if (!options.canFly && !options.ignoreBlocks && tile === TileType.BLOCK) return false;
   if (options.blockedTileKeys?.has(`${gx},${gy}`)) return false;
   if (!options.canFly && options.bombs) {
     const blockingBomb = options.bombs.find(
@@ -684,9 +685,11 @@ export function canOccupyRect(
   height: number,
   options: {
     canFly?: boolean;
+    ignoreBlocks?: boolean;
     bombs?: BombEntity[];
     ignoreBombIds?: Set<string>;
     insetPx?: number;
+    barrierInsetPx?: number;
     blockedTileKeys?: ReadonlySet<string>;
     blockedRects?: readonly MovementBlockingRect[];
   } = {}
@@ -700,8 +703,13 @@ export function canOccupyRect(
   ];
   if (!corners.every((c) => canOccupyTile(tiles, c.gx, c.gy, options))) return false;
   if (options.blockedRects && options.blockedRects.length > 0 && !options.canFly) {
+    const bInset = Math.max(0, options.barrierInsetPx ?? 0);
+    const bx = x + bInset;
+    const by = y + bInset;
+    const bw = Math.max(1, width - bInset * 2);
+    const bh = Math.max(1, height - bInset * 2);
     for (const blocker of options.blockedRects) {
-      if (getRectOverlapArea(x, y, width, height, blocker) > 0) return false;
+      if (getRectOverlapArea(bx, by, bw, bh, blocker) > 0) return false;
     }
   }
   return true;
@@ -825,6 +833,46 @@ export function findSafeEntitySpawnTile(
   return candidates[0] ?? null;
 }
 
+function resolveLaneOpenSpan(params: {
+  axis: 'x' | 'y';
+  lane: number;
+  mainMin: number;
+  mainMax: number;
+  perpSize: number;
+  barrierInsetPx: number;
+  blockedRects: readonly MovementBlockingRect[];
+}): { openStart: number; openEnd: number; center: number } {
+  const { axis, lane, mainMin, mainMax, perpSize, barrierInsetPx, blockedRects } = params;
+  let openStart = lane * TILE_SIZE;
+  let openEnd = (lane + 1) * TILE_SIZE;
+
+  for (const b of blockedRects) {
+    const bMainMin = (axis === 'x' ? b.x : b.y) - barrierInsetPx;
+    const bMainMax = (axis === 'x' ? b.x + b.width : b.y + b.height) + barrierInsetPx;
+    if (bMainMax <= mainMin + 0.5 || bMainMin >= mainMax - 0.5) continue;
+
+    const bPerpMin = (axis === 'x' ? b.y : b.x) - barrierInsetPx;
+    const bPerpMax = (axis === 'x' ? b.y + b.height : b.x + b.width) + barrierInsetPx;
+    if (bPerpMax <= openStart || bPerpMin >= openEnd) continue;
+
+    if (bPerpMin <= openStart + 0.5 && bPerpMax > openStart) {
+      openStart = Math.max(openStart, bPerpMax);
+    } else if (bPerpMax >= openEnd - 0.5 && bPerpMin < openEnd) {
+      openEnd = Math.min(openEnd, bPerpMin);
+    } else if (bPerpMin - openStart >= openEnd - bPerpMax) {
+      openEnd = Math.min(openEnd, bPerpMin);
+    } else {
+      openStart = Math.max(openStart, bPerpMax);
+    }
+  }
+
+  const center =
+    openEnd - openStart >= perpSize
+      ? (openStart + openEnd) / 2
+      : (lane + 0.5) * TILE_SIZE;
+  return { openStart, openEnd, center };
+}
+
 function moveSingleSubStep(params: {
   tiles: TileType[][];
   x: number;
@@ -838,20 +886,42 @@ function moveSingleSubStep(params: {
   bombs: BombEntity[];
   ignoreBombIds: Set<string>;
   insetPx: number;
+  ignoreBlocks?: boolean;
+  barrierInsetPx?: number;
   blockedRects?: readonly MovementBlockingRect[];
   blockedTileKeys?: ReadonlySet<string>;
-}): { x: number; y: number; moved: boolean; hitBomb: BombEntity | null; hitBombDir: Direction | null } {
-  const { tiles, width, height, dx, dy, stepPx, assistMarginPx, bombs, ignoreBombIds, insetPx, blockedTileKeys } = params;
+}): { x: number; y: number; moved: boolean; slidCorner: boolean; hitBomb: BombEntity | null; hitBombDir: Direction | null } {
+  const {
+    tiles,
+    width,
+    height,
+    dx,
+    dy,
+    stepPx,
+    assistMarginPx,
+    bombs,
+    ignoreBombIds,
+    insetPx,
+    ignoreBlocks,
+    barrierInsetPx = 0,
+    blockedTileKeys,
+  } = params;
   const { x, y } = params;
   const blockedRects = params.blockedRects ?? [];
-  const opts = { canFly: false, bombs, ignoreBombIds, insetPx, blockedTileKeys };
+  const opts = { canFly: false, ignoreBlocks, bombs, ignoreBombIds, insetPx, barrierInsetPx, blockedTileKeys };
   const canOccupyPosition = (candidateX: number, candidateY: number): boolean => {
     if (!canOccupyRect(tiles, candidateX, candidateY, width, height, opts)) return false;
+    const bx = candidateX + barrierInsetPx;
+    const by = candidateY + barrierInsetPx;
+    const bw = Math.max(1, width - barrierInsetPx * 2);
+    const bh = Math.max(1, height - barrierInsetPx * 2);
+    const curBx = x + barrierInsetPx;
+    const curBy = y + barrierInsetPx;
     for (const blocker of blockedRects) {
-      const nextOverlap = getRectOverlapArea(candidateX, candidateY, width, height, blocker);
+      const nextOverlap = getRectOverlapArea(bx, by, bw, bh, blocker);
       if (nextOverlap <= 0) continue;
-      const currentOverlap = getRectOverlapArea(x, y, width, height, blocker);
-      // If an enemy moved into the bot, allow only movement that reduces overlap.
+      const currentOverlap = getRectOverlapArea(curBx, curBy, bw, bh, blocker);
+      // Allow movement only if it strictly reduces an existing overlap (e.g. an enemy walked into the entity).
       if (currentOverlap <= 0 || nextOverlap >= currentOverlap - 0.01) return false;
     }
     return true;
@@ -860,38 +930,46 @@ function moveSingleSubStep(params: {
   const delta = (axis === 'x' ? dx : dy) * stepPx;
   const nextX = axis === 'x' ? x + delta : x;
   const nextY = axis === 'y' ? y + delta : y;
+  const mainMin = axis === 'x' ? Math.min(x, nextX) + barrierInsetPx : Math.min(y, nextY) + barrierInsetPx;
+  const mainMax =
+    axis === 'x'
+      ? Math.max(x, nextX) + width - barrierInsetPx
+      : Math.max(y, nextY) + height - barrierInsetPx;
 
-  // Case A: Forward movement succeeds cleanly — apply subtle centering within current lane
+  // Case A: Forward movement succeeds cleanly — gently center within the actual unobstructed corridor span
   if (canOccupyPosition(nextX, nextY)) {
     const margin = Math.max(0, assistMarginPx);
     if (margin > 0) {
-      const softLimit = Math.min(margin, 8);
-      if (axis === 'x') {
-        const centerY = y + height / 2;
-        const laneCenterY = (Math.floor(centerY / TILE_SIZE) + 0.5) * TILE_SIZE;
-        const error = laneCenterY - centerY;
-        if (Math.abs(error) > 0.5 && Math.abs(error) <= softLimit) {
-          const correction = Math.sign(error) * Math.min(Math.abs(error), stepPx * 0.4);
-          if (canOccupyPosition(nextX, y + correction)) {
-            return { x: nextX, y: y + correction, moved: true, hitBomb: null, hitBombDir: null };
-          }
-        }
-      } else {
-        const centerX = x + width / 2;
-        const laneCenterX = (Math.floor(centerX / TILE_SIZE) + 0.5) * TILE_SIZE;
-        const error = laneCenterX - centerX;
-        if (Math.abs(error) > 0.5 && Math.abs(error) <= softLimit) {
-          const correction = Math.sign(error) * Math.min(Math.abs(error), stepPx * 0.4);
-          if (canOccupyPosition(x + correction, nextY)) {
-            return { x: x + correction, y: nextY, moved: true, hitBomb: null, hitBombDir: null };
-          }
+      const softLimit = Math.min(margin, 9);
+      const perpSize = axis === 'x' ? height : width;
+      const curPerpCenter = axis === 'x' ? y + height / 2 : x + width / 2;
+      const curLane = Math.floor(curPerpCenter / TILE_SIZE);
+      const span = resolveLaneOpenSpan({
+        axis,
+        lane: curLane,
+        mainMin,
+        mainMax,
+        perpSize,
+        barrierInsetPx,
+        blockedRects,
+      });
+      const error = span.center - curPerpCenter;
+      if (Math.abs(error) > 0.45 && Math.abs(error) <= softLimit) {
+        const correction =
+          Math.abs(error) <= stepPx * 0.4
+            ? error
+            : Math.sign(error) * stepPx * 0.4;
+        const centeredX = axis === 'x' ? nextX : x + correction;
+        const centeredY = axis === 'x' ? y + correction : nextY;
+        if (canOccupyPosition(centeredX, centeredY)) {
+          return { x: centeredX, y: centeredY, moved: true, slidCorner: false, hitBomb: null, hitBombDir: null };
         }
       }
     }
-    return { x: nextX, y: nextY, moved: true, hitBomb: null, hitBombDir: null };
+    return { x: nextX, y: nextY, moved: true, slidCorner: false, hitBomb: null, hitBombDir: null };
   }
 
-  // Case B: Clipped a tile corner or bomb ahead. Detect direct IDLE bomb contact first for KICK.
+  // Case B: Clipped a tile corner, terrain curb, or bomb ahead. Detect direct IDLE bomb contact first for KICK.
   const leadEdgeX = axis === 'x' ? (delta > 0 ? nextX + width - insetPx : nextX + insetPx) : nextX + width / 2;
   const leadEdgeY = axis === 'y' ? (delta > 0 ? nextY + height - insetPx : nextY + insetPx) : nextY + height / 2;
   const leadGx = Math.floor(leadEdgeX / TILE_SIZE);
@@ -911,74 +989,110 @@ function moveSingleSubStep(params: {
       ? Math.abs(y + height / 2 - curLaneCenterY) <= 12
       : Math.abs(x + width / 2 - curLaneCenterX) <= 12;
 
-  const frontBomb = bombs.find(
-    (b) =>
-      b.state === 'IDLE' &&
-      !ignoreBombIds.has(b.id) &&
-      b.gx === frontGx &&
-      b.gy === frontGy
-  );
+  const frontBomb = !ignoreBlocks
+    ? bombs.find(
+        (b) =>
+          b.state === 'IDLE' &&
+          !ignoreBombIds.has(b.id) &&
+          b.gx === frontGx &&
+          b.gy === frontGy
+      )
+    : undefined;
   if (frontBomb && alignedWithCurrentLane) {
     return {
       x,
       y,
       moved: false,
+      slidCorner: false,
       hitBomb: frontBomb,
       hitBombDir,
     };
   }
 
-  // Smooth arcade corner-sliding: if an adjacent perpendicular corridor is open within margin,
-  // glide perpendicular around the corner and immediately hook forward once aligned.
+  // Smooth arcade corner-sliding: align perpendicular into any open tile/curb/railing corridor within margin
   const margin = Math.max(0, assistMarginPx);
   if (margin > 0) {
     const perpSize = axis === 'x' ? height : width;
     const maxCornerDist = margin + Math.max(0, (TILE_SIZE - perpSize) / 2);
-    const curPerpCenter = axis === 'x' ? y + height / 2 : x + width / 2;
+    const curPerpPos = axis === 'x' ? y : x;
+    const curPerpCenter = curPerpPos + perpSize / 2;
     const curLane = axis === 'x' ? curGy : curGx;
-    const candidates = [curLane, curLane - 1, curLane + 1]
-      .map((lane) => {
-        const laneCenter = (lane + 0.5) * TILE_SIZE;
-        return { lane, laneCenter, error: laneCenter - curPerpCenter };
-      })
-      .filter((c) => Math.abs(c.error) > 0.25 && Math.abs(c.error) <= maxCornerDist)
-      .sort((a, b) => Math.abs(a.error) - Math.abs(b.error));
 
-    for (const cand of candidates) {
-      const alignedPerpPos = cand.laneCenter - perpSize / 2;
+    const candidateTargets: Array<{ targetCenter: number; error: number }> = [];
+    for (const lane of [curLane, curLane - 1, curLane + 1]) {
+      const span = resolveLaneOpenSpan({
+        axis,
+        lane,
+        mainMin,
+        mainMax,
+        perpSize,
+        barrierInsetPx,
+        blockedRects,
+      });
+      const tileCenter = (lane + 0.5) * TILE_SIZE;
+      const centersToTry =
+        Math.abs(span.center - tileCenter) > 0.5
+          ? [span.center, tileCenter]
+          : [span.center];
+      if (span.openEnd - span.openStart >= perpSize) {
+        const minValidCenter = span.openStart + perpSize / 2;
+        const maxValidCenter = span.openEnd - perpSize / 2;
+        const clampedCenter = Math.max(minValidCenter, Math.min(maxValidCenter, curPerpCenter));
+        if (Math.abs(clampedCenter - span.center) > 0.5) {
+          centersToTry.push(clampedCenter);
+        }
+      }
+      for (const tc of centersToTry) {
+        const err = tc - curPerpCenter;
+        if (Math.abs(err) > 0.15 && Math.abs(err) <= maxCornerDist) {
+          candidateTargets.push({ targetCenter: tc, error: err });
+        }
+      }
+    }
+
+    candidateTargets.sort((a, b) => Math.abs(a.error) - Math.abs(b.error));
+
+    for (const cand of candidateTargets) {
+      const alignedPerpPos = cand.targetCenter - perpSize / 2;
       const corridorOpen =
         axis === 'x'
           ? canOccupyPosition(nextX, alignedPerpPos)
           : canOccupyPosition(alignedPerpPos, nextY);
       if (!corridorOpen) continue;
 
-      const slideAmount = Math.sign(cand.error) * Math.min(Math.abs(cand.error), stepPx);
-      const slidX = axis === 'x' ? x : x + slideAmount;
-      const slidY = axis === 'x' ? y + slideAmount : y;
+      const slidPerp =
+        Math.abs(cand.error) <= stepPx
+          ? alignedPerpPos
+          : curPerpPos + Math.sign(cand.error) * stepPx;
+      const slidX = axis === 'x' ? x : slidPerp;
+      const slidY = axis === 'x' ? slidPerp : y;
 
       if (!canOccupyPosition(slidX, slidY)) continue;
 
       const hookX = axis === 'x' ? nextX : slidX;
       const hookY = axis === 'x' ? slidY : nextY;
       if (canOccupyPosition(hookX, hookY)) {
-        return { x: hookX, y: hookY, moved: true, hitBomb: null, hitBombDir: null };
+        return { x: hookX, y: hookY, moved: true, slidCorner: true, hitBomb: null, hitBombDir: null };
       }
 
-      return { x: slidX, y: slidY, moved: true, hitBomb: null, hitBombDir: null };
+      return { x: slidX, y: slidY, moved: true, slidCorner: true, hitBomb: null, hitBombDir: null };
     }
   }
 
-  const bumped = bombs.find(
-    (b) =>
-      b.state === 'IDLE' &&
-      !ignoreBombIds.has(b.id) &&
-      ((b.gx === leadGx && b.gy === leadGy) || (b.gx === frontGx && b.gy === frontGy))
-  );
+  const bumped = !ignoreBlocks
+    ? bombs.find(
+        (b) =>
+          b.state === 'IDLE' &&
+          !ignoreBombIds.has(b.id) &&
+          ((b.gx === leadGx && b.gy === leadGy) || (b.gx === frontGx && b.gy === frontGy))
+      )
+    : undefined;
 
   return {
     x,
     y,
     moved: false,
+    slidCorner: false,
     hitBomb: bumped ?? null,
     hitBombDir: bumped ? hitBombDir : null,
   };
@@ -997,9 +1111,11 @@ export function movePlayerWithCornerAssist(params: {
   bombs: BombEntity[];
   ignoreBombIds: Set<string>;
   insetPx?: number;
+  ignoreBlocks?: boolean;
+  barrierInsetPx?: number;
   blockedRects?: readonly MovementBlockingRect[];
   blockedTileKeys?: ReadonlySet<string>;
-}): { x: number; y: number; moved: boolean; hitBomb: BombEntity | null; hitBombDir: Direction | null } {
+}): { x: number; y: number; moved: boolean; slidCorner?: boolean; hitBomb: BombEntity | null; hitBombDir: Direction | null } {
   const { tiles, width, height, stepPx, assistMarginPx, bombs, ignoreBombIds } = params;
   let { x, y, dx, dy } = params;
 
@@ -1015,7 +1131,7 @@ export function movePlayerWithCornerAssist(params: {
   if (dy !== 0) dy = Math.sign(dy);
 
   if ((dx === 0 && dy === 0) || stepPx <= 0) {
-    return { x, y, moved: false, hitBomb: null, hitBombDir: null };
+    return { x, y, moved: false, slidCorner: false, hitBomb: null, hitBombDir: null };
   }
 
   const insetPx = params.insetPx ?? 2;
@@ -1024,6 +1140,7 @@ export function movePlayerWithCornerAssist(params: {
   const subStepPx = stepPx / subSteps;
 
   let anyMoved = false;
+  let anySlidCorner = false;
   let firstHitBomb: BombEntity | null = null;
   let firstHitBombDir: Direction | null = null;
 
@@ -1041,12 +1158,15 @@ export function movePlayerWithCornerAssist(params: {
       bombs,
       ignoreBombIds,
       insetPx,
+      ignoreBlocks: params.ignoreBlocks,
+      barrierInsetPx: params.barrierInsetPx,
       blockedRects: params.blockedRects,
       blockedTileKeys: params.blockedTileKeys,
     });
     x = res.x;
     y = res.y;
     if (res.moved) anyMoved = true;
+    if (res.slidCorner) anySlidCorner = true;
     if (res.hitBomb && !firstHitBomb) {
       firstHitBomb = res.hitBomb;
       firstHitBombDir = res.hitBombDir;
@@ -1055,7 +1175,165 @@ export function movePlayerWithCornerAssist(params: {
     if (!res.moved) break;
   }
 
-  return { x, y, moved: anyMoved, hitBomb: firstHitBomb, hitBombDir: firstHitBombDir };
+  return {
+    x,
+    y,
+    moved: anyMoved,
+    slidCorner: anySlidCorner,
+    hitBomb: firstHitBomb,
+    hitBombDir: firstHitBombDir,
+  };
+}
+
+/**
+ * Finds the next walkable tile along the shortest corridor path for a boss.
+ * Walls, hazard tiles (water/lava/voids), and closed terrain borders are impassable,
+ * while destructible BLOCK tiles are traversable with a mild cost penalty so bosses
+ * flow cleanly through open lanes when parallel and smash straight through crates blocking their path.
+ */
+export function findBossPathNextStep(
+  tiles: readonly (readonly TileType[])[],
+  start: GridPoint,
+  goal: GridPoint,
+  options: {
+    blockedTileKeys?: ReadonlySet<string>;
+    canCrossEdge?: (fromX: number, fromY: number, dir: Direction) => boolean;
+    blockStepCost?: number;
+  } = {}
+): { nextTile: GridPoint; dir: Direction; cost: number } | null {
+  const height = tiles.length;
+  const width = tiles[0]?.length ?? 0;
+  if (width === 0 || height === 0) return null;
+  if (start.x === goal.x && start.y === goal.y) return null;
+
+  const inBounds = (x: number, y: number): boolean => x >= 0 && y >= 0 && x < width && y < height;
+  if (!inBounds(start.x, start.y) || !inBounds(goal.x, goal.y)) return null;
+  if (tiles[goal.y]?.[goal.x] === TileType.WALL) return null;
+
+  const blockCost = options.blockStepCost ?? 1.45;
+  const total = width * height;
+  const dist = new Float64Array(total);
+  dist.fill(Infinity);
+  const parent = new Int32Array(total);
+  parent.fill(-1);
+  const visited = new Uint8Array(total);
+
+  const startIdx = start.y * width + start.x;
+  const goalIdx = goal.y * width + goal.x;
+  dist[startIdx] = 0;
+
+  const active: number[] = [startIdx];
+
+  while (active.length > 0) {
+    let bestPos = 0;
+    let bestDist = dist[active[0]];
+    for (let i = 1; i < active.length; i++) {
+      const d = dist[active[i]];
+      if (d < bestDist) {
+        bestDist = d;
+        bestPos = i;
+      }
+    }
+    const currIdx = active[bestPos];
+    active[bestPos] = active[active.length - 1];
+    active.pop();
+
+    if (visited[currIdx]) continue;
+    visited[currIdx] = 1;
+    if (currIdx === goalIdx) break;
+
+    const cx = currIdx % width;
+    const cy = Math.floor(currIdx / width);
+
+    for (const step of BOT_CARDINAL_STEPS) {
+      const nx = cx + step.dx;
+      const ny = cy + step.dy;
+      if (!inBounds(nx, ny)) continue;
+      if (tiles[ny][nx] === TileType.WALL) continue;
+      if (options.blockedTileKeys?.has(`${nx},${ny}`)) continue;
+      if (options.canCrossEdge && !options.canCrossEdge(cx, cy, step.dir)) continue;
+
+      const nIdx = ny * width + nx;
+      if (visited[nIdx]) continue;
+      const stepCost = tiles[ny][nx] === TileType.BLOCK ? blockCost : 1;
+      const nextCost = bestDist + stepCost;
+      if (nextCost < dist[nIdx]) {
+        dist[nIdx] = nextCost;
+        parent[nIdx] = currIdx;
+        active.push(nIdx);
+      }
+    }
+  }
+
+  if (!Number.isFinite(dist[goalIdx]) || parent[goalIdx] === -1) {
+    return null;
+  }
+
+  let walkIdx = goalIdx;
+  while (parent[walkIdx] !== -1 && parent[walkIdx] !== startIdx) {
+    walkIdx = parent[walkIdx];
+  }
+  const nx = walkIdx % width;
+  const ny = Math.floor(walkIdx / width);
+  const dx = nx - start.x;
+  const dy = ny - start.y;
+  const dir: Direction =
+    dx > 0 ? 'right' : dx < 0 ? 'left' : dy > 0 ? 'down' : 'up';
+
+  return {
+    nextTile: { x: nx, y: ny },
+    dir,
+    cost: dist[goalIdx],
+  };
+}
+
+/**
+ * Picks a reachable stalk patrol tile for a boss (treating destructible BLOCKs as traversable
+ * while respecting WALL pillars, hazards, and closed terrain edges).
+ */
+export function findReachableBossStalkTile(
+  tiles: readonly (readonly TileType[])[],
+  start: GridPoint,
+  options: {
+    blockedTileKeys?: ReadonlySet<string>;
+    canCrossEdge?: (fromX: number, fromY: number, dir: Direction) => boolean;
+    minManhattanDist?: number;
+    rng?: () => number;
+  } = {}
+): GridPoint {
+  const height = tiles.length;
+  const width = tiles[0]?.length ?? 0;
+  if (width === 0 || height === 0) return start;
+  const rng = options.rng ?? Math.random;
+  const minDist = options.minManhattanDist ?? 3;
+
+  const reachable = getBotReachableDistanceMap(
+    start,
+    width,
+    height,
+    (x, y) => tiles[y]?.[x] !== TileType.WALL,
+    options.blockedTileKeys,
+    options.canCrossEdge
+  );
+
+  const preferred: GridPoint[] = [];
+  const fallback: GridPoint[] = [];
+  for (const [key, d] of reachable.entries()) {
+    if (d <= 0) continue;
+    const comma = key.indexOf(',');
+    const gx = Number(key.slice(0, comma));
+    const gy = Number(key.slice(comma + 1));
+    if (gx <= 0 || gy <= 0 || gx >= width - 1 || gy >= height - 1) continue;
+    if (d >= minDist && tiles[gy]?.[gx] === TileType.EMPTY) {
+      preferred.push({ x: gx, y: gy });
+    } else if (d >= 1) {
+      fallback.push({ x: gx, y: gy });
+    }
+  }
+
+  const pool = preferred.length > 0 ? preferred : fallback;
+  if (pool.length === 0) return start;
+  return pool[Math.floor(rng() * pool.length)];
 }
 
 export function findMountJumpLandingTile(

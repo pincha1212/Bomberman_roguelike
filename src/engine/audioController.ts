@@ -16,6 +16,7 @@ export type SfxKind =
   | 'bossHit'
   | 'bossRoar'
   | 'bossLunge'
+  | 'bossCrush'
   | 'death'
   | 'reward'
   | 'minecartJump'
@@ -40,6 +41,7 @@ class RetroAudioEngine {
   private currentStep = 0;
   private nextNoteTime = 0;
   private previewDebounceTimer: number | null = null;
+  private lastBossCrushSfxMs = 0;
 
   constructor() {
     this.loadSettings();
@@ -453,6 +455,7 @@ class RetroAudioEngine {
       bossHit: [220, 0.12, 'square', 0.07],
       bossRoar: [52, 0.45, 'sawtooth', 0.09],
       bossLunge: [145, 0.16, 'sawtooth', 0.065],
+      bossCrush: [92, 0.18, 'triangle', 0.075],
       death: [70, 0.5, 'sawtooth', 0.09],
       reward: [620, 0.18, 'triangle', 0.07],
       minecartJump: [340, 0.16, 'triangle', 0.065],
@@ -485,6 +488,57 @@ class RetroAudioEngine {
       gain.connect(this.sfxGain);
       osc.start(now);
       osc.stop(now + dur + 0.02);
+    } catch {
+      // ignore Web Audio glitches
+    }
+  }
+
+  public playBossCrushBlockSfx(): void {
+    if (this.muted || this.sfxVolume <= 0) return;
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (nowPerf - this.lastBossCrushSfxMs < 85) return;
+    this.lastBossCrushSfxMs = nowPerf;
+    const ctx = this.init();
+    if (!ctx || !this.sfxGain) return;
+
+    try {
+      const now = ctx.currentTime;
+      const jitter = 0.88 + Math.random() * 0.24;
+
+      // Deep stomp thud
+      const thud = ctx.createOscillator();
+      const thudGain = ctx.createGain();
+      thud.type = 'triangle';
+      thud.frequency.setValueAtTime(118 * jitter, now);
+      thud.frequency.exponentialRampToValueAtTime(36, now + 0.16);
+      thudGain.gain.setValueAtTime(0.0001, now);
+      thudGain.gain.exponentialRampToValueAtTime(0.11, now + 0.008);
+      thudGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.17);
+      thud.connect(thudGain);
+      thudGain.connect(this.sfxGain);
+      thud.start(now);
+      thud.stop(now + 0.19);
+
+      // Crunchy wood/stone shatter burst
+      const noiseBuf = this.ensureNoiseBuffer(ctx);
+      if (noiseBuf) {
+        const src = ctx.createBufferSource();
+        src.buffer = noiseBuf;
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(950 * jitter, now);
+        filter.frequency.exponentialRampToValueAtTime(320, now + 0.15);
+        filter.Q.value = 1.6;
+        const nGain = ctx.createGain();
+        nGain.gain.setValueAtTime(0.0001, now);
+        nGain.gain.exponentialRampToValueAtTime(0.13, now + 0.006);
+        nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+        src.connect(filter);
+        filter.connect(nGain);
+        nGain.connect(this.sfxGain);
+        src.start(now);
+        src.stop(now + 0.18);
+      }
     } catch {
       // ignore Web Audio glitches
     }

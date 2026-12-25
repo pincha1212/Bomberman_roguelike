@@ -315,6 +315,7 @@ export interface BombEntity {
   chainTriggered?: boolean;
   chainDepth?: number;
   lastTickStage?: number;
+  conveyorCarryDir?: Direction | null;
 }
 
 export interface ExplosionCell {

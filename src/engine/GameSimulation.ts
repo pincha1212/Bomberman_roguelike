@@ -63,8 +63,10 @@ import {
   canOccupyTile,
   chooseEnemyDirection,
   computeExplosionCells,
+  findBossPathNextStep,
   findGeyserBombRandomLandingTile,
   findMountJumpLandingTile,
+  findReachableBossStalkTile,
   findSafeEntitySpawnTile,
   findBotBreachBlockTarget,
   findBotPathDirection,
@@ -346,6 +348,8 @@ export class GameSimulation {
   private sonarPings: SonarPing[] = [];
   private sonarRevealMs = 0;
   private petOwnerTiles = new Map<string, { cur: GridPoint; prev: GridPoint }>();
+  private playerStepDustCooldownMs = new Map<string, number>();
+  private playerCornerSparkCooldownMs = new Map<string, number>();
   private nextIdCounter = 1;
   private enemyStandbyMaskBuf: Uint8Array = new Uint8Array(0);
   private enemyStandbyQueueBuf: Int32Array = new Int32Array(0);
@@ -412,11 +416,11 @@ export class GameSimulation {
       skinId: controlSlot === 'local1' ? this.selectedSkinId : 'original',
       controlSlot,
       team,
-      x: TILE_SIZE + 8,
-      y: TILE_SIZE + 8,
+      x: TILE_SIZE + 9,
+      y: TILE_SIZE + 9,
       floorLevel: 0,
-      width: 32,
-      height: 32,
+      width: 30,
+      height: 30,
       dir: 'down',
       isMoving: false,
       walkCycle: 0,
@@ -442,10 +446,10 @@ export class GameSimulation {
       isJumping: false,
       jumpProgress: 0,
       jumpDurationMs: 240,
-      jumpStartPx: TILE_SIZE + 8,
-      jumpStartPy: TILE_SIZE + 8,
-      jumpTargetPx: TILE_SIZE + 8,
-      jumpTargetPy: TILE_SIZE + 8,
+      jumpStartPx: TILE_SIZE + 9,
+      jumpStartPy: TILE_SIZE + 9,
+      jumpTargetPx: TILE_SIZE + 9,
+      jumpTargetPy: TILE_SIZE + 9,
       dashGhostTrails: [],
       isInvincible: false,
       invincibleTimerMs: 0,
@@ -1248,6 +1252,7 @@ export class GameSimulation {
         const pCx = p.x + p.width / 2;
         const pCy = p.y + p.height / 2;
         this.renderer.spawnBurstPx(pCx, pCy, def.bodyColor, 18, 1.15, floorLevel);
+        this.renderer.spawnRingPx(pCx, pCy + 4, def.accentColor, 46, 0.3, floorLevel);
 
         // Kick/launch any IDLE bomb within 1.6 tiles ahead
         let hitSomething = false;
@@ -1422,14 +1427,17 @@ export class GameSimulation {
     if (p === this.player) {
       audioController.playSfx('dash');
     }
+    const dashGlow = getCharacterDef(p.characterId).palette.glow;
+    const dashFloor = (p.floorLevel ?? 0) as 0 | 1;
     this.renderer.spawnBurstPx(
       p.x + p.width / 2,
       p.y + p.height / 2,
-      getCharacterDef(p.characterId).palette.glow,
-      10,
-      0.85,
-      (p.floorLevel ?? 0) as 0 | 1
+      dashGlow,
+      12,
+      0.9,
+      dashFloor
     );
+    this.renderer.spawnRingPx(p.x + p.width / 2, p.y + p.height / 2 + 4, dashGlow, 36, 0.26, dashFloor);
     this.emitHud(true);
   }
 
@@ -1884,14 +1892,16 @@ export class GameSimulation {
         const centerPx = centerGx * TILE_SIZE;
         const centerPy = centerGy * TILE_SIZE;
         const bossName = `${biome.bossName} · Nv.${level}`;
+        const bossW = 32;
+        const bossH = 32;
         this.boss = {
           id: `boss_${level}`,
           bossType: biome.bossType,
           name: bossName,
-          x: centerPx - 4,
-          y: centerPy - 4,
-          width: 56,
-          height: 56,
+          x: centerPx + (TILE_SIZE - bossW) / 2,
+          y: centerPy + (TILE_SIZE - bossH) / 2,
+          width: bossW,
+          height: bossH,
           hp,
           maxHp: hp,
           trailingHp: hp,
@@ -1922,6 +1932,7 @@ export class GameSimulation {
           alertTimerMs: 0,
           lastKnownPlayerTile: null,
         };
+        this.smashBlocksUnderBoss(this.boss, false);
         if (this.phase !== 'title') {
           audioController.playSfx('bossRoar');
           this.callbacks.onToast({
@@ -2483,17 +2494,26 @@ export class GameSimulation {
         this.floorTheme = bossBiome.wallTheme;
         this.gridRevision += 1;
       }
-      const centerPx = Math.floor(gridW / 2) * TILE_SIZE;
-      const centerPy = Math.floor(gridH / 2) * TILE_SIZE;
+      const bossFallback = findSafeEntitySpawnTile(
+        this.tiles,
+        { x: Math.floor(gridW / 2), y: Math.floor(gridH / 2) },
+        TILE_SIZE,
+        TILE_SIZE,
+        { canFly: false, blockedTiles: this.hazardBlockedKeys }
+      );
+      const centerPx = (bossFallback?.x ?? Math.floor(gridW / 2)) * TILE_SIZE;
+      const centerPy = (bossFallback?.y ?? Math.floor(gridH / 2)) * TILE_SIZE;
       const bossHp = Math.round(bossBiome.bossHpBase + Math.floor(wave / 5) * 3);
+      const bossW = 32;
+      const bossH = 32;
       this.boss = {
         id: `surv_boss_${wave}_${this.nextIdCounter++}`,
         bossType: bossBiome.bossType,
         name: `${bossBiome.bossName} · Oleada ${wave}`,
-        x: centerPx - 4,
-        y: centerPy - 4,
-        width: 56,
-        height: 56,
+        x: centerPx + (TILE_SIZE - bossW) / 2,
+        y: centerPy + (TILE_SIZE - bossH) / 2,
+        width: bossW,
+        height: bossH,
         hp: bossHp,
         maxHp: bossHp,
         trailingHp: bossHp,
@@ -2524,6 +2544,7 @@ export class GameSimulation {
         alertTimerMs: 0,
         lastKnownPlayerTile: null,
       };
+      this.smashBlocksUnderBoss(this.boss, false);
       this.currentIsBoss = true;
       audioController.playSfx('bossRoar');
       this.callbacks.onToast({
@@ -2957,7 +2978,7 @@ export class GameSimulation {
             .filter((enemy) => !enemy.dying && !enemy.isJumping)
             .map((enemy) => ({ x: enemy.x + 3, y: enemy.y + 3, width: enemy.width - 6, height: enemy.height - 6 })),
           ...(this.boss && !this.boss.defeated
-            ? [{ x: this.boss.x + 4, y: this.boss.y + 4, width: this.boss.width - 8, height: this.boss.height - 8 }]
+            ? [{ x: this.boss.x - 4, y: this.boss.y - 4, width: this.boss.width + 8, height: this.boss.height + 8 }]
             : []),
         ]
       : [];
@@ -2985,6 +3006,7 @@ export class GameSimulation {
       bombs: activeBombs,
       ignoreBombIds,
       insetPx: 2,
+      barrierInsetPx: 1.5,
       blockedRects: combinedBlockedRects,
       blockedTileKeys: this.hazardBlockedKeys,
     });
@@ -3004,6 +3026,7 @@ export class GameSimulation {
         bombs: activeBombs,
         ignoreBombIds,
         insetPx: 2,
+        barrierInsetPx: 1.5,
         blockedRects: combinedBlockedRects,
         blockedTileKeys: this.hazardBlockedKeys,
       });
@@ -3025,8 +3048,45 @@ export class GameSimulation {
     const nextLiftPx = prevLiftPx + (targetLiftPx - prevLiftPx) * liftLerp;
     p.accessVisualOffsetPx = Math.abs(nextLiftPx) < 0.05 && targetLiftPx === 0 ? 0 : nextLiftPx;
     p.isMoving = res.moved && Boolean(primaryDir);
+
+    const stepDustCd = Math.max(0, (this.playerStepDustCooldownMs.get(ownerTag) ?? 0) - dtMs);
+    const cornerSparkCd = Math.max(0, (this.playerCornerSparkCooldownMs.get(ownerTag) ?? 0) - dtMs);
+    this.playerStepDustCooldownMs.set(ownerTag, stepDustCd);
+    this.playerCornerSparkCooldownMs.set(ownerTag, cornerSparkCd);
+
     if (p.isMoving) {
+      const prevStepHalf = Math.floor(p.walkCycle / Math.PI);
       p.walkCycle += dtSec * (p.isDashing ? 16 : p.mount ? 13.5 : 9.5);
+      const nextStepHalf = Math.floor(p.walkCycle / Math.PI);
+      const fxFloor = activeFloorLevel as 0 | 1;
+      const charGlow = getCharacterDef(p.characterId).palette.glow;
+      if (nextStepHalf !== prevStepHalf && stepDustCd <= 0) {
+        this.playerStepDustCooldownMs.set(ownerTag, p.isDashing ? 55 : p.mount ? 95 : 155);
+        const dustColor = p.isDashing
+          ? charGlow
+          : p.mount
+            ? MOUNT_DEFS[p.mount].bodyColor
+            : '#cbd5e1';
+        this.renderer.spawnStepDustPx(
+          p.x + p.width / 2,
+          p.y + p.height + 2,
+          dustColor,
+          p.isDashing ? 4 : 2,
+          fxFloor
+        );
+      }
+      if (res.slidCorner && cornerSparkCd <= 0) {
+        this.playerCornerSparkCooldownMs.set(ownerTag, 115);
+        const dirVec = DIR_VECTOR[p.dir];
+        this.renderer.spawnCornerSparkPx(
+          p.x + p.width / 2 + dirVec.dx * 10,
+          p.y + p.height / 2 + dirVec.dy * 10,
+          dirVec.dx,
+          dirVec.dy,
+          charGlow,
+          fxFloor
+        );
+      }
     }
 
     if (res.hitBomb && res.hitBombDir && effective.canKick) {
@@ -4117,10 +4177,10 @@ export class GameSimulation {
             cart.y + 2,
             cart.width - 4,
             cart.height - 4,
-            this.boss.x + 4,
-            this.boss.y + 4,
-            this.boss.width - 8,
-            this.boss.height - 8
+            this.boss.x - 6,
+            this.boss.y - 6,
+            this.boss.width + 12,
+            this.boss.height + 12
           )
         ) {
           this.cartRamCooldownMs.set(cart.id, 460);
@@ -4543,7 +4603,7 @@ export class GameSimulation {
         const blockedByBoss =
           bombFloorLevel === 0 && this.boss &&
           !this.boss.defeated &&
-          this.rectsOverlap(nextPx - 14, nextPy - 14, 28, 28, this.boss.x, this.boss.y, this.boss.width, this.boss.height);
+          this.rectsOverlap(nextPx - 14, nextPy - 14, 28, 28, this.boss.x - 6, this.boss.y - 6, this.boss.width + 12, this.boss.height + 12);
 
         if (blockedByTile || blockedByBomb || blockedByEnemy || blockedByBoss) {
           b.state = 'IDLE';
@@ -4899,7 +4959,13 @@ export class GameSimulation {
     }
 
     if (floorLevel === 0 && this.boss && !this.boss.defeated && exp.owner === 'player' && !hits.has(this.boss.id)) {
-      const hitBoss = this.isRectTouchingCells(this.boss.x, this.boss.y, this.boss.width, this.boss.height, cellKeys);
+      const hitBoss = this.isRectTouchingCells(
+        this.boss.x - 10,
+        this.boss.y - 10,
+        this.boss.width + 20,
+        this.boss.height + 20,
+        cellKeys
+      );
       if (hitBoss) {
         hits.add(this.boss.id);
         this.damageBoss(dmg, exp.ownerPlayerId);
@@ -5458,27 +5524,79 @@ export class GameSimulation {
   }
 
   private pickBossStalkTarget(bcx: number, bcy: number): GridPoint {
+    const startGx = Math.max(0, Math.min((this.tiles[0]?.length ?? 1) - 1, Math.floor(bcx / TILE_SIZE)));
+    const startGy = Math.max(0, Math.min(this.tiles.length - 1, Math.floor(bcy / TILE_SIZE)));
+    return findReachableBossStalkTile(this.tiles, { x: startGx, y: startGy }, {
+      blockedTileKeys: this.hazardBlockedKeys,
+      canCrossEdge: (fx, fy, dir) => this.terrainBarriers.canCrossEdge(fx, fy, dir),
+      minManhattanDist: 3,
+    });
+  }
+
+  private smashBlocksUnderBoss(boss: BossEntity, emitFx = true): void {
     const gridH = this.tiles.length;
-    const gridW = this.tiles[0]?.length ?? 15;
-    const candidates: GridPoint[] = [];
-    for (let attempt = 0; attempt < 18; attempt++) {
-      const gx = 1 + Math.floor(Math.random() * Math.max(1, gridW - 2));
-      const gy = 1 + Math.floor(Math.random() * Math.max(1, gridH - 2));
-      if (this.tiles[gy]?.[gx] !== TileType.EMPTY) continue;
-      const tx = (gx + 0.5) * TILE_SIZE;
-      const ty = (gy + 0.5) * TILE_SIZE;
-      const distSelf = Math.hypot(tx - bcx, ty - bcy);
-      if (distSelf >= TILE_SIZE * 2) {
-        candidates.push({ x: gx, y: gy });
+    const gridW = this.tiles[0]?.length ?? 0;
+    if (gridH === 0 || gridW === 0) return;
+
+    const margin = 2;
+    const minGx = Math.max(0, Math.floor((boss.x - margin) / TILE_SIZE));
+    const maxGx = Math.min(gridW - 1, Math.floor((boss.x + boss.width + margin) / TILE_SIZE));
+    const minGy = Math.max(0, Math.floor((boss.y - margin) / TILE_SIZE));
+    const maxGy = Math.min(gridH - 1, Math.floor((boss.y + boss.height + margin) / TILE_SIZE));
+
+    const smashed: GridPoint[] = [];
+    for (let gy = minGy; gy <= maxGy; gy++) {
+      for (let gx = minGx; gx <= maxGx; gx++) {
+        if (this.tiles[gy]?.[gx] === TileType.BLOCK) {
+          this.tiles[gy][gx] = TileType.EMPTY;
+          smashed.push({ x: gx, y: gy });
+          this.maybeSpawnDropFromBlock(gx, gy, 0);
+        }
       }
     }
-    if (candidates.length > 0) {
-      return candidates[Math.floor(Math.random() * candidates.length)];
+
+    if (smashed.length === 0) return;
+
+    this.gridRevision += 1;
+    const bossAccent = WORLD_BIOMES.find((b) => b.bossType === boss.bossType)?.accentColor ?? '#fb7185';
+    for (const pt of smashed) {
+      this.renderer.updateTerrainTile(
+        pt.x,
+        pt.y,
+        this.tiles,
+        this.mapVisualSalt,
+        this.dirtTiles,
+        this.wallTheme,
+        this.castleLayout,
+        this.tileRotations,
+        this.floorSprites,
+        this.floorRotations,
+        this.voidMask,
+        this.platformOverlays,
+        this.wallThemes,
+        this.edgeStairs,
+        this.floorTheme,
+        this.floorThemes
+      );
+      if (emitFx) {
+        const cellTheme = this.wallThemes[pt.y]?.[pt.x] ?? this.wallTheme;
+        const blockColor = getDestructibleParticleColor(pt.x, pt.y, this.mapVisualSalt, cellTheme);
+        this.renderer.spawnBlockSmashFx(
+          (pt.x + 0.5) * TILE_SIZE,
+          (pt.y + 0.5) * TILE_SIZE,
+          blockColor,
+          bossAccent,
+          0
+        );
+      }
     }
-    return {
-      x: Math.floor(gridW / 2),
-      y: Math.floor(gridH / 2),
-    };
+
+    if (emitFx) {
+      boss.squashX = 1.24;
+      boss.squashY = 0.8;
+      this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.14);
+      audioController.playBossCrushBlockSfx();
+    }
   }
 
   private triggerBossBiomeAbility(
@@ -5884,27 +6002,44 @@ export class GameSimulation {
     let targetSpeedMult = 0;
     let strideFreqHz = 5.0;
 
+    const bossGx = Math.max(0, Math.min((this.tiles[0]?.length ?? 1) - 1, Math.floor(bcx / TILE_SIZE)));
+    const bossGy = Math.max(0, Math.min(this.tiles.length - 1, Math.floor(bcy / TILE_SIZE)));
+    const bossAccent = WORLD_BIOMES.find((b) => b.bossType === boss.bossType)?.accentColor ?? '#fb7185';
+    let pathStepDir: Direction | null = null;
+
     if (boss.aiState === 'stalk') {
-      // Stalks/prowls around the arena blindly until spotting the player in its vision cone
+      // Stalks/prowls along corridors using real pathfinding until spotting a bomber
       if (
         !boss.patrolTarget ||
+        (boss.patrolTarget.x === bossGx && boss.patrolTarget.y === bossGy) ||
         Math.hypot((boss.patrolTarget.x + 0.5) * TILE_SIZE - bcx, (boss.patrolTarget.y + 0.5) * TILE_SIZE - bcy) <
-          TILE_SIZE * 0.75
+          TILE_SIZE * 0.55
       ) {
         boss.patrolTarget = this.pickBossStalkTarget(bcx, bcy);
       }
 
       const pauseWindow = boss.aiStateTimerMs > 450 && Math.floor(boss.aiStateTimerMs / 650) % 3 === 1;
-      if (!pauseWindow) {
-        const tx = (boss.patrolTarget.x + 0.5) * TILE_SIZE;
-        const ty = (boss.patrolTarget.y + 0.5) * TILE_SIZE;
-        const pdx = tx - bcx;
-        const pdy = ty - bcy;
-        const pDist = Math.hypot(pdx, pdy) || 1;
-        moveVecX = pdx / pDist;
-        moveVecY = pdy / pDist;
-        targetSpeedMult = BOSS_CONFIG.stalkSpeedMult;
-        strideFreqHz = 5.4;
+      if (!pauseWindow && boss.patrolTarget) {
+        const pathStep = findBossPathNextStep(
+          this.tiles,
+          { x: bossGx, y: bossGy },
+          boss.patrolTarget,
+          {
+            blockedTileKeys: this.hazardBlockedKeys,
+            canCrossEdge: (fx, fy, dir) => this.terrainBarriers.canCrossEdge(fx, fy, dir),
+            blockStepCost: 1.45,
+          }
+        );
+        if (pathStep) {
+          pathStepDir = pathStep.dir;
+          const v = DIR_VECTOR[pathStep.dir];
+          moveVecX = v.dx;
+          moveVecY = v.dy;
+          targetSpeedMult = BOSS_CONFIG.stalkSpeedMult;
+          strideFreqHz = 5.4;
+        } else {
+          boss.patrolTarget = this.pickBossStalkTarget(bcx, bcy);
+        }
       }
 
       if (boss.canSeePlayer || (hasBossVisualLead && boss.aiStateTimerMs <= 0)) {
@@ -5913,9 +6048,9 @@ export class GameSimulation {
         boss.squashX = 1.22;
         boss.squashY = 0.8;
         boss.twitchAngle = (Math.random() < 0.5 ? -1 : 1) * 0.14;
-        this.renderer.spawnBurstPx(bcx, bcy + boss.height * 0.35, '#9f1239', 10, 0.75);
+        this.renderer.spawnBurstPx(bcx, bcy + boss.height * 0.35, bossAccent, 12, 0.85);
+        this.renderer.spawnRingPx(bcx, bcy + boss.height * 0.35, bossAccent, 52, 0.32, 0);
       } else if (boss.aiStateTimerMs <= 0) {
-        // Keep prowling without cheating if player hasn't been seen
         boss.aiStateTimerMs = 1500 + Math.random() * 900;
         boss.patrolTarget = this.pickBossStalkTarget(bcx, bcy);
       }
@@ -5933,7 +6068,8 @@ export class GameSimulation {
           boss.squashY = 1.24;
           boss.patrolTarget = null;
           audioController.playSfx('bossLunge');
-          this.renderer.spawnBurstPx(bcx, bcy + boss.height * 0.38, '#52525b', 10, 0.85);
+          this.renderer.spawnBurstPx(bcx, bcy + boss.height * 0.38, bossAccent, 12, 0.9);
+          this.renderer.spawnRingPx(bcx, bcy + boss.height * 0.38, bossAccent, 54, 0.34, 0);
         } else {
           boss.aiState = 'stalk';
           boss.aiStateTimerMs = 1600;
@@ -5945,14 +6081,26 @@ export class GameSimulation {
         boss.aiState = 'recover';
         boss.aiStateTimerMs = BOSS_CONFIG.recoverDurationMs[boss.phase];
       } else {
-        const dirX = dxToTarget / distToTarget;
-        const dirY = dyToTarget / distToTarget;
-        const weave = Math.sin(boss.stridePhase * Math.PI * 2.5) * 0.28;
-        moveVecX = dirX - dirY * weave;
-        moveVecY = dirY + dirX * weave;
-        const norm = Math.hypot(moveVecX, moveVecY) || 1;
-        moveVecX /= norm;
-        moveVecY /= norm;
+        const goalTile = { x: pgx, y: pgy };
+        const pathStep = findBossPathNextStep(
+          this.tiles,
+          { x: bossGx, y: bossGy },
+          goalTile,
+          {
+            blockedTileKeys: this.hazardBlockedKeys,
+            canCrossEdge: (fx, fy, dir) => this.terrainBarriers.canCrossEdge(fx, fy, dir),
+            blockStepCost: 1.45,
+          }
+        );
+        if (pathStep) {
+          pathStepDir = pathStep.dir;
+          const v = DIR_VECTOR[pathStep.dir];
+          moveVecX = v.dx;
+          moveVecY = v.dy;
+        } else {
+          moveVecX = dxToTarget / distToTarget;
+          moveVecY = dyToTarget / distToTarget;
+        }
         targetSpeedMult = BOSS_CONFIG.chaseSpeedMult[boss.phase];
         strideFreqHz = 9.2;
 
@@ -5960,13 +6108,14 @@ export class GameSimulation {
         if (boss.canSeePlayer && distToTarget < TILE_SIZE * 2.4 && elapsedChase > 480) {
           boss.aiState = 'lunge';
           boss.aiStateTimerMs = BOSS_CONFIG.lungeDurationMs;
-          boss.lungeDirX = dirX;
-          boss.lungeDirY = dirY;
+          boss.lungeDirX = dxToTarget / distToTarget;
+          boss.lungeDirY = dyToTarget / distToTarget;
           boss.squashX = 0.78;
           boss.squashY = 1.28;
           boss.twitchAngle = (Math.random() < 0.5 ? -1 : 1) * 0.15;
           audioController.playSfx('bossLunge');
-          this.renderer.spawnBurstPx(bcx, bcy + boss.height * 0.3, '#f43f5e', 12, 1.0);
+          this.renderer.spawnBurstPx(bcx, bcy + boss.height * 0.3, '#f43f5e', 14, 1.05);
+          this.renderer.spawnRingPx(bcx, bcy + boss.height * 0.3, bossAccent, 60, 0.34, 0);
         } else if (boss.aiStateTimerMs <= 0) {
           boss.aiState = 'recover';
           boss.aiStateTimerMs = BOSS_CONFIG.recoverDurationMs[boss.phase];
@@ -6010,7 +6159,7 @@ export class GameSimulation {
           : directionToAngle(boss.dir);
     boss.visionAngle = stepAngleToward(curBossAngle, desiredBossAngle, dtSec * 7.5);
 
-    // Step-burst walking gait: instead of smooth linear gliding, spider steps surge & plant abruptly
+    // Step-burst walking gait: heavy strides with stomp shockwaves & corner-assisted corridor navigation
     let movedDist = 0;
     if (targetSpeedMult > 0 && (moveVecX !== 0 || moveVecY !== 0)) {
       const prevHalfCycle = Math.floor(boss.stridePhase * 2);
@@ -6031,50 +6180,127 @@ export class GameSimulation {
         boss.squashX = 1.08;
         boss.squashY = 0.92;
         if (boss.aiState === 'chase' || boss.aiState === 'lunge') {
-          this.renderer.spawnBurstPx(
-            bcx + (Math.random() - 0.5) * 28,
-            boss.y + boss.height - 2,
-            '#3f3f46',
-            3,
-            0.45
+          this.renderer.spawnStepDustPx(bcx + (Math.random() - 0.5) * 20, boss.y + boss.height + 6, '#52525b', 3, 0);
+          this.renderer.spawnRingPx(
+            bcx,
+            boss.y + boss.height + 6,
+            bossAccent,
+            boss.aiState === 'lunge' ? 38 : 28,
+            0.24,
+            0
           );
         }
       }
 
       const stepPx = boss.speed * phaseMult * targetSpeedMult * gaitPulse * TILE_SIZE * dtSec;
-      const nx = boss.x + moveVecX * stepPx;
-      const ny = boss.y + moveVecY * stepPx;
       const prevX = boss.x;
       const prevY = boss.y;
+      const bossBarriers = this.terrainBarriers.getNearbyBarrierRects(
+        boss.x,
+        boss.y,
+        boss.width,
+        boss.height,
+        stepPx + 14
+      );
 
-      let movedX = false;
-      let movedY = false;
-      if (canOccupyRect(this.tiles, nx, boss.y, boss.width, boss.height, { canFly: false, blockedTileKeys: this.hazardBlockedKeys })) {
-        boss.x = nx;
-        movedX = true;
-      } else if (boss.aiState === 'stalk') {
-        boss.patrolTarget = null;
-      }
-      if (canOccupyRect(this.tiles, boss.x, ny, boss.width, boss.height, { canFly: false, blockedTileKeys: this.hazardBlockedKeys })) {
-        boss.y = ny;
-        movedY = true;
-      } else if (boss.aiState === 'stalk') {
-        boss.patrolTarget = null;
-      }
+      if (pathStepDir !== null && (boss.aiState === 'stalk' || boss.aiState === 'chase')) {
+        const stepVec = DIR_VECTOR[pathStepDir];
+        const moveRes = movePlayerWithCornerAssist({
+          tiles: this.tiles,
+          x: boss.x,
+          y: boss.y,
+          width: boss.width,
+          height: boss.height,
+          dx: stepVec.dx,
+          dy: stepVec.dy,
+          stepPx,
+          assistMarginPx: 24,
+          bombs: [],
+          ignoreBombIds: new Set<string>(),
+          insetPx: 2,
+          ignoreBlocks: true,
+          barrierInsetPx: 2,
+          blockedRects: bossBarriers,
+          blockedTileKeys: this.hazardBlockedKeys,
+        });
+        boss.x = moveRes.x;
+        boss.y = moveRes.y;
+        if (!moveRes.moved && boss.aiState === 'stalk') {
+          boss.patrolTarget = null;
+        }
+      } else {
+        const nx = boss.x + moveVecX * stepPx;
+        const ny = boss.y + moveVecY * stepPx;
+        const bossOccupyOpts = {
+          canFly: false,
+          ignoreBlocks: true,
+          barrierInsetPx: 2,
+          blockedRects: bossBarriers,
+          blockedTileKeys: this.hazardBlockedKeys,
+        };
 
-      // During stampede (chase/lunge), slide slightly around 1-tile corners if one axis is blocked
-      if ((boss.aiState === 'chase' || boss.aiState === 'lunge') && !movedX && Math.abs(moveVecX) > 0.2) {
-        const nudgeY = (moveVecY >= 0 ? 1 : -1) * stepPx * 0.85;
-        if (canOccupyRect(this.tiles, boss.x, boss.y + nudgeY, boss.width, boss.height, { canFly: false, blockedTileKeys: this.hazardBlockedKeys })) {
-          boss.y += nudgeY;
+        let movedX = false;
+        let movedY = false;
+        if (canOccupyRect(this.tiles, nx, boss.y, boss.width, boss.height, bossOccupyOpts)) {
+          boss.x = nx;
+          movedX = true;
+        } else if (boss.aiState === 'stalk') {
+          boss.patrolTarget = null;
+        }
+        if (canOccupyRect(this.tiles, boss.x, ny, boss.width, boss.height, bossOccupyOpts)) {
+          boss.y = ny;
+          movedY = true;
+        } else if (boss.aiState === 'stalk') {
+          boss.patrolTarget = null;
+        }
+
+        if ((boss.aiState === 'chase' || boss.aiState === 'lunge') && !movedX && Math.abs(moveVecX) > 0.15) {
+          const slideRes = movePlayerWithCornerAssist({
+            tiles: this.tiles,
+            x: boss.x,
+            y: boss.y,
+            width: boss.width,
+            height: boss.height,
+            dx: Math.sign(moveVecX),
+            dy: 0,
+            stepPx,
+            assistMarginPx: 24,
+            bombs: [],
+            ignoreBombIds: new Set<string>(),
+            insetPx: 2,
+            ignoreBlocks: true,
+            barrierInsetPx: 2,
+            blockedRects: bossBarriers,
+            blockedTileKeys: this.hazardBlockedKeys,
+          });
+          boss.x = slideRes.x;
+          boss.y = slideRes.y;
+        } else if ((boss.aiState === 'chase' || boss.aiState === 'lunge') && !movedY && Math.abs(moveVecY) > 0.15) {
+          const slideRes = movePlayerWithCornerAssist({
+            tiles: this.tiles,
+            x: boss.x,
+            y: boss.y,
+            width: boss.width,
+            height: boss.height,
+            dx: 0,
+            dy: Math.sign(moveVecY),
+            stepPx,
+            assistMarginPx: 24,
+            bombs: [],
+            ignoreBombIds: new Set<string>(),
+            insetPx: 2,
+            ignoreBlocks: true,
+            barrierInsetPx: 2,
+            blockedRects: bossBarriers,
+            blockedTileKeys: this.hazardBlockedKeys,
+          });
+          boss.x = slideRes.x;
+          boss.y = slideRes.y;
         }
       }
-      if ((boss.aiState === 'chase' || boss.aiState === 'lunge') && !movedY && Math.abs(moveVecY) > 0.2) {
-        const nudgeX = (moveVecX >= 0 ? 1 : -1) * stepPx * 0.85;
-        if (canOccupyRect(this.tiles, boss.x + nudgeX, boss.y, boss.width, boss.height, { canFly: false, blockedTileKeys: this.hazardBlockedKeys })) {
-          boss.x += nudgeX;
-        }
-      }
+
+      // Crush any destructible BLOCK tiles touched by the boss!
+      this.smashBlocksUnderBoss(boss, true);
 
       movedDist = Math.hypot(boss.x - prevX, boss.y - prevY);
       boss.isMoving = movedDist > 0.08;
@@ -6085,6 +6311,12 @@ export class GameSimulation {
         } else {
           boss.dir = moveVecY >= 0 ? 'down' : 'up';
         }
+      } else if (boss.aiState === 'lunge') {
+        boss.aiState = 'recover';
+        boss.aiStateTimerMs = BOSS_CONFIG.recoverDurationMs[boss.phase];
+        boss.squashX = 1.24;
+        boss.squashY = 0.78;
+        this.renderer.spawnCornerSparkPx(bcx, bcy, moveVecX, moveVecY, bossAccent, 0);
       }
     } else {
       boss.isMoving = false;
@@ -6098,10 +6330,10 @@ export class GameSimulation {
           bp.y + 3,
           bp.width - 6,
           bp.height - 6,
-          boss.x + 4,
-          boss.y + 4,
-          boss.width - 8,
-          boss.height - 8
+          boss.x - 6,
+          boss.y - 6,
+          boss.width + 12,
+          boss.height + 12
         )
       ) {
         this.damageBomber(bp, `Embestida de ${boss.name}`);

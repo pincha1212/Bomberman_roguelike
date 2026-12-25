@@ -171,9 +171,9 @@ export interface RenderFrameInput {
 
 const TERRAIN_PADDING_TILES = 7;
 const TERRAIN_PADDING_PX = TERRAIN_PADDING_TILES * TILE_SIZE;
-const MAX_PARTICLES = 320;
+const MAX_PARTICLES = 560;
 
-type ParticleKind = 'square' | 'ember' | 'shard' | 'smoke';
+type ParticleKind = 'square' | 'ember' | 'shard' | 'smoke' | 'debris' | 'ring' | 'spark';
 
 interface Particle2D {
   active: boolean;
@@ -186,6 +186,8 @@ interface Particle2D {
   ay: number;
   drag: number;
   size: number;
+  rot: number;
+  vRot: number;
   color: string;
   life: number;
   maxLife: number;
@@ -243,6 +245,8 @@ export class CanvasGameRenderer {
     ay: 0,
     drag: 4.5,
     size: 3,
+    rot: 0,
+    vRot: 0,
     color: '#ffffff',
     life: 0,
     maxLife: 1,
@@ -708,7 +712,9 @@ export class CanvasGameRenderer {
     size: number,
     color: string,
     maxLife: number,
-    floorLevel: 0 | 1 = 0
+    floorLevel: 0 | 1 = 0,
+    rot = 0,
+    vRot = 0
   ): void {
     const slot = this.particlePool[this.particleCursor];
     this.particleCursor = (this.particleCursor + 1) % MAX_PARTICLES;
@@ -722,6 +728,8 @@ export class CanvasGameRenderer {
     slot.ay = ay;
     slot.drag = drag;
     slot.size = size;
+    slot.rot = rot;
+    slot.vRot = vRot;
     slot.color = color;
     slot.life = maxLife;
     slot.maxLife = maxLife;
@@ -821,6 +829,139 @@ export class CanvasGameRenderer {
         intense ? 2 + Math.random() * 2 : 1.6 + Math.random() * 1.4,
         palette[Math.floor(Math.random() * palette.length)],
         maxLife,
+        floorLevel
+      );
+    }
+  }
+
+  public spawnRingPx(
+    px: number,
+    py: number,
+    colorHex: string,
+    maxRadius = 42,
+    maxLife = 0.34,
+    floorLevel: 0 | 1 = 0
+  ): void {
+    this.allocParticle('ring', px, py, 0, 0, 0, 0, maxRadius, colorHex, maxLife, floorLevel);
+  }
+
+  public spawnStepDustPx(
+    px: number,
+    py: number,
+    colorHex = '#cbd5e1',
+    count = 3,
+    floorLevel: 0 | 1 = 0
+  ): void {
+    for (let i = 0; i < count; i++) {
+      this.allocParticle(
+        'smoke',
+        px + (Math.random() - 0.5) * 10,
+        py + (Math.random() - 0.5) * 4,
+        (Math.random() - 0.5) * 26,
+        -10 - Math.random() * 18,
+        -12,
+        4.2,
+        4 + Math.random() * 3.5,
+        colorHex,
+        0.22 + Math.random() * 0.14,
+        floorLevel
+      );
+    }
+  }
+
+  public spawnCornerSparkPx(
+    px: number,
+    py: number,
+    dirX: number,
+    dirY: number,
+    colorHex = '#fde047',
+    floorLevel: 0 | 1 = 0
+  ): void {
+    for (let i = 0; i < 4; i++) {
+      const spread = (Math.random() - 0.5) * 1.1;
+      const baseAng = Math.atan2(-dirY, -dirX) + spread;
+      const speed = 52 + Math.random() * 68;
+      this.allocParticle(
+        'spark',
+        px + (Math.random() - 0.5) * 6,
+        py + (Math.random() - 0.5) * 6,
+        Math.cos(baseAng) * speed,
+        Math.sin(baseAng) * speed,
+        35,
+        5.5,
+        4.5 + Math.random() * 2.5,
+        i % 2 === 0 ? colorHex : '#ffffff',
+        0.16 + Math.random() * 0.1,
+        floorLevel
+      );
+    }
+  }
+
+  public spawnBlockSmashFx(
+    px: number,
+    py: number,
+    blockColor: string,
+    accentColor = '#fb7185',
+    floorLevel: 0 | 1 = 0
+  ): void {
+    // Expanding ground shockwave ring
+    this.allocParticle('ring', px, py, 0, 0, 0, 0, 44, accentColor, 0.32, floorLevel);
+
+    // Tumbling wood/stone chunks with gravity
+    for (let i = 0; i < 12; i++) {
+      const angle = (Math.PI * 2 * i) / 12 + (Math.random() - 0.5) * 0.45;
+      const speed = 75 + Math.random() * 145;
+      this.allocParticle(
+        'debris',
+        px + (Math.random() - 0.5) * 14,
+        py + (Math.random() - 0.5) * 14,
+        Math.cos(angle) * speed,
+        Math.sin(angle) * speed - 48,
+        290,
+        2.6,
+        5.2 + Math.random() * 4.5,
+        i % 4 === 0 ? accentColor : blockColor,
+        0.38 + Math.random() * 0.22,
+        floorLevel,
+        Math.random() * Math.PI * 2,
+        (Math.random() < 0.5 ? -1 : 1) * (8 + Math.random() * 10)
+      );
+    }
+
+    // Crisp bright splinter sparks
+    for (let s = 0; s < 8; s++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 110 + Math.random() * 150;
+      this.allocParticle(
+        'spark',
+        px,
+        py,
+        Math.cos(angle) * speed,
+        Math.sin(angle) * speed - 20,
+        120,
+        4.2,
+        6 + Math.random() * 4,
+        s % 2 === 0 ? '#fde68a' : accentColor,
+        0.22 + Math.random() * 0.14,
+        floorLevel
+      );
+    }
+
+    // Grounded impact dust plumes
+    for (let d = 0; d < 4; d++) {
+      const ang = (Math.PI * 2 * d) / 4 + Math.random() * 0.5;
+      const sp = 28 + Math.random() * 36;
+      this.allocParticle(
+        'smoke',
+        px + (Math.random() - 0.5) * 12,
+        py + (Math.random() - 0.5) * 10,
+        Math.cos(ang) * sp,
+        Math.sin(ang) * sp - 18,
+        -15,
+        3.2,
+        9 + Math.random() * 6,
+        '#94a3b8',
+        0.36 + Math.random() * 0.18,
         floorLevel
       );
     }
@@ -1197,6 +1338,7 @@ export class CanvasGameRenderer {
       }
       p.x += p.vx * dtSec;
       p.y += p.vy * dtSec;
+      p.rot += p.vRot * dtSec;
       if (p.ay !== 0) {
         p.vy += p.ay * dtSec;
       }
@@ -1903,6 +2045,37 @@ export class CanvasGameRenderer {
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, pt.size * (1.25 - ratio * 0.4), 0, Math.PI * 2);
         ctx.fill();
+      } else if (pt.kind === 'ring') {
+        const prog = 1 - ratio;
+        const r = Math.max(4, pt.size * (0.22 + prog * 0.78));
+        ctx.globalAlpha = ratio * 0.75;
+        ctx.strokeStyle = pt.color;
+        ctx.lineWidth = Math.max(1.2, 3.6 * ratio);
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (pt.kind === 'debris') {
+        ctx.globalAlpha = Math.min(1, ratio * 1.25);
+        ctx.translate(pt.x, pt.y);
+        ctx.rotate(pt.rot);
+        const w = pt.size;
+        const h = Math.max(2.5, pt.size * 0.65);
+        ctx.fillStyle = pt.color;
+        ctx.fillRect(-w / 2, -h / 2, w, h);
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(-w / 2, -h / 2, w, h);
+      } else if (pt.kind === 'spark') {
+        ctx.globalAlpha = ratio;
+        const ang = Math.atan2(pt.vy, pt.vx);
+        const len = Math.max(3, pt.size * (0.6 + ratio * 0.7));
+        ctx.strokeStyle = pt.color;
+        ctx.lineWidth = 2;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(pt.x - Math.cos(ang) * len, pt.y - Math.sin(ang) * len);
+        ctx.lineTo(pt.x + Math.cos(ang) * (len * 0.35), pt.y + Math.sin(ang) * (len * 0.35));
+        ctx.stroke();
       } else if (pt.kind === 'shard') {
         ctx.globalAlpha = ratio;
         ctx.beginPath();

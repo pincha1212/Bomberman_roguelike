@@ -439,7 +439,9 @@ export function drawMapProps2D(
   ctx: CanvasRenderingContext2D,
   props: readonly MapProp[] | undefined,
   layer: 'ground' | 'low',
-  animTimeMs: number
+  animTimeMs: number,
+  accessibleMask?: Uint8Array | null,
+  accessibleGridW = 0
 ): void {
   if (!props || props.length === 0) return;
   ensurePropSheetsLoaded();
@@ -449,6 +451,10 @@ export function drawMapProps2D(
 
   for (let i = 0; i < props.length; i++) {
     const p = props[i];
+    if (accessibleMask && accessibleGridW > 0) {
+      const idx = p.gy * accessibleGridW + p.gx;
+      if (idx < 0 || idx >= accessibleMask.length || accessibleMask[idx] === 0) continue;
+    }
     const def = MAP_PROPS_CATALOG[p.kind];
     if (!def || def.layer !== layer) continue;
 

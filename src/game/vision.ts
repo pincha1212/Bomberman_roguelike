@@ -609,3 +609,173 @@ export function computeAmbientHaloPolygon(
   }
   return points;
 }
+
+export interface AccessibleMaskResult {
+  mask: Uint8Array;
+  accessibleCount: number;
+  reachableOpenCount: number;
+}
+
+/**
+ * Flood-fills open walkable/transparent corridors from every active observer tile.
+ * Mask values:
+ * - `2`: reachable open floor / bridge / corridor tile connected to at least one observer
+ * - `1`: opaque `TileType.WALL` or `TileType.BLOCK` tile 8-adjacent to a `2` tile (frames unlocked corridors)
+ * - `0`: sealed/inaccessible tile beyond closed walls or destructible blocks (rendered solid #000000 & culled)
+ */
+export function computeAccessibleTileMask(
+  tiles: readonly (readonly TileType[])[],
+  observers: readonly Pick<VisionObserver, 'x' | 'y'>[],
+  options: {
+    voidMask?: readonly (readonly boolean[])[];
+    outMask?: Uint8Array;
+    queueBuf?: Int32Array;
+  } = {}
+): AccessibleMaskResult {
+  const gridH = tiles.length;
+  const gridW = tiles[0]?.length ?? 0;
+  const total = gridW * gridH;
+  const mask =
+    options.outMask && options.outMask.length >= total
+      ? options.outMask.subarray(0, total)
+      : new Uint8Array(total);
+  mask.fill(0);
+
+  if (gridW === 0 || gridH === 0 || observers.length === 0) {
+    return { mask, accessibleCount: 0, reachableOpenCount: 0 };
+  }
+
+  const queue =
+    options.queueBuf && options.queueBuf.length >= total
+      ? options.queueBuf
+      : new Int32Array(total);
+  const voidMask = options.voidMask;
+  const isOpenTile = (gx: number, gy: number): boolean => {
+    if (gx < 0 || gy < 0 || gx >= gridW || gy >= gridH) return false;
+    const t = tiles[gy]?.[gx];
+    if (t === undefined || t === TileType.WALL || t === TileType.BLOCK) return false;
+    if (voidMask?.[gy]?.[gx]) return false;
+    return true;
+  };
+
+  let head = 0;
+  let tail = 0;
+  let reachableOpenCount = 0;
+
+  const enqueueOpen = (gx: number, gy: number): void => {
+    if (!isOpenTile(gx, gy)) return;
+    const idx = gy * gridW + gx;
+    if (mask[idx] === 2) return;
+    mask[idx] = 2;
+    queue[tail++] = idx;
+    reachableOpenCount += 1;
+  };
+
+  for (let i = 0; i < observers.length; i++) {
+    const obsGx = Math.floor(observers[i].x / TILE_SIZE);
+    const obsGy = Math.floor(observers[i].y / TILE_SIZE);
+    if (obsGx < 0 || obsGy < 0 || obsGx >= gridW || obsGy >= gridH) continue;
+    if (isOpenTile(obsGx, obsGy)) {
+      enqueueOpen(obsGx, obsGy);
+    } else {
+      // Fallback if observer temporarily overlaps a block/wall edge
+      const obsIdx = obsGy * gridW + obsGx;
+      mask[obsIdx] = 1;
+      enqueueOpen(obsGx + 1, obsGy);
+      enqueueOpen(obsGx - 1, obsGy);
+      enqueueOpen(obsGx, obsGy + 1);
+      enqueueOpen(obsGx, obsGy - 1);
+    }
+  }
+
+  // 4-way cardinal BFS through open tiles
+  while (head < tail) {
+    const idx = queue[head++];
+    const gx = idx % gridW;
+    const gy = (idx - gx) / gridW;
+    if (gx > 0) enqueueOpen(gx - 1, gy);
+    if (gx + 1 < gridW) enqueueOpen(gx + 1, gy);
+    if (gy > 0) enqueueOpen(gx, gy - 1);
+    if (gy + 1 < gridH) enqueueOpen(gx, gy + 1);
+  }
+
+  let accessibleCount = reachableOpenCount;
+
+  // Frame unlocked corridors with their immediate 8-adjacent WALL/BLOCK shell (value 1).
+  // Never mark EMPTY cells via diagonal adjacency so diagonal rooms behind two blocks stay sealed (0).
+  for (let i = 0; i < tail; i++) {
+    const idx = queue[i];
+    const gx = idx % gridW;
+    const gy = (idx - gx) / gridW;
+    const minY = gy > 0 ? gy - 1 : 0;
+    const maxY = gy + 1 < gridH ? gy + 1 : gridH - 1;
+    const minX = gx > 0 ? gx - 1 : 0;
+    const maxX = gx + 1 < gridW ? gx + 1 : gridW - 1;
+    for (let ny = minY; ny <= maxY; ny++) {
+      const rowOffset = ny * gridW;
+      const tileRow = tiles[ny];
+      for (let nx = minX; nx <= maxX; nx++) {
+        const nIdx = rowOffset + nx;
+        if (mask[nIdx] !== 0) continue;
+        const t = tileRow?.[nx];
+        if (t === TileType.WALL || t === TileType.BLOCK) {
+          mask[nIdx] = 1;
+          accessibleCount += 1;
+        }
+      }
+    }
+  }
+
+  return { mask, accessibleCount, reachableOpenCount };
+}
+
+export function isTileMaskAccessible(
+  mask: Uint8Array | null | undefined,
+  gridW: number,
+  gridH: number,
+  gx: number,
+  gy: number
+): boolean {
+  if (!mask || gridW <= 0 || gridH <= 0) return true;
+  if (gx < 0 || gy < 0 || gx >= gridW || gy >= gridH) return false;
+  return mask[gy * gridW + gx] > 0;
+}
+
+export function isRectMaskAccessible(
+  mask: Uint8Array | null | undefined,
+  gridW: number,
+  gridH: number,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number
+): boolean {
+  if (!mask || gridW <= 0 || gridH <= 0) return true;
+  const minGx = Math.max(0, Math.floor((rx + 1) / TILE_SIZE));
+  const maxGx = Math.min(gridW - 1, Math.floor((rx + Math.max(1, rw) - 1) / TILE_SIZE));
+  const minGy = Math.max(0, Math.floor((ry + 1) / TILE_SIZE));
+  const maxGy = Math.min(gridH - 1, Math.floor((ry + Math.max(1, rh) - 1) / TILE_SIZE));
+  for (let gy = minGy; gy <= maxGy; gy++) {
+    const rowOffset = gy * gridW;
+    for (let gx = minGx; gx <= maxGx; gx++) {
+      if (mask[rowOffset + gx] > 0) return true;
+    }
+  }
+  return false;
+}
+
+export function computeObserverTileKey(
+  observers: readonly Pick<VisionObserver, 'x' | 'y'>[]
+): string {
+  if (observers.length === 0) return '';
+  if (observers.length === 1) {
+    return `${Math.floor(observers[0].x / TILE_SIZE)},${Math.floor(observers[0].y / TILE_SIZE)}`;
+  }
+  let key = '';
+  for (let i = 0; i < observers.length; i++) {
+    if (i > 0) key += '|';
+    key += `${Math.floor(observers[i].x / TILE_SIZE)},${Math.floor(observers[i].y / TILE_SIZE)}`;
+  }
+  return key;
+}
+

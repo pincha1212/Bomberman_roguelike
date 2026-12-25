@@ -51,8 +51,8 @@ const BOT_DIRECTION_ORDER: Record<BotPersonalityId, readonly Direction[]> = {
 
 const BOT_TARGET_PRIORITIES: Record<BotPersonalityId, Record<BotTargetKind, number>> = {
   guardian: { rescue: 0, item: 1, hostile: 2, block: 3 },
-  hunter: { hostile: 0, block: 1, rescue: 2, item: 3 },
-  tactician: { hostile: 0, block: 1, item: 2, rescue: 3 },
+  hunter: { hostile: 0, item: 1, block: 2, rescue: 3 },
+  tactician: { hostile: 0, item: 1, block: 2, rescue: 3 },
   opportunist: { item: 0, hostile: 1, block: 2, rescue: 3 },
 };
 
@@ -268,6 +268,55 @@ export function findBotBreachBlockTarget(
         if (d < minGoalDist) minGoalDist = d;
       }
       const score = routeDist + minGoalDist * 1.6;
+      if (
+        score < bestScore ||
+        (score === bestScore &&
+          best &&
+          (by < best.block.y || (by === best.block.y && bx < best.block.x)))
+      ) {
+        bestScore = score;
+        best = { approach: { x: ax, y: ay }, block: { x: bx, y: by } };
+      }
+    }
+  }
+
+  return best;
+}
+
+/**
+ * Finds the nearest reachable safe tile adjacent to any destructible BLOCK across
+ * the bot's connected corridor so bots never stall after clearing their local +/-5 zone.
+ */
+export function findNearestReachableBlockTarget(
+  reachableDistances: ReadonlyMap<string, number>,
+  tiles: readonly (readonly TileType[])[],
+  options: {
+    blockedTiles?: ReadonlySet<string>;
+    reservedTiles?: ReadonlySet<string>;
+    canCrossEdge?: (fromX: number, fromY: number, direction: Direction) => boolean;
+  } = {}
+): { approach: GridPoint; block: GridPoint } | null {
+  if (reachableDistances.size === 0) return null;
+  const height = tiles.length;
+  const width = tiles[0]?.length ?? 0;
+  const blockedTiles = options.blockedTiles ?? new Set<string>();
+  const reservedTiles = options.reservedTiles ?? new Set<string>();
+
+  let best: { approach: GridPoint; block: GridPoint } | null = null;
+  let bestScore = Infinity;
+
+  for (const [key, routeDist] of reachableDistances) {
+    if (blockedTiles.has(key)) continue;
+    const [ax, ay] = key.split(',').map(Number);
+    const reservedPenalty = reservedTiles.has(key) ? 6 : 0;
+    for (const step of BOT_CARDINAL_STEPS) {
+      const bx = ax + step.dx;
+      const by = ay + step.dy;
+      if (bx <= 0 || by <= 0 || bx >= width - 1 || by >= height - 1) continue;
+      if (tiles[by]?.[bx] !== TileType.BLOCK) continue;
+      if (options.canCrossEdge && !options.canCrossEdge(ax, ay, step.dir)) continue;
+
+      const score = routeDist + reservedPenalty;
       if (
         score < bestScore ||
         (score === bestScore &&
@@ -1353,6 +1402,115 @@ export function findSafeCenterTile(tiles: TileType[][], fallingBlocks: CollapseB
   }
 
   return best ? { x: best.x, y: best.y } : { x: centerX, y: centerY };
+}
+
+export function resolvePlayablePlayerSpawns(params: {
+  tiles: readonly (readonly TileType[])[];
+  voidMask?: readonly (readonly boolean[])[];
+  preferredSpawns: readonly GridPoint[];
+  playerCount: number;
+  blockedKeys?: ReadonlySet<string>;
+  canCrossEdge?: (fromX: number, fromY: number, direction: Direction) => boolean;
+}): GridPoint[] {
+  const { tiles, voidMask, preferredSpawns, blockedKeys, canCrossEdge } = params;
+  const count = Math.max(1, Math.floor(params.playerCount));
+  const height = tiles.length;
+  const width = tiles[0]?.length ?? 0;
+  if (width === 0 || height === 0) {
+    return Array.from({ length: count }, (_, idx) => preferredSpawns[idx] ?? { x: 1, y: 1 });
+  }
+
+  const keyOf = (x: number, y: number): string => `${x},${y}`;
+  const isVoidAt = (x: number, y: number): boolean => Boolean(voidMask?.[y]?.[x]);
+  const isWalkableEmpty = (x: number, y: number): boolean =>
+    x > 0 &&
+    y > 0 &&
+    x < width - 1 &&
+    y < height - 1 &&
+    !isVoidAt(x, y) &&
+    tiles[y]?.[x] === TileType.EMPTY &&
+    !blockedKeys?.has(keyOf(x, y));
+
+  const countWalkableExits = (x: number, y: number): number => {
+    let exits = 0;
+    for (const step of BOT_CARDINAL_STEPS) {
+      const nx = x + step.dx;
+      const ny = y + step.dy;
+      if (!isWalkableEmpty(nx, ny)) continue;
+      if (canCrossEdge && !canCrossEdge(x, y, step.dir)) continue;
+      exits += 1;
+    }
+    return exits;
+  };
+
+  const fallbackCorners: GridPoint[] = [
+    { x: 1, y: 1 },
+    { x: Math.max(1, width - 2), y: 1 },
+    { x: 1, y: Math.max(1, height - 2) },
+    { x: Math.max(1, width - 2), y: Math.max(1, height - 2) },
+  ];
+
+  const chosen: GridPoint[] = [];
+  const used = new Set<string>();
+
+  for (let idx = 0; idx < count; idx++) {
+    const preferred = preferredSpawns[idx] ?? fallbackCorners[idx % fallbackCorners.length];
+    const prefKey = keyOf(preferred.x, preferred.y);
+
+    if (
+      isWalkableEmpty(preferred.x, preferred.y) &&
+      countWalkableExits(preferred.x, preferred.y) >= 1 &&
+      !used.has(prefKey)
+    ) {
+      chosen.push({ x: preferred.x, y: preferred.y });
+      used.add(prefKey);
+      continue;
+    }
+
+    let best: GridPoint | null = null;
+    let bestScore = Infinity;
+
+    for (let y = 1; y < height - 1; y++) {
+      for (let x = 1; x < width - 1; x++) {
+        if (!isWalkableEmpty(x, y)) continue;
+        const exits = countWalkableExits(x, y);
+        const k = keyOf(x, y);
+        const alreadyUsed = used.has(k);
+        const distSq = (x - preferred.x) * (x - preferred.x) + (y - preferred.y) * (y - preferred.y);
+        const exitPenalty = exits >= 2 ? 0 : exits === 1 ? 60 : 800;
+        const usedPenalty = alreadyUsed ? 10000 : 0;
+        const score = distSq + exitPenalty + usedPenalty;
+        if (score < bestScore) {
+          bestScore = score;
+          best = { x, y };
+        }
+      }
+    }
+
+    if (!best) {
+      // Extreme map fallback: pick closest non-void non-WALL cell (e.g., BLOCK that caller can clear)
+      for (let y = 1; y < height - 1; y++) {
+        for (let x = 1; x < width - 1; x++) {
+          if (isVoidAt(x, y) || tiles[y]?.[x] === TileType.WALL || blockedKeys?.has(keyOf(x, y))) {
+            continue;
+          }
+          const k = keyOf(x, y);
+          const distSq = (x - preferred.x) * (x - preferred.x) + (y - preferred.y) * (y - preferred.y);
+          const score = distSq + (used.has(k) ? 10000 : 0);
+          if (score < bestScore) {
+            bestScore = score;
+            best = { x, y };
+          }
+        }
+      }
+    }
+
+    const resolved = best ?? preferred;
+    chosen.push(resolved);
+    used.add(keyOf(resolved.x, resolved.y));
+  }
+
+  return chosen;
 }
 
 export function formatRunDuration(ms: number): string {

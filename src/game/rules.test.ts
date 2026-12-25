@@ -14,6 +14,7 @@ import {
   findSafeEntitySpawnTile,
   findBotBreachBlockTarget,
   findBotPathDirection,
+  findNearestReachableBlockTarget,
   movePlayerWithCornerAssist,
   shouldBotRetreat,
   getBotReachableDistanceMap,
@@ -27,6 +28,7 @@ import {
   isBossStage,
   isMiniBossStage,
   pickEnemyBehavior,
+  resolvePlayablePlayerSpawns,
 } from './rules';
 import { WORLD_BIOMES, activateCapability, getWorldBiomeForLevel } from './powerups';
 import { BotPersonalityId, BombEntity, EnemyEntity, TileType } from './types';
@@ -789,5 +791,92 @@ test('findBotBreachBlockTarget picks the destructible block closest to an unreac
   assert.equal(breach.block.x, 4);
   assert.equal(breach.block.y, 6, 'Should pick block row aligned with unreachable target at y=6');
   assert.deepEqual(breach.approach, { x: 3, y: 6 });
+});
+
+test('findNearestReachableBlockTarget reaches blocks across cleared corridors and avoids reserved approaches', () => {
+  const grid = makeOpenGrid(13);
+  // Bot stands at (1,1); nearest blocks are 7 tiles away at (8,1) and (9,1)
+  grid[1][8] = TileType.BLOCK;
+  grid[2][7] = TileType.BLOCK;
+
+  const reachable = getBotReachableDistanceMap(
+    { x: 1, y: 1 },
+    13,
+    13,
+    (x, y) => grid[y]?.[x] === TileType.EMPTY
+  );
+  const firstPick = findNearestReachableBlockTarget(reachable, grid);
+  assert.ok(firstPick, 'Expected nearest reachable block across open corridor');
+  assert.deepEqual(firstPick.approach, { x: 7, y: 1 });
+  assert.deepEqual(firstPick.block, { x: 8, y: 1 });
+
+  // When (7,1) is reserved by another allied bot, prefer the alternate unreserved approach (6,2)
+  const secondPick = findNearestReachableBlockTarget(reachable, grid, {
+    reservedTiles: new Set(['7,1']),
+  });
+  assert.ok(secondPick);
+  assert.notDeepEqual(secondPick.approach, { x: 7, y: 1 });
+});
+
+test('hunter and tactician prioritize nearby items over generic blocks and bots can escape 1-exit corners', () => {
+  assert.equal(getBotTargetPriority('hunter', 'item') < getBotTargetPriority('hunter', 'block'), true);
+  assert.equal(getBotTargetPriority('tactician', 'item') < getBotTargetPriority('tactician', 'block'), true);
+
+  // 1-exit corner pocket: (1,1)-(2,1)-(3,1) with BLOCK at (4,1) and WALLs enclosing top/bottom/left
+  const cornerGrid = makeOpenGrid(7);
+  cornerGrid[2][1] = TileType.WALL;
+  cornerGrid[2][2] = TileType.WALL;
+  cornerGrid[2][3] = TileType.WALL;
+  cornerGrid[1][4] = TileType.BLOCK;
+
+  // Standing at (3,1) next to BLOCK (4,1) with bomb range 2 covering (3,1),(2,1),(1,1)?
+  // Wait: if range=1, blast hits (3,1),(2,1), leaving (1,1) safe along the single exit left!
+  const escapeDir = findBotPathDirection(
+    { x: 3, y: 1 },
+    { x: 3, y: 1 },
+    7,
+    7,
+    (x, y) => (x !== 3 || y !== 1) && cornerGrid[y]?.[x] === TileType.EMPTY,
+    {
+      personality: 'tactician',
+      dangerTiles: new Set(['3,1', '2,1']),
+      allowDanger: true,
+      seekSafeTile: true,
+    }
+  );
+  assert.equal(escapeDir, 'left', 'Tactician must find the verified 1-exit safe escape route out of a corner');
+});
+
+test('resolvePlayablePlayerSpawns relocates spawns off walls, blocks, hazards, and boxed-in corners', () => {
+  const grid = makeOpenGrid(9);
+  // Preferred spawn #0 lands on a WALL (e.g. stale coordinate mismatch), #1 on a BLOCK,
+  // #2 on a hazardous tile, and #3 inside a 0-exit walled pocket at (7,7)
+  grid[2][2] = TileType.WALL;
+  grid[1][7] = TileType.BLOCK;
+  grid[7][6] = TileType.WALL;
+  grid[6][7] = TileType.WALL;
+
+  const resolved = resolvePlayablePlayerSpawns({
+    tiles: grid,
+    preferredSpawns: [
+      { x: 2, y: 2 },
+      { x: 7, y: 1 },
+      { x: 1, y: 7 },
+      { x: 7, y: 7 },
+    ],
+    playerCount: 4,
+    blockedKeys: new Set(['1,7']),
+  });
+
+  assert.equal(resolved.length, 4);
+  const seen = new Set<string>();
+  for (const sp of resolved) {
+    assert.equal(grid[sp.y][sp.x], TileType.EMPTY, `Spawn (${sp.x},${sp.y}) must be EMPTY`);
+    assert.equal(sp.x === 1 && sp.y === 7, false, 'Spawn must avoid hazardous tile (1,7)');
+    assert.equal(sp.x === 7 && sp.y === 7, false, 'Spawn must avoid 0-exit pocket (7,7)');
+    const k = `${sp.x},${sp.y}`;
+    assert.equal(seen.has(k), false, 'All 4 player spawns must occupy distinct tiles');
+    seen.add(k);
+  }
 });
 

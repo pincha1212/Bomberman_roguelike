@@ -1,7 +1,6 @@
 import { createRng, generateArcadeStage } from '../game/dungeon';
 import {
   getMapSpawnPoints,
-  hasVoidCutouts,
   isCustomMapPlayable,
   isWoodStairsCell,
   loadLevelOverride,
@@ -18,7 +17,6 @@ import {
   applyScoreDelta,
   computeMatchStandings,
   computeTeamLives,
-  getCornerSpawnPoints,
   getGameModeDef,
   getPlayerRosterBlueprint,
   getSharedTeamPowerupBonus,
@@ -71,6 +69,7 @@ import {
   findBotBreachBlockTarget,
   findBotPathDirection,
   findBotSearchTile,
+  findNearestReachableBlockTarget,
   shouldBotRetreat,
   getBotPersonalityForPlayerIndex,
   getBotReachableDistanceMap,
@@ -88,6 +87,7 @@ import {
   isMiniBossStage,
   movePlayerWithCornerAssist,
   pickEnemyBehavior,
+  resolvePlayablePlayerSpawns,
 } from '../game/rules';
 import {
   PET_VARIANTS,
@@ -176,6 +176,8 @@ import { CanvasGameRenderer } from './CanvasGameRenderer';
 import { getDestructibleParticleColor } from './sprites2d';
 import { createPlayerActionAnim, stepPlayerActionAnim } from './spriteManifest';
 import {
+  computeAccessibleTileMask,
+  computeObserverTileKey,
   directionToAngle,
   getBossVisionProfile,
   getEnemyVisionProfile,
@@ -345,6 +347,12 @@ export class GameSimulation {
   private sonarRevealMs = 0;
   private petOwnerTiles = new Map<string, { cur: GridPoint; prev: GridPoint }>();
   private nextIdCounter = 1;
+  private enemyStandbyMaskBuf: Uint8Array = new Uint8Array(0);
+  private enemyStandbyQueueBuf: Int32Array = new Int32Array(0);
+  private cachedStandbyRevision = -1;
+  private cachedStandbyPlayerKey = '';
+  private cachedStandbyGridW = 0;
+  private cachedStandbyGridH = 0;
 
   private hitstopMs = 0;
   private shakeTrauma = 0;
@@ -1544,12 +1552,20 @@ export class GameSimulation {
       generated.floorThemes = activeMap.floorThemes
         ? activeMap.floorThemes.map((row) => [...row])
         : undefined;
+      const activeSpawns = getMapSpawnPoints(
+        generated.tiles,
+        generated.voidMask,
+        activeMap.customSpawns
+      );
+      generated.spawnPoints = activeSpawns;
+      generated.playerSpawn = activeSpawns[0] ?? { x: 1, y: 1 };
       generated.enemySpawns = generated.enemySpawns.filter((spawn) =>
         spawn.gx > 0 &&
         spawn.gy > 0 &&
         spawn.gx < generated.width - 1 &&
         spawn.gy < generated.height - 1 &&
         !activeMap.voidMask?.[spawn.gy]?.[spawn.gx] &&
+        isOutsidePlayerSpawnSafetyZones(spawn.gx, spawn.gy, activeSpawns) &&
         !isHazardousFloorKey(
           activeMap.floorTiles?.[spawn.gy]?.[spawn.gx] ?? null,
           activeMap.platformOverlays?.[spawn.gy]?.[spawn.gx] ?? null
@@ -1621,20 +1637,32 @@ export class GameSimulation {
     this.activeMapProps = activeMap?.props ? activeMap.props.map((p) => ({ ...p })) : [];
     this.renderer.invalidateTerrain();
 
-    const hasCutouts = hasVoidCutouts(this.voidMask);
-    const spawns =
-      activeMap?.customSpawns || hasCutouts
-        ? getMapSpawnPoints(this.tiles, this.voidMask, activeMap?.customSpawns)
-        : generated.spawnPoints && generated.spawnPoints.length > 0
-          ? generated.spawnPoints
-          : getCornerSpawnPoints(generated.width, generated.height);
+    const preferredSpawns = activeMap
+      ? getMapSpawnPoints(this.tiles, this.voidMask, activeMap.customSpawns, this.hazardBlockedKeys)
+      : generated.spawnPoints && generated.spawnPoints.length > 0
+        ? generated.spawnPoints
+        : getMapSpawnPoints(this.tiles, this.voidMask, undefined, this.hazardBlockedKeys);
 
     if (this.players.length === 0) {
       this.players = [this.player];
     }
+
+    const spawns = resolvePlayablePlayerSpawns({
+      tiles: this.tiles,
+      voidMask: this.voidMask,
+      preferredSpawns,
+      playerCount: Math.max(this.players.length, 4),
+      blockedKeys: this.hazardBlockedKeys,
+      canCrossEdge: (fx, fy, dir) =>
+        this.terrainBarriers.canCrossEdge(fx, fy, dir),
+    });
+
     for (let idx = 0; idx < this.players.length; idx++) {
       const bp = this.players[idx];
-      const sp = spawns[idx] ?? generated.playerSpawn;
+      const sp = spawns[idx] ?? spawns[0] ?? generated.playerSpawn;
+      if (this.tiles[sp.y]?.[sp.x] === TileType.BLOCK && !this.voidMask[sp.y]?.[sp.x]) {
+        this.tiles[sp.y][sp.x] = TileType.EMPTY;
+      }
       bp.spawnCornerIndex = idx;
       bp.botPersonality = getBotPersonalityForPlayerIndex(idx);
       bp.botRecentTiles = [];
@@ -3375,18 +3403,23 @@ export class GameSimulation {
       }
     }
 
-    const itemRange = personality === 'opportunist' ? 14 : personality === 'guardian' ? 9 : 7;
+    const itemRange = personality === 'opportunist' ? 16 : personality === 'guardian' ? 13 : 12;
     for (const item of botItems) {
       if (botTiles[item.gy]?.[item.gx] !== TileType.EMPTY) continue;
       if (dangerSet.has(`${item.gx},${item.gy}`)) continue;
       const distance = routeDistance(item.gx, item.gy);
-      if (!Number.isFinite(distance) || distance > itemRange) continue;
+      if (!Number.isFinite(distance)) {
+        unreachableObjectives.push({ x: item.gx, y: item.gy });
+        continue;
+      }
+      if (distance > itemRange) continue;
 
       const isHealingItem = item.powerupId === 'HEALTH_UP';
       const healingBonus = isHealingItem && healthRatio < 1
         ? 18 + (1 - healthRatio) * 42
         : 0;
-      addTarget(item.gx, item.gy, 'item', healingBonus);
+      const proximityBonus = distance <= 8 ? Math.max(8, 34 - distance * 3.5) : 0;
+      addTarget(item.gx, item.gy, 'item', healingBonus + proximityBonus);
     }
 
     // Bots also seek nearby parked Minecarts when distant targets exist to traverse fast & ram enemies
@@ -3455,8 +3488,17 @@ export class GameSimulation {
         }
       }
 
+      const humanAllyForBreach = alliedTeammates.find((ally) => ally.controlSlot !== 'ai');
+      if (humanAllyForBreach) {
+        const humanGx = Math.floor((humanAllyForBreach.x + humanAllyForBreach.width / 2) / TILE_SIZE);
+        const humanGy = Math.floor((humanAllyForBreach.y + humanAllyForBreach.height / 2) / TILE_SIZE);
+        if (!Number.isFinite(routeDistance(humanGx, humanGy))) {
+          unreachableObjectives.push({ x: humanGx, y: humanGy });
+        }
+      }
+
       // If no direct objective is reachable, breach the closest destructible
-      // block facing an unreachable goal (hostile/rescue/item) before sweeping.
+      // block facing an unreachable goal (hostile/rescue/item/teammate) before sweeping.
       if (!target && reachableDistances && unreachableObjectives.length > 0) {
         const breach = findBotBreachBlockTarget(
           reachableDistances,
@@ -3474,6 +3516,35 @@ export class GameSimulation {
             kind: 'block',
             objectiveGx: breach.block.x,
             objectiveGy: breach.block.y,
+          };
+        }
+      }
+
+      // If the bot cleared its local +/-5 zone (or no unreachable objective was queued yet),
+      // keep opening paths by advancing to the nearest reachable destructible block on the board.
+      if (!target && reachableDistances && (hostiles.length > 0 || unreachableObjectives.length > 0)) {
+        const reservedBlockApproaches = new Set<string>();
+        for (const ally of alliedTeammates) {
+          if (ally.botObjective?.kind === 'block') {
+            reservedBlockApproaches.add(`${ally.botObjective.gx},${ally.botObjective.gy}`);
+          }
+        }
+        const nearestBlock = findNearestReachableBlockTarget(
+          reachableDistances,
+          botTiles,
+          {
+            blockedTiles: dangerSet,
+            reservedTiles: reservedBlockApproaches,
+            canCrossEdge: canCrossBotEdge,
+          }
+        );
+        if (nearestBlock) {
+          target = {
+            gx: nearestBlock.approach.x,
+            gy: nearestBlock.approach.y,
+            kind: 'block',
+            objectiveGx: nearestBlock.block.x,
+            objectiveGy: nearestBlock.block.y,
           };
         }
       }
@@ -3582,6 +3653,21 @@ export class GameSimulation {
               objectiveGx: supportTile.x,
               objectiveGy: supportTile.y,
             };
+          } else if (reachableDistances) {
+            const fallbackBlock = findNearestReachableBlockTarget(
+              reachableDistances,
+              botTiles,
+              { blockedTiles: dangerSet, canCrossEdge: canCrossBotEdge }
+            );
+            if (fallbackBlock) {
+              target = {
+                gx: fallbackBlock.approach.x,
+                gy: fallbackBlock.approach.y,
+                kind: 'block',
+                objectiveGx: fallbackBlock.block.x,
+                objectiveGy: fallbackBlock.block.y,
+              };
+            }
           }
         }
       }
@@ -3784,7 +3870,8 @@ export class GameSimulation {
               )
             );
           });
-          const requiredExits = personality === 'guardian' || personality === 'tactician' ? 2 : 1;
+          // Any single verified safe escape route lets guardian/tactician break out of 1-exit corners too
+          const requiredExits = 1;
           const escapeDirection = viableEscapeDirs.length >= requiredExits
             ? findBotPathDirection(
                 { x: gx, y: gy },
@@ -4895,11 +4982,57 @@ export class GameSimulation {
     return best;
   }
 
+  private getEnemyStandbyMask(tiles: TileType[][], floorLevel: FloorLevel): Uint8Array | null {
+    if (this.phase !== 'playing') return null;
+    const gridH = tiles.length;
+    const gridW = tiles[0]?.length ?? 0;
+    if (gridW === 0 || gridH === 0) return null;
+
+    const observers: Array<{ x: number; y: number }> = [];
+    for (const bp of this.players) {
+      if (bp.isDead || bp.isDowned || !areOnSameFloor(bp.floorLevel, floorLevel)) continue;
+      observers.push({ x: bp.x + bp.width / 2, y: bp.y + bp.height / 2 });
+    }
+    if (observers.length === 0) return null;
+
+    const total = gridW * gridH;
+    const playerKey = `${floorLevel}:${computeObserverTileKey(observers)}`;
+    if (
+      this.cachedStandbyRevision === this.gridRevision &&
+      this.cachedStandbyPlayerKey === playerKey &&
+      this.cachedStandbyGridW === gridW &&
+      this.cachedStandbyGridH === gridH &&
+      this.enemyStandbyMaskBuf.length >= total
+    ) {
+      return this.enemyStandbyMaskBuf.subarray(0, total);
+    }
+
+    if (this.enemyStandbyMaskBuf.length < total) {
+      this.enemyStandbyMaskBuf = new Uint8Array(total);
+    }
+    if (this.enemyStandbyQueueBuf.length < total) {
+      this.enemyStandbyQueueBuf = new Int32Array(total);
+    }
+
+    const res = computeAccessibleTileMask(tiles, observers, {
+      voidMask: floorLevel === 0 ? this.voidMask : undefined,
+      outMask: this.enemyStandbyMaskBuf,
+      queueBuf: this.enemyStandbyQueueBuf,
+    });
+    this.cachedStandbyRevision = this.gridRevision;
+    this.cachedStandbyPlayerKey = playerKey;
+    this.cachedStandbyGridW = gridW;
+    this.cachedStandbyGridH = gridH;
+    return res.mask;
+  }
+
   private updateEnemies(dtMs: number, dtSec: number): void {
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
       const enemyFloorLevel = (e.floorLevel ?? 0) as FloorLevel;
       const enemyTiles = this.getTilesForFloorLevel(enemyFloorLevel);
+      const enemyGridH = enemyTiles.length;
+      const enemyGridW = enemyTiles[0]?.length ?? 0;
       const minecartWalls = getMinecartObstacleTileKeys(this.minecarts, enemyFloorLevel);
       if (enemyFloorLevel === 0) {
         for (const key of this.woodStairsBlockedKeys) minecartWalls.add(key);
@@ -4956,6 +5089,19 @@ export class GameSimulation {
 
       const egx = Math.floor((e.x + e.width / 2) / TILE_SIZE);
       const egy = Math.floor((e.y + e.height / 2) / TILE_SIZE);
+      const standbyMask = this.getEnemyStandbyMask(enemyTiles, enemyFloorLevel);
+      if (
+        standbyMask &&
+        !e.canFly &&
+        egx >= 0 &&
+        egy >= 0 &&
+        egx < enemyGridW &&
+        egy < enemyGridH &&
+        standbyMask[egy * enemyGridW + egx] === 0
+      ) {
+        // Lightweight standby while sealed inside an unreachable black pocket
+        continue;
+      }
       const eCx = e.x + e.width / 2;
       const eCy = e.y + e.height / 2;
       const stepPx = e.speed * TILE_SIZE * 1.15 * dtSec;

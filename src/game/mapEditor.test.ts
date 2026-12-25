@@ -1460,4 +1460,45 @@ test('floor biome global apply, wall linking, per-cell brush, campaign 1-28 defa
   assert.equal(lvl25.floorTheme, 'sandstone');
 });
 
+test('getMapSpawnPoints rejects wall/block/hazard spawns even on rectangular maps and sanitizes customSpawns on resize/shape/trim', () => {
+  const rect = createDefaultCustomMap(16, 14);
+  // Force WALL and BLOCK onto top-left and top-right corners as well as invalid customSpawns
+  rect.tiles[1][1] = TileType.WALL;
+  rect.tiles[1][rect.width - 2] = TileType.BLOCK;
+  rect.customSpawns = [
+    { x: 1, y: 1 },
+    { x: rect.width - 2, y: 1 },
+    { x: 1, y: rect.height - 2 },
+    { x: rect.width - 2, y: rect.height - 2 },
+  ];
 
+  const resolved = getMapSpawnPoints(rect.tiles, rect.voidMask, rect.customSpawns);
+  for (const sp of resolved) {
+    assert.equal(rect.tiles[sp.y][sp.x], TileType.EMPTY, `Resolved rect spawn (${sp.x},${sp.y}) must be EMPTY`);
+  }
+
+  // Also test rectangular map WITHOUT customSpawns when a corner is blocked
+  const rectNoCustom = createDefaultCustomMap(16, 14);
+  rectNoCustom.tiles[1][1] = TileType.WALL;
+  rectNoCustom.tiles[1][rectNoCustom.width - 2] = TileType.BLOCK;
+  const resolvedAuto = getMapSpawnPoints(rectNoCustom.tiles, rectNoCustom.voidMask);
+  for (const sp of resolvedAuto) {
+    assert.equal(rectNoCustom.tiles[sp.y][sp.x], TileType.EMPTY, `Auto rect spawn (${sp.x},${sp.y}) must be EMPTY`);
+  }
+
+  // Shrinking or changing shape invalidates out-of-bounds/void customSpawns cleanly instead of corrupting map data
+  const big = createDefaultCustomMap(24, 20);
+  big.customSpawns = [
+    { x: 1, y: 1 },
+    { x: 22, y: 1 },
+    { x: 1, y: 18 },
+    { x: 22, y: 18 },
+  ];
+  const shrunk = resizeCustomMap(big, 15, 13);
+  assert.equal(shrunk.customSpawns, undefined);
+  assert.ok(normalizeCustomMapData(shrunk), 'Resized map must normalize cleanly');
+
+  const reshaped = applyMapShapePreset(big, 'diamond');
+  assert.equal(reshaped.customSpawns, undefined);
+  assert.ok(normalizeCustomMapData(reshaped), 'Reshaped map must normalize cleanly');
+});

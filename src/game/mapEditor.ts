@@ -467,7 +467,8 @@ export function isSpawnSafeTile(x: number, y: number, width: number, height: num
 export function getMapSpawnPoints(
   tiles: TileType[][],
   voidMask?: boolean[][],
-  customSpawns?: GridPoint[]
+  customSpawns?: GridPoint[],
+  blockedKeys?: ReadonlySet<string>
 ): GridPoint[] {
   const height = tiles.length;
   const width = tiles[0]?.length ?? 0;
@@ -478,23 +479,27 @@ export function getMapSpawnPoints(
     { x: Math.max(1, width - 2), y: Math.max(1, height - 2) },
   ];
 
+  const isSpawnCellOpen = (x: number, y: number): boolean =>
+    Number.isInteger(x) &&
+    Number.isInteger(y) &&
+    x > 0 &&
+    y > 0 &&
+    x < width - 1 &&
+    y < height - 1 &&
+    !isVoidCell(voidMask, x, y) &&
+    tiles[y]?.[x] === TileType.EMPTY &&
+    !blockedKeys?.has(`${x},${y}`);
+
   if (customSpawns && Array.isArray(customSpawns) && customSpawns.length === 4) {
-    const valid = customSpawns.every(
-      (p) =>
-        p &&
-        Number.isInteger(p.x) &&
-        Number.isInteger(p.y) &&
-        p.x > 0 &&
-        p.y > 0 &&
-        p.x < width - 1 &&
-        p.y < height - 1 &&
-        !isVoidCell(voidMask, p.x, p.y) &&
-        tiles[p.y]?.[p.x] !== TileType.WALL
-    );
+    const valid = customSpawns.every((p) => p && isSpawnCellOpen(p.x, p.y));
     if (valid) return customSpawns;
   }
 
-  if (width === 0 || height === 0 || !hasVoidCutouts(voidMask)) {
+  if (width === 0 || height === 0) {
+    return defaultCorners;
+  }
+
+  if (!hasVoidCutouts(voidMask) && defaultCorners.every((c) => isSpawnCellOpen(c.x, c.y))) {
     return defaultCorners;
   }
 
@@ -511,15 +516,10 @@ export function getMapSpawnPoints(
     x < width &&
     y < height &&
     !isVoidCell(voidMask, x, y) &&
-    tiles[y][x] === TileType.EMPTY;
+    tiles[y][x] === TileType.EMPTY &&
+    !blockedKeys?.has(`${x},${y}`);
 
-  const isInteriorCandidate = (x: number, y: number) =>
-    x > 0 &&
-    y > 0 &&
-    x < width - 1 &&
-    y < height - 1 &&
-    !isVoidCell(voidMask, x, y) &&
-    tiles[y][x] === TileType.EMPTY;
+  const isInteriorCandidate = (x: number, y: number) => isSpawnCellOpen(x, y);
 
   const used = new Set<string>();
   return defaultCorners.map((corner) => {
@@ -552,11 +552,11 @@ export function getMapSpawnPoints(
       }
     }
 
-    // Fallback: any active non-void interior cell if the user hasn't cleared blocks yet
+    // Fallback: any active non-void, non-WALL interior cell if the user hasn't cleared blocks yet
     if (!best) {
       for (let y = 1; y < height - 1; y++) {
         for (let x = 1; x < width - 1; x++) {
-          if (isVoidCell(voidMask, x, y)) continue;
+          if (isVoidCell(voidMask, x, y) || tiles[y]?.[x] === TileType.WALL || blockedKeys?.has(`${x},${y}`)) continue;
           const distSq = (x - corner.x) * (x - corner.x) + (y - corner.y) * (y - corner.y);
           if (distSq < bestScore && !used.has(`${x},${y}`)) {
             bestScore = distSq;
@@ -762,6 +762,20 @@ export function applyMapShapePreset(
   }
 
   ensureSolidPerimeterWalls(tiles, voidMask, floorTiles, platformOverlays);
+  const validCustomSpawns =
+    map.customSpawns &&
+    map.customSpawns.length === 4 &&
+    map.customSpawns.every(
+      (sp) =>
+        sp.x > 0 &&
+        sp.y > 0 &&
+        sp.x < width - 1 &&
+        sp.y < height - 1 &&
+        !isVoidCell(voidMask, sp.x, sp.y) &&
+        tiles[sp.y]?.[sp.x] === TileType.EMPTY
+    )
+      ? map.customSpawns
+      : undefined;
   return {
     ...map,
     tiles,
@@ -771,6 +785,7 @@ export function applyMapShapePreset(
     platformOverlays: compactPlatformOverlays(platformOverlays),
     voidMask,
     rails,
+    customSpawns: validCustomSpawns,
     wallThemes: compactWallThemes(wallThemes),
   };
 }
@@ -869,6 +884,24 @@ export function trimMapToActiveBounds(map: CustomMapData): CustomMapData {
     compactPlatformOverlays(platformOverlays)
   );
 
+  const shiftedCustomSpawns =
+    map.customSpawns && map.customSpawns.length === 4
+      ? map.customSpawns.map((sp) => ({ x: sp.x - offsetX, y: sp.y - offsetY }))
+      : undefined;
+  const validCustomSpawns =
+    shiftedCustomSpawns &&
+    shiftedCustomSpawns.every(
+      (sp) =>
+        sp.x > 0 &&
+        sp.y > 0 &&
+        sp.x < width - 1 &&
+        sp.y < height - 1 &&
+        !isVoidCell(voidMask, sp.x, sp.y) &&
+        tiles[sp.y]?.[sp.x] === TileType.EMPTY
+    )
+      ? shiftedCustomSpawns
+      : undefined;
+
   return {
     ...map,
     width,
@@ -881,6 +914,7 @@ export function trimMapToActiveBounds(map: CustomMapData): CustomMapData {
     ...(edgeStairs ? { edgeStairs } : {}),
     voidMask,
     rails,
+    customSpawns: validCustomSpawns,
     wallThemes: compactWallThemes(wallThemes),
   };
 }
@@ -2180,6 +2214,20 @@ export function resizeCustomMap(
   }
 
   ensureSolidPerimeterWalls(tiles, voidMask, floorTiles, platformOverlays);
+  const validCustomSpawns =
+    value.customSpawns &&
+    value.customSpawns.length === 4 &&
+    value.customSpawns.every(
+      (sp) =>
+        sp.x > 0 &&
+        sp.y > 0 &&
+        sp.x < width - 1 &&
+        sp.y < height - 1 &&
+        !isVoidCell(voidMask, sp.x, sp.y) &&
+        tiles[sp.y]?.[sp.x] === TileType.EMPTY
+    )
+      ? value.customSpawns
+      : undefined;
   return {
     version: 3,
     name: value.name,
@@ -2193,7 +2241,7 @@ export function resizeCustomMap(
     ...(edgeStairs ? { edgeStairs } : {}),
     voidMask,
     rails,
-    customSpawns: value.customSpawns,
+    customSpawns: validCustomSpawns,
     targetLevel: value.targetLevel ?? null,
     ...(value.wallTheme ? { wallTheme: value.wallTheme } : {}),
     wallThemes: compactWallThemes(wallThemes),

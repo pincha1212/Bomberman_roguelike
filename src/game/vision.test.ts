@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   castVisionRay,
+  computeAccessibleTileMask,
   computeAmbientHaloPolygon,
   computeCircularSightAlpha,
   computeEntityPriorityAlpha,
@@ -12,7 +13,9 @@ import {
   getPlayerVisionProfile,
   hasLineOfSight,
   isPointInVisionCone,
+  isRectMaskAccessible,
   isRectVisibleInCone,
+  isTileMaskAccessible,
   MAX_PLAYER_VISION_LEVEL,
   stepAngleToward,
   stepVisibilityAlpha,
@@ -546,5 +549,55 @@ test('priority visibility keeps bombs, enemies, and revealed items visible behin
   });
   assert.ok(illuminatedEnemyAlpha >= 0.85, `Expected bomb light to strongly reveal nearby enemy, got ${illuminatedEnemyAlpha}`);
 });
+
+test('computeAccessibleTileMask seals corridors behind blocks until blown open and prevents diagonal leaks', () => {
+  const grid = makeOpenGrid(9);
+  // Seal column x=4 completely with destructible blocks from y=1 to y=7
+  for (let y = 1; y <= 7; y++) {
+    grid[y][4] = TileType.BLOCK;
+  }
+
+  const observer = [{ x: 1.5 * TILE_SIZE, y: 1.5 * TILE_SIZE }];
+  const initial = computeAccessibleTileMask(grid, observer);
+
+  // Left wing open tiles are 2, sealing wall/block border at x=4 is 1
+  assert.equal(initial.mask[1 * 9 + 1], 2);
+  assert.equal(initial.mask[7 * 9 + 3], 2);
+  assert.equal(initial.mask[4 * 9 + 4], 1);
+  // Right sealed wing and far border walls remain completely inaccessible (0)
+  assert.equal(initial.mask[4 * 9 + 5], 0);
+  assert.equal(initial.mask[4 * 9 + 6], 0);
+  assert.equal(initial.mask[4 * 9 + 8], 0);
+  assert.equal(isTileMaskAccessible(initial.mask, 9, 9, 6, 4), false);
+  assert.equal(
+    isRectMaskAccessible(initial.mask, 9, 9, 6 * TILE_SIZE + 8, 4 * TILE_SIZE + 8, 32, 32),
+    false
+  );
+
+  // Destroying one block at (4,4) unlocks the right corridor immediately
+  grid[4][4] = TileType.EMPTY;
+  const unlocked = computeAccessibleTileMask(grid, observer);
+  assert.equal(unlocked.mask[4 * 9 + 4], 2);
+  assert.equal(unlocked.mask[4 * 9 + 6], 2);
+  assert.equal(unlocked.mask[4 * 9 + 8], 1);
+  assert.equal(isTileMaskAccessible(unlocked.mask, 9, 9, 6, 4), true);
+  assert.equal(
+    isRectMaskAccessible(unlocked.mask, 9, 9, 6 * TILE_SIZE + 8, 4 * TILE_SIZE + 8, 32, 32),
+    true
+  );
+
+  // Diagonal blocks at (2,1) and (1,2) seal (1,1) from an observer at (2,2) without diagonal EMPTY leak
+  const diagGrid = makeOpenGrid(5);
+  diagGrid[1][2] = TileType.BLOCK;
+  diagGrid[2][1] = TileType.BLOCK;
+  diagGrid[3][2] = TileType.WALL;
+  diagGrid[2][3] = TileType.WALL;
+  const diag = computeAccessibleTileMask(diagGrid, [{ x: 2.5 * TILE_SIZE, y: 2.5 * TILE_SIZE }]);
+  assert.equal(diag.mask[2 * 5 + 2], 2);
+  assert.equal(diag.mask[1 * 5 + 2], 1);
+  assert.equal(diag.mask[2 * 5 + 1], 1);
+  assert.equal(diag.mask[1 * 5 + 1], 0, 'Diagonal EMPTY room behind two touching blocks must stay inaccessible (0)');
+});
+
 
 

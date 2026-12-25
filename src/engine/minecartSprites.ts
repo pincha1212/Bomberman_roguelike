@@ -513,13 +513,19 @@ export function drawGroundRailPass2D(
   ctx: CanvasRenderingContext2D,
   rails: readonly RailSegment[],
   animTimeMs: number,
-  castleTheme = false
+  castleTheme = false,
+  accessibleMask?: Uint8Array | null,
+  accessibleGridW = 0
 ): void {
   if (!rails.length) return;
   const railLookup = new Map<string, RailSegment>();
   for (const r of rails) railLookup.set(`${r.gx},${r.gy}`, r);
 
   for (const rail of rails) {
+    if (accessibleMask && accessibleGridW > 0) {
+      const idx = rail.gy * accessibleGridW + rail.gx;
+      if (idx < 0 || idx >= accessibleMask.length || accessibleMask[idx] === 0) continue;
+    }
     const px = rail.gx * TILE_SIZE;
     const py = rail.gy * TILE_SIZE;
 
@@ -644,9 +650,18 @@ export function drawOverheadViaduct2D(
     enemies: readonly EnemyEntity[];
     bombs: readonly BombEntity[];
   },
-  castleTheme = false
+  castleTheme = false,
+  accessibleMask?: Uint8Array | null,
+  accessibleGridW = 0
 ): void {
-  const aerialRails = rails.filter((r) => r.kind === 'aerial');
+  const aerialRails = rails.filter((r) => {
+    if (r.kind !== 'aerial') return false;
+    if (accessibleMask && accessibleGridW > 0) {
+      const idx = r.gy * accessibleGridW + r.gx;
+      if (idx < 0 || idx >= accessibleMask.length || accessibleMask[idx] === 0) return false;
+    }
+    return true;
+  });
   if (!aerialRails.length) return;
 
   // Group contiguous horizontal aerial tiles into unified bridge spans

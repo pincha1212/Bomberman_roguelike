@@ -16,9 +16,13 @@ import {
   sampleBiomeWeatherParticle,
 } from '../game/biomeWeather';
 import {
+  computeAccessibleTileMask,
   computeEntityPriorityAlpha,
+  computeObserverTileKey,
   computePlayerVisibilityAlpha,
   getPlayerVisionProfile,
+  isRectMaskAccessible,
+  isTileMaskAccessible,
   stepVisibilityAlpha,
   VisionObserver,
 } from '../game/vision';
@@ -245,6 +249,14 @@ export class CanvasGameRenderer {
   }));
   private particleCursor = 0;
   private entityVisibilityAlpha = new Map<string, number>();
+  private accessibleMaskBuf: Uint8Array = new Uint8Array(0);
+  private accessibleQueueBuf: Int32Array = new Int32Array(0);
+  private cachedAccessRevision = -1;
+  private cachedAccessGridW = 0;
+  private cachedAccessGridH = 0;
+  private cachedAccessObsKey = '';
+  private cachedAccessVoidRef: boolean[][] | undefined = undefined;
+  private cachedAccessCount = 0;
 
   private getGlowSprite(tintColor: string, coreColor: string): HTMLCanvasElement {
     const cacheKey = `${tintColor}|${coreColor}`;
@@ -1345,11 +1357,11 @@ export class CanvasGameRenderer {
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
 
-    // 1. World biome deep arena backdrop (darkened seamlessly during tactical vision gameplay)
+    // 1. World biome deep arena backdrop (pure #000000 during tactical vision gameplay)
     const isPlayingVision = phase === 'playing' || phase === 'paused';
     const biome = getWorldBiomeByTheme(wallTheme);
     ctx.fillStyle = isPlayingVision
-      ? '#04070f'
+      ? '#000000'
       : castleLayout
         ? '#14110c'
         : biome.backdropColor || CLASSIC_ARENA_PALETTE.background;
@@ -1399,78 +1411,11 @@ export class CanvasGameRenderer {
     ctx.scale(this.camZoom, this.camZoom);
     ctx.translate(-this.camX, -this.camY);
 
-    // Soft arena shadow sits below the terrain, so it cannot cover gameplay tiles.
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
-    drawRoundedRect(ctx, -6, -6, worldW + 12, worldH + 14, 10);
-    ctx.fill();
-
-    // 3. Cached static tiles plus the surrounding architectural void apron.
-    ctx.drawImage(this.terrainCanvas, -TERRAIN_PADDING_PX, -TERRAIN_PADDING_PX);
-
-    // 3.05 Subtle lightweight animated flow crests on unbridged water & lava tiles
-    if (floorSprites && floorSprites.length > 0) {
-      const flowShift = Math.floor((animTimeMs * 0.016) % 16);
-      const pulse = 0.24 + 0.14 * Math.sin(animTimeMs * 0.0045);
-      ctx.save();
-      for (let gy = 0; gy < gridH; gy++) {
-        const fRow = floorSprites[gy];
-        if (!fRow) continue;
-        const oRow = platformOverlays?.[gy];
-        for (let gx = 0; gx < gridW; gx++) {
-          if (voidMask?.[gy]?.[gx]) continue;
-          const fKey = fRow[gx];
-          if (!fKey) continue;
-          const oKey = oRow?.[gx] ?? null;
-          if (oKey) continue; // Keep elevated bridge decks clean; water flows beneath static shadow
-          const isWater = isWaterSurfaceKey(fKey);
-          const isLava = !isWater && isLavaSurfaceKey(fKey);
-          if (!isWater && !isLava) continue;
-          const px = gx * TILE_SIZE;
-          const py = gy * TILE_SIZE;
-          const off = (flowShift + gx * 7 + gy * 11) % 34;
-          const off2 = (flowShift + gx * 13 + gy * 5 + 17) % 36;
-          ctx.fillStyle = isLava
-            ? `rgba(254, 240, 138, ${(pulse * 0.95).toFixed(3)})`
-            : `rgba(224, 242, 254, ${(pulse * 0.9).toFixed(3)})`;
-          ctx.fillRect(px + 4 + off, py + 12 + ((gx + gy) % 2) * 4, 8, 2);
-          ctx.fillRect(px + 4 + off2, py + 31 - ((gx + gy) % 2) * 3, 6, 2);
-        }
-      }
-      ctx.restore();
-    }
-
-    // 3a. The authored courtyard's cliffs, staircases, ladders, bridges, tunnel portal, and flickering torches.
-    if (castleLayout) {
-      drawCastleCourtyardDetails2D(ctx, castleLayout, animTimeMs);
-    } else {
-      // 3b. Animated glowing sconces on the 4 corner bastions
-      drawCornerBeaconGlows2D(ctx, gridW, gridH, wallTheme, animTimeMs);
-    }
-
     // Floor-local entity helpers (single unified arena board).
     const floorTilesFor = (_floorLevel: 0 | 1): TileType[][] => tiles;
     const floorOffsetXFor = (_floorLevel: 0 | 1): number => 0;
     const floorOffsetYFor = (_floorLevel: 0 | 1): number => 0;
     const floorOffsetYAt = (_floorLevel: 0 | 1, _worldX: number, _worldY: number): number => 0;
-
-    // 3a.2 Ground-level biome props (flowers, cracked slabs, logs, bones, shells, lava vents)
-    if (mapProps.length > 0) {
-      drawMapProps2D(ctx, mapProps, 'ground', animTimeMs);
-    }
-
-    // 3b. Ground rails, pass-under lanes, conveyor belts, pressure traps, and Trampolines
-    if (rails.length > 0) {
-      drawGroundRailPass2D(ctx, rails, animTimeMs, Boolean(castleLayout));
-    }
-    for (const belt of conveyors) {
-      drawConveyorBelt2D(ctx, belt, animTimeMs, Boolean(castleLayout));
-    }
-    for (const trap of traps) {
-      drawPressureTrap2D(ctx, trap, animTimeMs);
-    }
-    for (const t of trampolines) {
-      drawTrampoline2D(ctx, t.gx * TILE_SIZE, t.gy * TILE_SIZE, t.phase, animTimeMs);
-    }
 
     const allPlayers = players && players.length > 0 ? players : [player];
     const isMultiMode = gameMode === 'ffa' || gameMode === 'teams2v2' || gameMode === 'coop' || allPlayers.length > 1;
@@ -1519,13 +1464,103 @@ export class CanvasGameRenderer {
       });
     }
 
-    const dynamicLights = isPlayingVision
+    const accessInfo = isPlayingVision
+      ? this.resolveAccessibleMask(tiles, observers, gridRevision, gridW, gridH, voidMask)
+      : null;
+    const accessMask = accessInfo ? accessInfo.mask : null;
+
+    if (!isPlayingVision) {
+      // Soft arena shadow sits below the terrain, so it cannot cover gameplay tiles.
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
+      drawRoundedRect(ctx, -6, -6, worldW + 12, worldH + 14, 10);
+      ctx.fill();
+    }
+
+    // 3. Cached static tiles plus the surrounding architectural void apron.
+    ctx.drawImage(this.terrainCanvas, -TERRAIN_PADDING_PX, -TERRAIN_PADDING_PX);
+
+    // 3.05 Subtle lightweight animated flow crests on accessible unbridged water & lava tiles
+    if (floorSprites && floorSprites.length > 0) {
+      const flowShift = Math.floor((animTimeMs * 0.016) % 16);
+      const pulse = 0.24 + 0.14 * Math.sin(animTimeMs * 0.0045);
+      ctx.save();
+      for (let gy = 0; gy < gridH; gy++) {
+        const fRow = floorSprites[gy];
+        if (!fRow) continue;
+        const oRow = platformOverlays?.[gy];
+        const rowOffset = gy * gridW;
+        for (let gx = 0; gx < gridW; gx++) {
+          if (accessMask && accessMask[rowOffset + gx] === 0) continue;
+          if (voidMask?.[gy]?.[gx]) continue;
+          const fKey = fRow[gx];
+          if (!fKey) continue;
+          const oKey = oRow?.[gx] ?? null;
+          if (oKey) continue; // Keep elevated bridge decks clean; water flows beneath static shadow
+          const isWater = isWaterSurfaceKey(fKey);
+          const isLava = !isWater && isLavaSurfaceKey(fKey);
+          if (!isWater && !isLava) continue;
+          const px = gx * TILE_SIZE;
+          const py = gy * TILE_SIZE;
+          const off = (flowShift + gx * 7 + gy * 11) % 34;
+          const off2 = (flowShift + gx * 13 + gy * 5 + 17) % 36;
+          ctx.fillStyle = isLava
+            ? `rgba(254, 240, 138, ${(pulse * 0.95).toFixed(3)})`
+            : `rgba(224, 242, 254, ${(pulse * 0.9).toFixed(3)})`;
+          ctx.fillRect(px + 4 + off, py + 12 + ((gx + gy) % 2) * 4, 8, 2);
+          ctx.fillRect(px + 4 + off2, py + 31 - ((gx + gy) % 2) * 3, 6, 2);
+        }
+      }
+      ctx.restore();
+    }
+
+    // 3a. The authored courtyard's cliffs, staircases, ladders, bridges, tunnel portal, and flickering torches.
+    if (castleLayout) {
+      drawCastleCourtyardDetails2D(ctx, castleLayout, animTimeMs);
+    } else {
+      // 3b. Animated glowing sconces on the 4 corner bastions
+      drawCornerBeaconGlows2D(ctx, gridW, gridH, wallTheme, animTimeMs);
+    }
+
+    // 3a.2 Ground-level biome props (flowers, cracked slabs, logs, bones, shells, lava vents)
+    if (mapProps.length > 0) {
+      drawMapProps2D(ctx, mapProps, 'ground', animTimeMs, accessMask, gridW);
+    }
+
+    // 3b. Ground rails, pass-under lanes, conveyor belts, pressure traps, and Trampolines (culled in standby zones)
+    if (rails.length > 0) {
+      drawGroundRailPass2D(ctx, rails, animTimeMs, Boolean(castleLayout), accessMask, gridW);
+    }
+    for (const belt of conveyors) {
+      if (accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, belt.gx, belt.gy)) continue;
+      drawConveyorBelt2D(ctx, belt, animTimeMs, Boolean(castleLayout));
+    }
+    for (const trap of traps) {
+      if (accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, trap.gx, trap.gy)) continue;
+      drawPressureTrap2D(ctx, trap, animTimeMs);
+    }
+    for (const t of trampolines) {
+      if (accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, t.gx, t.gy)) continue;
+      drawTrampoline2D(ctx, t.gx * TILE_SIZE, t.gy * TILE_SIZE, t.phase, animTimeMs);
+    }
+
+    const rawDynamicLights = isPlayingVision
       ? collectPrioritizedDynamicLights(bombs, explosions, afterglows, animTimeMs, quality).map((light) => ({
           ...light,
           x: light.x + floorOffsetXFor((light.floorLevel ?? 0) as 0 | 1),
           y: light.y + floorOffsetYAt((light.floorLevel ?? 0) as 0 | 1, light.x, light.y),
         }))
       : [];
+    const dynamicLights = accessMask
+      ? rawDynamicLights.filter((light) =>
+          isTileMaskAccessible(
+            accessMask,
+            gridW,
+            gridH,
+            Math.floor(light.x / TILE_SIZE),
+            Math.floor(light.y / TILE_SIZE)
+          )
+        )
+      : rawDynamicLights;
     const lightBudget = QUALITY_LIGHT_BUDGET[quality] ?? QUALITY_LIGHT_BUDGET.medium;
     const seenVisKeys = new Set<string>();
 
@@ -1535,12 +1570,17 @@ export class CanvasGameRenderer {
 
     let visiblePickupCount = 0;
     let visibleBombCount = 0;
+    let culledEntitiesCount = 0;
 
-    // 4. Revealed Powerups & Spotted Beast Eggs (priority floor >= 0.50, never abruptly hidden)
+    // 4. Revealed Powerups & Spotted Beast Eggs (culled in sealed pitch-black zones)
     for (const item of items) {
       const itemFloor = (item.floorLevel ?? 0) as 0 | 1;
       const itemTiles = floorTilesFor(itemFloor);
       if (itemTiles[item.gy]?.[item.gx] === TileType.BLOCK) continue;
+      if (accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, item.gx, item.gy)) {
+        culledEntitiesCount += 1;
+        continue;
+      }
       const itemOffsetX = floorOffsetXFor(itemFloor);
       const itemOffsetY = floorOffsetYAt(itemFloor, item.gx * TILE_SIZE + TILE_SIZE / 2, item.gy * TILE_SIZE + TILE_SIZE / 2);
       const targetAlpha = !isPlayingVision
@@ -1567,13 +1607,28 @@ export class CanvasGameRenderer {
       ctx.restore();
     }
 
-    // 5. Grounded & sliding bombs + pre-detonation danger floor telegraphs (critical priority)
+    // 5. Grounded & sliding bombs + pre-detonation danger floor telegraphs (culled in sealed zones)
     const visibleBombsForDraw: Array<{ bomb: BombEntity; alpha: number; floorLevel: 0 | 1 }> = [];
     for (const bomb of bombs) {
       const bombFloor = (bomb.floorLevel ?? 0) as 0 | 1;
       if (bomb.state !== 'CARRIED' && bomb.state !== 'THROWN') {
         const bombOffsetX = floorOffsetXFor(bombFloor);
         const bombOffsetY = floorOffsetYAt(bombFloor, bomb.px, bomb.py);
+        if (
+          accessMask &&
+          !isRectMaskAccessible(
+            accessMask,
+            gridW,
+            gridH,
+            bomb.px - 14 + bombOffsetX,
+            bomb.py - 14 + bombOffsetY,
+            28,
+            28
+          )
+        ) {
+          culledEntitiesCount += 1;
+          continue;
+        }
         const targetAlpha = !isPlayingVision
           ? 1
           : computeEntityPriorityAlpha({
@@ -1630,9 +1685,16 @@ export class CanvasGameRenderer {
       }
     }
 
-    // 6. Explosions stay on the floor where their bomb detonated.
+    // 6. Explosions stay on the floor where their bomb detonated (culled when entirely in sealed black zones).
     for (const exp of explosions) {
       const expFloor = (exp.floorLevel ?? 0) as 0 | 1;
+      if (accessMask) {
+        const anyCellAccessible = exp.cells.some((c) => isTileMaskAccessible(accessMask, gridW, gridH, c.gx, c.gy));
+        if (!anyCellAccessible) {
+          culledEntitiesCount += 1;
+          continue;
+        }
+      }
       const expOriginX = exp.originPx ?? ((exp.cells[0]?.gx ?? 0) + 0.5) * TILE_SIZE;
       const expOriginY = exp.originPy ?? ((exp.cells[0]?.gy ?? 0) + 0.5) * TILE_SIZE;
       ctx.save();
@@ -1643,11 +1705,26 @@ export class CanvasGameRenderer {
 
     let visibleEnemyCount = 0;
 
-    // 7. Enemies & Boss (high priority: smooth silhouette floor outside visor, full brightness near bomb light or visor)
+    // 7. Enemies & Boss (culled completely when inside inaccessible sealed corridors)
     for (const enemy of enemies) {
       const enemyFloor = (enemy.floorLevel ?? 0) as 0 | 1;
       const enemyOffsetX = floorOffsetXFor(enemyFloor);
       const enemyOffsetY = floorOffsetYAt(enemyFloor, enemy.x + enemy.width / 2, enemy.y + enemy.height / 2);
+      if (
+        accessMask &&
+        !isRectMaskAccessible(
+          accessMask,
+          gridW,
+          gridH,
+          enemy.x + enemyOffsetX,
+          enemy.y + enemyOffsetY,
+          enemy.width,
+          enemy.height
+        )
+      ) {
+        culledEntitiesCount += 1;
+        continue;
+      }
       const targetAlpha = !isPlayingVision
         ? 1
         : computeEntityPriorityAlpha({
@@ -1690,40 +1767,60 @@ export class CanvasGameRenderer {
     }
 
     if (boss) {
-      const targetAlpha = !isPlayingVision
-        ? 1
-        : computeEntityPriorityAlpha({
-            tiles,
-            observers,
-            lights: dynamicLights,
-            priority: 'high',
-            rx: boss.x,
-            ry: boss.y,
-            rw: boss.width,
-            rh: boss.height,
-          });
-      const alpha = !isPlayingVision
-        ? 1
-        : this.resolveSmoothedAlpha(`boss:${boss.id}`, targetAlpha, dtSec, seenVisKeys);
-      if (alpha > 0.02) {
-        visibleEnemyCount += 1;
-        if (alpha < 0.995) {
-          ctx.save();
-          ctx.globalAlpha = alpha;
-          drawBoss2D(ctx, boss, animTimeMs);
-          ctx.restore();
-        } else {
-          drawBoss2D(ctx, boss, animTimeMs);
+      const bossAccessible = !accessMask || isRectMaskAccessible(accessMask, gridW, gridH, boss.x, boss.y, boss.width, boss.height);
+      if (!bossAccessible) {
+        culledEntitiesCount += 1;
+      } else {
+        const targetAlpha = !isPlayingVision
+          ? 1
+          : computeEntityPriorityAlpha({
+              tiles,
+              observers,
+              lights: dynamicLights,
+              priority: 'high',
+              rx: boss.x,
+              ry: boss.y,
+              rw: boss.width,
+              rh: boss.height,
+            });
+        const alpha = !isPlayingVision
+          ? 1
+          : this.resolveSmoothedAlpha(`boss:${boss.id}`, targetAlpha, dtSec, seenVisKeys);
+        if (alpha > 0.02) {
+          visibleEnemyCount += 1;
+          if (alpha < 0.995) {
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            drawBoss2D(ctx, boss, animTimeMs);
+            ctx.restore();
+          } else {
+            drawBoss2D(ctx, boss, animTimeMs);
+          }
         }
       }
     }
 
-    // 8. Carried & airborne thrown bombs (critical priority)
+    // 8. Carried & airborne thrown bombs (culled in sealed zones)
     for (const bomb of bombs) {
       if (bomb.state === 'CARRIED' || bomb.state === 'THROWN') {
         const bombFloor = (bomb.floorLevel ?? 0) as 0 | 1;
         const bombOffsetX = floorOffsetXFor(bombFloor);
         const bombOffsetY = floorOffsetYAt(bombFloor, bomb.px, bomb.py);
+        if (
+          accessMask &&
+          !isRectMaskAccessible(
+            accessMask,
+            gridW,
+            gridH,
+            bomb.px - 14 + bombOffsetX,
+            bomb.py - 14 + bombOffsetY,
+            28,
+            28
+          )
+        ) {
+          culledEntitiesCount += 1;
+          continue;
+        }
         const targetAlpha =
           !isPlayingVision || bomb.state === 'CARRIED'
             ? 1
@@ -1758,16 +1855,12 @@ export class CanvasGameRenderer {
       }
     }
 
-    if (isPlayingVision) {
-      this.canvas.dataset.visibleEnemies = String(visibleEnemyCount);
-      this.canvas.dataset.visionLevel = String(playerVis.level);
-      this.canvas.dataset.visiblePickups = String(visiblePickupCount);
-      this.canvas.dataset.visibleBombs = String(visibleBombCount);
-      this.canvas.dataset.activeLights = String(dynamicLights.length);
-    }
-
-    // 9. Falling Collapse Monoliths
+    // 9. Falling Collapse Monoliths (culled in sealed zones)
     for (const fb of fallingBlocks) {
+      if (accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, fb.gx, fb.gy)) {
+        culledEntitiesCount += 1;
+        continue;
+      }
       const fpx = fb.gx * TILE_SIZE;
       const fpy = fb.gy * TILE_SIZE;
       const dropOffset = (1 - fb.progress) * 90;
@@ -1784,11 +1877,23 @@ export class CanvasGameRenderer {
       ctx.restore();
     }
 
-    // 10. Particle bursts (zero-GC ring buffer)
+    // 10. Particle bursts (zero-GC ring buffer, culled in sealed zones)
     ctx.save();
     for (let i = 0; i < MAX_PARTICLES; i++) {
       const pt = this.particlePool[i];
       if (!pt.active) continue;
+      if (
+        accessMask &&
+        !isTileMaskAccessible(
+          accessMask,
+          gridW,
+          gridH,
+          Math.floor(pt.x / TILE_SIZE),
+          Math.floor(pt.y / TILE_SIZE)
+        )
+      ) {
+        continue;
+      }
       ctx.save();
       ctx.translate(floorOffsetXFor(pt.floorLevel), floorOffsetYFor(pt.floorLevel));
       const ratio = Math.max(0, pt.life / pt.maxLife);
@@ -1821,7 +1926,7 @@ export class CanvasGameRenderer {
     }
     ctx.restore();
 
-    // 11. Diffused Multi-Observer Visor + Local Bomb & Explosion Dynamic Lighting Mask
+    // 11. Diffused Multi-Observer Visor + Local Bomb & Explosion Dynamic Lighting Mask (accessible areas)
     if (isPlayingVision) {
       this.renderDarknessMask(ctx, worldW, worldH, observers, dynamicLights);
 
@@ -1846,9 +1951,21 @@ export class CanvasGameRenderer {
       }
     }
 
-    // 11b. Cyan Pet Sonar Ping Rings & Brief Threat Markers through darkness
+    // 11b. Cyan Pet Sonar Ping Rings & Brief Threat Markers (only in unlocked corridors)
     if (isPlayingVision && sonarPings.length > 0) {
       for (const ping of sonarPings) {
+        if (
+          accessMask &&
+          !isTileMaskAccessible(
+            accessMask,
+            gridW,
+            gridH,
+            Math.floor(ping.x / TILE_SIZE),
+            Math.floor(ping.y / TILE_SIZE)
+          )
+        ) {
+          continue;
+        }
         const pingFloor = (ping.floorLevel ?? 0) as 0 | 1;
         ctx.save();
         ctx.translate(floorOffsetXFor(pingFloor), floorOffsetYFor(pingFloor));
@@ -1865,6 +1982,12 @@ export class CanvasGameRenderer {
       const pulseR = 16 + Math.sin(animTimeMs * 0.015) * 3;
       for (const enemy of enemies) {
         if (enemy.dying || (enemy.floorLevel ?? 0) !== playerFloorLevel) continue;
+        if (
+          accessMask &&
+          !isRectMaskAccessible(accessMask, gridW, gridH, enemy.x, enemy.y, enemy.width, enemy.height)
+        ) {
+          continue;
+        }
         const enemyFloor = (enemy.floorLevel ?? 0) as 0 | 1;
         const enemyOffsetX = floorOffsetXFor(enemyFloor);
         const enemyOffsetY = floorOffsetYFor(enemyFloor);
@@ -1876,7 +1999,12 @@ export class CanvasGameRenderer {
           ctx.stroke();
         }
       }
-      if (playerFloorLevel === 0 && boss && !boss.defeated) {
+      if (
+        playerFloorLevel === 0 &&
+        boss &&
+        !boss.defeated &&
+        (!accessMask || isRectMaskAccessible(accessMask, gridW, gridH, boss.x, boss.y, boss.width, boss.height))
+      ) {
         const bx = boss.x + boss.width / 2;
         const by = boss.y + boss.height / 2;
         if (Math.hypot(bx - px, by - py) <= 6.8 * TILE_SIZE) {
@@ -1913,8 +2041,12 @@ export class CanvasGameRenderer {
       return this.resolveSmoothedAlpha(`cart:${cart.id}`, targetAlpha, dtSec, seenVisKeys);
     };
 
-    // 12. Minecarts stay in the coordinate space of their own board.
+    // 12. Minecarts stay in the coordinate space of their own board (culled in sealed zones).
     const drawCartOnItsBoard = (cart: MinecartEntity): void => {
+      if (accessMask && !isRectMaskAccessible(accessMask, gridW, gridH, cart.x, cart.y, cart.width, cart.height)) {
+        culledEntitiesCount += 1;
+        return;
+      }
       const rider = cart.riderPlayerId
         ? (allPlayers.find((p) => p.id === cart.riderPlayerId && !p.isDead && !p.isDowned) ?? null)
         : null;
@@ -1932,7 +2064,7 @@ export class CanvasGameRenderer {
 
     // 11b. Low decorative biome props (lanterns, braziers, crystals, bushes, banners, flags)
     if (mapProps.length > 0) {
-      drawMapProps2D(ctx, mapProps, 'low', animTimeMs);
+      drawMapProps2D(ctx, mapProps, 'low', animTimeMs, accessMask, gridW);
     }
 
     if (phase !== 'title') {
@@ -1951,6 +2083,15 @@ export class CanvasGameRenderer {
         const isPrimaryOrAlly =
           bomberFloor === playerFloorLevel &&
           (bp === player || bp.id === player.id || shouldShareVisionWith(gameMode, player, bp));
+
+        if (
+          accessMask &&
+          !isPrimaryOrAlly &&
+          !isRectMaskAccessible(accessMask, gridW, gridH, bp.x + bomberOffsetX, bp.y + bomberOffsetY, bp.width, bp.height)
+        ) {
+          culledEntitiesCount += 1;
+          continue;
+        }
 
         let pAlpha = 1;
         if (isPlayingVision && !isPrimaryOrAlly) {
@@ -2019,11 +2160,19 @@ export class CanvasGameRenderer {
           enemies,
           bombs,
         },
-        Boolean(castleLayout)
+        Boolean(castleLayout),
+        accessMask,
+        gridW
       );
     }
     const elevatedCarts = minecarts.filter((cart) => cart.hp > 0 && (cart.elevation > 0 || cart.isAirborne));
     for (const cart of elevatedCarts) drawCartOnItsBoard(cart);
+
+    // 12c. Solid 100% opaque #000000 fog-of-war over ALL inaccessible corridors & unreached perimeter apron
+    // Drawn AFTER all terrain, radial darkness gradients, dynamic light bounce, and entities so zero difuminado or glow leaks.
+    if (isPlayingVision && accessMask) {
+      this.renderUnreachableBlackMask(ctx, accessMask, gridW, gridH, worldW, worldH);
+    }
 
     if (isPlayingVision) {
       for (const existingKey of this.entityVisibilityAlpha.keys()) {
@@ -2031,9 +2180,16 @@ export class CanvasGameRenderer {
           this.entityVisibilityAlpha.delete(existingKey);
         }
       }
+      this.canvas.dataset.visibleEnemies = String(visibleEnemyCount);
+      this.canvas.dataset.visionLevel = String(playerVis.level);
+      this.canvas.dataset.visiblePickups = String(visiblePickupCount);
+      this.canvas.dataset.visibleBombs = String(visibleBombCount);
+      this.canvas.dataset.activeLights = String(dynamicLights.length);
+      this.canvas.dataset.accessibleTiles = String(accessInfo?.accessibleCount ?? 0);
+      this.canvas.dataset.culledEntities = String(culledEntitiesCount);
     }
 
-    // 13. Floating combat/pickup text (visible near any observer or active light)
+    // 13. Floating combat/pickup text (only in accessible tiles near an observer or active light)
     const worldFloaters = floaters.map((fl) => ({
       ...fl,
       x: fl.x + floorOffsetXFor((fl.floorLevel ?? 0) as 0 | 1),
@@ -2041,6 +2197,18 @@ export class CanvasGameRenderer {
     }));
     const visibleFloaters = isPlayingVision
       ? worldFloaters.filter((fl) => {
+          if (
+            accessMask &&
+            !isTileMaskAccessible(
+              accessMask,
+              gridW,
+              gridH,
+              Math.floor(fl.x / TILE_SIZE),
+              Math.floor(fl.y / TILE_SIZE)
+            )
+          ) {
+            return false;
+          }
           for (const obs of observers) {
             if (Math.hypot(fl.x - obs.x, fl.y - obs.y) <= obs.fadeRadiusPx + 36) return true;
           }
@@ -2172,5 +2340,93 @@ export class CanvasGameRenderer {
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(this.darknessCanvas, -pad, -pad, maskW, maskH);
     ctx.imageSmoothingEnabled = prevSmooth;
+  }
+
+  private resolveAccessibleMask(
+    tiles: readonly (readonly TileType[])[],
+    observers: readonly VisionObserver[],
+    gridRevision: number,
+    gridW: number,
+    gridH: number,
+    voidMask?: boolean[][]
+  ): { mask: Uint8Array; accessibleCount: number } {
+    const total = gridW * gridH;
+    const obsKey = computeObserverTileKey(observers);
+    if (
+      this.cachedAccessRevision === gridRevision &&
+      this.cachedAccessGridW === gridW &&
+      this.cachedAccessGridH === gridH &&
+      this.cachedAccessObsKey === obsKey &&
+      this.cachedAccessVoidRef === voidMask &&
+      this.accessibleMaskBuf.length >= total
+    ) {
+      return {
+        mask: this.accessibleMaskBuf.subarray(0, total),
+        accessibleCount: this.cachedAccessCount,
+      };
+    }
+
+    if (this.accessibleMaskBuf.length < total) {
+      this.accessibleMaskBuf = new Uint8Array(total);
+    }
+    if (this.accessibleQueueBuf.length < total) {
+      this.accessibleQueueBuf = new Int32Array(total);
+    }
+
+    const res = computeAccessibleTileMask(tiles, observers, {
+      voidMask,
+      outMask: this.accessibleMaskBuf,
+      queueBuf: this.accessibleQueueBuf,
+    });
+    this.cachedAccessRevision = gridRevision;
+    this.cachedAccessGridW = gridW;
+    this.cachedAccessGridH = gridH;
+    this.cachedAccessObsKey = obsKey;
+    this.cachedAccessVoidRef = voidMask;
+    this.cachedAccessCount = res.accessibleCount;
+    return { mask: res.mask, accessibleCount: res.accessibleCount };
+  }
+
+  private renderUnreachableBlackMask(
+    ctx: CanvasRenderingContext2D,
+    mask: Uint8Array,
+    gridW: number,
+    gridH: number,
+    worldW: number,
+    worldH: number
+  ): void {
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#000000';
+    ctx.beginPath();
+
+    // 1. Interior & perimeter tiles sealed behind walls/blocks (single union path -> zero subpixel seams)
+    for (let gy = 0; gy < gridH; gy++) {
+      const rowOffset = gy * gridW;
+      const py = gy * TILE_SIZE;
+      let runStart = -1;
+      for (let gx = 0; gx < gridW; gx++) {
+        if (mask[rowOffset + gx] === 0) {
+          if (runStart < 0) runStart = gx;
+        } else if (runStart >= 0) {
+          ctx.rect(runStart * TILE_SIZE, py, (gx - runStart) * TILE_SIZE, TILE_SIZE);
+          runStart = -1;
+        }
+      }
+      if (runStart >= 0) {
+        ctx.rect(runStart * TILE_SIZE, py, (gridW - runStart) * TILE_SIZE, TILE_SIZE);
+      }
+    }
+
+    // 2. Cover the outer terrain apron outside [0..worldW, 0..worldH] cleanly with pitch black
+    const pad = TERRAIN_PADDING_PX + 16;
+    ctx.rect(-pad, -pad, worldW + pad * 2, pad);
+    ctx.rect(-pad, worldH, worldW + pad * 2, pad);
+    ctx.rect(-pad, 0, pad, worldH);
+    ctx.rect(worldW, 0, pad, worldH);
+
+    ctx.fill();
+    ctx.restore();
   }
 }

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import type { CustomMapData } from '../game/mapEditor';
+import { getMapSpawnPoints, type CustomMapData } from '../game/mapEditor';
 import { BIOME_FLOOR_PALETTES, resolveEffectiveFloorTheme } from '../game/floorBiomePalette';
 import { getPropSprite } from '../engine/propSprites';
 import { isHazardousFloorKey, isLavaSurfaceKey } from '../engine/orthogonalAutotileAtlas';
@@ -113,15 +113,7 @@ export const MapThumbnailCanvas: React.FC<MapThumbnailCanvasProps> = ({
     }
 
     // Spawn markers
-    const spawns =
-      map.customSpawns && map.customSpawns.length === 4
-        ? map.customSpawns
-        : [
-            { x: 1, y: 1 },
-            { x: map.width - 2, y: 1 },
-            { x: 1, y: map.height - 2 },
-            { x: map.width - 2, y: map.height - 2 },
-          ];
+    const spawns = getMapSpawnPoints(map.tiles, map.voidMask, map.customSpawns);
     const spawnColors = ['#38bdf8', '#fb7185', '#34d399', '#fbbf24'];
     spawns.forEach((sp, idx) => {
       ctx.fillStyle = spawnColors[idx % spawnColors.length];

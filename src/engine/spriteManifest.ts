@@ -187,10 +187,14 @@ export const CHARACTER_ATLAS_SPECS: Record<CharacterId, CharacterAtlasSpec> = {
 
 export const PET_VARIANT_SPRITE_MAP: Record<PetVariantId, { baseSheet: string; paletteShift: boolean }> = {
   amber: { baseSheet: 'assets/aistudio/1796259845886_7d755031.jpg', paletteShift: false },
-  crimson: { baseSheet: 'assets/aistudio/1796259845886_7d755031.jpg', paletteShift: true },
-  cyan: { baseSheet: 'assets/aistudio/1796259845886_7d755031.jpg', paletteShift: true },
-  emerald: { baseSheet: 'assets/aistudio/1796259845886_7d755031.jpg', paletteShift: true },
+  crimson: { baseSheet: 'assets/sprites/pet_crimson_drake.jpg', paletteShift: false },
+  cyan: { baseSheet: 'assets/sprites/pet_cyan_fox.jpg', paletteShift: false },
+  emerald: { baseSheet: 'assets/sprites/pet_emerald_dino.jpg', paletteShift: false },
 };
+
+export const ANIM_BRAZIER_LAVA_PATH = 'assets/sprites/anim_brazier_lava.jpg';
+export const ANIM_LANTERN_STRIP_PATH = 'assets/sprites/anim_lantern_strip.jpg';
+export const ANIM_FLAGS_SHEET_PATH = 'assets/sprites/anim_flags_sheet.jpg';
 
 export const ENEMY_SPRITE_MAP: Record<EnemyTypeId, string> = {
   ARANA: 'assets/sprites/spider_walk_v10_10.jpg',
@@ -205,9 +209,12 @@ export const BOSS_SPRITE_MAP: Record<BossTypeId, string> = {
   BOSS_VOLCAN: 'assets/sprites/boss_magma_lord_1797548147462.jpg',
   BOSS_MUSGO: 'assets/sprites/boss_moss_guardian_1797548148789.jpg',
   BOSS_CORAL: 'assets/sprites/boss_coral_leviathan_1797548148985.jpg',
-  BOSS_OBSIDIANA: 'assets/sprites/boss_magma_lord_1797548147462.jpg',
-  BOSS_ARENA: 'assets/sprites/boss_coral_leviathan_1797548148985.jpg',
+  BOSS_OBSIDIANA: 'assets/sprites/boss_obsidian_colossus.jpg',
+  BOSS_ARENA: 'assets/sprites/boss_sand_colossus.jpg',
 };
+
+export const EGGS_AND_MOUNT_SHEET_PATH = 'assets/sprites/eggs_and_mount_icons.jpg';
+export const TRAPS_CONVEYOR_SHEET_PATH = 'assets/sprites/traps_conveyor_sheet.jpg';
 
 /**
  * Computes a quadrant sub-rectangle in a 2x2 sheet while trimming an inset

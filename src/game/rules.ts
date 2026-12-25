@@ -24,7 +24,16 @@ export interface BotPathOptions {
   personality?: BotPersonalityId;
   allowDanger?: boolean;
   seekSafeTile?: boolean;
+  /** Optional edge check (e.g. terrain curbs, railings, stairs) blocking movement between adjacent tiles. */
+  canCrossEdge?: (fromX: number, fromY: number, direction: Direction) => boolean;
 }
+
+const BOT_CARDINAL_STEPS: readonly { dx: number; dy: number; dir: Direction }[] = [
+  { dx: 0, dy: -1, dir: 'up' },
+  { dx: 0, dy: 1, dir: 'down' },
+  { dx: -1, dy: 0, dir: 'left' },
+  { dx: 1, dy: 0, dir: 'right' },
+];
 
 const BOT_PERSONALITY_ORDER: readonly BotPersonalityId[] = [
   'guardian',
@@ -73,7 +82,8 @@ export function getBotReachableDistanceMap(
   gridWidth: number,
   gridHeight: number,
   canStep: (x: number, y: number) => boolean,
-  blockedTiles: ReadonlySet<string> = new Set<string>()
+  blockedTiles: ReadonlySet<string> = new Set<string>(),
+  canCrossEdge?: (fromX: number, fromY: number, direction: Direction) => boolean
 ): Map<string, number> {
   const distances = new Map<string, number>();
   if (
@@ -94,21 +104,15 @@ export function getBotReachableDistanceMap(
   const queue: GridPoint[] = [{ x: start.x, y: start.y }];
   distances.set(startKey, 0);
 
-  const directions: readonly GridPoint[] = [
-    { x: 0, y: -1 },
-    { x: 0, y: 1 },
-    { x: -1, y: 0 },
-    { x: 1, y: 0 },
-  ];
-
   for (let head = 0; head < queue.length; head++) {
     const current = queue[head];
     const nextDistance = (distances.get(keyOf(current.x, current.y)) ?? 0) + 1;
 
-    for (const direction of directions) {
-      const nx = current.x + direction.x;
-      const ny = current.y + direction.y;
+    for (const step of BOT_CARDINAL_STEPS) {
+      const nx = current.x + step.dx;
+      const ny = current.y + step.dy;
       if (nx < 0 || ny < 0 || nx >= gridWidth || ny >= gridHeight) continue;
+      if (canCrossEdge && !canCrossEdge(current.x, current.y, step.dir)) continue;
 
       const nextKey = keyOf(nx, ny);
       if (distances.has(nextKey) || blockedTiles.has(nextKey) || !canStep(nx, ny)) continue;
@@ -189,6 +193,7 @@ export function findBotSearchTile(
     blockedTiles?: ReadonlySet<string>;
     reservedTiles?: ReadonlySet<string>;
     visitedTiles?: readonly string[];
+    canCrossEdge?: (fromX: number, fromY: number, direction: Direction) => boolean;
   } = {}
 ): GridPoint | null {
   const distances = getBotReachableDistanceMap(
@@ -196,7 +201,8 @@ export function findBotSearchTile(
     gridWidth,
     gridHeight,
     canStep,
-    options.blockedTiles
+    options.blockedTiles,
+    options.canCrossEdge
   );
   const startKey = `${start.x},${start.y}`;
   const visitedTiles = new Set(options.visitedTiles ?? []);
@@ -225,6 +231,59 @@ export function findBotSearchTile(
 }
 
 /**
+ * When objectives exist in an unreachable pocket (behind destructible blocks or
+ * closed terrain curbs), selects the best reachable tile next to a destructible
+ * BLOCK that leads closest toward those unreachable goals.
+ */
+export function findBotBreachBlockTarget(
+  reachableDistances: ReadonlyMap<string, number>,
+  tiles: readonly (readonly TileType[])[],
+  unreachableObjectives: readonly GridPoint[],
+  options: {
+    blockedTiles?: ReadonlySet<string>;
+    canCrossEdge?: (fromX: number, fromY: number, direction: Direction) => boolean;
+  } = {}
+): { approach: GridPoint; block: GridPoint } | null {
+  if (unreachableObjectives.length === 0 || reachableDistances.size === 0) return null;
+  const height = tiles.length;
+  const width = tiles[0]?.length ?? 0;
+  const blockedTiles = options.blockedTiles ?? new Set<string>();
+
+  let best: { approach: GridPoint; block: GridPoint } | null = null;
+  let bestScore = Infinity;
+
+  for (const [key, routeDist] of reachableDistances) {
+    if (blockedTiles.has(key)) continue;
+    const [ax, ay] = key.split(',').map(Number);
+    for (const step of BOT_CARDINAL_STEPS) {
+      const bx = ax + step.dx;
+      const by = ay + step.dy;
+      if (bx <= 0 || by <= 0 || bx >= width - 1 || by >= height - 1) continue;
+      if (tiles[by]?.[bx] !== TileType.BLOCK) continue;
+      if (options.canCrossEdge && !options.canCrossEdge(ax, ay, step.dir)) continue;
+
+      let minGoalDist = Infinity;
+      for (const goal of unreachableObjectives) {
+        const d = Math.abs(bx - goal.x) + Math.abs(by - goal.y);
+        if (d < minGoalDist) minGoalDist = d;
+      }
+      const score = routeDist + minGoalDist * 1.6;
+      if (
+        score < bestScore ||
+        (score === bestScore &&
+          best &&
+          (by < best.block.y || (by === best.block.y && bx < best.block.x)))
+      ) {
+        bestScore = score;
+        best = { approach: { x: ax, y: ay }, block: { x: bx, y: by } };
+      }
+    }
+  }
+
+  return best;
+}
+
+/**
  * Finds a reachable flank tile next to a human teammate.
  * Bots use this as a concrete support objective when no higher-priority task exists,
  * instead of wandering between arbitrary neighboring tiles.
@@ -239,6 +298,7 @@ export function findBotSupportTile(
     blockedTiles?: ReadonlySet<string>;
     reservedTiles?: ReadonlySet<string>;
     recentTiles?: readonly string[];
+    canCrossEdge?: (fromX: number, fromY: number, direction: Direction) => boolean;
   } = {}
 ): GridPoint | null {
   const blockedTiles = options.blockedTiles ?? new Set<string>();
@@ -248,7 +308,14 @@ export function findBotSupportTile(
     recentCounts.set(key, (recentCounts.get(key) ?? 0) + 1);
   }
 
-  const distances = getBotReachableDistanceMap(start, gridWidth, gridHeight, canStep, blockedTiles);
+  const distances = getBotReachableDistanceMap(
+    start,
+    gridWidth,
+    gridHeight,
+    canStep,
+    blockedTiles,
+    options.canCrossEdge
+  );
   const offsets: readonly GridPoint[] = [
     { x: -1, y: 0 },
     { x: 1, y: 0 },
@@ -356,6 +423,7 @@ export function findBotPathDirection(
       const nx = current.x + vector.dx;
       const ny = current.y + vector.dy;
       if (nx < 0 || ny < 0 || nx >= gridWidth || ny >= gridHeight || !canStep(nx, ny)) continue;
+      if (options.canCrossEdge && !options.canCrossEdge(current.x, current.y, direction)) continue;
 
       const nextKey = keyOf(nx, ny);
       const isDangerous = dangerTiles.has(nextKey);

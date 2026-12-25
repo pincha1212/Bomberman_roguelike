@@ -11,6 +11,11 @@ import { getPetEffectiveBonuses } from '../game/pets';
 import { CLASSIC_ARENA_PALETTE, getWorldBiomeByTheme } from '../game/powerups';
 import { resolveEffectiveFloorTheme } from '../game/floorBiomePalette';
 import {
+  getBiomeWeatherConfig,
+  getBiomeWeatherParticleCount,
+  sampleBiomeWeatherParticle,
+} from '../game/biomeWeather';
+import {
   computeEntityPriorityAlpha,
   computePlayerVisibilityAlpha,
   getPlayerVisionProfile,
@@ -97,6 +102,7 @@ import {
   isBridgeFloorKey,
   isHazardousFloorKey,
   isLavaSurfaceKey,
+  isWaterSurfaceKey,
   type OrthoTileKey,
 } from './orthogonalAutotileAtlas';
 import { drawMapProps2D } from './propSprites';
@@ -493,7 +499,17 @@ export class CanvasGameRenderer {
           }
         };
         if (railingKey) {
-          if (castleLayout) {
+          if (customFloorKey && isWaterSurfaceKey(customFloorKey)) {
+            drawAnyFloorSpriteTile2D(
+              tCtx,
+              customFloorKey,
+              tx * TILE_SIZE,
+              ty * TILE_SIZE,
+              floorRotations?.[ty]?.[tx] ?? 0,
+              TILE_SIZE,
+              cellFloorTheme
+            );
+          } else if (castleLayout) {
             drawCastleFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, castleLayout);
           } else if (
             !drawFloorSpriteTile2D(
@@ -598,11 +614,18 @@ export class CanvasGameRenderer {
           const py = ty * TILE_SIZE;
           const isLava = isLavaSurfaceKey(fKey);
           tCtx.save();
-          tCtx.strokeStyle = isLava ? 'rgba(251, 146, 60, 0.58)' : 'rgba(56, 189, 248, 0.45)';
-          tCtx.lineWidth = 2;
-          tCtx.strokeRect(px + 1, py + 1, TILE_SIZE - 2, TILE_SIZE - 2);
-          tCtx.fillStyle = isLava ? 'rgba(124, 45, 18, 0.14)' : 'rgba(8, 47, 73, 0.18)';
+          tCtx.fillStyle = isLava ? 'rgba(67, 20, 7, 0.14)' : 'rgba(6, 30, 52, 0.16)';
           tCtx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+          // Subtle recessed shoreline rim only along edges bordering non-fluid tiles
+          const isFluidAt = (nx: number, ny: number): boolean => {
+            const nf = floorSprites?.[ny]?.[nx] ?? null;
+            return isWaterSurfaceKey(nf) || isLavaSurfaceKey(nf);
+          };
+          tCtx.fillStyle = isLava ? 'rgba(251, 146, 60, 0.34)' : 'rgba(2, 16, 32, 0.34)';
+          if (!isFluidAt(tx, ty - 1)) tCtx.fillRect(px, py, TILE_SIZE, 3);
+          if (!isFluidAt(tx, ty + 1)) tCtx.fillRect(px, py + TILE_SIZE - 2, TILE_SIZE, 2);
+          if (!isFluidAt(tx - 1, ty)) tCtx.fillRect(px, py, 2, TILE_SIZE);
+          if (!isFluidAt(tx + 1, ty)) tCtx.fillRect(px + TILE_SIZE - 2, py, 2, TILE_SIZE);
           tCtx.restore();
         } else {
           drawFloorContactOcclusion2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, tiles);
@@ -945,7 +968,17 @@ export class CanvasGameRenderer {
             }
           };
           if (railingKey) {
-            if (castleLayout) {
+            if (customFloorKey && isWaterSurfaceKey(customFloorKey)) {
+              drawAnyFloorSpriteTile2D(
+                tCtx,
+                customFloorKey,
+                gx * TILE_SIZE,
+                gy * TILE_SIZE,
+                floorRotations?.[gy]?.[gx] ?? 0,
+                TILE_SIZE,
+                cellFloorTheme
+              );
+            } else if (castleLayout) {
               drawCastleFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, castleLayout);
             } else if (
               !drawFloorSpriteTile2D(
@@ -1076,11 +1109,17 @@ export class CanvasGameRenderer {
           const py = gy * TILE_SIZE;
           const isLava = isLavaSurfaceKey(fKey);
           tCtx.save();
-          tCtx.strokeStyle = isLava ? 'rgba(251, 146, 60, 0.58)' : 'rgba(56, 189, 248, 0.45)';
-          tCtx.lineWidth = 2;
-          tCtx.strokeRect(px + 1, py + 1, TILE_SIZE - 2, TILE_SIZE - 2);
-          tCtx.fillStyle = isLava ? 'rgba(124, 45, 18, 0.14)' : 'rgba(8, 47, 73, 0.18)';
+          tCtx.fillStyle = isLava ? 'rgba(67, 20, 7, 0.14)' : 'rgba(6, 30, 52, 0.16)';
           tCtx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+          const isFluidAt = (nx: number, ny: number): boolean => {
+            const nf = floorSprites?.[ny]?.[nx] ?? null;
+            return isWaterSurfaceKey(nf) || isLavaSurfaceKey(nf);
+          };
+          tCtx.fillStyle = isLava ? 'rgba(251, 146, 60, 0.34)' : 'rgba(2, 16, 32, 0.34)';
+          if (!isFluidAt(gx, gy - 1)) tCtx.fillRect(px, py, TILE_SIZE, 3);
+          if (!isFluidAt(gx, gy + 1)) tCtx.fillRect(px, py + TILE_SIZE - 2, TILE_SIZE, 2);
+          if (!isFluidAt(gx - 1, gy)) tCtx.fillRect(px, py, 2, TILE_SIZE);
+          if (!isFluidAt(gx + 1, gy)) tCtx.fillRect(px + TILE_SIZE - 2, py, 2, TILE_SIZE);
           tCtx.restore();
         } else {
           drawFloorContactOcclusion2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, tiles);
@@ -1367,6 +1406,38 @@ export class CanvasGameRenderer {
 
     // 3. Cached static tiles plus the surrounding architectural void apron.
     ctx.drawImage(this.terrainCanvas, -TERRAIN_PADDING_PX, -TERRAIN_PADDING_PX);
+
+    // 3.05 Subtle lightweight animated flow crests on unbridged water & lava tiles
+    if (floorSprites && floorSprites.length > 0) {
+      const flowShift = Math.floor((animTimeMs * 0.016) % 16);
+      const pulse = 0.24 + 0.14 * Math.sin(animTimeMs * 0.0045);
+      ctx.save();
+      for (let gy = 0; gy < gridH; gy++) {
+        const fRow = floorSprites[gy];
+        if (!fRow) continue;
+        const oRow = platformOverlays?.[gy];
+        for (let gx = 0; gx < gridW; gx++) {
+          if (voidMask?.[gy]?.[gx]) continue;
+          const fKey = fRow[gx];
+          if (!fKey) continue;
+          const oKey = oRow?.[gx] ?? null;
+          if (oKey) continue; // Keep elevated bridge decks clean; water flows beneath static shadow
+          const isWater = isWaterSurfaceKey(fKey);
+          const isLava = !isWater && isLavaSurfaceKey(fKey);
+          if (!isWater && !isLava) continue;
+          const px = gx * TILE_SIZE;
+          const py = gy * TILE_SIZE;
+          const off = (flowShift + gx * 7 + gy * 11) % 34;
+          const off2 = (flowShift + gx * 13 + gy * 5 + 17) % 36;
+          ctx.fillStyle = isLava
+            ? `rgba(254, 240, 138, ${(pulse * 0.95).toFixed(3)})`
+            : `rgba(224, 242, 254, ${(pulse * 0.9).toFixed(3)})`;
+          ctx.fillRect(px + 4 + off, py + 12 + ((gx + gy) % 2) * 4, 8, 2);
+          ctx.fillRect(px + 4 + off2, py + 31 - ((gx + gy) % 2) * 3, 6, 2);
+        }
+      }
+      ctx.restore();
+    }
 
     // 3a. The authored courtyard's cliffs, staircases, ladders, bridges, tunnel portal, and flickering torches.
     if (castleLayout) {
@@ -1980,6 +2051,39 @@ export class CanvasGameRenderer {
     drawFloaters2D(ctx, visibleFloaters);
 
     ctx.restore();
+
+    // 14. Subtle biome climate particles in screen space (0 in low/Ahorro mode)
+    const weatherCount = getBiomeWeatherParticleCount(quality);
+    if (weatherCount > 0 && this.viewportW > 0 && this.viewportH > 0) {
+      const weatherCfg = getBiomeWeatherConfig(wallTheme);
+      ctx.save();
+      for (let i = 0; i < weatherCount; i++) {
+        const pt = sampleBiomeWeatherParticle(
+          i,
+          animTimeMs,
+          this.viewportW,
+          this.viewportH,
+          weatherCfg
+        );
+        ctx.globalAlpha = pt.alpha;
+        const fill = pt.altColor ? weatherCfg.secondaryColor : weatherCfg.color;
+        if (weatherCfg.style === 'bubble') {
+          ctx.strokeStyle = fill;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, pt.size * 0.72, 0, Math.PI * 2);
+          ctx.stroke();
+        } else if (weatherCfg.style === 'sand') {
+          ctx.fillStyle = fill;
+          ctx.fillRect(pt.x, pt.y, pt.size * 2.1, Math.max(1.2, pt.size * 0.55));
+        } else {
+          ctx.fillStyle = fill;
+          const half = pt.size * 0.5;
+          ctx.fillRect(pt.x - half, pt.y - half, pt.size, pt.size);
+        }
+      }
+      ctx.restore();
+    }
   }
 
   private resolveSmoothedAlpha(

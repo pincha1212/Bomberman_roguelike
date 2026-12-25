@@ -1042,6 +1042,71 @@ export function generateBiomeFloorLayers(
         ry += dy;
       }
     }
+
+    // Mobility guarantee: every raised terrain plateau must expose at least 2 distinct
+    // doorway stair exits into walkable ground so players & bots never get trapped.
+    if (groupDoorways < 2) {
+      for (const [dx, dy] of cardinalDirs) {
+        if (groupDoorways >= 2) break;
+        const axisMask = dx !== 0 ? ORTHO_DIR_E | ORTHO_DIR_W : ORTHO_DIR_N | ORTHO_DIR_S;
+        const fallbackCandidates: GridPoint[] = [];
+        for (const c of group) {
+          const nx = c.x + dx;
+          const ny = c.y + dy;
+          const ox = nx + dx;
+          const oy = ny + dy;
+          if (groupSet.has(`${nx},${ny}`)) continue;
+          if (!isCellActiveOpen(nx, ny) || !isCellActiveOpen(ox, oy)) continue;
+          if (overlayIntent[ny][nx] !== null) continue;
+          if (placedDoorways.some((d) => Math.abs(d.x - nx) + Math.abs(d.y - ny) < 2)) continue;
+          fallbackCandidates.push({ x: nx, y: ny });
+        }
+        if (fallbackCandidates.length === 0) continue;
+        fallbackCandidates.sort((a, b) => (dx !== 0 ? a.y - b.y : a.x - b.x));
+        const picked = fallbackCandidates[Math.floor(fallbackCandidates.length / 2)];
+        overlayIntent[picked.y][picked.x] = {
+          family: doorwayFamily,
+          requiredPorts: axisMask,
+        };
+        placedDoorways.push(picked);
+        connectorCount += 1;
+        groupDoorways += 1;
+        let rx = picked.x + dx;
+        let ry = picked.y + dy;
+        for (let step = 0; step < 2; step += 1) {
+          if (!isCellActiveOpen(rx, ry)) break;
+          if (zoneGrid[ry][rx] === 'dirt') zoneGrid[ry][rx] = 'cobble';
+          rx += dx;
+          ry += dy;
+        }
+      }
+    }
+
+    // Safety fallback: if a plateau still has fewer than 2 open doorway exits, demote it
+    // back to flat walkable floor so terrain borders never create an inescapable pocket.
+    if (groupDoorways < 2) {
+      for (const c of group) {
+        const cur = overlayIntent[c.y]?.[c.x];
+        if (cur && isEdgeAutotileFamily(cur.family)) {
+          overlayIntent[c.y][c.x] = null;
+          landmarkSet.delete(`${c.x},${c.y}`);
+        }
+      }
+      landmarkCount = Math.max(0, landmarkCount - 1);
+    }
+  }
+
+  // Reserve doorway stair tiles and their immediate landing aprons from hazard carving
+  const doorwayApronSet = new Set<string>();
+  for (const d of placedDoorways) {
+    doorwayApronSet.add(`${d.x},${d.y}`);
+    for (const [dx, dy] of cardinalDirs) {
+      const ax = d.x + dx;
+      const ay = d.y + dy;
+      if (isCellActiveOpen(ax, ay)) {
+        doorwayApronSet.add(`${ax},${ay}`);
+      }
+    }
   }
 
   // Step 5: Carve SMALL varied-size non-walkable water & lava divider pockets
@@ -1063,6 +1128,7 @@ export function generateBiomeFloorLayers(
       if (!isCellActiveOpen(x, y)) return true;
       if (x <= 1 || y <= 1 || x >= width - 2 || y >= height - 2) return true;
       if (overlayIntent[y][x] !== null || landmarkSet.has(`${x},${y}`)) return true;
+      if (doorwayApronSet.has(`${x},${y}`)) return true;
       if (options.railCoords?.has(`${x},${y}`)) return true;
       if (options.isBoss && Math.abs(x - cxInt) <= 3 && Math.abs(y - cyInt) <= 3) return true;
       return spawnList.some((sp) => Math.abs(sp.x - x) + Math.abs(sp.y - y) <= 2);
@@ -1451,6 +1517,21 @@ export function generateStructuredBlocksGrid(
         isBridgeFloorKey(baseKey) ||
         isHazardousFloorKey(baseKey, overlayKey)
       ) {
+        nextTiles[y][x] = TileType.EMPTY;
+        continue;
+      }
+
+      // Keep immediate exit aprons of stairs and bridges open so mobility never chokes at thresholds
+      const adjacentConnector =
+        isWoodStairsFloorKey(platformOverlays?.[y - 1]?.[x] ?? null) ||
+        isBridgeFloorKey(platformOverlays?.[y - 1]?.[x] ?? null) ||
+        isWoodStairsFloorKey(platformOverlays?.[y + 1]?.[x] ?? null) ||
+        isBridgeFloorKey(platformOverlays?.[y + 1]?.[x] ?? null) ||
+        isWoodStairsFloorKey(platformOverlays?.[y]?.[x - 1] ?? null) ||
+        isBridgeFloorKey(platformOverlays?.[y]?.[x - 1] ?? null) ||
+        isWoodStairsFloorKey(platformOverlays?.[y]?.[x + 1] ?? null) ||
+        isBridgeFloorKey(platformOverlays?.[y]?.[x + 1] ?? null);
+      if (adjacentConnector) {
         nextTiles[y][x] = TileType.EMPTY;
         continue;
       }

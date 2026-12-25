@@ -68,6 +68,7 @@ import {
   findGeyserBombRandomLandingTile,
   findMountJumpLandingTile,
   findSafeEntitySpawnTile,
+  findBotBreachBlockTarget,
   findBotPathDirection,
   findBotSearchTile,
   shouldBotRetreat,
@@ -3187,8 +3188,13 @@ export class GameSimulation {
       return !blockingBomb;
     };
 
+    const canCrossBotEdge = (fx: number, fy: number, direction: Direction): boolean =>
+      botFloorLevel !== 0 || this.terrainBarriers.canCrossEdge(fx, fy, direction);
+
     const forward = DIR_VECTOR[bot.dir];
-    const forwardSafe = canStep(gx + forward.dx, gy + forward.dy) &&
+    const forwardSafe =
+      canCrossBotEdge(gx, gy, bot.dir) &&
+      canStep(gx + forward.dx, gy + forward.dy) &&
       !dangerSet.has(`${gx + forward.dx},${gy + forward.dy}`);
     const mustReplan =
       inDanger ||
@@ -3205,7 +3211,8 @@ export class GameSimulation {
           gridWidth,
           gridHeight,
           canStep,
-          dangerSet
+          dangerSet,
+          canCrossBotEdge
         )
       : null;
     const routeDistance = (tx: number, ty: number): number => {
@@ -3232,6 +3239,7 @@ export class GameSimulation {
       objectiveGy: number;
     };
     const hostiles: Array<{ x: number; y: number }> = [];
+    const unreachableObjectives: Array<{ x: number; y: number }> = [];
     let target: BotTarget | null = null;
     let bestTargetScore = Infinity;
     const healthRatio = bot.maxHealth > 0 ? bot.health / bot.maxHealth : 1;
@@ -3247,7 +3255,12 @@ export class GameSimulation {
 
       // Objective selection uses real walkable distance when replanning.
       const distance = routeDistance(tx, ty);
-      if (!Number.isFinite(distance)) return;
+      if (!Number.isFinite(distance)) {
+        if (kind === 'rescue' || kind === 'hostile' || kind === 'item') {
+          unreachableObjectives.push({ x: objective.x, y: objective.y });
+        }
+        return;
+      }
 
       const priority = getBotTargetPriority(personality, kind);
       const distanceWeight = personality === 'tactician' && kind === 'hostile' ? 0.9 : 1;
@@ -3442,6 +3455,29 @@ export class GameSimulation {
         }
       }
 
+      // If no direct objective is reachable, breach the closest destructible
+      // block facing an unreachable goal (hostile/rescue/item) before sweeping.
+      if (!target && reachableDistances && unreachableObjectives.length > 0) {
+        const breach = findBotBreachBlockTarget(
+          reachableDistances,
+          botTiles,
+          unreachableObjectives,
+          {
+            blockedTiles: dangerSet,
+            canCrossEdge: canCrossBotEdge,
+          }
+        );
+        if (breach) {
+          target = {
+            gx: breach.approach.x,
+            gy: breach.approach.y,
+            kind: 'block',
+            objectiveGx: breach.block.x,
+            objectiveGy: breach.block.y,
+          };
+        }
+      }
+
       // If living hostiles exist but none can currently be reached, enter a
       // dedicated search state and sweep unexplored reachable parts of the arena.
       // Keep a waypoint until it is reached so the bot does not reconsider it
@@ -3475,6 +3511,7 @@ export class GameSimulation {
             blockedTiles: dangerSet,
             reservedTiles: reservedSearchTiles,
             visitedTiles: bot.botSearchVisitedTiles ?? [],
+            canCrossEdge: canCrossBotEdge,
           };
           let searchTile = findBotSearchTile(
             { x: gx, y: gy },
@@ -3534,6 +3571,7 @@ export class GameSimulation {
               blockedTiles: dangerSet,
               reservedTiles: reservedSupportTiles,
               recentTiles: bot.botRecentTiles ?? [],
+              canCrossEdge: canCrossBotEdge,
             }
           );
           if (supportTile) {
@@ -3571,14 +3609,15 @@ export class GameSimulation {
           gridWidth,
           gridHeight,
           canStep,
-          {
-            personality,
-            dangerTiles: dangerSet,
-            recentTiles: pathHistory,
-            currentDirection: bot.dir,
-            allowDanger: true,
-            seekSafeTile: true,
-          }
+            {
+              personality,
+              dangerTiles: dangerSet,
+              recentTiles: pathHistory,
+              currentDirection: bot.dir,
+              allowDanger: true,
+              seekSafeTile: true,
+              canCrossEdge: canCrossBotEdge,
+            }
         );
         bot.botTurnCommitMs = 120;
       }
@@ -3614,7 +3653,7 @@ export class GameSimulation {
             const vector = DIR_VECTOR[direction];
             const nx = gx + vector.dx;
             const ny = gy + vector.dy;
-            return canStep(nx, ny) && !dangerSet.has(`${nx},${ny}`);
+            return canCrossBotEdge(gx, gy, direction) && canStep(nx, ny) && !dangerSet.has(`${nx},${ny}`);
           });
           retreatOptions.sort((a, b) => {
             const av = DIR_VECTOR[a];
@@ -3644,6 +3683,7 @@ export class GameSimulation {
               dangerTiles: dangerSet,
               recentTiles: pathHistory,
               currentDirection: bot.dir,
+              canCrossEdge: canCrossBotEdge,
             }
           );
 
@@ -3654,7 +3694,7 @@ export class GameSimulation {
               const vector = DIR_VECTOR[direction];
               const nx = gx + vector.dx;
               const ny = gy + vector.dy;
-              return canStep(nx, ny) && !dangerSet.has(`${nx},${ny}`);
+              return canCrossBotEdge(gx, gy, direction) && canStep(nx, ny) && !dangerSet.has(`${nx},${ny}`);
             });
             alternatives.sort((a, b) => {
               const score = (direction: Direction): number => {
@@ -3723,7 +3763,7 @@ export class GameSimulation {
             const vector = DIR_VECTOR[direction];
             const nx = gx + vector.dx;
             const ny = gy + vector.dy;
-            if (!canStepAfterBomb(nx, ny)) return false;
+            if (!canCrossBotEdge(gx, gy, direction) || !canStepAfterBomb(nx, ny)) return false;
             if (!bombDanger.has(`${nx},${ny}`)) return true;
             return Boolean(
               findBotPathDirection(
@@ -3739,6 +3779,7 @@ export class GameSimulation {
                   currentDirection: direction,
                   allowDanger: true,
                   seekSafeTile: true,
+                  canCrossEdge: canCrossBotEdge,
                 }
               )
             );
@@ -3758,6 +3799,7 @@ export class GameSimulation {
                   currentDirection: bot.dir,
                   allowDanger: true,
                   seekSafeTile: true,
+                  canCrossEdge: canCrossBotEdge,
                 }
               )
             : null;

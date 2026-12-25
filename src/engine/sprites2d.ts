@@ -14,6 +14,7 @@ import charVoltExtraUrl from '../assets/images/char_volt_extra_1797943369217.jpg
 import charTitanActionsUrl from '../assets/images/char_titan_actions_1797943344573.jpg';
 import charTitanExtraUrl from '../assets/images/char_titan_extra_1797943370171.jpg';
 import { drawCastleArrowTile2D } from './castleCourtyardSprites';
+import { computeBossPhasePulse, getBossPhaseVisualProfile } from '../game/bossVisuals';
 import {
   AVATAR_BUST_HEIGHT,
   AVATAR_BUST_WIDTH,
@@ -22,10 +23,12 @@ import {
   BOMB_VARIANT_SPRITE_SPECS,
   CHARACTER_ACTION_SOURCE_MAP,
   CHARACTER_ATLAS_SPECS,
+  EGGS_AND_MOUNT_SHEET_PATH,
   EXPLOSION_SPRITE_CELL_MAP,
   ExplosionSpriteRole,
   MISSING_PICKUP_CELL_MAP,
   PixelBounds,
+  TRAPS_CONVEYOR_SHEET_PATH,
   computeCharacterBustCropRect,
   computeInsetQuadRect,
   extractHorizontalBlobBounds,
@@ -421,6 +424,10 @@ export const USER_BOSS_ICE_SPRITE_SRC = publicAsset('assets/sprites/boss_ice_tit
 export const USER_BOSS_MAGMA_SPRITE_SRC = publicAsset('assets/sprites/boss_magma_lord_1797548147462.jpg');
 export const USER_BOSS_MOSS_SPRITE_SRC = publicAsset('assets/sprites/boss_moss_guardian_1797548148789.jpg');
 export const USER_BOSS_CORAL_SPRITE_SRC = publicAsset('assets/sprites/boss_coral_leviathan_1797548148985.jpg');
+export const USER_BOSS_OBSIDIAN_SPRITE_SRC = publicAsset('assets/sprites/boss_obsidian_colossus.jpg');
+export const USER_BOSS_SAND_SPRITE_SRC = publicAsset('assets/sprites/boss_sand_colossus.jpg');
+export const USER_EGGS_AND_MOUNT_SHEET_SRC = publicAsset(EGGS_AND_MOUNT_SHEET_PATH);
+export const USER_TRAPS_CONVEYOR_SHEET_SRC = publicAsset(TRAPS_CONVEYOR_SHEET_PATH);
 
 export const USER_TRAMPOLINE_SPRITE_SRC = publicAsset('assets/aistudio/1796307819501_bb44f598.jpg');
 
@@ -1298,76 +1305,109 @@ function keyMagentaCanvas(
 // Direct reference to the authored beast/pet sprite sheet uploaded by the user:
 // 4x4 grid (DOWN, UP, LEFT, RIGHT x 4 walk cycle animation frames) on magenta background.
 export const USER_BEAST_SPRITE_SRC = publicAsset('assets/aistudio/1796259845886_7d755031.jpg');
+export const USER_PET_CRIMSON_SRC = publicAsset('assets/sprites/pet_crimson_drake.jpg');
+export const USER_PET_CYAN_SRC = publicAsset('assets/sprites/pet_cyan_fox.jpg');
+export const USER_PET_EMERALD_SRC = publicAsset('assets/sprites/pet_emerald_dino.jpg');
 
 let userBeastSpriteCanvas: HTMLCanvasElement | null = null;
 const beastVariantCanvasCache: Partial<Record<PetVariantId, HTMLCanvasElement>> = {};
 const userBeastRawImage: HTMLImageElement | null =
   typeof Image !== 'undefined' ? new Image() : null;
 
-function buildVariantBeastCanvas(base: HTMLCanvasElement, variant: PetVariantId): HTMLCanvasElement {
-  if (variant === 'amber') return base;
-  const c = document.createElement('canvas');
-  c.width = base.width;
-  c.height = base.height;
-  const ctx = c.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return base;
-  ctx.drawImage(base, 0, 0);
-  const imgData = ctx.getImageData(0, 0, c.width, c.height);
-  const data = imgData.data;
+interface PetCellPick {
+  srcRow: number;
+  srcCol: number;
+  flipX?: boolean;
+}
 
-  // Target fur hue remapping while preserving outlines, eyes, and bright belly highlights
-  for (let i = 0; i < data.length; i += 4) {
-    const a = data[i + 3];
-    if (a < 20) continue;
-    const r = data[i];
-    const g = data[i + 1];
-    const b = data[i + 2];
-    const maxC = Math.max(r, g, b);
-    const minC = Math.min(r, g, b);
-    const sat = maxC - minC;
-    // Skip dark outlines / eyes / pale grey-white belly
-    if (maxC < 75 || sat < 24) continue;
-    const lum = (r * 0.299 + g * 0.587 + b * 0.114) / 255;
+/**
+ * Slices a 4x4 generated pet spritesheet into a clean normalized 4x4 directional atlas:
+ * row 0 = DOWN, row 1 = UP, row 2 = LEFT, row 3 = RIGHT.
+ * Trims a small cell inset so any thin divider lines never leak into sprites.
+ */
+function buildNormalizedPet4x4Atlas(
+  img: HTMLImageElement,
+  rowPicks: readonly (readonly PetCellPick[])[],
+  insetRatio = 0.03
+): HTMLCanvasElement | null {
+  const sw = img.naturalWidth;
+  const sh = img.naturalHeight;
+  if (sw <= 0 || sh <= 0) return null;
 
-    if (variant === 'crimson') {
-      // Warm orange fur -> rich ruby crimson
-      data[i] = Math.min(255, Math.round(r * 1.04));
-      data[i + 1] = Math.max(20, Math.round(g * 0.36));
-      data[i + 2] = Math.max(25, Math.round(b * 0.55 + lum * 24));
-    } else if (variant === 'cyan') {
-      // Warm orange fur -> cool glacial cyan
-      data[i] = Math.max(22, Math.round(b * 0.68 + lum * 22));
-      data[i + 1] = Math.min(255, Math.round(g * 1.12 + 24));
-      data[i + 2] = Math.min(255, Math.round(r * 1.05));
-    } else if (variant === 'emerald') {
-      // Warm orange fur -> vibrant jade emerald
-      data[i] = Math.max(20, Math.round(b * 0.55 + lum * 20));
-      data[i + 1] = Math.min(255, Math.round(r * 0.88 + 18));
-      data[i + 2] = Math.min(255, Math.round(g * 0.72 + 26));
+  const keyed = createMagentaKeyedCanvas(img, {
+    seedMinR: 185,
+    seedMinB: 185,
+    seedMaxG: 95,
+    expandMinR: 115,
+    expandMinB: 115,
+    expandMaxG: 110,
+    expandMinRG: 48,
+    expandMinBG: 48,
+    expandMaxRB: 95,
+    fringeMaxRB: 95,
+    fringePasses: 2,
+  });
+  if (!keyed) return null;
+
+  const cols = 4;
+  const rows = 4;
+  const cellW = keyed.width / cols;
+  const cellH = keyed.height / rows;
+  const dstCell = 64;
+  const atlas = document.createElement('canvas');
+  atlas.width = dstCell * cols;
+  atlas.height = dstCell * rows;
+  const aCtx = atlas.getContext('2d');
+  if (!aCtx) return null;
+  aCtx.imageSmoothingEnabled = false;
+
+  const padX = Math.max(0, Math.round(cellW * insetRatio));
+  const padY = Math.max(0, Math.round(cellH * insetRatio));
+
+  for (let dr = 0; dr < rows; dr++) {
+    const picks = rowPicks[dr];
+    if (!picks) continue;
+    for (let dc = 0; dc < cols; dc++) {
+      const pick = picks[dc] ?? picks[0];
+      const rx = pick.srcCol * cellW + padX;
+      const ry = pick.srcRow * cellH + padY;
+      const rw = Math.max(1, cellW - padX * 2);
+      const rh = Math.max(1, cellH - padY * 2);
+      const bounds = getOpaqueBounds(keyed, rx, ry, rw, rh);
+      if (!bounds) continue;
+      const bw = bounds.maxX - bounds.minX + 1;
+      const bh = bounds.maxY - bounds.minY + 1;
+      const pad = 2;
+      const scale = Math.min((dstCell - pad * 2) / bw, (dstCell - pad * 2) / bh);
+      const dw = Math.max(1, Math.round(bw * scale));
+      const dh = Math.max(1, Math.round(bh * scale));
+      const ox = dc * dstCell + Math.round((dstCell - dw) / 2);
+      const oy = dr * dstCell + Math.round(dstCell - pad - dh);
+
+      if (pick.flipX) {
+        aCtx.save();
+        aCtx.translate(dc * dstCell + dstCell / 2, oy + dh / 2);
+        aCtx.scale(-1, 1);
+        aCtx.drawImage(keyed, bounds.minX, bounds.minY, bw, bh, -dw / 2, -dh / 2, dw, dh);
+        aCtx.restore();
+      } else {
+        aCtx.drawImage(keyed, bounds.minX, bounds.minY, bw, bh, ox, oy, dw, dh);
+      }
     }
   }
-
-  ctx.putImageData(imgData, 0, 0);
-  return c;
+  return atlas;
 }
 
 function getVariantBeastCanvas(variant: PetVariantId): HTMLCanvasElement | null {
-  if (!userBeastSpriteCanvas) return null;
   if (variant === 'amber') return userBeastSpriteCanvas;
-  const cached = beastVariantCanvasCache[variant];
-  if (cached) return cached;
-  const built = buildVariantBeastCanvas(userBeastSpriteCanvas, variant);
-  beastVariantCanvasCache[variant] = built;
-  return built;
+  return beastVariantCanvasCache[variant] ?? userBeastSpriteCanvas;
 }
 
 function processBeastSpriteImage(): void {
   if (!userBeastRawImage) return;
   try {
     userBeastSpriteCanvas = createMagentaKeyedCanvas(userBeastRawImage);
-    delete beastVariantCanvasCache.crimson;
-    delete beastVariantCanvasCache.cyan;
-    delete beastVariantCanvasCache.emerald;
+    notifySpriteSheetsReady();
   } catch {
     // Ignored if canvas cross-origin or security restriction
   }
@@ -1378,6 +1418,79 @@ if (userBeastRawImage) {
   userBeastRawImage.src = USER_BEAST_SPRITE_SRC;
   if (userBeastRawImage.complete && userBeastRawImage.naturalWidth > 0) {
     processBeastSpriteImage();
+  }
+}
+
+if (typeof Image !== 'undefined') {
+  const uniquePetSpecs: ReadonlyArray<{
+    variant: Exclude<PetVariantId, 'amber'>;
+    src: string;
+    insetRatio: number;
+    rowPicks: readonly (readonly PetCellPick[])[];
+  }> = [
+    {
+      variant: 'crimson',
+      src: USER_PET_CRIMSON_SRC,
+      insetRatio: 0.045,
+      rowPicks: [
+        [0, 1, 2, 3].map((c) => ({ srcRow: 0, srcCol: c })),
+        [0, 1, 2, 3].map((c) => ({ srcRow: 1, srcCol: c })),
+        [0, 1, 2, 3].map((c) => ({ srcRow: 3, srcCol: c, flipX: true })),
+        [0, 1, 2, 3].map((c) => ({ srcRow: 3, srcCol: c })),
+      ],
+    },
+    {
+      variant: 'cyan',
+      src: USER_PET_CYAN_SRC,
+      insetRatio: 0.025,
+      rowPicks: [
+        [0, 1, 2, 3].map((c) => ({ srcRow: 0, srcCol: c })),
+        [0, 1, 2, 3].map((c) => ({ srcRow: 1, srcCol: c })),
+        [
+          { srcRow: 2, srcCol: 1, flipX: true },
+          { srcRow: 2, srcCol: 2, flipX: true },
+          { srcRow: 2, srcCol: 3, flipX: true },
+          { srcRow: 3, srcCol: 0, flipX: true },
+        ],
+        [
+          { srcRow: 2, srcCol: 1 },
+          { srcRow: 2, srcCol: 2 },
+          { srcRow: 2, srcCol: 3 },
+          { srcRow: 3, srcCol: 0 },
+        ],
+      ],
+    },
+    {
+      variant: 'emerald',
+      src: USER_PET_EMERALD_SRC,
+      insetRatio: 0.025,
+      rowPicks: [
+        [0, 1, 2, 3].map((c) => ({ srcRow: 0, srcCol: c })),
+        [0, 1, 2, 3].map((c) => ({ srcRow: 1, srcCol: c })),
+        [0, 1, 2, 3].map((c) => ({ srcRow: 3, srcCol: c })),
+        [0, 1, 2, 3].map((c) => ({ srcRow: 2, srcCol: c })),
+      ],
+    },
+  ];
+
+  for (const spec of uniquePetSpecs) {
+    const img = new Image();
+    const process = () => {
+      try {
+        const atlas = buildNormalizedPet4x4Atlas(img, spec.rowPicks, spec.insetRatio);
+        if (atlas) {
+          beastVariantCanvasCache[spec.variant] = atlas;
+          notifySpriteSheetsReady();
+        }
+      } catch {
+        // Ignore decode failure
+      }
+    };
+    img.onload = process;
+    img.src = spec.src;
+    if (img.complete && img.naturalWidth > 0) {
+      process();
+    }
   }
 }
 
@@ -2116,6 +2229,8 @@ const BOSS_SHEET_SOURCES: ReadonlyArray<{
   { bossType: 'BOSS_VOLCAN', src: USER_BOSS_MAGMA_SPRITE_SRC },
   { bossType: 'BOSS_MUSGO', src: USER_BOSS_MOSS_SPRITE_SRC },
   { bossType: 'BOSS_CORAL', src: USER_BOSS_CORAL_SPRITE_SRC },
+  { bossType: 'BOSS_OBSIDIANA', src: USER_BOSS_OBSIDIAN_SPRITE_SRC },
+  { bossType: 'BOSS_ARENA', src: USER_BOSS_SAND_SPRITE_SRC },
 ];
 
 if (typeof Image !== 'undefined') {
@@ -2126,17 +2241,6 @@ if (typeof Image !== 'undefined') {
         const atlas = buildNormalizedBoss4x2Atlas(entry.bossType, img);
         if (atlas) {
           biomeBossCanvases[entry.bossType] = atlas;
-          if (entry.bossType === 'BOSS_VOLCAN') {
-            biomeBossCanvases.BOSS_OBSIDIANA = tintCanvasWithFilter(
-              atlas,
-              'hue-rotate(252deg) saturate(1.55) brightness(0.92) contrast(1.18)'
-            );
-          } else if (entry.bossType === 'BOSS_CORAL') {
-            biomeBossCanvases.BOSS_ARENA = tintCanvasWithFilter(
-              atlas,
-              'sepia(0.75) saturate(1.75) hue-rotate(-24deg) brightness(1.06)'
-            );
-          }
         }
       } catch {
         // Ignore cross-origin or decode error
@@ -2395,6 +2499,19 @@ const modernBombRawImage: HTMLImageElement | null =
   typeof Image !== 'undefined' ? new Image() : null;
 
 const missingPickupCanvases: Partial<Record<PowerupId, HTMLCanvasElement>> = {};
+const spikeTrapSprites: Record<'idle' | 'warning' | 'triggered' | 'cooldown', HTMLCanvasElement | null> = {
+  idle: null,
+  warning: null,
+  triggered: null,
+  cooldown: null,
+};
+const frostTrapSprites: Record<'idle' | 'warning' | 'triggered' | 'cooldown', HTMLCanvasElement | null> = {
+  idle: null,
+  warning: null,
+  triggered: null,
+  cooldown: null,
+};
+let conveyorBeltSprite: HTMLCanvasElement | null = null;
 const missingPickupDataUrls: Partial<Record<PowerupId, string>> = {};
 
 const explosionBaseCanvases: Partial<Record<ExplosionSpriteRole, HTMLCanvasElement>> = {};
@@ -2628,6 +2745,148 @@ if (missingPickupsRawImage) {
   missingPickupsRawImage.src = missingPickupsSheetUrl;
   if (missingPickupsRawImage.complete && missingPickupsRawImage.naturalWidth > 0) {
     processMissingPickups();
+  }
+
+  // Dedicated authentic mount saddle + 4 pet eggs icon sheet (overrides shared atlas4x2 eggs/mount)
+  const eggsMountIds: readonly PowerupId[] = [
+    'MOUNT_BEAST',
+    'PET_EGG_AMBER',
+    'PET_EGG_CRIMSON',
+    'PET_EGG_CYAN',
+    'PET_EGG_EMERALD',
+  ];
+  const eggsMountRawImage = new Image();
+  const processEggsAndMount = () => {
+    try {
+      const keyed = createMagentaKeyedCanvas(eggsMountRawImage, {
+        seedMinR: 185,
+        seedMinB: 185,
+        seedMaxG: 95,
+        expandMinR: 115,
+        expandMinB: 115,
+        expandMaxG: 115,
+        expandMinRG: 45,
+        expandMinBG: 45,
+        expandMaxRB: 95,
+        fringeMaxRB: 95,
+        fringePasses: 2,
+      });
+      if (!keyed) return;
+      const cellW = keyed.width / eggsMountIds.length;
+      const cellH = keyed.height;
+      for (let i = 0; i < eggsMountIds.length; i++) {
+        const id = eggsMountIds[i];
+        const rx = i * cellW;
+        const bounds = getOpaqueBounds(keyed, rx, 0, cellW, cellH);
+        if (!bounds) continue;
+        const bw = bounds.maxX - bounds.minX + 1;
+        const bh = bounds.maxY - bounds.minY + 1;
+        const dstSize = 96;
+        const pad = 6;
+        const scale = Math.min((dstSize - pad * 2) / bw, (dstSize - pad * 2) / bh);
+        const dw = Math.max(1, Math.round(bw * scale));
+        const dh = Math.max(1, Math.round(bh * scale));
+        const baked = document.createElement('canvas');
+        baked.width = dstSize;
+        baked.height = dstSize;
+        const bctx = baked.getContext('2d');
+        if (!bctx) continue;
+        bctx.imageSmoothingEnabled = false;
+        bctx.drawImage(
+          keyed,
+          bounds.minX,
+          bounds.minY,
+          bw,
+          bh,
+          Math.round((dstSize - dw) / 2),
+          Math.round((dstSize - dh) / 2),
+          dw,
+          dh
+        );
+        missingPickupCanvases[id] = baked;
+        missingPickupDataUrls[id] = baked.toDataURL('image/png');
+      }
+      notifySpriteSheetsReady();
+    } catch {
+      // Ignore decode error
+    }
+  };
+  eggsMountRawImage.onload = processEggsAndMount;
+  eggsMountRawImage.src = USER_EGGS_AND_MOUNT_SHEET_SRC;
+  if (eggsMountRawImage.complete && eggsMountRawImage.naturalWidth > 0) {
+    processEggsAndMount();
+  }
+
+  // Dedicated authentic interactive traps & conveyor belt spritesheet (4 cols x 2 rows)
+  const trapsSheetRawImage = new Image();
+  const processTrapsConveyorSheet = () => {
+    try {
+      const keyed = createMagentaKeyedCanvas(trapsSheetRawImage, {
+        seedMinR: 185,
+        seedMinB: 185,
+        seedMaxG: 95,
+        expandMinR: 115,
+        expandMinB: 115,
+        expandMaxG: 110,
+        expandMinRG: 48,
+        expandMinBG: 48,
+        expandMaxRB: 95,
+        fringeMaxRB: 95,
+        fringePasses: 2,
+      });
+      if (!keyed) return;
+      const cols = 4;
+      const rows = 2;
+      const cellW = keyed.width / cols;
+      const cellH = keyed.height / rows;
+      const sliceCell = (col: number, row: number, dstSize = 64): HTMLCanvasElement | null => {
+        const rx = col * cellW;
+        const ry = row * cellH;
+        const bounds = getOpaqueBounds(keyed, rx, ry, cellW, cellH);
+        if (!bounds) return null;
+        const bw = bounds.maxX - bounds.minX + 1;
+        const bh = bounds.maxY - bounds.minY + 1;
+        const baked = document.createElement('canvas');
+        baked.width = dstSize;
+        baked.height = dstSize;
+        const bctx = baked.getContext('2d');
+        if (!bctx) return null;
+        bctx.imageSmoothingEnabled = false;
+        const pad = 2;
+        const scale = Math.min((dstSize - pad * 2) / bw, (dstSize - pad * 2) / bh);
+        const dw = Math.max(1, Math.round(bw * scale));
+        const dh = Math.max(1, Math.round(bh * scale));
+        bctx.drawImage(
+          keyed,
+          bounds.minX,
+          bounds.minY,
+          bw,
+          bh,
+          Math.round((dstSize - dw) / 2),
+          Math.round((dstSize - dh) / 2),
+          dw,
+          dh
+        );
+        return baked;
+      };
+      spikeTrapSprites.idle = sliceCell(0, 0);
+      spikeTrapSprites.warning = sliceCell(1, 0);
+      spikeTrapSprites.triggered = sliceCell(2, 0);
+      spikeTrapSprites.cooldown = sliceCell(3, 0);
+      frostTrapSprites.idle = sliceCell(0, 1);
+      frostTrapSprites.warning = sliceCell(1, 1);
+      frostTrapSprites.triggered = sliceCell(2, 1);
+      frostTrapSprites.cooldown = sliceCell(0, 1);
+      conveyorBeltSprite = sliceCell(3, 1);
+      notifySpriteSheetsReady();
+    } catch {
+      // Ignore decode error
+    }
+  };
+  trapsSheetRawImage.onload = processTrapsConveyorSheet;
+  trapsSheetRawImage.src = USER_TRAPS_CONVEYOR_SHEET_SRC;
+  if (trapsSheetRawImage.complete && trapsSheetRawImage.naturalWidth > 0) {
+    processTrapsConveyorSheet();
   }
 }
 
@@ -5601,12 +5860,17 @@ export function drawBoss2D(ctx: CanvasRenderingContext2D, boss: BossEntity, time
     ctx.globalAlpha = Math.max(0, boss.koTimerMs / 600);
   }
 
-  const [ar, ag, ab] = BOSS_AURA_COLORS[boss.bossType] ?? BOSS_AURA_COLORS.BOSS_ARANA;
   const isHunting = boss.aiState === 'chase' || boss.aiState === 'lunge' || boss.aiState === 'windup';
+  const phaseVisual = getBossPhaseVisualProfile(boss.bossType, boss.phase, isHunting);
+  const [ar, ag, ab] = phaseVisual.auraRgb;
+  const phasePulse = computeBossPhasePulse(timeMs, phaseVisual);
   const stepLift = boss.isMoving
     ? Math.abs(Math.sin(boss.stridePhase * Math.PI * 2)) * (boss.aiState === 'chase' ? 6.5 : 4.0)
     : 0;
-  const idleBreath = !boss.isMoving && !boss.defeated ? Math.sin(timeMs * 0.009) * 0.035 : 0;
+  const idleBreath =
+    !boss.isMoving && !boss.defeated
+      ? Math.sin(timeMs * (phaseVisual.pulseFreq * 0.5)) * phaseVisual.breathAmp
+      : 0;
 
   // Frost pulse telegraph ring for Titán de Escarcha
   if (!boss.defeated && (boss.pendingFrostMs ?? 0) > 0) {
@@ -5620,18 +5884,43 @@ export function drawBoss2D(ctx: CanvasRenderingContext2D, boss: BossEntity, time
     ctx.stroke();
   }
 
-  // Menacing biome aura shadow ring during windup / chase / lunge
-  if (!boss.defeated && isHunting) {
-    const pulse = 0.5 + 0.5 * Math.sin(timeMs * 0.025);
-    ctx.fillStyle =
+  // Subtle biome phase aura shadow ring (intensifies in rhythm & tint across Phases 1 -> 2 -> 3)
+  if (!boss.defeated && phaseVisual.ringAlphaBase > 0) {
+    const ringAlpha =
       boss.aiState === 'lunge'
-        ? `rgba(${ar}, ${ag}, ${ab}, ${0.28 + pulse * 0.16})`
+        ? phaseVisual.ringAlphaBase + 0.1 + phasePulse * 0.14
         : boss.aiState === 'windup'
-          ? `rgba(${ar}, ${ag}, ${ab}, ${0.24 + pulse * 0.2})`
-          : `rgba(${ar}, ${ag}, ${ab}, ${0.16 + pulse * 0.12})`;
+          ? phaseVisual.ringAlphaBase + 0.06 + phasePulse * 0.18
+          : phaseVisual.ringAlphaBase + phasePulse * 0.12;
+    ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, ${Math.min(0.54, ringAlpha)})`;
     ctx.beginPath();
-    ctx.ellipse(cx, feetBaseY - 4, 46 + pulse * 5, 16 + pulse * 2.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(
+      cx,
+      feetBaseY - 4,
+      46 + phasePulse * (4 + boss.phase * 1.5),
+      16 + phasePulse * 2.5,
+      0,
+      0,
+      Math.PI * 2
+    );
     ctx.fill();
+
+    // Subtle outer resonance ring exclusively in enraged Phase 3
+    if (phaseVisual.showOuterRing) {
+      ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, ${(0.18 + phasePulse * 0.24).toFixed(3)})`;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.ellipse(
+        cx,
+        feetBaseY - 4,
+        54 + phasePulse * 9,
+        19 + phasePulse * 3.5,
+        0,
+        0,
+        Math.PI * 2
+      );
+      ctx.stroke();
+    }
   }
 
   // Heavy ground shadow
@@ -5685,8 +5974,8 @@ export function drawBoss2D(ctx: CanvasRenderingContext2D, boss: BossEntity, time
     ctx.imageSmoothingQuality = 'high';
     if (isHit) {
       ctx.filter = 'brightness(2.2) contrast(1.15)';
-    } else if (boss.phase === 3 && isHunting) {
-      ctx.filter = 'contrast(1.12) saturate(1.18)';
+    } else if (phaseVisual.spriteFilter) {
+      ctx.filter = phaseVisual.spriteFilter;
     }
 
     ctx.drawImage(
@@ -5710,14 +5999,16 @@ export function drawBoss2D(ctx: CanvasRenderingContext2D, boss: BossEntity, time
 
   // Biome energy glow when hunting, winding up, or enraged
   if (!boss.defeated && (isHunting || boss.phase >= 2) && !isHit) {
-    const eyeGlowAlpha = isHunting ? 0.34 + 0.2 * Math.sin(timeMs * 0.025) : 0.16;
+    const eyeGlowAlpha = isHunting
+      ? 0.28 + boss.phase * 0.04 + 0.18 * phasePulse
+      : 0.14 + (boss.phase - 1) * 0.08 * phasePulse;
     const eyeY = frameIdx === 5 ? -56 : -50;
-    const eyeGrad = ctx.createRadialGradient(0, eyeY, 2, 0, eyeY, 20);
+    const eyeGrad = ctx.createRadialGradient(0, eyeY, 2, 0, eyeY, 20 + boss.phase * 2);
     eyeGrad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, ${eyeGlowAlpha})`);
     eyeGrad.addColorStop(1, `rgba(${ar}, ${ag}, ${ab}, 0)`);
     ctx.fillStyle = eyeGrad;
     ctx.beginPath();
-    ctx.arc(0, eyeY, 20, 0, Math.PI * 2);
+    ctx.arc(0, eyeY, 20 + boss.phase * 2, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -5802,40 +6093,23 @@ export function drawConveyorBelt2D(
   ctx.save();
   ctx.translate(cx, cy);
   ctx.rotate(angle);
+  ctx.imageSmoothingEnabled = false;
 
-  // Steel belt bed
-  ctx.fillStyle = '#1e293b';
-  ctx.fillRect(-23, -20, 46, 40);
-  ctx.fillStyle = '#0f172a';
-  ctx.fillRect(-23, -15, 46, 30);
-
-  // Metallic guard rails
-  ctx.fillStyle = '#64748b';
-  ctx.fillRect(-23, -20, 46, 4);
-  ctx.fillRect(-23, 16, 46, 4);
-  ctx.fillStyle = '#fbbf24';
-  ctx.fillRect(-20, -19, 6, 2);
-  ctx.fillRect(14, -19, 6, 2);
-  ctx.fillRect(-20, 17, 6, 2);
-  ctx.fillRect(14, 17, 6, 2);
-
-  // Animated scrolling chevrons
-  ctx.beginPath();
-  ctx.rect(-21, -14, 42, 28);
-  ctx.clip();
-  const scroll = ((animTimeMs * (belt.speedPxPerSec / 1000)) % 16) - 16;
-  ctx.strokeStyle = '#fbbf24';
-  ctx.lineWidth = 2.6;
-  ctx.lineCap = 'square';
-  for (let x = scroll; x <= 28; x += 16) {
-    ctx.globalAlpha = 0.85;
+  if (conveyorBeltSprite) {
+    ctx.drawImage(conveyorBeltSprite, -TILE_SIZE / 2, -TILE_SIZE / 2, TILE_SIZE, TILE_SIZE);
+    // Subtle animated directional pulse over the real sprite treads
     ctx.beginPath();
-    ctx.moveTo(x - 5, -9);
-    ctx.lineTo(x + 4, 0);
-    ctx.lineTo(x - 5, 9);
-    ctx.stroke();
+    ctx.rect(-20, -10, 40, 20);
+    ctx.clip();
+    const scroll = ((animTimeMs * (belt.speedPxPerSec / 1000)) % 16) - 16;
+    ctx.fillStyle = 'rgba(254, 240, 138, 0.28)';
+    for (let x = scroll; x <= 26; x += 16) {
+      ctx.fillRect(x, -9, 3, 18);
+    }
+    ctx.restore();
+    return;
   }
-  ctx.globalAlpha = 1;
+
   ctx.restore();
 }
 
@@ -5846,73 +6120,34 @@ export function drawPressureTrap2D(
 ): void {
   const px = trap.gx * TILE_SIZE;
   const py = trap.gy * TILE_SIZE;
-  const cx = px + TILE_SIZE / 2;
-  const cy = py + TILE_SIZE / 2;
   const isFrost = trap.kind === 'frost';
-  const accent = isFrost ? '#38bdf8' : '#fb7185';
-  const pulse = 0.5 + 0.5 * Math.sin(animTimeMs * 0.025);
+  const sprites = isFrost ? frostTrapSprites : spikeTrapSprites;
+  const phaseKey =
+    trap.phase === 'warning'
+      ? 'warning'
+      : trap.phase === 'triggered'
+        ? 'triggered'
+        : trap.phase === 'cooldown'
+          ? 'cooldown'
+          : 'idle';
+  const sprite = sprites[phaseKey] ?? sprites.idle;
+  if (!sprite) return;
 
   ctx.save();
-  // Recessed stone/metal pressure plate
-  ctx.fillStyle = trap.phase === 'cooldown' ? '#1e293b' : '#27272a';
-  ctx.fillRect(px + 5, py + 5, TILE_SIZE - 10, TILE_SIZE - 10);
-  ctx.strokeStyle =
-    trap.phase === 'warning'
-      ? accent
-      : trap.phase === 'triggered'
-        ? '#fef08a'
-        : trap.phase === 'cooldown'
-          ? '#334155'
-          : isFrost
-            ? 'rgba(56, 189, 248, 0.55)'
-            : 'rgba(251, 113, 133, 0.5)';
-  ctx.lineWidth = trap.phase === 'warning' || trap.phase === 'triggered' ? 2.6 : 1.5;
-  ctx.strokeRect(px + 6, py + 6, TILE_SIZE - 12, TILE_SIZE - 12);
+  ctx.imageSmoothingEnabled = false;
+  if (trap.phase === 'cooldown') {
+    ctx.globalAlpha = 0.72;
+  }
+  ctx.drawImage(sprite, px + 1, py + 1, TILE_SIZE - 2, TILE_SIZE - 2);
 
-  // Warning glow telegraph
+  // Subtle warning pulse highlight on top of the real sprite plate
   if (trap.phase === 'warning') {
+    const pulse = 0.14 + 0.18 * (0.5 + 0.5 * Math.sin(animTimeMs * 0.024));
+    ctx.globalCompositeOperation = 'lighter';
     ctx.fillStyle = isFrost
-      ? `rgba(56, 189, 248, ${0.22 + pulse * 0.25})`
-      : `rgba(244, 63, 94, ${0.22 + pulse * 0.28})`;
-    ctx.fillRect(px + 7, py + 7, TILE_SIZE - 14, TILE_SIZE - 14);
+      ? `rgba(56, 189, 248, ${pulse.toFixed(3)})`
+      : `rgba(244, 63, 94, ${pulse.toFixed(3)})`;
+    ctx.fillRect(px + 5, py + 5, TILE_SIZE - 10, TILE_SIZE - 10);
   }
-
-  // Triggered effect or armed socket holes
-  const offsets: Array<[number, number]> = [
-    [-9, -9],
-    [9, -9],
-    [0, 0],
-    [-9, 9],
-    [9, 9],
-  ];
-
-  if (trap.phase === 'triggered') {
-    if (isFrost) {
-      ctx.fillStyle = 'rgba(125, 211, 252, 0.5)';
-      ctx.beginPath();
-      ctx.arc(cx, cy, 18, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    for (const [ox, oy] of offsets) {
-      ctx.fillStyle = isFrost ? '#e0f2fe' : '#e2e8f0';
-      ctx.beginPath();
-      ctx.moveTo(cx + ox, cy + oy - 12);
-      ctx.lineTo(cx + ox - 5, cy + oy + 3);
-      ctx.lineTo(cx + ox + 5, cy + oy + 3);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = accent;
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-    }
-  } else {
-    for (const [ox, oy] of offsets) {
-      ctx.fillStyle = trap.phase === 'warning' ? accent : '#09090b';
-      ctx.beginPath();
-      ctx.arc(cx + ox, cy + oy, trap.phase === 'warning' ? 3.2 : 2.6, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
   ctx.restore();
 }

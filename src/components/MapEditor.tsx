@@ -115,7 +115,11 @@ import {
   type MapPropKind,
 } from '../game/mapProps';
 import { autoDecorateCustomMap } from '../game/mapEditor';
-import { getPropDataUrl } from '../engine/propSprites';
+import {
+  getPropDataUrl,
+  getPropSpriteVersion,
+  subscribePropSpritesReady,
+} from '../engine/propSprites';
 import {
   encodeMapShareCode,
   exportMapToJson,
@@ -285,6 +289,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({
   const [status, setStatus] = useState('Los cambios se guardan en este navegador.');
   const [atlasVersion, setAtlasVersion] = useState<number>(() => getCombinedFloorTilesetVersion());
   const [boardSpriteVer, setBoardSpriteVer] = useState<number>(() => getBoardSpriteVersion());
+  const [propSpriteVer, setPropSpriteVer] = useState<number>(() => getPropSpriteVersion());
 
   const mapRef = useRef<CustomMapData>(map);
   mapRef.current = map;
@@ -326,9 +331,14 @@ export const MapEditor: React.FC<MapEditorProps> = ({
     const unsubBoard = subscribeBoardSpritesLoaded(() => {
       setBoardSpriteVer(getBoardSpriteVersion());
     });
+    setPropSpriteVer(getPropSpriteVersion());
+    const unsubProps = subscribePropSpritesReady(() => {
+      setPropSpriteVer(getPropSpriteVersion());
+    });
     return () => {
       unsubFloor();
       unsubBoard();
+      unsubProps();
     };
   }, []);
 
@@ -795,12 +805,13 @@ export const MapEditor: React.FC<MapEditorProps> = ({
   }, [map.props]);
 
   const propUrls = useMemo(() => {
+    void propSpriteVer;
     const urls = new Map<MapPropKind, string>();
     for (const kind of MAP_PROP_ORDER) {
       urls.set(kind, getPropDataUrl(kind));
     }
     return urls;
-  }, []);
+  }, [propSpriteVer]);
 
   const spawnLookup = useMemo(() => {
     const lookup = new Map<string, number>();
@@ -3068,10 +3079,10 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                           <span
                             aria-hidden="true"
                             className={
-                              'pointer-events-none absolute inset-0 ring-1 ring-inset ' +
+                              'pointer-events-none absolute inset-0 ' +
                               (cellIsLavaHazard
-                                ? 'bg-orange-500/12 ring-orange-400/70'
-                                : 'bg-sky-500/10 ring-sky-400/55')
+                                ? 'bg-orange-500/8 shadow-[inset_0_0_0_1px_rgba(251,146,60,0.28)]'
+                                : 'bg-sky-500/5 shadow-[inset_0_0_0_1px_rgba(56,189,248,0.22)]')
                             }
                           />
                         )}

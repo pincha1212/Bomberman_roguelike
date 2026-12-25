@@ -12,6 +12,7 @@ import {
   getEnemyBiomeProfile,
   getPlayerSpawnSafetyZoneBlockedTiles,
   findSafeEntitySpawnTile,
+  findBotBreachBlockTarget,
   findBotPathDirection,
   movePlayerWithCornerAssist,
   shouldBotRetreat,
@@ -738,5 +739,55 @@ test('non-walkable water/lava blockedTileKeys halt grounded movement & landings 
   }
 
   assert.equal(isSafeEntitySpawnTile(grid, 3, 4, 30, 30, { blockedTiles: hazardKeys }), false);
+});
+
+test('bot pathfinding and reachability respect closed terrain edge barriers', () => {
+  const grid = makeOpenGrid(7);
+  // Closed curb between column x=2 and x=3 except at row y=5 (doorway stair opening)
+  const canCrossEdge = (fx: number, fy: number, dir: 'up' | 'down' | 'left' | 'right'): boolean => {
+    const crossesCurbRight = fx === 2 && dir === 'right';
+    const crossesCurbLeft = fx === 3 && dir === 'left';
+    if ((crossesCurbRight || crossesCurbLeft) && fy !== 5) return false;
+    return true;
+  };
+
+  const distances = getBotReachableDistanceMap(
+    { x: 1, y: 2 },
+    7,
+    7,
+    (x, y) => grid[y]?.[x] === TileType.EMPTY,
+    new Set(),
+    canCrossEdge
+  );
+  // Direct distance from (1,2) to (4,2) would be 3, but detour through stair at y=5 adds 6 -> 9
+  assert.equal(distances.get('4,2'), 9);
+
+  const dir = findBotPathDirection(
+    { x: 2, y: 2 },
+    { x: 3, y: 2 },
+    7,
+    7,
+    (x, y) => grid[y]?.[x] === TileType.EMPTY,
+    { canCrossEdge }
+  );
+  assert.equal(dir, 'down', 'Bot must walk down toward the open stair instead of pushing into the closed curb');
+});
+
+test('findBotBreachBlockTarget picks the destructible block closest to an unreachable objective', () => {
+  const grid = makeOpenGrid(9);
+  // Place a full wall of BLOCKs at x=4 separating left half from right half
+  for (let y = 1; y <= 7; y++) grid[y][4] = TileType.BLOCK;
+
+  const reachable = getBotReachableDistanceMap(
+    { x: 2, y: 4 },
+    9,
+    9,
+    (x, y) => grid[y]?.[x] === TileType.EMPTY
+  );
+  const breach = findBotBreachBlockTarget(reachable, grid, [{ x: 7, y: 6 }]);
+  assert.ok(breach, 'Expected a breach block candidate');
+  assert.equal(breach.block.x, 4);
+  assert.equal(breach.block.y, 6, 'Should pick block row aligned with unreachable target at y=6');
+  assert.deepEqual(breach.approach, { x: 3, y: 6 });
 });
 

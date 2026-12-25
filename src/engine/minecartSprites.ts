@@ -987,12 +987,35 @@ export function drawMinecart2D(
     drawCartRiderBust(ctx, rider, 0, -6, cart.dir);
   }
 
-  // Hit flash tint when damaged by explosions
+  // Hit flash tint & crisp metal collision sparks when damaged or ramming
   if (cart.hitFlashMs > 0) {
     ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
     ctx.beginPath();
     ctx.roundRect(-17, -14, 34, 26, 5);
     ctx.fill();
+    ctx.strokeStyle = '#fde047';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + animTimeMs * 0.015;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * 14, Math.sin(a) * 12);
+      ctx.lineTo(Math.cos(a) * 23, Math.sin(a) * 20);
+      ctx.stroke();
+    }
+  } else if (!cart.isAirborne && cart.speedPxPerSec > 130) {
+    // Subtle steel rail friction sparks from trailing wheel axle
+    const sparkSign = cart.dir === 'right' ? -1 : cart.dir === 'left' ? 1 : 0;
+    const sparkY = cart.dir === 'down' ? -1 : cart.dir === 'up' ? 1 : 0;
+    const phase = (animTimeMs * 0.025) % 1;
+    ctx.fillStyle = cart.speedPxPerSec >= 260 ? '#fef08a' : '#fbbf24';
+    for (let i = 0; i < 3; i++) {
+      const p = (phase + i * 0.33) % 1;
+      const sx = sparkSign * (11 + p * 12) + (i - 1) * (sparkY !== 0 ? 7 : 3);
+      const sy = sparkY * (10 + p * 10) + (sparkY === 0 ? 7 - p * 6 + (i % 2) * 3 : 0);
+      ctx.globalAlpha = Math.max(0, 0.9 - p * 0.85);
+      ctx.fillRect(Math.round(sx), Math.round(sy), 2.5, 2.5);
+    }
+    ctx.globalAlpha = 1;
   }
 
   // Animated steel wheel spokes when rolling in left/right profile

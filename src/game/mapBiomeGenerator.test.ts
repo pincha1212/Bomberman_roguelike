@@ -336,5 +336,33 @@ test('generateBiomeFloorLayers avoids Swiss-cheese edge rings on void holes and 
   }
 });
 
-
-
+test('generateRandomMapContent keeps stair and bridge exit aprons free of destructible blocks', () => {
+  const base = createDefaultCustomMap(27, 21);
+  for (const styleId of ['mixed', 'terrace_garden', 'oasis_bridges', 'ruins'] as const) {
+    const generated = generateRandomMapContent(base, `apron-check-${styleId}`, styleId);
+    for (let y = 1; y < generated.height - 1; y += 1) {
+      for (let x = 1; x < generated.width - 1; x += 1) {
+        const overlay = generated.platformOverlays?.[y]?.[x] ?? null;
+        if (!overlay) continue;
+        const isConnector =
+          overlay.startsWith('pathWoodStairs_') || overlay.startsWith('pathBridge_');
+        if (!isConnector) continue;
+        for (const [dx, dy] of [
+          [0, -1],
+          [1, 0],
+          [0, 1],
+          [-1, 0],
+        ] as const) {
+          const ax = x + dx;
+          const ay = y + dy;
+          const t = generated.tiles[ay]?.[ax];
+          assert.notEqual(
+            t,
+            TileType.BLOCK,
+            `${styleId}: block choked connector exit at (${ax},${ay}) next to ${overlay} (${x},${y})`
+          );
+        }
+      }
+    }
+  }
+});

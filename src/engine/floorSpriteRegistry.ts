@@ -96,6 +96,8 @@ export function drawAnyFloorSpriteTile2D(
 
 let railedScratchCanvas: HTMLCanvasElement | null = null;
 let railedScratchCtx: CanvasRenderingContext2D | null = null;
+let railedShadowCanvas: HTMLCanvasElement | null = null;
+let railedShadowCtx: CanvasRenderingContext2D | null = null;
 let railedExportCanvas: HTMLCanvasElement | null = null;
 let railedExportCtx: CanvasRenderingContext2D | null = null;
 let cachedRailedUrlVersion = -1;
@@ -198,9 +200,38 @@ export function drawRailedFloorComposite2D(
   sCtx.clearRect(0, 0, TILE_SIZE, TILE_SIZE);
   sCtx.imageSmoothingEnabled = false;
   const isTerraceRimOverlay = isPreservableEdgeKey(railingKey);
+  const isFluidUnderlay =
+    !isTerraceRimOverlay &&
+    (isWaterSurfaceKey(baseFloorKey) || isLavaSurfaceKey(baseFloorKey));
 
   sCtx.globalCompositeOperation = 'source-over';
-  if (isTerraceRimOverlay) {
+  if (isFluidUnderlay) {
+    // Draw the full flowing water/lava canal underneath so it runs visibly along the sides of the bridge.
+    drawAnyFloorSpriteTile2D(sCtx, baseFloorKey, 0, 0, baseFloorRot, TILE_SIZE, floorTheme);
+    // Cast a subtle elevation shadow directly onto the water/lava beneath the bridge deck.
+    if (!railedShadowCanvas) {
+      railedShadowCanvas = document.createElement('canvas');
+      railedShadowCanvas.width = TILE_SIZE;
+      railedShadowCanvas.height = TILE_SIZE;
+      railedShadowCtx = railedShadowCanvas.getContext('2d');
+    }
+    if (railedShadowCtx) {
+      railedShadowCtx.save();
+      railedShadowCtx.setTransform(1, 0, 0, 1, 0, 0);
+      railedShadowCtx.clearRect(0, 0, TILE_SIZE, TILE_SIZE);
+      railedShadowCtx.globalCompositeOperation = 'source-over';
+      drawCanvasRotatedAtOrigin(railedShadowCtx, railingSprite, railingRot, TILE_SIZE);
+      railedShadowCtx.globalCompositeOperation = 'source-in';
+      railedShadowCtx.fillStyle = isLavaSurfaceKey(baseFloorKey)
+        ? 'rgba(20, 6, 4, 0.56)'
+        : 'rgba(2, 12, 28, 0.48)';
+      railedShadowCtx.fillRect(0, 0, TILE_SIZE, TILE_SIZE);
+      railedShadowCtx.restore();
+      sCtx.drawImage(railedShadowCanvas, 0, 4);
+    }
+    // Draw the real wooden bridge / stone stair planks & railings intact on top.
+    drawCanvasRotatedAtOrigin(sCtx, railingSprite, railingRot, TILE_SIZE);
+  } else if (isTerraceRimOverlay) {
     drawAnyFloorSpriteTile2D(sCtx, baseFloorKey, 0, 0, baseFloorRot, TILE_SIZE, floorTheme);
     drawCanvasRotatedAtOrigin(sCtx, railingFrame, railingRot, TILE_SIZE);
   } else {

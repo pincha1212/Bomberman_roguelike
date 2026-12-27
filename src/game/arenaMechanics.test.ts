@@ -7,6 +7,9 @@ import {
   findConveyorAtTile,
   findTrapAtTile,
   generateArenaMechanics,
+  pickBoostTrapDirection,
+  type ConveyorCarryState,
+  stepConveyorCarryEntity,
   stepConveyorPushBomb,
   stepPressureTrap,
 } from './arenaMechanics';
@@ -185,6 +188,119 @@ test('stepConveyorPushBomb pushes IDLE bombs along chained belts and stops at wa
   assert.equal(bomb2.gx, 2);
 });
 
+test('stepConveyorPushBomb carries bombs past belt exit seam to exact center of adjacent open tile', () => {
+  const tiles = makeOpenArena(9);
+  const conveyors: ConveyorBelt[] = [
+    { id: 'c1', gx: 2, gy: 3, dir: 'right', speedPxPerSec: 120 },
+    { id: 'c2', gx: 3, gy: 3, dir: 'right', speedPxPerSec: 120 },
+    { id: 'c3', gx: 4, gy: 3, dir: 'right', speedPxPerSec: 120 },
+  ];
+
+  const bomb = makeBomb('b_exit', 2, 3);
+  bomb.conveyorCarryDir = null;
+  let sawFinished = false;
+  for (let i = 0; i < 40; i++) {
+    const res = stepConveyorPushBomb({
+      bomb,
+      conveyors,
+      tiles,
+      otherBombs: [],
+      dtSec: 0.05,
+    });
+    bomb.px = res.px;
+    bomb.py = res.py;
+    bomb.gx = res.gx;
+    bomb.gy = res.gy;
+    bomb.conveyorCarryDir = res.carryDir;
+    if (res.finishedExit) sawFinished = true;
+  }
+
+  assert.equal(sawFinished, true);
+  assert.equal(bomb.gx, 5);
+  assert.equal(bomb.gy, 3);
+  assert.equal(bomb.px, 5 * TILE_SIZE + TILE_SIZE / 2);
+  assert.equal(bomb.py, 3 * TILE_SIZE + TILE_SIZE / 2);
+  assert.equal(bomb.conveyorCarryDir, null);
+
+  // Freshly placed bomb resting right next to a belt exit (conveyorCarryDir = null) must not be pulled unexpectedly
+  const manualBomb = makeBomb('b_manual', 5, 3);
+  manualBomb.px = 5 * TILE_SIZE + 8;
+  manualBomb.conveyorCarryDir = null;
+  const stayed = stepConveyorPushBomb({
+    bomb: manualBomb,
+    conveyors,
+    tiles,
+    otherBombs: [],
+    dtSec: 0.05,
+  });
+  assert.equal(stayed.moved, false);
+  assert.equal(stayed.carryDir, null);
+});
+
+test('stepConveyorCarryEntity rides off belt cleanly to exact center of adjacent exit tile and respects opposite manual input', () => {
+  const tiles = makeOpenArena(9);
+  const conveyors: ConveyorBelt[] = [
+    { id: 'c1', gx: 2, gy: 4, dir: 'right', speedPxPerSec: 120 },
+    { id: 'c2', gx: 3, gy: 4, dir: 'right', speedPxPerSec: 120 },
+  ];
+  const width = 30;
+  const height = 30;
+  let x = 2 * TILE_SIZE + 9;
+  let y = 4 * TILE_SIZE + 14; // intentionally slightly off-center vertically
+  let carry: ConveyorCarryState | null = null;
+  let finishedCount = 0;
+
+  for (let i = 0; i < 60; i++) {
+    const res = stepConveyorCarryEntity({
+      x,
+      y,
+      width,
+      height,
+      floorLevel: 0,
+      conveyors,
+      tiles,
+      dtSec: 0.04,
+      carryState: carry,
+      canOccupy: () => true,
+    });
+    x = res.x;
+    y = res.y;
+    carry = res.carryState;
+    if (res.finishedExit) {
+      finishedCount++;
+      break;
+    }
+  }
+
+  assert.equal(finishedCount, 1);
+  assert.equal(Math.round((x + width / 2) * 100) / 100, 4 * TILE_SIZE + TILE_SIZE / 2);
+  assert.equal(Math.round((y + height / 2) * 100) / 100, 4 * TILE_SIZE + TILE_SIZE / 2);
+  assert.equal(carry, null);
+
+  // Opposite manual input cancels carry-over cleanly
+  const canceled = stepConveyorCarryEntity({
+    x: 4 * TILE_SIZE + 2 - width / 2,
+    y: 4 * TILE_SIZE + TILE_SIZE / 2 - height / 2,
+    width,
+    height,
+    floorLevel: 0,
+    conveyors,
+    tiles,
+    dtSec: 0.04,
+    carryState: {
+      dir: 'right',
+      targetCx: 4 * TILE_SIZE + TILE_SIZE / 2,
+      targetCy: 4 * TILE_SIZE + TILE_SIZE / 2,
+      speedPxPerSec: 120,
+      floorLevel: 0,
+    },
+    manualInputDir: { dx: -1, dy: 0 },
+    canOccupy: () => true,
+  });
+  assert.equal(canceled.moved, false);
+  assert.equal(canceled.carryState, null);
+});
+
 test('stepPressureTrap transitions armed -> warning -> triggered -> cooldown -> armed', () => {
   const trap: PressureTrap = {
     id: 't1',
@@ -217,3 +333,35 @@ test('stepPressureTrap transitions armed -> warning -> triggered -> cooldown -> 
   assert.equal(ready.cooledDown, true);
   assert.equal(trap.phase, 'armed');
 });
+
+test('boost pressure traps spawn across levels and pickBoostTrapDirection targets enemies or open blocks', () => {
+  const tiles = makeOpenArena(15);
+  let sawBoost = false;
+  for (let lvl = 1; lvl <= 8 && !sawBoost; lvl++) {
+    const res = generateArenaMechanics({
+      seed: `boost-check-${lvl}`,
+      level: lvl,
+      width: 15,
+      height: 15,
+      tiles,
+      trampolines: [],
+      spawnPoints: [{ x: 1, y: 1 }],
+    });
+    if (res.traps.some((t) => t.kind === 'boost')) {
+      sawBoost = true;
+    }
+  }
+  assert.equal(sawBoost, true, 'At least one boost trap should appear deterministically');
+
+  const arena = makeOpenArena(9);
+  arena[4][3] = TileType.WALL;
+  // Enemy to the south at (4, 6) should outweigh empty lane to the east
+  assert.equal(pickBoostTrapDirection(arena, 4, 4, 'right', [{ x: 4, y: 6 }]), 'down');
+
+  // If surrounded by walls, returns null cleanly
+  arena[3][4] = TileType.WALL;
+  arena[5][4] = TileType.WALL;
+  arena[4][5] = TileType.WALL;
+  assert.equal(pickBoostTrapDirection(arena, 4, 4, 'right', []), null);
+});
+

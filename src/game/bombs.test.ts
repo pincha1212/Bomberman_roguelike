@@ -11,8 +11,12 @@ import {
   cycleActiveBombVariant,
   findClusterScatterTiles,
   getChainCascadeDelayMs,
+  getChainSlowMoSpec,
   getEffectiveBombRange,
+  isThermalShockBombPair,
   normalizeBombStock,
+  resolveBombRangeWithBoost,
+  resolveBombTrapSynergy,
   shouldTriggerChainOnBomb,
 } from './bombs';
 import { applyPowerupToPlayer } from './powerups';
@@ -276,4 +280,33 @@ test('countPlayerOwnedBombs isolates P1 active and remote counts from bot allies
   const p3Counts = countPlayerOwnedBombs(bombs, 'p3');
   assert.deepEqual(p3Counts, { activeCount: 1, remoteCount: 1 });
 });
+
+test('elemental bomb synergies, geyser boost range, and chain slow-mo scaling work cleanly', () => {
+  assert.equal(resolveBombRangeWithBoost(2, 'classic', false), 2);
+  assert.equal(resolveBombRangeWithBoost(2, 'classic', true), 3);
+  assert.equal(resolveBombRangeWithBoost(2, 'pierce', true), 4);
+
+  assert.equal(resolveBombTrapSynergy('pierce', 'spikes'), 'overload_spikes');
+  assert.equal(resolveBombTrapSynergy('cluster', 'spikes'), 'overload_spikes');
+  assert.equal(resolveBombTrapSynergy('cryo', 'spikes'), 'freeze_spikes');
+  assert.equal(resolveBombTrapSynergy('classic', 'spikes'), 'none');
+  assert.equal(resolveBombTrapSynergy('classic', 'frost'), 'thermal_shock');
+  assert.equal(resolveBombTrapSynergy('cryo', 'frost'), 'none');
+  assert.equal(resolveBombTrapSynergy('classic', 'boost'), 'boost_blast');
+
+  assert.equal(isThermalShockBombPair('classic', 'cryo'), true);
+  assert.equal(isThermalShockBombPair('cryo', 'cryo'), false);
+  assert.equal(isThermalShockBombPair('pierce', 'classic'), false);
+
+  const d0 = getChainSlowMoSpec(0);
+  assert.equal(d0.durationMs, 0);
+  assert.equal(d0.timeScale, 1);
+  const d1 = getChainSlowMoSpec(1);
+  const d4 = getChainSlowMoSpec(4);
+  assert.ok(d1.durationMs > 0 && d1.timeScale < 1 && d1.bonusScore > 0);
+  assert.ok(d4.durationMs > d1.durationMs);
+  assert.ok(d4.timeScale < d1.timeScale && d4.timeScale >= 0.46);
+  assert.ok(d4.bonusScore > d1.bonusScore);
+});
+
 

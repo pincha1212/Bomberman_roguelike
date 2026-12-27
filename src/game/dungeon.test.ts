@@ -152,8 +152,8 @@ test('single-arena campaign levels eliminate twin boards and vary sizes, carved 
     const miniBossCount = map.enemySpawns.filter((e) => e.type === 'DEATH_ECHO').length;
     assert.equal(
       miniBossCount,
-      isMiniBossStage(level) ? 1 : 0,
-      `Level ${level} mini-boss count mismatch`
+      0,
+      `Level ${level} must not spawn a random DEATH_ECHO without a player death snapshot`
     );
     for (const enemy of map.enemySpawns) {
       assert.equal(hazardKeys.has(`${enemy.gx},${enemy.gy}`), false, `Enemy at level ${level} cannot spawn in water/lava`);

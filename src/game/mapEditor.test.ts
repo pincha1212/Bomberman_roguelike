@@ -51,6 +51,7 @@ import {
   applyMapEditorFloodFill,
   clearAllDestructibleBlocks,
   generatePerimeterRailLoop,
+  generateRandomRailNetwork,
   type MapStorage,
 } from './mapEditor';
 import { ORTHO_DIR_E, ORTHO_DIR_N, ORTHO_DIR_S, ORTHO_DIR_W } from '../engine/orthogonalAutotileAtlas';
@@ -1013,10 +1014,10 @@ test('Bordes terreno (pathEdge_0..5, pathEdge_8) preserve any underlying floor s
     }
   }
   const baseCases = [
-    { x: 2, base: 'cobble_0', edge: 'pathEdge_0', prefix: 'pathEdge_d_' },
-    { x: 3, base: 'pathFill_4', edge: 'pathEdge_2', prefix: 'pathEdge_s_' },
-    { x: 4, base: 'pathWater_0', edge: 'pathEdge_4', prefix: 'pathEdge_r_' },
-    { x: 5, base: 'pathFill_6', edge: 'pathEdge_8', prefix: 'pathEdge_t_' },
+    { x: 2, base: 'cobble_0', expectedBase: 'cobble_0', edge: 'pathEdge_0', prefix: 'pathEdge_d_' },
+    { x: 3, base: 'pathFill_4', expectedBase: 'pathFill_4', edge: 'pathEdge_2', prefix: 'pathEdge_s_' },
+    { x: 4, base: 'pathWater_0', expectedBase: 'pathWater_iso', edge: 'pathEdge_4', prefix: 'pathEdge_r_' },
+    { x: 5, base: 'pathFill_6', expectedBase: 'pathFill_6', edge: 'pathEdge_8', prefix: 'pathEdge_t_' },
   ] as const;
   for (const c of baseCases) {
     map = applyMapEditorCellAction(map, c.x, 3, {
@@ -1034,7 +1035,7 @@ test('Bordes terreno (pathEdge_0..5, pathEdge_8) preserve any underlying floor s
   }
   // Every custom floor stays intact underneath while all 4 adjacent borders cross-connect cleanly
   for (const c of baseCases) {
-    assert.equal(map.floorTiles[3][c.x], c.base);
+    assert.equal(map.floorTiles[3][c.x], c.expectedBase);
     assert.ok(
       map.platformOverlays?.[3]?.[c.x]?.startsWith(c.prefix),
       `Expected ${c.prefix}* at (${c.x},3), got ${map.platformOverlays?.[3]?.[c.x]}`
@@ -1502,3 +1503,122 @@ test('getMapSpawnPoints rejects wall/block/hazard spawns even on rectangular map
   assert.equal(reshaped.customSpawns, undefined);
   assert.ok(normalizeCustomMapData(reshaped), 'Reshaped map must normalize cleanly');
 });
+
+test('MapEditor paints, replaces, erases, and normalizes custom conveyors and boost/spikes/frost traps', () => {
+  const base = createDefaultCustomMap(15, 13);
+  base.tiles[5][5] = TileType.EMPTY;
+  base.tiles[5][6] = TileType.EMPTY;
+  base.tiles[5][7] = TileType.WALL;
+
+  // Paint fast right-facing conveyor on (5,5)
+  const r1 = applyMapEditorCellAction(base, 5, 5, {
+    mode: 'conveyor',
+    selectedConveyorDir: 'right',
+    selectedConveyorSpeed: 176,
+  });
+  assert.ok(r1.next?.conveyors?.length === 1);
+  assert.equal(r1.next.conveyors[0].dir, 'right');
+  assert.equal(r1.next.conveyors[0].speedPxPerSec, 176);
+
+  // Reject wall tile
+  const wallRes = applyMapEditorCellAction(r1.next, 7, 5, {
+    mode: 'trap',
+    selectedTrapKind: 'boost',
+  });
+  assert.equal(wallRes.next, null);
+
+  // Painting a boost trap on the same tile cleanly replaces the conveyor
+  const r2 = applyMapEditorCellAction(r1.next, 5, 5, {
+    mode: 'trap',
+    selectedTrapKind: 'boost',
+  });
+  assert.ok(r2.next);
+  assert.equal(r2.next.conveyors, undefined);
+  assert.equal(r2.next.traps?.length, 1);
+  assert.equal(r2.next.traps?.[0].kind, 'boost');
+
+  // Add a normal conveyor on (6,5) and normalize
+  const r3 = applyMapEditorCellAction(r2.next, 6, 5, {
+    mode: 'conveyor',
+    selectedConveyorDir: 'up',
+    selectedConveyorSpeed: 112,
+  });
+  assert.ok(r3.next);
+  const norm = normalizeCustomMapData(r3.next);
+  assert.equal(norm?.conveyors?.length, 1);
+  assert.equal(norm?.traps?.length, 1);
+
+  // Erase mechanic on (5,5)
+  const r4 = applyMapEditorCellAction(r3.next, 5, 5, { mode: 'eraseMechanic' });
+  assert.ok(r4.next);
+  assert.equal(r4.next.traps, undefined);
+  assert.equal(r4.next.conveyors?.length, 1);
+});
+
+test('supports 13 silhouettes, large dimensions up to 200x200, multi-room balanced walls without dead ends, organic rails, and unified layers', () => {
+  assert.equal(MAP_SHAPE_PRESETS.length, 13);
+
+  // Large resize bounds up to 200x200
+  const baseLarge = resizeCustomMap(createDefaultCustomMap(25, 21), 65, 45);
+  assert.equal(baseLarge.width, 65);
+  assert.equal(baseLarge.height, 45);
+
+  const huge = resizeCustomMap(createDefaultCustomMap(25, 21), 120, 90);
+  assert.equal(huge.width, 120);
+  assert.equal(huge.height, 90);
+
+  // Multi-room wall generation on 45x33 (4 rooms) & 65x45 (6 rooms) keeps zero dead ends & biconnected flow
+  for (const [w, h, rooms] of [
+    [45, 33, 4],
+    [65, 45, 6],
+  ] as const) {
+    const startMap = createDefaultCustomMap(w, h);
+    const walled = generateRandomWalls(startMap, 'mixed', `rooms-${w}x${h}-${rooms}`, { rooms });
+    const spawns = getMapSpawnPoints(walled.tiles, walled.voidMask);
+    const start = spawns[0];
+    const reachable = getReachableNonWallTiles(walled.tiles, start);
+
+    let openCount = 0;
+    for (let y = 1; y < walled.height - 1; y += 1) {
+      for (let x = 1; x < walled.width - 1; x += 1) {
+        if (walled.tiles[y][x] === TileType.WALL) continue;
+        openCount += 1;
+        let exits = 0;
+        if (walled.tiles[y][x + 1] !== TileType.WALL) exits += 1;
+        if (walled.tiles[y][x - 1] !== TileType.WALL) exits += 1;
+        if (walled.tiles[y + 1][x] !== TileType.WALL) exits += 1;
+        if (walled.tiles[y - 1][x] !== TileType.WALL) exits += 1;
+        assert.ok(exits >= 2, `rooms=${rooms} (${w}x${h}) dead end at (${x},${y})`);
+      }
+    }
+    assert.equal(reachable.size, openCount);
+    assert.equal(hasWalkableArticulationPoint(walled.tiles, start), false);
+    assert.equal(isCustomMapPlayable(walled), true);
+  }
+
+  // Organic random rail network generates large branching paths with curves/forks & boosts, skipping walls/hazards/spawns
+  const railMap = generateRandomMapLayers(
+    createDefaultCustomMap(41, 31),
+    { floors: true, walls: true, blocks: true, rails: true, decorate: true, rooms: 4, shapePreset: 'bastion' },
+    'unified-bastion-seed',
+    'mixed'
+  );
+  assert.equal(isCustomMapPlayable(railMap), true);
+  assert.ok(railMap.rails.length >= 25, `Expected large organic rail network (>=25), got ${railMap.rails.length}`);
+  assert.ok(railMap.rails.some((r) => r.kind === 'boost'), 'Expected boost pads in organic rail network');
+  assert.ok(
+    railMap.rails.some((r) => r.kind === 'curve' || r.kind === 'fork'),
+    'Expected curves or forks in organic rail network'
+  );
+  for (const r of railMap.rails) {
+    assert.equal(railMap.tiles[r.gy][r.gx], TileType.EMPTY);
+    assert.equal(isMapSpawnSafeTile(r.gx, r.gy, railMap.tiles, railMap.voidMask, railMap.customSpawns), false);
+  }
+  assert.ok((railMap.props?.length ?? 0) > 0, 'Expected auto-decorations when decorate: true');
+
+  const standaloneRails = generateRandomRailNetwork(createDefaultCustomMap(35, 27), 'rail-standalone-7');
+  assert.ok(standaloneRails.rails.length >= 20);
+  assert.equal(isCustomMapPlayable(standaloneRails), true);
+});
+
+

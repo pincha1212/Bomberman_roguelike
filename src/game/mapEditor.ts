@@ -44,11 +44,26 @@ import {
   type Direction,
   type EditorRailKind,
   type GridPoint,
+  type PressureTrapKind,
   type WallThemeId,
 } from './types';
+
+export interface CustomConveyorTile {
+  gx: number;
+  gy: number;
+  dir: Direction;
+  speedPxPerSec?: number;
+}
+
+export interface CustomTrapTile {
+  gx: number;
+  gy: number;
+  kind: PressureTrapKind;
+}
 import {
   MAP_GENERATION_STYLES,
   MAP_SHAPE_PRESETS,
+  createSeededRng,
   createShapeVoidMask,
   generateBiomeFloorLayers,
   generateBiomeWallThemes,
@@ -117,6 +132,9 @@ export type ToolMode =
   | 'spawn4'
   | 'prop'
   | 'eraseProp'
+  | 'conveyor'
+  | 'trap'
+  | 'eraseMechanic'
   | 'floorTheme'
   | 'eraseFloorTheme';
 
@@ -124,8 +142,8 @@ export const CUSTOM_MAP_WIDTH = 30;
 export const CUSTOM_MAP_HEIGHT = 26;
 export const MIN_CUSTOM_MAP_WIDTH = 13;
 export const MIN_CUSTOM_MAP_HEIGHT = 13;
-export const MAX_CUSTOM_MAP_WIDTH = 50;
-export const MAX_CUSTOM_MAP_HEIGHT = 50;
+export const MAX_CUSTOM_MAP_WIDTH = 200;
+export const MAX_CUSTOM_MAP_HEIGHT = 200;
 export const MIN_EDITABLE_LEVEL = 1;
 export const MAX_EDITABLE_LEVEL = 28;
 export const EDITOR_LEVEL_SEED = 'campaign-editor-v1';
@@ -157,6 +175,8 @@ export interface CustomMapData {
   floorTheme?: WallThemeId;
   floorThemes?: (WallThemeId | null)[][];
   props?: MapProp[];
+  conveyors?: CustomConveyorTile[];
+  traps?: CustomTrapTile[];
   defaultRules?: MatchRulesetConfig;
 }
 
@@ -1372,15 +1392,66 @@ function getEditorWallAxisSpan(
   return span;
 }
 
+export interface GenerateRandomWallsOptions {
+  /** Desired architectural room count (`'auto'` scales cleanly with map area; `1` creates a single open hall). */
+  rooms?: number | 'auto';
+}
+
+function resolveRoomGridCounts(
+  width: number,
+  height: number,
+  requested: number | 'auto' | undefined
+): { cols: number; rows: number } {
+  const usableW = Math.max(1, width - 4);
+  const usableH = Math.max(1, height - 4);
+  const maxCols = Math.max(1, Math.floor(usableW / 8));
+  const maxRows = Math.max(1, Math.floor(usableH / 8));
+
+  let desired: number;
+  if (requested === undefined || requested === 'auto') {
+    const area = width * height;
+    if (area < 480) return { cols: 1, rows: 1 };
+    desired = Math.max(2, Math.min(12, Math.round(area / 360)));
+  } else {
+    desired = Math.max(1, Math.min(24, Math.floor(requested)));
+  }
+  if (desired <= 1 || (maxCols <= 1 && maxRows <= 1)) {
+    return { cols: 1, rows: 1 };
+  }
+
+  let bestCols = 1;
+  let bestRows = 1;
+  let bestScore = Infinity;
+  const targetRatio = width / Math.max(1, height);
+
+  for (let c = 1; c <= maxCols; c += 1) {
+    for (let r = 1; r <= maxRows; r += 1) {
+      const total = c * r;
+      if (total <= 1) continue;
+      const roomDiff = Math.abs(total - desired);
+      const cellRatio = (usableW / c) / Math.max(1, usableH / r);
+      const ratioPenalty = Math.abs(Math.log(Math.max(0.25, cellRatio / Math.max(0.25, targetRatio)))) * 1.4;
+      const score = roomDiff * 2.2 + ratioPenalty + (total > desired ? 0.35 : 0);
+      if (score < bestScore) {
+        bestScore = score;
+        bestCols = c;
+        bestRows = r;
+      }
+    }
+  }
+  return { cols: bestCols, rows: bestRows };
+}
+
 /**
- * Regenerates ONLY solid walls (`TileType.WALL`) using classic `(even, even)` pillars
- * plus curated acyclic pillar unions verified by Tarjan biconnectivity (`hasWalkableArticulationPoint`),
- * guaranteeing zero dead-ends, zero sealed pockets, and fluid center lanes for Bomberman & enemies.
+ * Regenerates ONLY solid walls (`TileType.WALL`) using classic `(even, even)` pillars,
+ * optional multi-room architectural dividers with wide doorways, and balanced acyclic pillar unions,
+ * guaranteeing zero dead-ends (except unavoidable irregular void corners), zero 2x2 blobs, and biconnected flow.
  */
 export function generateRandomWalls(
   map: CustomMapData,
   style: MapGenerationStyle = 'mixed',
-  seedInput?: string | number
+  seedInput?: string | number,
+  options?: GenerateRandomWallsOptions
 ): CustomMapData {
   const width = map.width;
   const height = map.height;
@@ -1395,6 +1466,8 @@ export function generateRandomWalls(
 
   ensureSolidPerimeterWalls(tiles, voidMask, map.floorTiles, map.platformOverlays);
   const { spawnPoints, spawnSafeSet } = buildSpawnSafeSet(tiles, voidMask, map.customSpawns);
+  const wallSeed = hashSeed(seedInput);
+  const rng = seedInput !== undefined ? createSeededRng(wallSeed ^ 0x9e3779b9) : Math.random;
 
   const isUnbridgedVoid = (x: number, y: number): boolean =>
     isVoidCell(voidMask, x, y) && !isCellVoidBridged(map, x, y);
@@ -1436,12 +1509,109 @@ export function generateRandomWalls(
     }
   }
 
-  // Reserve a natural open central courtyard/plaza when carving structured arenas
+  // Reserve open central courtyards/plazas scaled proportionally to arena dimensions
   const landmarkOpenPillars = hasVoidCutouts(voidMask)
     ? new Set<string>()
-    : getLandmarkCourtyardPillars(width, height, style, hashSeed(seedInput));
+    : getLandmarkCourtyardPillars(width, height, style, wallSeed);
   for (const pKey of landmarkOpenPillars) {
     reservedOpenKeys.add(pKey);
+  }
+
+  // Compute multi-room divider coordinates (even coordinates for clean Bomberman alignment)
+  const roomGrid = resolveRoomGridCounts(width, height, options?.rooms);
+  const snapEvenInterior = (val: number, maxDim: number): number => {
+    const clamped = Math.max(4, Math.min(maxDim - 5, Math.round(val)));
+    return clamped % 2 === 0 ? clamped : clamped - 1;
+  };
+
+  const divXs: number[] = [];
+  for (let c = 1; c < roomGrid.cols; c += 1) {
+    const ex = snapEvenInterior((c / roomGrid.cols) * (width - 1), width);
+    if (!divXs.includes(ex) && ex >= 4 && ex <= width - 5) divXs.push(ex);
+  }
+  const divYs: number[] = [];
+  for (let r = 1; r < roomGrid.rows; r += 1) {
+    const ey = snapEvenInterior((r / roomGrid.rows) * (height - 1), height);
+    if (!divYs.includes(ey) && ey >= 4 && ey <= height - 5) divYs.push(ey);
+  }
+
+  // Carve wide doorways (>= 2 distinct openings per room edge) along room dividers
+  const dividerBridgeKeys = new Set<string>();
+  const xBands = [1, ...divXs, width - 2];
+  const yBands = [1, ...divYs, height - 2];
+
+  const markDoorwayEvenPillar = (px: number, py: number) => {
+    reservedOpenKeys.add(`${px},${py}`);
+    reservedOpenKeys.add(`${px + 1},${py}`);
+    reservedOpenKeys.add(`${px - 1},${py}`);
+    reservedOpenKeys.add(`${px},${py + 1}`);
+    reservedOpenKeys.add(`${px},${py - 1}`);
+  };
+
+  for (const dx of divXs) {
+    for (let bi = 0; bi < yBands.length - 1; bi += 1) {
+      const yMin = yBands[bi] + 1;
+      const yMax = yBands[bi + 1] - 1;
+      const evenCandidates: number[] = [];
+      for (let py = yMin + (yMin % 2); py <= yMax; py += 2) {
+        if (py >= 2 && py <= height - 3 && !divYs.includes(py)) evenCandidates.push(py);
+      }
+      const doors = new Set<number>();
+      if (evenCandidates.length > 0) {
+        const idxA = Math.min(
+          evenCandidates.length - 1,
+          Math.max(0, Math.floor(evenCandidates.length * (0.28 + rng() * 0.14)))
+        );
+        const idxB = Math.min(
+          evenCandidates.length - 1,
+          Math.max(0, Math.floor(evenCandidates.length * (0.68 + rng() * 0.14)))
+        );
+        doors.add(evenCandidates[idxA]);
+        if (evenCandidates.length >= 2) {
+          doors.add(evenCandidates[idxB === idxA ? (idxA + 1) % evenCandidates.length : idxB]);
+        }
+        for (const doorY of doors) {
+          markDoorwayEvenPillar(dx, doorY);
+        }
+      }
+      for (let oy = Math.max(3, yMin); oy <= Math.min(height - 4, yMax); oy += 2) {
+        if (reservedOpenKeys.has(`${dx},${oy}`)) continue;
+        dividerBridgeKeys.add(`${dx},${oy}`);
+      }
+    }
+  }
+
+  for (const dy of divYs) {
+    for (let bi = 0; bi < xBands.length - 1; bi += 1) {
+      const xMin = xBands[bi] + 1;
+      const xMax = xBands[bi + 1] - 1;
+      const evenCandidates: number[] = [];
+      for (let px = xMin + (xMin % 2); px <= xMax; px += 2) {
+        if (px >= 2 && px <= width - 3 && !divXs.includes(px)) evenCandidates.push(px);
+      }
+      const doors = new Set<number>();
+      if (evenCandidates.length > 0) {
+        const idxA = Math.min(
+          evenCandidates.length - 1,
+          Math.max(0, Math.floor(evenCandidates.length * (0.28 + rng() * 0.14)))
+        );
+        const idxB = Math.min(
+          evenCandidates.length - 1,
+          Math.max(0, Math.floor(evenCandidates.length * (0.68 + rng() * 0.14)))
+        );
+        doors.add(evenCandidates[idxA]);
+        if (evenCandidates.length >= 2) {
+          doors.add(evenCandidates[idxB === idxA ? (idxA + 1) % evenCandidates.length : idxB]);
+        }
+        for (const doorX of doors) {
+          markDoorwayEvenPillar(doorX, dy);
+        }
+      }
+      for (let ox = Math.max(3, xMin); ox <= Math.min(width - 4, xMax); ox += 2) {
+        if (reservedOpenKeys.has(`${ox},${dy}`)) continue;
+        dividerBridgeKeys.add(`${ox},${dy}`);
+      }
+    }
   }
 
   const touchesVoidPerimeter = (x: number, y: number): boolean =>
@@ -1461,7 +1631,6 @@ export function generateRandomWalls(
     for (let x = 2; x < width - 2; x += 2) {
       if (isBorderOrVoidWall(x, y)) continue;
       if (reservedOpenKeys.has(`${x},${y}`)) continue;
-      // Avoid crowding carved void walls where a pillar would create a 1-tile pinch
       if (hasVoidCutouts(voidMask) && touchesVoidPerimeter(x, y)) continue;
       tiles[y][x] = TileType.WALL;
       rotations[y][x] = 0;
@@ -1542,17 +1711,28 @@ export function generateRandomWalls(
     }
   }
 
-  // 3. Add tasteful acyclic wall unions between adjacent pillars, avoiding dead ends,
-  //    2x2 wall blobs, long center barriers, and cut-vertices.
-  const centerX = Math.floor(width / 2);
-  const centerY = Math.floor(height / 2);
+  // 3. Add multi-room dividers + balanced acyclic wall unions between adjacent pillars,
+  //    avoiding dead ends, 2x2 wall blobs, enclosed loops, and cut-vertices.
   const parent = new Map<string, string>();
   const compSize = new Map<string, number>();
+  const BORDER_ROOT = '__BORDER__';
+  parent.set(BORDER_ROOT, BORDER_ROOT);
+  compSize.set(BORDER_ROOT, 1);
+
   for (const p of placedPillars) {
     if (tiles[p.y][p.x] !== TileType.WALL) continue;
     const k = `${p.x},${p.y}`;
-    parent.set(k, k);
-    compSize.set(k, 1);
+    const touchesOuter =
+      isBorderOrVoidWall(p.x - 1, p.y) ||
+      isBorderOrVoidWall(p.x + 1, p.y) ||
+      isBorderOrVoidWall(p.x, p.y - 1) ||
+      isBorderOrVoidWall(p.x, p.y + 1);
+    if (touchesOuter) {
+      parent.set(k, BORDER_ROOT);
+    } else {
+      parent.set(k, k);
+      compSize.set(k, 1);
+    }
   }
 
   const findRoot = (k: string): string => {
@@ -1577,43 +1757,112 @@ export function generateRandomWalls(
     cx: number;
     cy: number;
     horiz: boolean;
+    isDivider: boolean;
   }
 
-  const candidates: EditorBridgeCandidate[] = [];
+  const dividerCandidates: EditorBridgeCandidate[] = [];
+  const regularCandidates: EditorBridgeCandidate[] = [];
   for (let y = 2; y < height - 2; y += 2) {
     for (let x = 2; x < width - 4; x += 2) {
       if (tiles[y][x] === TileType.WALL && tiles[y][x + 2] === TileType.WALL) {
-        candidates.push({ bx: x + 1, by: y, ax: x, ay: y, cx: x + 2, cy: y, horiz: true });
+        const isDiv = dividerBridgeKeys.has(`${x + 1},${y}`);
+        const cand: EditorBridgeCandidate = {
+          bx: x + 1,
+          by: y,
+          ax: x,
+          ay: y,
+          cx: x + 2,
+          cy: y,
+          horiz: true,
+          isDivider: isDiv,
+        };
+        if (isDiv) dividerCandidates.push(cand);
+        else regularCandidates.push(cand);
       }
     }
   }
   for (let y = 2; y < height - 4; y += 2) {
     for (let x = 2; x < width - 2; x += 2) {
       if (tiles[y][x] === TileType.WALL && tiles[y + 2][x] === TileType.WALL) {
-        candidates.push({ bx: x, by: y + 1, ax: x, ay: y, cx: x, cy: y + 2, horiz: false });
+        const isDiv = dividerBridgeKeys.has(`${x},${y + 1}`);
+        const cand: EditorBridgeCandidate = {
+          bx: x,
+          by: y + 1,
+          ax: x,
+          ay: y,
+          cx: x,
+          cy: y + 2,
+          horiz: false,
+          isDivider: isDiv,
+        };
+        if (isDiv) dividerCandidates.push(cand);
+        else regularCandidates.push(cand);
       }
     }
   }
 
-  for (let i = candidates.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    const tmp = candidates[i];
-    candidates[i] = candidates[j];
-    candidates[j] = tmp;
+  for (let i = regularCandidates.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = regularCandidates[i];
+    regularCandidates[i] = regularCandidates[j];
+    regularCandidates[j] = tmp;
   }
 
   const baseBiconnected = !hasWalkableArticulationPoint(tiles, startSpawn);
   const baseReachableCount = getReachableNonWallTiles(tiles, startSpawn).size;
-  const pillarCount = parent.size;
-  const maxStraightSpan = Math.max(5, Math.min(9, Math.floor(Math.min(width, height) / 3)));
-  const targetUnions = Math.max(10, Math.round(pillarCount * 0.62));
-  const maxClusterPillars = Math.max(12, Math.round(pillarCount * 0.35));
-  const maxPerQuadrant = Math.max(8, Math.ceil(targetUnions * 0.45));
-  const quadrantCounts = [0, 0, 0, 0];
-  let unionsPlaced = 0;
+  const pillarCount = parent.size - 1;
+  const useLocalBiconnectCheck = width * height > 1600;
+  const maxRegularSpan = Math.max(5, Math.min(9, Math.floor(Math.min(width, height) / 3)));
+  const maxDividerSpan = Math.max(7, Math.min(13, Math.floor(Math.max(width, height) * 0.45)));
+  const targetRegularUnions = Math.max(8, Math.round(pillarCount * (roomGrid.cols * roomGrid.rows > 1 ? 0.38 : 0.62)));
+  const maxClusterPillars = Math.max(12, Math.round(pillarCount * (roomGrid.cols * roomGrid.rows > 1 ? 0.25 : 0.35)));
+
+  // Balanced distribution across visual sectors/rooms
+  const sectorCols = Math.max(2, roomGrid.cols);
+  const sectorRows = Math.max(2, roomGrid.rows);
+  const totalSectors = sectorCols * sectorRows;
+  const maxPerSector = Math.max(6, Math.ceil((targetRegularUnions / totalSectors) * 1.45));
+  const sectorCounts = new Int32Array(totalSectors);
+  const acceptedBridges: Array<{ bx: number; by: number }> = [];
+
+  const localNeighborsRemainConnected = (bx: number, by: number): boolean => {
+    const walkStarts: Array<{ x: number; y: number }> = [];
+    for (const [ox, oy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = bx + ox;
+      const ny = by + oy;
+      if (nx > 0 && ny > 0 && nx < width - 1 && ny < height - 1 && tiles[ny][nx] !== TileType.WALL) {
+        walkStarts.push({ x: nx, y: ny });
+      }
+    }
+    if (walkStarts.length <= 1) return true;
+    const minX = Math.max(1, bx - 4);
+    const maxX = Math.min(width - 2, bx + 4);
+    const minY = Math.max(1, by - 4);
+    const maxY = Math.min(height - 2, by + 4);
+    const seen = new Set<string>();
+    const q: Array<{ x: number; y: number }> = [walkStarts[0]];
+    seen.add(`${walkStarts[0].x},${walkStarts[0].y}`);
+    let reached = 1;
+    const targetSet = new Set(walkStarts.map((p) => `${p.x},${p.y}`));
+    while (q.length > 0 && reached < targetSet.size) {
+      const cur = q.shift()!;
+      for (const [ox, oy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = cur.x + ox;
+        const ny = cur.y + oy;
+        if (nx < minX || nx > maxX || ny < minY || ny > maxY) continue;
+        if (tiles[ny][nx] === TileType.WALL) continue;
+        const k = `${nx},${ny}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        if (targetSet.has(k)) reached += 1;
+        q.push({ x: nx, y: ny });
+      }
+    }
+    return reached === targetSet.size;
+  };
 
   const tryPlaceBridge = (bridge: EditorBridgeCandidate): boolean => {
-    const { bx, by, ax, ay, cx: px2, cy: py2, horiz } = bridge;
+    const { bx, by, ax, ay, cx: px2, cy: py2, horiz, isDivider } = bridge;
     if (isBorderOrVoidWall(bx, by)) return false;
     if (reservedOpenKeys.has(`${bx},${by}`)) return false;
     if (tiles[by][bx] === TileType.WALL) return false;
@@ -1625,13 +1874,14 @@ export function generateRandomWalls(
 
     const sizeA = compSize.get(rootA) ?? 1;
     const sizeB = compSize.get(rootB) ?? 1;
-    if (sizeA + sizeB > maxClusterPillars) return false;
+    if (!isDivider && sizeA + sizeB > maxClusterPillars) return false;
 
     const prevTile = tiles[by][bx];
     tiles[by][bx] = TileType.WALL;
 
+    const maxSpan = isDivider ? maxDividerSpan : maxRegularSpan;
     if (
-      getEditorWallAxisSpan(tiles, voidMask, bx, by, horiz ? 1 : 0, horiz ? 0 : 1) > maxStraightSpan ||
+      getEditorWallAxisSpan(tiles, voidMask, bx, by, horiz ? 1 : 0, horiz ? 0 : 1) > maxSpan ||
       createsActive2x2WallBlob(tiles, voidMask, bx, by)
     ) {
       tiles[by][bx] = prevTile;
@@ -1650,7 +1900,12 @@ export function generateRandomWalls(
       }
     }
 
-    if (baseBiconnected) {
+    if (useLocalBiconnectCheck) {
+      if (!localNeighborsRemainConnected(bx, by)) {
+        tiles[by][bx] = prevTile;
+        return false;
+      }
+    } else if (baseBiconnected) {
       if (hasWalkableArticulationPoint(tiles, startSpawn)) {
         tiles[by][bx] = prevTile;
         return false;
@@ -1661,25 +1916,45 @@ export function generateRandomWalls(
     }
 
     rotations[by][bx] = 0;
-    parent.set(rootB, rootA);
-    compSize.set(rootA, sizeA + sizeB);
+    const keptRoot = rootA === BORDER_ROOT ? BORDER_ROOT : rootA;
+    const mergedRoot = keptRoot === rootA ? rootB : rootA;
+    parent.set(mergedRoot, keptRoot);
+    compSize.set(keptRoot, sizeA + sizeB);
+    acceptedBridges.push({ bx, by });
     return true;
   };
 
-  for (const cand of candidates) {
-    if (unionsPlaced >= targetUnions) break;
-    const q = (cand.bx >= centerX ? 1 : 0) + (cand.by >= centerY ? 2 : 0);
-    if (quadrantCounts[q] >= maxPerQuadrant) continue;
+  // Place room dividers first so room silhouettes read clearly
+  for (const cand of dividerCandidates) {
+    tryPlaceBridge(cand);
+  }
+
+  // Place balanced interior pillar clusters evenly across sectors/rooms
+  let regularPlaced = 0;
+  for (const cand of regularCandidates) {
+    if (regularPlaced >= targetRegularUnions) break;
+    const sc = Math.min(sectorCols - 1, Math.floor((cand.bx / width) * sectorCols));
+    const sr = Math.min(sectorRows - 1, Math.floor((cand.by / height) * sectorRows));
+    const sIdx = sr * sectorCols + sc;
+    if (sectorCounts[sIdx] >= maxPerSector) continue;
     if (tryPlaceBridge(cand)) {
-      unionsPlaced += 1;
-      quadrantCounts[q] += 1;
+      regularPlaced += 1;
+      sectorCounts[sIdx] += 1;
+    }
+  }
+
+  // Final safety pass on large maps using fast local check: peel back any bridge that created a cut-vertex
+  if (useLocalBiconnectCheck && baseBiconnected && hasWalkableArticulationPoint(tiles, startSpawn)) {
+    for (let i = acceptedBridges.length - 1; i >= 0; i -= 1) {
+      const b = acceptedBridges[i];
+      tiles[b.by][b.bx] = TileType.EMPTY;
+      if (!hasWalkableArticulationPoint(tiles, startSpawn)) break;
     }
   }
 
   ensureSolidPerimeterWalls(tiles, voidMask, map.floorTiles, map.platformOverlays);
   const rails = map.rails.filter((r) => tiles[r.gy]?.[r.gx] === TileType.EMPTY);
 
-  const wallSeed = hashSeed(seedInput);
   const wallThemes = cloneWallThemeGrid(map);
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
@@ -1780,15 +2055,19 @@ export interface RandomGenerationLayers {
   floors: boolean;
   walls: boolean;
   blocks: boolean;
+  rails?: boolean;
+  decorate?: boolean;
   shapeAndSize?: boolean;
+  shapePreset?: MapShapePreset | 'auto';
+  rooms?: number | 'auto';
 }
 
 /**
- * Regenerates any chosen combination of layers (`floors`, `walls`, `blocks`, and optionally
- * `shapeAndSize` to vary arena dimensions and carved silhouette):
+ * Regenerates any chosen combination of layers (`floors`, `walls`, `blocks`, `rails`, `decorate`,
+ * `shapePreset`, `rooms`, and optionally `shapeAndSize` to vary arena dimensions & silhouette):
  * - Unselected layers keep their existing tiles/floors intact.
  * - Generates coherent multi-zone districts with 47-tile autotile borders & stair connectors.
- * - When `walls` regenerates without `floors`, existing autotile paths & edge overlays adapt cleanly.
+ * - When `rails` is active, builds organic, large meandering minecart tracks with curves, forks & boost pads.
  */
 export function generateRandomMapLayers(
   map: CustomMapData,
@@ -1796,7 +2075,16 @@ export function generateRandomMapLayers(
   seedInput?: string | number,
   style: MapGenerationStyle = 'mixed'
 ): CustomMapData {
-  if (!layers.floors && !layers.walls && !layers.blocks && !layers.shapeAndSize) {
+  const hasExplicitShape = Boolean(layers.shapePreset && layers.shapePreset !== 'auto');
+  if (
+    !layers.floors &&
+    !layers.walls &&
+    !layers.blocks &&
+    !layers.rails &&
+    !layers.decorate &&
+    !layers.shapeAndSize &&
+    !hasExplicitShape
+  ) {
     return map;
   }
 
@@ -1805,15 +2093,18 @@ export function generateRandomMapLayers(
 
   if (layers.shapeAndSize) {
     const dimRng = hashSeed(`${String(effectiveSeed)}|dim`);
-    const widthChoices = [21, 23, 25, 27, 29];
-    const heightChoices = [17, 19, 21, 23];
+    const widthChoices = [23, 27, 31, 35, 41];
+    const heightChoices = [19, 23, 27, 31];
     const targetW = widthChoices[dimRng % widthChoices.length] ?? map.width;
     const targetH = heightChoices[(dimRng >>> 4) % heightChoices.length] ?? map.height;
-    const shapeChoices = MAP_SHAPE_PRESETS;
     const chosenShape =
-      shapeChoices[(dimRng >>> 8) % shapeChoices.length]?.id ?? 'rect';
+      layers.shapePreset && layers.shapePreset !== 'auto'
+        ? layers.shapePreset
+        : (MAP_SHAPE_PRESETS[(dimRng >>> 8) % MAP_SHAPE_PRESETS.length]?.id ?? 'rect');
     baseMap = resizeCustomMap(baseMap, targetW, targetH);
     baseMap = applyMapShapePreset(baseMap, chosenShape);
+  } else if (layers.shapePreset && layers.shapePreset !== 'auto') {
+    baseMap = applyMapShapePreset(baseMap, layers.shapePreset);
   }
 
   const voidMask = baseMap.voidMask
@@ -1828,7 +2119,7 @@ export function generateRandomMapLayers(
     floorRotations: baseMap.floorRotations.map((row) => [...row]),
     platformOverlays: compactPlatformOverlays(clonePlatformOverlayGrid(baseMap)),
     voidMask,
-    rails: baseMap.rails.map((r) => ({ ...r })),
+    rails: layers.rails ? [] : baseMap.rails.map((r) => ({ ...r })),
   };
 
   if (layers.walls) {
@@ -1841,16 +2132,18 @@ export function generateRandomMapLayers(
         ),
       };
     }
-    current = generateRandomWalls(current, style, seedInput);
+    current = generateRandomWalls(current, style, seedInput, { rooms: layers.rooms ?? 'auto' });
   }
 
-  // Generate floors BEFORE blocks when both are active so destructible blocks adapt
-  // directly to the new terraces, gardens, water channels, and bridges!
+  // Generate floors BEFORE rails & blocks so tracks and blocks adapt directly to water/lava & terraces
   if (layers.floors) {
     current = generateRandomFloors(current, seedInput, style);
   } else if (layers.walls) {
-    // Adapt existing autotile roads, wide plazas & edge overlays cleanly around newly generated walls
     current = connectAllMapPaths(current);
+  }
+
+  if (layers.rails) {
+    current = generateRandomRailNetwork(current, `${String(effectiveSeed)}|rails`);
   }
 
   if (layers.blocks) {
@@ -1906,10 +2199,29 @@ export function generateRandomMapLayers(
         current.floorRotations,
         current.platformOverlays
       );
-  return {
+
+  current = {
     ...current,
     ...(edgeStairs ? { edgeStairs } : { edgeStairs: undefined }),
   };
+
+  if (layers.decorate) {
+    current = autoDecorateCustomMap(current, hashSeed(`${String(effectiveSeed)}|deco`));
+  } else if (current.props && current.props.length > 0) {
+    const cleaned = sanitizeMapProps(
+      current.props,
+      current.width,
+      current.height,
+      current.tiles,
+      current.voidMask
+    );
+    current = {
+      ...current,
+      props: cleaned && cleaned.length > 0 ? cleaned : undefined,
+    };
+  }
+
+  return current;
 }
 
 export function generateRandomMapContent(
@@ -2574,6 +2886,63 @@ export function normalizeCustomMapData(value: unknown): CustomMapData | null {
   }
 
   const props = sanitizeMapProps((c as { props?: unknown }).props, width, height, tiles, voidMask);
+  const rawConveyors = (c as { conveyors?: unknown }).conveyors;
+  const conveyors: CustomConveyorTile[] = Array.isArray(rawConveyors)
+    ? rawConveyors
+        .filter((item): item is CustomConveyorTile => {
+          if (!item || typeof item !== 'object') return false;
+          const m = item as Record<string, unknown>;
+          const gx = m.gx;
+          const gy = m.gy;
+          const dir = m.dir;
+          return (
+            typeof gx === 'number' &&
+            typeof gy === 'number' &&
+            Number.isInteger(gx) &&
+            Number.isInteger(gy) &&
+            gx > 0 &&
+            gy > 0 &&
+            gx < width - 1 &&
+            gy < height - 1 &&
+            (dir === 'up' || dir === 'down' || dir === 'left' || dir === 'right') &&
+            tiles[gy]?.[gx] === TileType.EMPTY &&
+            !voidMask[gy]?.[gx]
+          );
+        })
+        .map((m) => ({
+          gx: m.gx,
+          gy: m.gy,
+          dir: m.dir,
+          ...(typeof m.speedPxPerSec === 'number' && Number.isFinite(m.speedPxPerSec)
+            ? { speedPxPerSec: Math.max(60, Math.min(240, Math.round(m.speedPxPerSec))) }
+            : {}),
+        }))
+    : [];
+  const rawTraps = (c as { traps?: unknown }).traps;
+  const traps: CustomTrapTile[] = Array.isArray(rawTraps)
+    ? rawTraps
+        .filter((item): item is CustomTrapTile => {
+          if (!item || typeof item !== 'object') return false;
+          const m = item as Record<string, unknown>;
+          const gx = m.gx;
+          const gy = m.gy;
+          const kind = m.kind;
+          return (
+            typeof gx === 'number' &&
+            typeof gy === 'number' &&
+            Number.isInteger(gx) &&
+            Number.isInteger(gy) &&
+            gx > 0 &&
+            gy > 0 &&
+            gx < width - 1 &&
+            gy < height - 1 &&
+            (kind === 'spikes' || kind === 'frost' || kind === 'boost') &&
+            tiles[gy]?.[gx] === TileType.EMPTY &&
+            !voidMask[gy]?.[gx]
+          );
+        })
+        .map((m) => ({ gx: m.gx, gy: m.gy, kind: m.kind }))
+    : [];
   const defaultRules = normalizeMatchRuleset((c as { defaultRules?: unknown }).defaultRules);
 
   const name = typeof c.name === 'string' ? c.name.trim().slice(0, 32) : '';
@@ -2598,6 +2967,8 @@ export function normalizeCustomMapData(value: unknown): CustomMapData | null {
     ...(floorTheme ? { floorTheme } : {}),
     ...(floorThemesGrid ? { floorThemes: floorThemesGrid } : {}),
     ...(props ? { props } : {}),
+    ...(conveyors.length > 0 ? { conveyors } : {}),
+    ...(traps.length > 0 ? { traps } : {}),
     ...(defaultRules ? { defaultRules } : {}),
   };
 }
@@ -2655,6 +3026,9 @@ export interface MapEditorCellActionOptions {
   selectedFloorKey?: AnyFloorTileKey;
   selectedFloorTheme?: WallThemeId;
   selectedPropKind?: MapPropKind;
+  selectedConveyorDir?: Direction;
+  selectedConveyorSpeed?: number;
+  selectedTrapKind?: PressureTrapKind;
   rotation?: TileRotation;
   autoConnectOrtho?: boolean;
   autoConnectRails?: boolean;
@@ -2833,6 +3207,80 @@ export function applyMapEditorCellAction(
     const nextProps = prevProps.filter((p) => !(p.gx === x && p.gy === y));
     if (nextProps.length === prevProps.length) return { next: null };
     return { next: { ...current, props: nextProps.length > 0 ? nextProps : undefined } };
+  }
+
+  if (mode === 'conveyor') {
+    if (x <= 0 || y <= 0 || x >= current.width - 1 || y >= current.height - 1) {
+      return { next: null, notice: 'No se pueden colocar cintas en el borde exterior.' };
+    }
+    if (cellIsVoid || current.tiles[y][x] !== TileType.EMPTY) {
+      return { next: null, notice: 'Las cintas solo van en casillas transitables vacías.' };
+    }
+    const dir: Direction =
+      opts.selectedConveyorDir ?? (rotation === 0 ? 'up' : rotation === 1 ? 'right' : rotation === 2 ? 'down' : 'left');
+    const speedPxPerSec =
+      typeof opts.selectedConveyorSpeed === 'number' && Number.isFinite(opts.selectedConveyorSpeed)
+        ? Math.max(60, Math.min(240, Math.round(opts.selectedConveyorSpeed)))
+        : 112;
+    const prevBelts = current.conveyors ?? [];
+    const existing = prevBelts.find((b) => b.gx === x && b.gy === y);
+    if (existing && existing.dir === dir && (existing.speedPxPerSec ?? 112) === speedPxPerSec) {
+      return { next: null };
+    }
+    const nextBelts: CustomConveyorTile[] = [
+      ...prevBelts.filter((b) => !(b.gx === x && b.gy === y)),
+      { gx: x, gy: y, dir, speedPxPerSec },
+    ];
+    const nextTraps = (current.traps ?? []).filter((t) => !(t.gx === x && t.gy === y));
+    return {
+      next: {
+        ...current,
+        conveyors: nextBelts,
+        traps: nextTraps.length > 0 ? nextTraps : undefined,
+      },
+    };
+  }
+
+  if (mode === 'trap') {
+    if (x <= 0 || y <= 0 || x >= current.width - 1 || y >= current.height - 1) {
+      return { next: null, notice: 'No se pueden colocar trampas o placas en el borde exterior.' };
+    }
+    if (cellIsVoid || current.tiles[y][x] !== TileType.EMPTY) {
+      return { next: null, notice: 'Las placas y trampas solo van en casillas vacías.' };
+    }
+    const kind: PressureTrapKind = opts.selectedTrapKind ?? 'boost';
+    const prevTraps = current.traps ?? [];
+    const existing = prevTraps.find((t) => t.gx === x && t.gy === y);
+    if (existing && existing.kind === kind) return { next: null };
+    const nextTraps: CustomTrapTile[] = [
+      ...prevTraps.filter((t) => !(t.gx === x && t.gy === y)),
+      { gx: x, gy: y, kind },
+    ];
+    const nextBelts = (current.conveyors ?? []).filter((b) => !(b.gx === x && b.gy === y));
+    return {
+      next: {
+        ...current,
+        traps: nextTraps,
+        conveyors: nextBelts.length > 0 ? nextBelts : undefined,
+      },
+    };
+  }
+
+  if (mode === 'eraseMechanic') {
+    const prevBelts = current.conveyors ?? [];
+    const prevTraps = current.traps ?? [];
+    const nextBelts = prevBelts.filter((b) => !(b.gx === x && b.gy === y));
+    const nextTraps = prevTraps.filter((t) => !(t.gx === x && t.gy === y));
+    if (nextBelts.length === prevBelts.length && nextTraps.length === prevTraps.length) {
+      return { next: null };
+    }
+    return {
+      next: {
+        ...current,
+        conveyors: nextBelts.length > 0 ? nextBelts : undefined,
+        traps: nextTraps.length > 0 ? nextTraps : undefined,
+      },
+    };
   }
 
   if (mode === 'floorTheme') {
@@ -4170,6 +4618,164 @@ export function clearAllDestructibleBlocks(map: CustomMapData): {
   );
   if (removed === 0) return { next: null, removed: 0 };
   return { next: { ...map, tiles }, removed };
+}
+
+/**
+ * Generates an organic, meandering, branching large minecart rail network scaled to map size
+ * (similar in visual flow to water/lava channels), with curved bends, T-forks, and periodic boost pads.
+ */
+export function generateRandomRailNetwork(
+  map: CustomMapData,
+  seedInput?: string | number
+): CustomMapData {
+  const { width, height } = map;
+  const seed = hashSeed(seedInput);
+  const rng = seedInput !== undefined ? createSeededRng(seed ^ 0x4b1d5a29) : Math.random;
+  const tiles = map.tiles.map((row) => [...row]);
+  const spawnSafeKeys = new Set(
+    getMapSpawnSafeTiles(tiles, map.voidMask, map.customSpawns).map((p) => `${p.x},${p.y}`)
+  );
+
+  const isEligible = (x: number, y: number): boolean => {
+    if (x <= 1 || y <= 1 || x >= width - 2 || y >= height - 2) return false;
+    if (isVoidCell(map.voidMask, x, y) && !isCellVoidBridged(map, x, y)) return false;
+    if (tiles[y]?.[x] === TileType.WALL) return false;
+    if (spawnSafeKeys.has(`${x},${y}`)) return false;
+    if (isHazardousFloorKey(map.floorTiles[y]?.[x] ?? null, map.platformOverlays?.[y]?.[x] ?? null)) {
+      return false;
+    }
+    return true;
+  };
+
+  const occupied = new Set<string>();
+  const wouldForm2x2RailBlob = (x: number, y: number): boolean => {
+    for (const [ox, oy] of [[-1, -1], [0, -1], [-1, 0], [0, 0]]) {
+      let c = 0;
+      for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+        const cx = x + ox + dx;
+        const cy = y + oy + dy;
+        if ((cx === x && cy === y) || occupied.has(`${cx},${cy}`)) c += 1;
+      }
+      if (c >= 4) return true;
+    }
+    return false;
+  };
+
+  const dirs: ReadonlyArray<{ dx: number; dy: number }> = [
+    { dx: 1, dy: 0 },
+    { dx: 0, dy: 1 },
+    { dx: -1, dy: 0 },
+    { dx: 0, dy: -1 },
+  ];
+
+  const targetTiles = Math.max(
+    18,
+    Math.min(Math.floor(width * height * 0.16), Math.round((width + height) * 1.55))
+  );
+  const pathList: GridPoint[] = [];
+
+  const pickStart = (nearBranch: boolean): { pt: GridPoint; dirIdx: number } | null => {
+    if (nearBranch && pathList.length > 4) {
+      for (let t = 0; t < 24; t += 1) {
+        const anchor = pathList[Math.floor(rng() * pathList.length)];
+        const dOrder = [0, 1, 2, 3].sort(() => rng() - 0.5);
+        for (const d of dOrder) {
+          const nx = anchor.x + dirs[d].dx;
+          const ny = anchor.y + dirs[d].dy;
+          const nx2 = anchor.x + dirs[d].dx * 2;
+          const ny2 = anchor.y + dirs[d].dy * 2;
+          if (
+            !occupied.has(`${nx},${ny}`) &&
+            isEligible(nx, ny) &&
+            isEligible(nx2, ny2) &&
+            !wouldForm2x2RailBlob(nx, ny)
+          ) {
+            return { pt: { x: nx, y: ny }, dirIdx: d };
+          }
+        }
+      }
+    }
+
+    for (let t = 0; t < 160; t += 1) {
+      const sx = 2 + Math.floor(rng() * Math.max(1, width - 4));
+      const sy = 2 + Math.floor(rng() * Math.max(1, height - 4));
+      if (!occupied.has(`${sx},${sy}`) && isEligible(sx, sy) && !wouldForm2x2RailBlob(sx, sy)) {
+        return { pt: { x: sx, y: sy }, dirIdx: Math.floor(rng() * 4) };
+      }
+    }
+    return null;
+  };
+
+  const trunkCount = Math.max(2, Math.min(5, Math.round((width + height) / 26)));
+  const maxPerWalker = Math.max(10, Math.ceil((targetTiles * 1.1) / trunkCount));
+
+  for (let w = 0; w < trunkCount && occupied.size < targetTiles; w += 1) {
+    const start = pickStart(w > 0 && rng() < 0.72);
+    if (!start) continue;
+
+    let cx = start.pt.x;
+    let cy = start.pt.y;
+    let dirIdx = start.dirIdx;
+    let straightRun = 1;
+    occupied.add(`${cx},${cy}`);
+    pathList.push({ x: cx, y: cy });
+    tiles[cy][cx] = TileType.EMPTY;
+
+    for (let step = 0; step < maxPerWalker && occupied.size < targetTiles; step += 1) {
+      const leftIdx = (dirIdx + 3) % 4;
+      const rightIdx = (dirIdx + 1) % 4;
+      // Encourage smooth 2-5 cell runs before sweeping organic curves (like meandering channels)
+      const turnBias = straightRun >= 4 ? 0.52 : straightRun >= 2 ? 0.28 : 0.08;
+      const turnFirst = rng() < turnBias;
+      const turnOrder = rng() < 0.5 ? [leftIdx, rightIdx] : [rightIdx, leftIdx];
+      const candidates = turnFirst ? [...turnOrder, dirIdx] : [dirIdx, ...turnOrder];
+
+      let stepped = false;
+      for (const nextDir of candidates) {
+        const nx = cx + dirs[nextDir].dx;
+        const ny = cy + dirs[nextDir].dy;
+        if (!isEligible(nx, ny)) continue;
+        if (occupied.has(`${nx},${ny}`)) {
+          // Allow occasional loop closure if separated by > 4 steps and no 2x2 blob
+          if (step > 4 && !wouldForm2x2RailBlob(nx, ny) && rng() < 0.35) {
+            stepped = false;
+            break;
+          }
+          continue;
+        }
+        if (wouldForm2x2RailBlob(nx, ny)) continue;
+
+        occupied.add(`${nx},${ny}`);
+        pathList.push({ x: nx, y: ny });
+        tiles[ny][nx] = TileType.EMPTY;
+        straightRun = nextDir === dirIdx ? straightRun + 1 : 1;
+        cx = nx;
+        cy = ny;
+        dirIdx = nextDir;
+        stepped = true;
+        break;
+      }
+      if (!stepped) break;
+    }
+  }
+
+  if (pathList.length < 4) {
+    return map;
+  }
+
+  const boostInterval = Math.max(9, Math.floor(pathList.length / Math.max(2, Math.min(8, Math.round(pathList.length / 12)))));
+  const rawRails: CustomRailTile[] = pathList.map((pt, idx) => ({
+    gx: pt.x,
+    gy: pt.y,
+    kind: idx > 2 && idx % boostInterval === 3 ? 'boost' : 'straight',
+    rotation: 0,
+  }));
+  const rails = autoConnectCustomRails(rawRails);
+  return {
+    ...map,
+    tiles,
+    rails,
+  };
 }
 
 export function generatePerimeterRailLoop(map: CustomMapData): BulkEditResult {

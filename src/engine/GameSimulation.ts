@@ -34,15 +34,47 @@ import {
 } from '../game/modes';
 import {
   CONVEYOR_ENTITY_SPEED_MULT,
+  TRAP_BOOST_BOMB_SPEED,
+  TRAP_BOOST_BUFF_MS,
+  TRAP_COOLDOWN_MS,
   TRAP_FROST_BOMB_EXTEND_MS,
   TRAP_FROST_STUN_MS,
   TRAP_SPIKE_BOMB_FUSE_MS,
+  type ConveyorCarryState,
   directionToVector,
-  findConveyorAtTile,
   generateArenaMechanics,
+  pickBoostTrapDirection,
+  stepConveyorCarryEntity,
   stepConveyorPushBomb,
   stepPressureTrap,
 } from '../game/arenaMechanics';
+import {
+  createBossTelegraphZone,
+  getBossTelegraphSpec,
+  stepBossTelegraphs,
+  type BossTelegraphZone,
+} from '../game/bossTelegraphs';
+import {
+  BOSS_DEFEAT_DURATION_MS,
+  ENEMY_DEFEAT_DURATION_MS,
+  PET_HURT_DEFEAT_MS,
+  PLAYER_DEFEAT_DURATION_MS,
+  createMountTransitionState,
+  stepMountTransitionState,
+} from '../game/entityAnims';
+import {
+  ITEM_BURN_IMMUNE_MS,
+  RUBBER_MAX_BOUNCES,
+  SKULL_CURSE_META,
+  computeLineBombPlacements,
+  createSkullCurse,
+  invertDirection,
+  pickRandomSkullCurse,
+  reflectRubberBombVelocity,
+  shouldExplosionBurnPickup,
+  stepSkullCurse,
+  stopOwnedSlidingBombs,
+} from '../game/classicMechanics';
 import {
   BOSS_STAGE_INTERVAL,
   CLASSIC_ARENA_PALETTE,
@@ -59,6 +91,7 @@ import {
   BOSS_CONFIG,
   ENEMY_BASE_STATS,
   ENEMY_BEHAVIOR_PARAMS,
+  canBossWalkDirect,
   canOccupyRect,
   canOccupyTile,
   chooseEnemyDirection,
@@ -76,7 +109,11 @@ import {
   getBotPersonalityForPlayerIndex,
   getBotReachableDistanceMap,
   findBotSupportTile,
+  findBestRescueApproachTile,
+  getBotRescueScoreBonus,
   getBotTargetPriority,
+  shouldBotCommitToRescue,
+  shouldBotHoldForRescue,
   isSafeEntitySpawnTile,
   findThrowLandingTile,
   findTrampolineLandingTile,
@@ -85,12 +122,24 @@ import {
   getEnemyBiomeProfile,
   getPlayerSpawnSafetyZoneBlockedTiles,
   isOutsidePlayerSpawnSafetyZones,
+  isBossOverWall,
   isBossStage,
-  isMiniBossStage,
+  moveBossSmoothly,
   movePlayerWithCornerAssist,
   pickEnemyBehavior,
   resolvePlayablePlayerSpawns,
 } from '../game/rules';
+import {
+  buildDeathEchoSnapshotFromPlayer,
+  clearDeathEchoSnapshot,
+  computeDeathEchoCombatStats,
+  isAdventureDeathEchoMode,
+  loadDeathEchoSnapshot,
+  mergeRestoredPlayerStats,
+  saveDeathEchoSnapshot,
+  shouldSpawnDeathEchoOnLevel,
+  type DeathEchoSnapshot,
+} from '../game/deathEcho';
 import {
   PET_VARIANTS,
   awardPetXp,
@@ -112,9 +161,12 @@ import {
   cycleActiveBombVariant,
   findClusterScatterTiles,
   getChainCascadeDelayMs,
-  getEffectiveBombRange,
+  getChainSlowMoSpec,
   hasBombAmmo,
+  isThermalShockBombPair,
   normalizeBombStock,
+  resolveBombRangeWithBoost,
+  resolveBombTrapSynergy,
   shouldTriggerChainOnBomb,
 } from '../game/bombs';
 import {
@@ -339,6 +391,13 @@ export class GameSimulation {
   private trampolines: TrampolineEntity[] = [];
   private conveyors: ConveyorBelt[] = [];
   private traps: PressureTrap[] = [];
+  private mechanicToggles = {
+    skullsEnabled: true,
+    itemBurnEnabled: true,
+    rubberBombsEnabled: true,
+    lineBombEnabled: true,
+  };
+  private bossTelegraphs: BossTelegraphZone[] = [];
   private rails: RailSegment[] = [];
   private railMap: Map<string, RailSegment> = new Map();
   private minecarts: MinecartEntity[] = [];
@@ -350,6 +409,9 @@ export class GameSimulation {
   private petOwnerTiles = new Map<string, { cur: GridPoint; prev: GridPoint }>();
   private playerStepDustCooldownMs = new Map<string, number>();
   private playerCornerSparkCooldownMs = new Map<string, number>();
+  private conveyorCarryStates = new Map<string, ConveyorCarryState>();
+  private conveyorSparkCooldownMs = new Map<string, number>();
+  private playerManualInputDirs = new Map<string, { dx: number; dy: number } | null>();
   private nextIdCounter = 1;
   private enemyStandbyMaskBuf: Uint8Array = new Uint8Array(0);
   private enemyStandbyQueueBuf: Int32Array = new Int32Array(0);
@@ -359,6 +421,10 @@ export class GameSimulation {
   private cachedStandbyGridH = 0;
 
   private hitstopMs = 0;
+  private slowMoTimerMs = 0;
+  private slowMoScale = 1;
+  private geyserLaunchCombo = 0;
+  private geyserComboTimerMs = 0;
   private shakeTrauma = 0;
 
   private keysPressed = new Set<string>();
@@ -374,6 +440,7 @@ export class GameSimulation {
   private stageClearTimerMs = 0;
   private pendingDeathCause = '';
   private pendingVictory = false;
+  private activeDeathEchoSnapshot: DeathEchoSnapshot | null = loadDeathEchoSnapshot();
 
   constructor(mountEl: HTMLElement, callbacks: SimulationCallbacks) {
     this.mountEl = mountEl;
@@ -632,7 +699,14 @@ export class GameSimulation {
     const modeDef = getGameModeDef(this.gameMode);
     const isPvpMode = this.gameMode === 'ffa' || this.gameMode === 'teams2v2';
     const rawRuleset = opts.ruleset ?? this.activeCustomMap?.defaultRules ?? null;
-    this.activeRuleset = isPvpMode && rawRuleset ? (normalizeMatchRuleset(rawRuleset) ?? null) : null;
+    const normalizedRules = rawRuleset ? normalizeMatchRuleset(rawRuleset) : null;
+    this.activeRuleset = isPvpMode && normalizedRules ? normalizedRules : null;
+    this.mechanicToggles = {
+      skullsEnabled: normalizedRules ? normalizedRules.skullsEnabled !== false : true,
+      itemBurnEnabled: normalizedRules ? normalizedRules.itemBurnEnabled !== false : true,
+      rubberBombsEnabled: normalizedRules ? normalizedRules.rubberBombsEnabled !== false : true,
+      lineBombEnabled: normalizedRules ? normalizedRules.lineBombEnabled !== false : true,
+    };
 
     const effectiveLives = this.activeRuleset ? this.activeRuleset.startingLives : modeDef.startingLives;
     const effectiveDurationMs = this.activeRuleset
@@ -672,6 +746,7 @@ export class GameSimulation {
     this.player = this.players[0];
     this.teamLives = computeTeamLives(this.players);
 
+    this.cameraMode = 'tactical';
     this.phase = 'playing';
     this.loadLevel(startLv, this.seed);
     audioController.onGameStart();
@@ -1029,6 +1104,7 @@ export class GameSimulation {
       );
       if (targetBomb) {
         targetBomb.state = 'CARRIED';
+        targetBomb.conveyorCarryDir = null;
         p.carryingBombId = targetBomb.id;
         p.actionAnim = createPlayerActionAnim('grab', p.dir);
         audioController.playSfx('pickup');
@@ -1104,7 +1180,23 @@ export class GameSimulation {
         b.manualTrigger &&
         b.state !== 'CARRIED'
     );
-    if (remotes.length === 0) return 0;
+    if (remotes.length === 0) {
+      // Kick Stop: reuse R/F cleanly to brake any sliding bomb owned by the player
+      const stopped = stopOwnedSlidingBombs(this.bombs, pId, TILE_SIZE);
+      if (stopped > 0) {
+        audioController.playSfx('click');
+        this.renderer.spawnRingPx(
+          this.player.x + this.player.width / 2,
+          this.player.y + this.player.height / 2,
+          '#fbbf24',
+          30,
+          0.22,
+          playerFloor as 0 | 1
+        );
+        this.spawnFloater('¡FRENO!', this.player.x + this.player.width / 2, this.player.y - 8, '#fde047', playerFloor);
+      }
+      return stopped;
+    }
 
     audioController.playRemoteTriggerSfx();
     for (let i = 1; i < remotes.length; i++) {
@@ -1117,6 +1209,49 @@ export class GameSimulation {
     this.detonateBomb(remotes[0]);
     this.emitHud(true);
     return remotes.length;
+  }
+
+  public deployLineBombForPlayer(p: PlayerState = this.player): number {
+    if (this.phase !== 'playing' || this.deathCooldownMs > 0) return 0;
+    if (!this.mechanicToggles.lineBombEnabled) return 0;
+    if (p.isDead || p.isDowned || p.isJumping || p.carryingBombId) return 0;
+
+    const pId = p.id || 'p1';
+    const floorLevel = (p.floorLevel ?? 0) as FloorLevel;
+    const effective = this.getPlayerEffectiveMoveStats(p);
+    const activeCount = this.bombs.filter(
+      (b) => b.owner === 'player' && (b.ownerPlayerId ?? 'p1') === pId && !b.isSubMunition
+    ).length;
+    const available = Math.max(0, effective.maxBombs - activeCount);
+    if (available <= 0) return 0;
+
+    const floorTiles = this.getTilesForFloorLevel(floorLevel);
+    const occupiedKeys = new Set(
+      this.bombs
+        .filter((b) => (b.floorLevel ?? 0) === floorLevel && b.state !== 'CARRIED' && b.state !== 'THROWN')
+        .map((b) => `${b.gx},${b.gy}`)
+    );
+    const placements = computeLineBombPlacements({
+      startGx: Math.floor((p.x + p.width / 2) / TILE_SIZE),
+      startGy: Math.floor((p.y + p.height / 2) / TILE_SIZE),
+      dir: p.dir,
+      maxCount: available,
+      tiles: floorTiles,
+      occupiedBombKeys: occupiedKeys,
+      blockedKeys: this.hazardBlockedKeys,
+    });
+    if (placements.length === 0) return 0;
+
+    const variant = p.activeBombVariant ?? 'classic';
+    let placed = 0;
+    for (const pt of placements) {
+      const bomb = this.placeBomb(pt.x, pt.y, 'player', effective.bombRange, undefined, pId, variant, p, floorLevel);
+      if (bomb) placed += 1;
+    }
+    if (placed >= 2) {
+      this.spawnFloater(`¡LÍNEA x${placed}!`, p.x + p.width / 2, p.y - 10, '#fbbf24', floorLevel);
+    }
+    return placed;
   }
 
   public togglePetStance(): void {
@@ -1136,6 +1271,10 @@ export class GameSimulation {
     const res = togglePetMountedStance(pet);
     if (!res.toggled) return;
     this.player.mount = res.mounted ? 'beast' : null;
+    this.player.mountTransition = createMountTransitionState(
+      res.mounted ? 'mount' : 'dismount',
+      this.player.dir
+    );
     if (!res.mounted) {
       pet.x = this.player.x;
       pet.y = this.player.y;
@@ -1144,6 +1283,14 @@ export class GameSimulation {
       this.petOwnerTiles.delete(this.player.id ?? 'p1');
     }
     const def = PET_VARIANTS[pet.variant];
+    this.renderer.spawnBurstPx(
+      this.player.x + this.player.width / 2,
+      this.player.y + this.player.height,
+      def.accentColor,
+      8,
+      0.55,
+      (this.player.floorLevel ?? 0) as FloorLevel
+    );
     audioController.playSfx('click');
     this.spawnFloater(
       res.mounted ? `${def.shortName} MONTADA` : `${def.shortName} SIGUIENDO`,
@@ -1522,7 +1669,14 @@ export class GameSimulation {
     const isPvpMode = this.gameMode === 'ffa' || this.gameMode === 'teams2v2';
     const isSurvival = this.gameMode === 'survival';
     this.currentIsBoss = !isPvpMode && !isSurvival && isBossStage(level);
-    this.currentIsMiniBoss = !isPvpMode && !isSurvival && !this.currentIsBoss && isMiniBossStage(level);
+    if (isAdventureDeathEchoMode(this.gameMode) && !this.activeDeathEchoSnapshot) {
+      this.activeDeathEchoSnapshot = loadDeathEchoSnapshot();
+    }
+    this.currentIsMiniBoss = shouldSpawnDeathEchoOnLevel(
+      this.activeDeathEchoSnapshot,
+      this.gameMode,
+      level
+    );
     const stageRng = createRng(`${seed}|level:${level}`);
     const biome = getWorldBiomeForLevel(level);
 
@@ -1593,6 +1747,10 @@ export class GameSimulation {
       );
     }
 
+    if (generated.width > 25 || generated.height > 21) {
+      this.cameraMode = 'action';
+    }
+
     this.tileRotations = activeMap
       ? activeMap.rotations.map((row) => [...row])
       : generated.tiles.map((row) => row.map(() => 0));
@@ -1643,6 +1801,11 @@ export class GameSimulation {
         ? generated.floorThemes.map((row) => [...row])
         : [];
     this.activeMapProps = activeMap?.props ? activeMap.props.map((p) => ({ ...p })) : [];
+    this.slowMoTimerMs = 0;
+    this.slowMoScale = 1;
+    this.geyserLaunchCombo = 0;
+    this.geyserComboTimerMs = 0;
+    audioController.setBiomeTheme(this.wallTheme, this.currentIsBoss);
     this.renderer.invalidateTerrain();
 
     const preferredSpawns = activeMap
@@ -1757,19 +1920,46 @@ export class GameSimulation {
         }
       }
     }
-    const mechanics = generateArenaMechanics({
-      seed,
-      level,
-      width: generated.width,
-      height: generated.height,
-      tiles: this.tiles,
-      trampolines: this.trampolines.map((t) => ({ x: t.gx, y: t.gy })),
-      spawnPoints: this.levelPlayerSpawnZones,
-      blockedTiles: mechanicBlockedTiles,
-      isBoss: this.currentIsBoss,
-    });
-    this.conveyors = mechanics.conveyors;
-    this.traps = mechanics.traps;
+    const hasCustomConveyors = Boolean(activeMap && Array.isArray(activeMap.conveyors) && activeMap.conveyors.length > 0);
+    const hasCustomTraps = Boolean(activeMap && Array.isArray(activeMap.traps) && activeMap.traps.length > 0);
+    if (hasCustomConveyors || hasCustomTraps) {
+      this.conveyors = (activeMap?.conveyors ?? []).map((b, idx) => ({
+        id: `custom_belt_${level}_${idx}`,
+        floorLevel: 0,
+        gx: b.gx,
+        gy: b.gy,
+        dir: b.dir,
+        speedPxPerSec: b.speedPxPerSec ?? 112,
+      }));
+      this.traps = (activeMap?.traps ?? []).map((t, idx) => ({
+        id: `custom_trap_${level}_${idx}`,
+        floorLevel: 0,
+        gx: t.gx,
+        gy: t.gy,
+        kind: t.kind,
+        phase: 'armed' as const,
+        timerMs: 0,
+        hitEntityIds: new Set<string>(),
+      }));
+    } else {
+      const mechanics = generateArenaMechanics({
+        seed,
+        level,
+        width: generated.width,
+        height: generated.height,
+        tiles: this.tiles,
+        trampolines: this.trampolines.map((t) => ({ x: t.gx, y: t.gy })),
+        spawnPoints: this.levelPlayerSpawnZones,
+        blockedTiles: mechanicBlockedTiles,
+        isBoss: this.currentIsBoss,
+      });
+      this.conveyors = mechanics.conveyors;
+      this.traps = mechanics.traps;
+    }
+    this.bossTelegraphs = [];
+    this.conveyorCarryStates.clear();
+    this.conveyorSparkCooldownMs.clear();
+    this.playerManualInputDirs.clear();
 
     this.playerMinecartDesiredDir.clear();
     this.cartRamCooldownMs.clear();
@@ -1796,6 +1986,33 @@ export class GameSimulation {
     if (isPvpMode) {
       this.enemies = [];
       this.boss = null;
+      if (this.mechanicToggles.skullsEnabled) {
+        const midX = Math.floor(generated.width / 2);
+        const midY = Math.floor(generated.height / 2);
+        const skullCandidates: GridPoint[] = [
+          { x: midX, y: midY },
+          { x: midX - 1, y: midY },
+          { x: midX + 1, y: midY },
+          { x: midX, y: midY - 1 },
+          { x: midX, y: midY + 1 },
+        ];
+        const spot = skullCandidates.find(
+          (c) => this.tiles[c.y]?.[c.x] === TileType.EMPTY
+        );
+        if (spot) {
+          this.items.push({
+            id: `skull_start_${level}_${this.nextIdCounter++}`,
+            floorLevel: 0,
+            gx: spot.x,
+            gy: spot.y,
+            powerupId: 'SPEED_UP',
+            bobPhase: Math.random() * Math.PI * 2,
+            isSkull: true,
+            curseId: pickRandomSkullCurse(),
+            burnImmuneMs: ITEM_BURN_IMMUNE_MS,
+          });
+        }
+      }
     } else if (isSurvival) {
       this.boss = null;
       if (this.spawnSurvivalWave(this.survivalWave, true) === 0) {
@@ -1874,6 +2091,72 @@ export class GameSimulation {
           lastKnownPlayerTile: null,
         }];
       });
+
+      // Spawn the player's persistent Death Echo ONLY on the exact last level where they died
+      if (
+        this.activeDeathEchoSnapshot &&
+        shouldSpawnDeathEchoOnLevel(this.activeDeathEchoSnapshot, this.gameMode, level) &&
+        !this.enemies.some((e) => e.type === 'DEATH_ECHO')
+      ) {
+        const echoSnap = this.activeDeathEchoSnapshot;
+        const echoCombat = computeDeathEchoCombatStats(echoSnap, this.gameMode === 'coop');
+        const profile = getEnemyBiomeProfile('DEATH_ECHO', generated.wallTheme);
+        const echoSize = 32;
+        const echoBlocked = new Set(reservedSpawnTiles);
+        for (const hKey of this.hazardBlockedKeys) echoBlocked.add(hKey);
+        const desiredGx = Math.max(1, Math.min((this.tiles[0]?.length ?? 3) - 2, echoSnap.gx));
+        const desiredGy = Math.max(1, Math.min(this.tiles.length - 2, echoSnap.gy));
+        const safeEchoSpawn = findSafeEntitySpawnTile(
+          this.tiles,
+          { x: desiredGx, y: desiredGy },
+          echoSize,
+          echoSize,
+          { canFly: false, blockedTiles: echoBlocked }
+        );
+        if (safeEchoSpawn) {
+          this.enemies.push({
+            id: `death_echo_${level}_${this.nextIdCounter++}`,
+            type: 'DEATH_ECHO',
+            variantTheme: generated.wallTheme,
+            behavior: 'aggressive',
+            name: profile.name,
+            x: safeEchoSpawn.x * TILE_SIZE + (TILE_SIZE - echoSize) / 2,
+            y: safeEchoSpawn.y * TILE_SIZE + (TILE_SIZE - echoSize) / 2,
+            width: echoSize,
+            height: echoSize,
+            dir: 'down',
+            speed: echoCombat.speed,
+            hp: echoCombat.hp,
+            maxHp: echoCombat.hp,
+            trailingHp: echoCombat.hp,
+            canFly: false,
+            turnCommitMs: 0,
+            hitFlashMs: 0,
+            stunTimerMs: 0,
+            koTimerMs: 0,
+            dying: false,
+            recentTiles: [],
+            walkCycle: 0,
+            isMiniBoss: true,
+            echoBombRange: echoCombat.bombRange,
+            echoMaxBombs: echoCombat.maxBombs,
+            ghostTrails: [],
+            actionCooldownMs: 1200,
+            enraged: false,
+            visionAngle: directionToAngle('down'),
+            canSeePlayer: false,
+            alertTimerMs: 0,
+            lastKnownPlayerTile: null,
+          });
+          this.currentIsMiniBoss = true;
+          this.callbacks.onToast({
+            icon: '👻',
+            name: 'DEATH ECHO DETECTADO',
+            desc: 'Tu eco conserva las estadísticas de tu última caída. Derrótalo para recuperarlas.',
+            color: '#22d3ee',
+          });
+        }
+      }
 
       // Spawn Biome Boss every 4th level
       if (this.currentIsBoss) {
@@ -2128,6 +2411,8 @@ export class GameSimulation {
         this.cycleBombVariant();
       } else if ((code === 'KeyR' || code === 'KeyF') && !isInputTarget) {
         this.detonateRemoteBombs();
+      } else if ((code === 'KeyV' || code === 'KeyL') && !isInputTarget) {
+        this.deployLineBombForPlayer(this.player);
       } else if (code === 'Digit1' && !isInputTarget) {
         this.selectBombVariant('classic');
       } else if (code === 'Digit2' && !isInputTarget) {
@@ -2236,18 +2521,43 @@ export class GameSimulation {
       return;
     }
 
-    this.updateAllPlayers(dtMs, dtSec);
-    this.updateMinecarts(dtMs);
-    this.updateAllPets(dtMs, dtSec);
-    this.updateTrampolines(dtMs);
-    this.updateArenaMechanics(dtMs, dtSec);
-    this.updateBombs(dtMs, dtSec);
-    this.updateExplosions(dtMs);
-    this.updateEnemies(dtMs, dtSec);
-    this.updateBoss(dtMs, dtSec);
+    if (this.geyserComboTimerMs > 0) {
+      this.geyserComboTimerMs = Math.max(0, this.geyserComboTimerMs - dtMs);
+      if (this.geyserComboTimerMs <= 0) {
+        this.geyserLaunchCombo = 0;
+      }
+    }
+
+    let simDtMs = dtMs;
+    let simDtSec = dtSec;
+    if (this.slowMoTimerMs > 0) {
+      this.slowMoTimerMs = Math.max(0, this.slowMoTimerMs - dtMs);
+      const activeScale = this.slowMoTimerMs > 0 ? this.slowMoScale : 1;
+      simDtMs = dtMs * activeScale;
+      simDtSec = dtSec * activeScale;
+      if (this.slowMoTimerMs <= 0) {
+        this.slowMoScale = 1;
+      }
+    }
+
+    this.updateAllPlayers(simDtMs, simDtSec);
+    this.updateMinecarts(simDtMs);
+    this.updateAllPets(simDtMs, simDtSec);
+    this.updateTrampolines(simDtMs);
+    this.updateArenaMechanics(simDtMs, simDtSec);
+    for (const it of this.items) {
+      if (it.burnImmuneMs && it.burnImmuneMs > 0) {
+        it.burnImmuneMs = Math.max(0, it.burnImmuneMs - simDtMs);
+      }
+    }
+    this.updateBombs(simDtMs, simDtSec);
+    this.updateExplosions(simDtMs);
+    this.updateEnemies(simDtMs, simDtSec);
+    this.updateBoss(simDtMs, simDtSec);
+    this.updateBossTelegraphs(simDtMs);
     // The collapse loop is disabled for all game modes; its implementation is retained below for future reuse.
     if (this.gameMode === 'survival') {
-      this.updateSurvivalWaveState(dtMs);
+      this.updateSurvivalWaveState(simDtMs);
     } else if (this.gameMode === 'roguelike' || this.gameMode === 'coop') {
       this.checkStageClear();
     }
@@ -2494,6 +2804,7 @@ export class GameSimulation {
         this.floorTheme = bossBiome.wallTheme;
         this.gridRevision += 1;
       }
+      audioController.setBiomeTheme(this.wallTheme, true);
       const bossFallback = findSafeEntitySpawnTile(
         this.tiles,
         { x: Math.floor(gridW / 2), y: Math.floor(gridH / 2) },
@@ -2627,6 +2938,10 @@ export class GameSimulation {
     const bonuses = getPetEffectiveBonuses(pet);
     const def = PET_VARIANTS[pet.variant];
 
+    if (pet.hurtDefeatMs && pet.hurtDefeatMs > 0) {
+      pet.hurtDefeatMs = Math.max(0, pet.hurtDefeatMs - dtMs);
+    }
+
     const rec = stepPetRecovery(pet, dtMs);
     if (rec.recovered) {
       p.mount = 'beast';
@@ -2759,6 +3074,13 @@ export class GameSimulation {
         hasTempShield = true;
       }
     }
+    if (p.skullCurse) {
+      if (p.skullCurse.id === 'fast') {
+        speed = Math.min(5.8, +(speed * 1.55).toFixed(2));
+      } else if (p.skullCurse.id === 'short_range') {
+        bombRange = 1;
+      }
+    }
     return {
       ...base,
       maxBombs,
@@ -2801,7 +3123,23 @@ export class GameSimulation {
         }
       }
 
-      if (bp.isDead) continue;
+      if (bp.isDead) {
+        if (bp.defeatTimerMs && bp.defeatTimerMs > 0) {
+          bp.defeatTimerMs = Math.max(0, bp.defeatTimerMs - dtMs);
+        }
+        continue;
+      }
+
+      if (bp.skullCurse) {
+        const curseStep = stepSkullCurse(bp.skullCurse, dtMs);
+        bp.skullCurse = curseStep.next;
+        if (curseStep.triggerAutoBomb && !bp.isDowned && !bp.isJumping) {
+          const effCurse = this.getPlayerEffectiveMoveStats(bp);
+          const bgx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
+          const bgy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
+          this.placeBomb(bgx, bgy, 'player', effCurse.bombRange, undefined, bp.id || 'p1', 'classic', bp, (bp.floorLevel ?? 0) as FloorLevel);
+        }
+      }
 
       if (bp.isDowned) {
         // Co-op Revive Mechanic: standing within 1.15 tiles for 1.5s revives a downed ally
@@ -2813,6 +3151,7 @@ export class GameSimulation {
             !other.isDead &&
             !other.isDowned &&
             areOnSameFloor(other.floorLevel, bp.floorLevel) &&
+            (bp.team === undefined || bp.team === 'none' || other.team === bp.team) &&
             Math.hypot(other.x + other.width / 2 - bx, other.y + other.height / 2 - by) <= TILE_SIZE * 1.15
         );
         if (rescuer) {
@@ -2836,6 +3175,7 @@ export class GameSimulation {
       }
 
       if (bp.controlSlot === 'ai') {
+        this.playerManualInputDirs.set(bp.id || 'p1', null);
         this.updateBotPlayer(bp, dtMs, dtSec);
       } else {
         const isP2 = bp.controlSlot === 'local2';
@@ -2856,7 +3196,37 @@ export class GameSimulation {
         if (!primaryDir && bp.isDashing) {
           primaryDir = bp.dir;
         }
+        if (bp.skullCurse?.id === 'reverse') {
+          if (primaryDir) primaryDir = invertDirection(primaryDir);
+          if (fallbackDir) fallbackDir = invertDirection(fallbackDir);
+        }
+        this.playerManualInputDirs.set(bp.id || 'p1', primaryDir ? DIR_VECTOR[primaryDir] : null);
         this.updateBomberMovement(bp, primaryDir, fallbackDir, dtMs, dtSec);
+      }
+    }
+
+    // Contagious skull curse transfer on player-to-player touch
+    for (let i = 0; i < this.players.length; i++) {
+      const a = this.players[i];
+      if (!a.skullCurse || a.isDead || a.isDowned || a.skullCurse.transferCooldownMs > 0) continue;
+      for (let j = 0; j < this.players.length; j++) {
+        if (i === j) continue;
+        const b = this.players[j];
+        if (b.isDead || b.isDowned || b.skullCurse) continue;
+        if (!areOnSameFloor(a.floorLevel, b.floorLevel)) continue;
+        const dist = Math.hypot(
+          a.x + a.width / 2 - (b.x + b.width / 2),
+          a.y + a.height / 2 - (b.y + b.height / 2)
+        );
+        if (dist <= TILE_SIZE * 0.78) {
+          const meta = SKULL_CURSE_META[a.skullCurse.id];
+          b.skullCurse = { ...a.skullCurse, transferCooldownMs: 950 };
+          a.skullCurse = null;
+          this.renderer.spawnRingPx(b.x + b.width / 2, b.y + b.height / 2, meta.color, 34, 0.3, (b.floorLevel ?? 0) as 0 | 1);
+          this.spawnFloater('¡CONTAGIO!', b.x + b.width / 2, b.y - 10, meta.color, (b.floorLevel ?? 0) as FloorLevel);
+          if (b.controlSlot !== 'ai' || a.controlSlot !== 'ai') audioController.playSfx('click');
+          break;
+        }
       }
     }
   }
@@ -2873,6 +3243,7 @@ export class GameSimulation {
     p.squashY += (1 - p.squashY) * Math.min(1, dtSec * 14);
     p.hitFlashMs = Math.max(0, p.hitFlashMs - dtMs);
     p.actionAnim = stepPlayerActionAnim(p.actionAnim, dtMs);
+    p.mountTransition = stepMountTransitionState(p.mountTransition, dtMs);
 
     if (p.invincibleTimerMs > 0) {
       p.invincibleTimerMs -= dtMs;
@@ -2913,8 +3284,14 @@ export class GameSimulation {
         p.y = p.jumpTargetPy;
         p.squashX = 1.24;
         p.squashY = 0.78;
-        if (p.mount) {
-          this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, MOUNT_DEFS[p.mount].bodyColor, 8, 0.7);
+        const mountedPet = p.pet && p.pet.status === 'healthy' && p.pet.mounted ? p.pet : null;
+        if (mountedPet || p.mount) {
+          const fxColor = mountedPet
+            ? PET_VARIANTS[mountedPet.variant].accentColor
+            : MOUNT_DEFS[p.mount!].bodyColor;
+          const fxFloor = (p.floorLevel ?? 0) as 0 | 1;
+          this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2 + 4, fxColor, 12, 0.9, fxFloor);
+          this.renderer.spawnRingPx(p.x + p.width / 2, p.y + p.height + 2, fxColor, 34, 0.28, fxFloor);
         }
         this.checkBomberItemPickup(p);
       }
@@ -3055,23 +3432,27 @@ export class GameSimulation {
     this.playerCornerSparkCooldownMs.set(ownerTag, cornerSparkCd);
 
     if (p.isMoving) {
+      const activeMountedPet = p.pet && p.pet.status === 'healthy' && p.pet.mounted ? p.pet : null;
+      const isRiding = Boolean(activeMountedPet || p.mount);
       const prevStepHalf = Math.floor(p.walkCycle / Math.PI);
-      p.walkCycle += dtSec * (p.isDashing ? 16 : p.mount ? 13.5 : 9.5);
+      p.walkCycle += dtSec * (p.isDashing ? 16 : isRiding ? 13.5 : 9.5);
       const nextStepHalf = Math.floor(p.walkCycle / Math.PI);
       const fxFloor = activeFloorLevel as 0 | 1;
       const charGlow = getCharacterDef(p.characterId).palette.glow;
       if (nextStepHalf !== prevStepHalf && stepDustCd <= 0) {
-        this.playerStepDustCooldownMs.set(ownerTag, p.isDashing ? 55 : p.mount ? 95 : 155);
+        this.playerStepDustCooldownMs.set(ownerTag, p.isDashing ? 55 : isRiding ? 90 : 155);
         const dustColor = p.isDashing
           ? charGlow
-          : p.mount
-            ? MOUNT_DEFS[p.mount].bodyColor
-            : '#cbd5e1';
+          : activeMountedPet
+            ? PET_VARIANTS[activeMountedPet.variant].accentColor
+            : p.mount
+              ? MOUNT_DEFS[p.mount].bodyColor
+              : '#cbd5e1';
         this.renderer.spawnStepDustPx(
           p.x + p.width / 2,
           p.y + p.height + 2,
           dustColor,
-          p.isDashing ? 4 : 2,
+          p.isDashing ? 5 : isRiding ? 3 : 2,
           fxFloor
         );
       }
@@ -3104,6 +3485,7 @@ export class GameSimulation {
         })
       ) {
         b.state = 'SLIDING';
+        b.conveyorCarryDir = null;
         const kickSpeed = p.mount ? 380 : 320;
         b.vx = vec.dx * kickSpeed;
         b.vy = vec.dy * kickSpeed;
@@ -3162,54 +3544,73 @@ export class GameSimulation {
       bot.botState = 'retreating';
     }
 
+    const usesDownedRevive = getGameModeDef(this.gameMode).usesDownedRevive;
+    const downedAllies = usesDownedRevive
+      ? this.players.filter(
+          (other) =>
+            other !== bot &&
+            other.isDowned &&
+            !other.isDead &&
+            areOnSameFloor(other.floorLevel, botFloorLevel) &&
+            (bot.team === undefined || bot.team === 'none' || other.team === bot.team)
+        )
+      : [];
+    const botCenterX = bot.x + bot.width / 2;
+    const botCenterY = bot.y + bot.height / 2;
+
     if (bot.ridingMinecartId) {
       const cart = botMinecarts.find((c) => c.id === bot.ridingMinecartId && c.hp > 0);
       if (!cart) {
         bot.ridingMinecartId = null;
       } else {
-        let minecartTarget: GridPoint | null = bot.botObjective
-          ? { x: bot.botObjective.objectiveGx, y: bot.botObjective.objectiveGy }
-          : null;
-        if (!minecartTarget) {
-          for (const enemy of botEnemies) {
-            if (!enemy.dying && enemy.hp > 0) {
-              minecartTarget = {
-                x: Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE),
-                y: Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE),
-              };
-              break;
+        if (downedAllies.length > 0 && !inDanger && this.dismountMinecart(bot, false)) {
+          bot.botObjective = undefined;
+          bot.botTurnCommitMs = 0;
+        } else {
+          let minecartTarget: GridPoint | null = bot.botObjective
+            ? { x: bot.botObjective.objectiveGx, y: bot.botObjective.objectiveGy }
+            : null;
+          if (!minecartTarget) {
+            for (const enemy of botEnemies) {
+              if (!enemy.dying && enemy.hp > 0) {
+                minecartTarget = {
+                  x: Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE),
+                  y: Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE),
+                };
+                break;
+              }
             }
           }
-        }
-        if (!minecartTarget) {
-          for (const other of this.players) {
-            if (
-              other === bot ||
-              other.isDead ||
-              other.isDowned ||
-              !areOnSameFloor(other.floorLevel, botFloorLevel)
-            ) continue;
-            if (shouldHarmTargetInMode({ mode: this.gameMode, attackerPlayerId: bot.id, attackerTeam: bot.team, targetPlayer: other, friendlyFireOverride: this.activeRuleset?.friendlyFire })) {
-              minecartTarget = {
-                x: Math.floor((other.x + other.width / 2) / TILE_SIZE),
-                y: Math.floor((other.y + other.height / 2) / TILE_SIZE),
-              };
-              break;
+          if (!minecartTarget) {
+            for (const other of this.players) {
+              if (
+                other === bot ||
+                other.isDead ||
+                other.isDowned ||
+                !areOnSameFloor(other.floorLevel, botFloorLevel)
+              ) continue;
+              if (shouldHarmTargetInMode({ mode: this.gameMode, attackerPlayerId: bot.id, attackerTeam: bot.team, targetPlayer: other, friendlyFireOverride: this.activeRuleset?.friendlyFire })) {
+                minecartTarget = {
+                  x: Math.floor((other.x + other.width / 2) / TILE_SIZE),
+                  y: Math.floor((other.y + other.height / 2) / TILE_SIZE),
+                };
+                break;
+              }
             }
           }
-        }
-        const mcDecision = getBotMinecartInput({
-          cart,
-          railMap: this.railMap,
-          targetTile: minecartTarget,
-          dangerTiles: dangerSet,
-        });
-        if (mcDecision.shouldDismount && this.dismountMinecart(bot, false)) {
+          const mcDecision = getBotMinecartInput({
+            cart,
+            railMap: this.railMap,
+            targetTile: minecartTarget,
+            dangerTiles: dangerSet,
+          });
+          if (mcDecision.shouldDismount && this.dismountMinecart(bot, false)) {
+            this.updateBomberMovement(bot, mcDecision.desiredDir, null, dtMs, dtSec);
+            return;
+          }
           this.updateBomberMovement(bot, mcDecision.desiredDir, null, dtMs, dtSec);
           return;
         }
-        this.updateBomberMovement(bot, mcDecision.desiredDir, null, dtMs, dtSec);
-        return;
       }
     }
 
@@ -3284,8 +3685,19 @@ export class GameSimulation {
       canCrossBotEdge(gx, gy, bot.dir) &&
       canStep(gx + forward.dx, gy + forward.dy) &&
       !dangerSet.has(`${gx + forward.dx},${gy + forward.dy}`);
+    const hasStaleRescueObjective =
+      bot.botObjective?.kind === 'rescue' &&
+      !downedAllies.some((ally) => {
+        const ax = Math.floor((ally.x + ally.width / 2) / TILE_SIZE);
+        const ay = Math.floor((ally.y + ally.height / 2) / TILE_SIZE);
+        return ax === bot.botObjective?.objectiveGx && ay === bot.botObjective?.objectiveGy;
+      });
+    const shouldPreemptForDownedAlly =
+      downedAllies.length > 0 && bot.botObjective?.kind !== 'rescue';
     const mustReplan =
       inDanger ||
+      hasStaleRescueObjective ||
+      shouldPreemptForDownedAlly ||
       (bot.botTurnCommitMs ?? 0) <= 0 ||
       !forwardSafe ||
       (bot.botNoProgressMs ?? 0) >= 750;
@@ -3328,6 +3740,9 @@ export class GameSimulation {
     };
     const hostiles: Array<{ x: number; y: number }> = [];
     const unreachableObjectives: Array<{ x: number; y: number }> = [];
+    const unreachableDownedAllies: Array<{ x: number; y: number }> = [];
+    let hasReachableRescue = false;
+    let breachingForRescue = false;
     let target: BotTarget | null = null;
     let bestTargetScore = Infinity;
     const healthRatio = bot.maxHealth > 0 ? bot.health / bot.maxHealth : 1;
@@ -3340,6 +3755,8 @@ export class GameSimulation {
       objective: { x: number; y: number } = { x: tx, y: ty }
     ): void => {
       if (!shouldPlanObjectives || inDanger || tx < 0 || ty < 0 || tx >= gridWidth || ty >= gridHeight) return;
+      // Never let item proximity/healing bonuses or nearby hostiles preempt a reachable teammate revive.
+      if (hasReachableRescue && kind !== 'rescue') return;
 
       // Objective selection uses real walkable distance when replanning.
       const distance = routeDistance(tx, ty);
@@ -3352,34 +3769,39 @@ export class GameSimulation {
 
       const priority = getBotTargetPriority(personality, kind);
       const distanceWeight = personality === 'tactician' && kind === 'hostile' ? 0.9 : 1;
-      const myObjectiveDistance =
-        Math.abs(objective.x - gx) + Math.abs(objective.y - gy);
-      const allyDistances = alliedTeammates.map((ally) => {
-        const allyX = Math.floor((ally.x + ally.width / 2) / TILE_SIZE);
-        const allyY = Math.floor((ally.y + ally.height / 2) / TILE_SIZE);
-        return Math.abs(objective.x - allyX) + Math.abs(objective.y - allyY);
-      });
-      const nearestAllyDistance = allyDistances.reduce(
-        (best, value) => Math.min(best, value),
-        Infinity
-      );
-      const nearbyAllyCount = allyDistances.filter((value) => value <= 2).length;
-      const allyHasObjectiveLead = alliedTeammates.some((ally) => {
-        const allyX = Math.floor((ally.x + ally.width / 2) / TILE_SIZE);
-        const allyY = Math.floor((ally.y + ally.height / 2) / TILE_SIZE);
-        const allyDistance = Math.abs(objective.x - allyX) + Math.abs(objective.y - allyY);
-        const isClearlyCloser = allyDistance + 1 < myObjectiveDistance;
-        const winsEqualDistanceTie =
-          Math.abs(allyDistance - myObjectiveDistance) <= 1 &&
-          (ally.spawnCornerIndex ?? 0) < (bot.spawnCornerIndex ?? 0);
-        return allyDistance <= 8 && (isClearlyCloser || winsEqualDistanceTie);
-      });
       let coordinationPenalty = 0;
 
-      // One bot claims an objective; teammates choose another task when possible.
-      if (allyHasObjectiveLead) coordinationPenalty += 14;
-      if (nearestAllyDistance <= 2) coordinationPenalty += 5;
-      coordinationPenalty += Math.min(6, Math.max(0, nearbyAllyCount - 1) * 3);
+      // Rescue deduplication is handled explicitly via getBotRescueScoreBonus so a nearby
+      // ally who is busy fighting never discourages bots from rescuing a downed teammate.
+      if (kind !== 'rescue') {
+        const myObjectiveDistance =
+          Math.abs(objective.x - gx) + Math.abs(objective.y - gy);
+        const allyDistances = alliedTeammates.map((ally) => {
+          const allyX = Math.floor((ally.x + ally.width / 2) / TILE_SIZE);
+          const allyY = Math.floor((ally.y + ally.height / 2) / TILE_SIZE);
+          return Math.abs(objective.x - allyX) + Math.abs(objective.y - allyY);
+        });
+        const nearestAllyDistance = allyDistances.reduce(
+          (best, value) => Math.min(best, value),
+          Infinity
+        );
+        const nearbyAllyCount = allyDistances.filter((value) => value <= 2).length;
+        const allyHasObjectiveLead = alliedTeammates.some((ally) => {
+          const allyX = Math.floor((ally.x + ally.width / 2) / TILE_SIZE);
+          const allyY = Math.floor((ally.y + ally.height / 2) / TILE_SIZE);
+          const allyDistance = Math.abs(objective.x - allyX) + Math.abs(objective.y - allyY);
+          const isClearlyCloser = allyDistance + 1 < myObjectiveDistance;
+          const winsEqualDistanceTie =
+            Math.abs(allyDistance - myObjectiveDistance) <= 1 &&
+            (ally.spawnCornerIndex ?? 0) < (bot.spawnCornerIndex ?? 0);
+          return allyDistance <= 8 && (isClearlyCloser || winsEqualDistanceTie);
+        });
+
+        // One bot claims an objective; teammates choose another task when possible.
+        if (allyHasObjectiveLead) coordinationPenalty += 14;
+        if (nearestAllyDistance <= 2) coordinationPenalty += 5;
+        coordinationPenalty += Math.min(6, Math.max(0, nearbyAllyCount - 1) * 3);
+      }
 
       const score =
         priority * 22 +
@@ -3443,23 +3865,37 @@ export class GameSimulation {
       }
     };
 
-    // Each personality keeps its role, while decisions account for route length,
-    // danger, health urgency and whether another allied bot is already closer.
-    if (getGameModeDef(this.gameMode).usesDownedRevive) {
-      const downedAlly = this.players.find(
-        (other) =>
-          other !== bot &&
-          other.isDowned &&
-          !other.isDead &&
-          (other.floorLevel ?? 0) === (bot.floorLevel ?? 0)
-      );
-      if (downedAlly) {
-        addTarget(
-          Math.floor((downedAlly.x + downedAlly.width / 2) / TILE_SIZE),
-          Math.floor((downedAlly.y + downedAlly.height / 2) / TILE_SIZE),
-          'rescue',
-          personality === 'guardian' ? 8 : 0
+    // Evaluate all downed teammates so bots prioritize the closest/most urgent rescue,
+    // use safe adjacent revive tiles if needed, and breach blocks toward trapped allies.
+    if (shouldPlanObjectives && downedAllies.length > 0) {
+      for (const downedAlly of downedAllies) {
+        const allyTile = {
+          x: Math.floor((downedAlly.x + downedAlly.width / 2) / TILE_SIZE),
+          y: Math.floor((downedAlly.y + downedAlly.height / 2) / TILE_SIZE),
+        };
+        const alreadyTargetedByOtherRescuer = alliedTeammates.some(
+          (other) =>
+            other.controlSlot === 'ai' &&
+            other.botObjective?.kind === 'rescue' &&
+            other.botObjective.objectiveGx === allyTile.x &&
+            other.botObjective.objectiveGy === allyTile.y
         );
+        const rescueBonus = getBotRescueScoreBonus({
+          personality,
+          reviveProgressMs: downedAlly.reviveProgressMs ?? 0,
+          alreadyTargetedByOtherRescuer,
+          totalDownedAllies: downedAllies.length,
+        });
+        const approach = reachableDistances
+          ? findBestRescueApproachTile(allyTile, reachableDistances, dangerSet, gridWidth, gridHeight)
+          : null;
+        if (approach) {
+          hasReachableRescue = true;
+          addTarget(approach.approach.x, approach.approach.y, 'rescue', rescueBonus, allyTile);
+        } else {
+          unreachableDownedAllies.push(allyTile);
+          unreachableObjectives.push(allyTile);
+        }
       }
     }
 
@@ -3554,6 +3990,30 @@ export class GameSimulation {
         const humanGy = Math.floor((humanAllyForBreach.y + humanAllyForBreach.height / 2) / TILE_SIZE);
         if (!Number.isFinite(routeDistance(humanGx, humanGy))) {
           unreachableObjectives.push({ x: humanGx, y: humanGy });
+        }
+      }
+
+      // If a downed teammate is blocked off behind destructible blocks, breach toward them
+      // even when local items, enemies, or unrelated blocks exist.
+      if (!hasReachableRescue && unreachableDownedAllies.length > 0 && reachableDistances) {
+        const rescueBreach = findBotBreachBlockTarget(
+          reachableDistances,
+          botTiles,
+          unreachableDownedAllies,
+          {
+            blockedTiles: dangerSet,
+            canCrossEdge: canCrossBotEdge,
+          }
+        );
+        if (rescueBreach) {
+          breachingForRescue = true;
+          target = {
+            gx: rescueBreach.approach.x,
+            gy: rescueBreach.approach.y,
+            kind: 'block',
+            objectiveGx: rescueBreach.block.x,
+            objectiveGy: rescueBreach.block.y,
+          };
         }
       }
 
@@ -3775,25 +4235,67 @@ export class GameSimulation {
       const nearbyThreatCount = hostiles.filter(
         (hostile) => Math.abs(hostile.x - gx) + Math.abs(hostile.y - gy) <= 4
       ).length;
-      const shouldRetreat = shouldBotRetreat({
-        healthRatio,
-        nearestThreatDistance,
-        nearbyThreatCount,
-        personality,
-        hasShield: bot.hasShield,
-      });
+      const activeRescueAlly = downedAllies.reduce<PlayerState | null>((closest, ally) => {
+        const dist = Math.hypot(ally.x + ally.width / 2 - botCenterX, ally.y + ally.height / 2 - botCenterY);
+        if (!closest) return ally;
+        const closestDist = Math.hypot(
+          closest.x + closest.width / 2 - botCenterX,
+          closest.y + closest.height / 2 - botCenterY
+        );
+        return dist < closestDist ? ally : closest;
+      }, null);
+      const distanceToNearestDownedPx = activeRescueAlly
+        ? Math.hypot(
+            activeRescueAlly.x + activeRescueAlly.width / 2 - botCenterX,
+            activeRescueAlly.y + activeRescueAlly.height / 2 - botCenterY
+          )
+        : Infinity;
+      const canCommitToRescue = Boolean(
+        activeRescueAlly &&
+        shouldBotCommitToRescue({
+          inDanger,
+          healthRatio,
+          nearestThreatDistance,
+          reviveProgressMs: activeRescueAlly.reviveProgressMs ?? 0,
+          personality,
+          hasShield: bot.hasShield,
+        })
+      );
+      const holdForRescue = Boolean(
+        activeRescueAlly &&
+        shouldBotHoldForRescue({
+          distanceToAllyPx: distanceToNearestDownedPx,
+          inDanger,
+          canCommit: canCommitToRescue,
+        })
+      );
+      const isRescueMission = target?.kind === 'rescue' || breachingForRescue || holdForRescue;
+      const shouldRetreat =
+        !(isRescueMission && canCommitToRescue) &&
+        shouldBotRetreat({
+          healthRatio,
+          nearestThreatDistance,
+          nearbyThreatCount,
+          personality,
+          hasShield: bot.hasShield,
+        });
 
       bot.botState = shouldRetreat
         ? 'retreating'
-        : target?.kind === 'search'
-          ? 'searching'
-          : target?.kind === 'support'
-            ? 'supporting'
+        : holdForRescue || target?.kind === 'rescue' || target?.kind === 'support'
+          ? 'supporting'
+          : target?.kind === 'search'
+            ? 'searching'
             : target
               ? 'engaging'
               : 'searching';
 
-      if (mustReplan) {
+      if (holdForRescue && !shouldRetreat) {
+        // Stay parked smoothly inside the revive circle until the teammate stands up.
+        chosenDir = null;
+        bot.botNoProgressMs = 0;
+        bot.botTurnCommitMs = 150;
+      } else if (mustReplan) {
         if (shouldRetreat) {
           const retreatOptions = dirs.filter((direction) => {
             const vector = DIR_VECTOR[direction];
@@ -3863,6 +4365,7 @@ export class GameSimulation {
         }
 
         const decisionInterval =
+          target?.kind === 'rescue' ? 140 :
           personality === 'hunter' ? 180 :
           personality === 'guardian' ? 300 :
           personality === 'tactician' ? 230 : 270;
@@ -3888,14 +4391,23 @@ export class GameSimulation {
         });
         const activeVariant = bot.activeBombVariant ?? 'classic';
         const predictedBlast = computeBombExplosionCells(botTiles, gx, gy, effective.bombRange, activeVariant);
+        const wouldThreatenDownedAlly = downedAllies.some((ally) => {
+          const ax = Math.floor((ally.x + ally.width / 2) / TILE_SIZE);
+          const ay = Math.floor((ally.y + ally.height / 2) / TILE_SIZE);
+          return predictedBlast.some((cell) => cell.gx === ax && cell.gy === ay);
+        });
         const activeTarget = target as BotTarget | null;
         const targetInBlast = activeTarget?.kind === 'hostile' &&
           predictedBlast.some(
             (cell) => cell.gx === activeTarget.objectiveGx && cell.gy === activeTarget.objectiveGy
           );
         const shouldPlaceBomb =
-          targetInBlast ||
-          (nearBlock && (target?.kind === 'block' || target?.kind === 'hostile'));
+          activeTarget?.kind !== 'rescue' &&
+          !wouldThreatenDownedAlly &&
+          (
+            targetInBlast ||
+            (nearBlock && (activeTarget?.kind === 'block' || activeTarget?.kind === 'hostile'))
+          );
 
         if (shouldPlaceBomb) {
           const bombDanger = new Set(dangerSet);
@@ -4075,7 +4587,10 @@ export class GameSimulation {
         rider.y = cart.y + (cart.height - rider.height) / 2;
         rider.dir = cart.dir;
         rider.isMoving = cart.speedPxPerSec > 5;
-        this.playerMinecartDesiredDir.set(riderTag!, null);
+        // Consume turn buffer only once the cart successfully aligns onto the requested direction
+        if (desiredDir && cart.dir === desiredDir) {
+          this.playerMinecartDesiredDir.set(riderTag!, null);
+        }
       }
 
       // 2. High-speed Minecart ramming collisions on ground rails (2-HP enemy K.O. rule)
@@ -4314,6 +4829,43 @@ export class GameSimulation {
   }
 
   private collectItemForPlayer(p: PlayerState, item: ItemPickup): void {
+    if (item.isSkull) {
+      const curseId = item.curseId ?? pickRandomSkullCurse();
+      const curseMeta = SKULL_CURSE_META[curseId];
+      p.skullCurse = createSkullCurse(curseId);
+      if (p.controlSlot !== 'ai') {
+        audioController.playSfx('bossLunge');
+        this.callbacks.onToast({
+          icon: '☠',
+          name: curseMeta.label,
+          desc: `${curseMeta.hint} · ¡Roza a otro jugador para pasarla!`,
+          color: curseMeta.color,
+        });
+      }
+      this.renderer.spawnBurstPx(
+        (item.gx + 0.5) * TILE_SIZE,
+        (item.gy + 0.5) * TILE_SIZE,
+        curseMeta.color,
+        16,
+        1.0,
+        (item.floorLevel ?? 0) as 0 | 1
+      );
+      this.spawnFloater(
+        curseMeta.shortTag,
+        (item.gx + 0.5) * TILE_SIZE,
+        item.gy * TILE_SIZE,
+        curseMeta.color,
+        (item.floorLevel ?? 0) as FloorLevel
+      );
+      this.emitHud(true);
+      return;
+    }
+
+    if (p.skullCurse && (item.powerupId === 'SHIELD_UP' || item.powerupId === 'HEALTH_UP')) {
+      p.skullCurse = null;
+      this.spawnFloater('¡CURADO!', p.x + p.width / 2, p.y - 12, '#34d399', (p.floorLevel ?? 0) as FloorLevel);
+    }
+
     const meta = POWERUP_META[item.powerupId];
     const appliedDesc = applyPowerupToPlayer(p, item.powerupId);
     const isEgg = item.powerupId.startsWith('MOUNT_') || item.powerupId.startsWith('PET_EGG_');
@@ -4446,6 +4998,12 @@ export class GameSimulation {
             : [],
       manualTrigger: owner === 'player' && spec.manualTrigger && fuseOverrideMs === undefined,
       chainDepth: 0,
+      conveyorCarryDir: null,
+      isRubber: owner === 'player' && chosenVariant === 'classic' && this.mechanicToggles.rubberBombsEnabled,
+      rubberBouncesLeft:
+        owner === 'player' && chosenVariant === 'classic' && this.mechanicToggles.rubberBombsEnabled
+          ? RUBBER_MAX_BOUNCES
+          : 0,
     };
 
     this.bombs.push(bomb);
@@ -4520,6 +5078,7 @@ export class GameSimulation {
           b.px = (b.gx + 0.5) * TILE_SIZE;
           b.py = (b.gy + 0.5) * TILE_SIZE;
           b.state = 'IDLE';
+          b.conveyorCarryDir = null;
           const overlappingOwners: string[] = [];
           for (const bp of this.players) {
             if (bp.isDead) continue;
@@ -4606,6 +5165,17 @@ export class GameSimulation {
           this.rectsOverlap(nextPx - 14, nextPy - 14, 28, 28, this.boss.x - 6, this.boss.y - 6, this.boss.width + 12, this.boss.height + 12);
 
         if (blockedByTile || blockedByBomb || blockedByEnemy || blockedByBoss) {
+          if (b.isRubber && (b.rubberBouncesLeft ?? 0) > 0 && blockedByTile && !blockedByEnemy && !blockedByBoss) {
+            const bounce = reflectRubberBombVelocity(b.vx, b.vy, b.rubberBouncesLeft ?? 0);
+            if (bounce.bounced) {
+              b.vx = bounce.vx;
+              b.vy = bounce.vy;
+              b.rubberBouncesLeft = bounce.bouncesLeft;
+              this.renderer.spawnRingPx(b.px, b.py, '#e879f9', 22, 0.22, bombFloorLevel as 0 | 1);
+              audioController.playSfx('click');
+              continue;
+            }
+          }
           b.state = 'IDLE';
           b.vx = 0;
           b.vy = 0;
@@ -4631,11 +5201,25 @@ export class GameSimulation {
           dtSec,
           blockedTileKeys: this.hazardBlockedKeys,
         });
-        if (pushRes.moved) {
+        if (pushRes.moved || pushRes.carryDir !== b.conveyorCarryDir) {
           b.px = pushRes.px;
           b.py = pushRes.py;
           b.gx = pushRes.gx;
           b.gy = pushRes.gy;
+          b.conveyorCarryDir = pushRes.carryDir;
+          if (pushRes.moved && pushRes.belt) {
+            const sparkKey = `b:${b.id}`;
+            const cd = (this.conveyorSparkCooldownMs.get(sparkKey) ?? 0) - dtMs;
+            if (cd <= 0) {
+              this.conveyorSparkCooldownMs.set(sparkKey, 130);
+              this.renderer.spawnStepDustPx(b.px, b.py + 12, '#fde047', 1, bombFloorLevel as 0 | 1);
+            } else {
+              this.conveyorSparkCooldownMs.set(sparkKey, cd);
+            }
+          }
+          if (pushRes.finishedExit) {
+            this.renderer.spawnRingPx(b.px, b.py + 6, '#fbbf24', 20, 0.24, bombFloorLevel as 0 | 1);
+          }
           const beltGeyser = this.trampolines.find(
             (t) => areOnSameFloor(t.floorLevel, b.floorLevel) && t.gx === b.gx && t.gy === b.gy
           );
@@ -4672,8 +5256,8 @@ export class GameSimulation {
     const effectiveRange = bomb.isSubMunition
       ? 1
       : bomb.owner === 'player'
-        ? getEffectiveBombRange(bomb.range, variant)
-        : bomb.range;
+        ? resolveBombRangeWithBoost(bomb.range, variant, Boolean(bomb.geyserBoosted))
+        : bomb.range + (bomb.geyserBoosted ? 1 : 0);
     const floorLevel = (bomb.floorLevel ?? 0) as FloorLevel;
     const explosionTiles = this.getTilesForFloorLevel(floorLevel);
     const floorBombs = this.bombs.filter((candidate) => (candidate.floorLevel ?? 0) === floorLevel);
@@ -4709,14 +5293,37 @@ export class GameSimulation {
       maxLifeMs: 680,
     });
 
-    audioController.playBombExplosionSfx(variant, bomb.chainDepth ?? 0, bomb.owner === 'boss');
+    const chainDepth = bomb.chainDepth ?? 0;
+    audioController.playBombExplosionSfx(variant, chainDepth, bomb.owner === 'boss');
+    const chainSpec = getChainSlowMoSpec(chainDepth);
+    if (chainDepth >= 1 && !bomb.isSubMunition) {
+      this.slowMoTimerMs = Math.max(this.slowMoTimerMs, chainSpec.durationMs);
+      this.slowMoScale = Math.min(this.slowMoScale, chainSpec.timeScale);
+      audioController.playChainPopSfx(chainDepth);
+      this.renderer.spawnRingPx(bomb.px, bomb.py, '#fde047', Math.min(82, 46 + chainDepth * 9), 0.36, floorLevel);
+      this.renderer.spawnBurstPx(bomb.px, bomb.py, '#fde047', Math.min(18, 8 + chainDepth * 3), 1.15, floorLevel);
+      this.spawnFloater(`¡CADENA x${chainDepth + 1}!`, bomb.px, bomb.py - 20, '#fde047', floorLevel);
+    }
     this.hitstopMs = Math.max(
       this.hitstopMs,
-      bomb.isSubMunition ? 14 : bomb.owner === 'boss' ? 42 : variant === 'pierce' ? 38 : 30
+      bomb.isSubMunition
+        ? 14
+        : Math.max(
+            chainSpec.hitstopMs,
+            bomb.owner === 'boss' ? 42 : variant === 'pierce' ? 38 : 30
+          )
     );
     this.shakeTrauma = Math.min(
       1,
-      this.shakeTrauma + (bomb.isSubMunition ? 0.16 : bomb.owner === 'boss' ? 0.52 : variant === 'pierce' ? 0.42 : 0.34)
+      this.shakeTrauma +
+        (bomb.isSubMunition
+          ? 0.16
+          : bomb.owner === 'boss'
+            ? 0.52
+            : variant === 'pierce'
+              ? 0.42
+              : 0.34) +
+        Math.min(0.16, chainDepth * 0.04)
     );
     this.renderer.spawnBombExplosionFx(
       bomb.px,
@@ -4728,6 +5335,14 @@ export class GameSimulation {
 
     const blockScorer =
       (bomb.ownerPlayerId ? this.players.find((p) => p.id === bomb.ownerPlayerId) : undefined) ?? this.player;
+    if (chainDepth >= 1 && !bomb.isSubMunition && bomb.owner === 'player') {
+      this.addScoreForPlayer(blockScorer, chainSpec.bonusScore);
+    }
+    if (bomb.geyserBoosted) {
+      this.renderer.spawnRingPx(bomb.px, bomb.py, '#38bdf8', 58, 0.32, floorLevel);
+      this.renderer.spawnBurstPx(bomb.px, bomb.py, '#38bdf8', 12, 1.05, floorLevel);
+      this.spawnFloater('¡SUPER GÉISER!', bomb.px, bomb.py - 32, '#7dd3fc', floorLevel);
+    }
 
     const changedTiles: GridPoint[] = [];
     for (const cell of cells) {
@@ -4821,21 +5436,81 @@ export class GameSimulation {
       }
     }
 
-    // Staggered Chain Cascade (65ms stepping) & Cryo bomb fuse delay
+    // Staggered Chain Cascade (65ms stepping), Cryo delay & elemental trap/bomb synergies
     const cellKeys = new Set(cells.map((c) => `${c.gx},${c.gy}`));
     for (const other of this.bombs) {
       if ((other.floorLevel ?? 0) !== floorLevel || !cellKeys.has(`${other.gx},${other.gy}`)) continue;
+      if (isThermalShockBombPair(variant, other.variant ?? 'classic') && other.state !== 'CARRIED' && other.state !== 'THROWN') {
+        audioController.playThermalSynergySfx();
+        this.renderer.spawnRingPx(other.px, other.py, '#67e8f9', 72, 0.34, floorLevel);
+        this.renderer.spawnBurstPx(other.px, other.py, '#fde047', 14, 1.15, floorLevel);
+        this.spawnFloater('¡CHOQUE TÉRMICO!', other.px, other.py - 26, '#67e8f9', floorLevel);
+        for (const e of this.enemies) {
+          if (e.dying || !areOnSameFloor(e.floorLevel, floorLevel)) continue;
+          const dist = Math.hypot(e.x + e.width / 2 - other.px, e.y + e.height / 2 - other.py);
+          if (dist <= TILE_SIZE * 1.75) {
+            e.stunTimerMs = Math.max(e.stunTimerMs, 1400);
+            this.damageEnemy(e, 1, bomb.ownerPlayerId);
+          }
+        }
+      }
       const reaction = shouldTriggerChainOnBomb(variant, other);
       if (reaction === 'detonate') {
         other.manualTrigger = false;
         other.chainTriggered = true;
-        other.chainDepth = (bomb.chainDepth ?? 0) + 1;
+        other.chainDepth = chainDepth + 1;
         other.timerMs = Math.min(other.timerMs, getChainCascadeDelayMs(other.chainDepth));
       } else if (reaction === 'freeze') {
         other.timerMs += spec.cryoFuseExtendMs;
         other.fuseTotalMs += spec.cryoFuseExtendMs;
-        this.renderer.spawnBurstPx(other.px, other.py, '#7dd3fc', 10, 0.8);
-        this.spawnFloater('+1.4s', other.px, other.py - 12, '#7dd3fc');
+        this.renderer.spawnBurstPx(other.px, other.py, '#7dd3fc', 10, 0.8, floorLevel);
+        this.spawnFloater('+1.4s', other.px, other.py - 12, '#7dd3fc', floorLevel);
+      }
+    }
+
+    // Bomb x Pressure Trap elemental synergies
+    for (const trap of this.traps) {
+      if ((trap.floorLevel ?? 0) !== floorLevel || !cellKeys.has(`${trap.gx},${trap.gy}`)) continue;
+      const synergy = resolveBombTrapSynergy(variant, trap.kind);
+      if (synergy === 'none') continue;
+      const tcx = (trap.gx + 0.5) * TILE_SIZE;
+      const tcy = (trap.gy + 0.5) * TILE_SIZE;
+      if (synergy === 'overload_spikes') {
+        trap.phase = 'cooldown';
+        trap.timerMs = TRAP_COOLDOWN_MS;
+        this.renderer.spawnRingPx(tcx, tcy, '#fb7185', 56, 0.3, floorLevel);
+        this.renderer.spawnBurstPx(tcx, tcy, '#fb923c', 14, 1.1, floorLevel);
+        this.spawnFloater('¡SOBRECARGA!', tcx, tcy - 18, '#fb7185', floorLevel);
+        for (const e of this.enemies) {
+          if (e.dying || !areOnSameFloor(e.floorLevel, floorLevel)) continue;
+          if (Math.hypot(e.x + e.width / 2 - tcx, e.y + e.height / 2 - tcy) <= TILE_SIZE * 1.45) {
+            this.damageEnemy(e, 1, bomb.ownerPlayerId);
+          }
+        }
+      } else if (synergy === 'freeze_spikes') {
+        trap.phase = 'cooldown';
+        trap.timerMs = Math.max(trap.timerMs, 4200);
+        this.renderer.spawnBurstPx(tcx, tcy, '#7dd3fc', 10, 0.85, floorLevel);
+        this.spawnFloater('¡SELLADA!', tcx, tcy - 16, '#7dd3fc', floorLevel);
+      } else if (synergy === 'thermal_shock') {
+        trap.phase = 'cooldown';
+        trap.timerMs = Math.max(trap.timerMs, 2600);
+        audioController.playThermalSynergySfx();
+        this.renderer.spawnRingPx(tcx, tcy, '#67e8f9', 68, 0.34, floorLevel);
+        this.renderer.spawnBurstPx(tcx, tcy, '#fde047', 12, 1.1, floorLevel);
+        this.spawnFloater('¡CHOQUE TÉRMICO!', tcx, tcy - 18, '#67e8f9', floorLevel);
+        for (const e of this.enemies) {
+          if (e.dying || !areOnSameFloor(e.floorLevel, floorLevel)) continue;
+          if (Math.hypot(e.x + e.width / 2 - tcx, e.y + e.height / 2 - tcy) <= TILE_SIZE * 1.7) {
+            e.stunTimerMs = Math.max(e.stunTimerMs, 1400);
+            this.damageEnemy(e, 1, bomb.ownerPlayerId);
+          }
+        }
+      } else if (synergy === 'boost_blast') {
+        trap.phase = 'cooldown';
+        trap.timerMs = TRAP_COOLDOWN_MS;
+        this.renderer.spawnRingPx(tcx, tcy, '#34d399', 50, 0.28, floorLevel);
+        this.renderer.spawnBurstPx(tcx, tcy, '#6ee7b7', 10, 1.0, floorLevel);
       }
     }
 
@@ -4874,6 +5549,21 @@ export class GameSimulation {
       powerupId = capPool[Math.floor(Math.random() * capPool.length)];
     }
 
+    if (this.mechanicToggles.skullsEnabled && Math.random() < 0.16) {
+      this.items.push({
+        id: `skull_${this.nextIdCounter++}`,
+        floorLevel,
+        gx,
+        gy,
+        powerupId: 'SPEED_UP',
+        bobPhase: Math.random() * Math.PI * 2,
+        isSkull: true,
+        curseId: pickRandomSkullCurse(),
+        burnImmuneMs: ITEM_BURN_IMMUNE_MS,
+      });
+      return;
+    }
+
     this.items.push({
       id: `item_${this.nextIdCounter++}`,
       floorLevel,
@@ -4881,6 +5571,7 @@ export class GameSimulation {
       gy,
       powerupId,
       bobPhase: Math.random() * Math.PI * 2,
+      burnImmuneMs: ITEM_BURN_IMMUNE_MS,
     });
   }
 
@@ -4901,6 +5592,33 @@ export class GameSimulation {
     const hits = exp.hitTargetIds;
     const dmg = exp.damage ?? 1;
     const floorLevel = (exp.floorLevel ?? 0) as FloorLevel;
+
+    // Burn exposed items (including skulls) caught in explosion fire
+    if (this.mechanicToggles.itemBurnEnabled) {
+      for (let i = this.items.length - 1; i >= 0; i--) {
+        const it = this.items[i];
+        if ((it.floorLevel ?? 0) !== floorLevel) continue;
+        if (!shouldExplosionBurnPickup(it, this.mechanicToggles.itemBurnEnabled)) continue;
+        if (cellKeys.has(`${it.gx},${it.gy}`)) {
+          this.renderer.spawnBurstPx(
+            (it.gx + 0.5) * TILE_SIZE,
+            (it.gy + 0.5) * TILE_SIZE,
+            it.isSkull ? '#c084fc' : '#fb923c',
+            8,
+            0.7,
+            floorLevel as 0 | 1
+          );
+          this.spawnFloater(
+            it.isSkull ? '¡DESTRUIDA!' : '¡QUEMADO!',
+            (it.gx + 0.5) * TILE_SIZE,
+            it.gy * TILE_SIZE,
+            it.isSkull ? '#c084fc' : '#fb923c',
+            floorLevel
+          );
+          this.items.splice(i, 1);
+        }
+      }
+    }
 
     // Player & Rival hit check (respects team friendly fire & jumping over flames on beast mount)
     for (const bp of this.players) {
@@ -5310,8 +6028,10 @@ export class GameSimulation {
               { bombs: enemyBombs, blockedTileKeys: minecartWalls }
             );
           });
-          if (activeEnemyBombs < 2 && distPlayer <= 5 && distPlayer >= 1 && tileFree && escapeDirs.length >= 2) {
-            const planted = this.placeBomb(egx, egy, 'enemy', 2, 2400, e.id, undefined, undefined, enemyFloorLevel);
+          const echoMaxBombs = Math.max(1, Math.min(5, e.echoMaxBombs ?? 2));
+          const echoBombRange = Math.max(1, Math.min(6, e.echoBombRange ?? 2));
+          if (activeEnemyBombs < echoMaxBombs && distPlayer <= Math.max(4, echoBombRange + 2) && distPlayer >= 1 && tileFree && escapeDirs.length >= 2) {
+            const planted = this.placeBomb(egx, egy, 'enemy', echoBombRange, 2400, e.id, undefined, undefined, enemyFloorLevel);
             if (planted) {
               ignoreBombIds.add(planted.id);
               e.actionCooldownMs = 3800;
@@ -5464,7 +6184,7 @@ export class GameSimulation {
     const killer = (attackerPlayerId ? this.players.find((p) => p.id === attackerPlayerId) : undefined) ?? this.player;
     if (enemy.hp <= 0) {
       enemy.dying = true;
-      enemy.koTimerMs = 360;
+      enemy.koTimerMs = ENEMY_DEFEAT_DURATION_MS;
       this.kills += 1;
       killer.kills = (killer.kills ?? 0) + 1;
       const pts = enemy.isMiniBoss ? 220 : enemy.maxHp > 1 ? 80 : 50;
@@ -5484,12 +6204,29 @@ export class GameSimulation {
         enemy.isMiniBoss ? '#67e8f9' : '#fde047'
       );
       if (enemy.isMiniBoss) {
-        this.callbacks.onToast({
-          icon: '👻',
-          name: 'MINI-JEFE DERROTADO',
-          desc: `+${pts} PTS · El camino hacia el jefe del mundo está despejado.`,
-          color: '#22d3ee',
-        });
+        if (this.activeDeathEchoSnapshot && isAdventureDeathEchoMode(this.gameMode)) {
+          const restored = mergeRestoredPlayerStats(this.player, this.activeDeathEchoSnapshot);
+          this.activeDeathEchoSnapshot = null;
+          clearDeathEchoSnapshot();
+          this.currentIsMiniBoss = false;
+          const desc =
+            restored.restoredCount > 0
+              ? `Recuperado: ${restored.restoredItems.slice(0, 4).join(', ')}.`
+              : `+${pts} PTS · Eco disipado y vida estabilizada.`;
+          this.callbacks.onToast({
+            icon: '👻',
+            name: 'ECO DERROTADO · STATS RECUPERADOS',
+            desc,
+            color: '#22d3ee',
+          });
+        } else {
+          this.callbacks.onToast({
+            icon: '👻',
+            name: 'DEATH ECHO ABATIDO',
+            desc: `+${pts} PTS · Presencia espectral disipada.`,
+            color: '#22d3ee',
+          });
+        }
       }
       if (killer.pet && killer.pet.status === 'healthy') {
         const xpGain = enemy.isMiniBoss ? 35 : 15;
@@ -5523,12 +6260,14 @@ export class GameSimulation {
     this.emitHud(true);
   }
 
-  private pickBossStalkTarget(bcx: number, bcy: number): GridPoint {
+  private pickBossStalkTarget(bcx: number, bcy: number, preferNear?: GridPoint | null): GridPoint {
     const startGx = Math.max(0, Math.min((this.tiles[0]?.length ?? 1) - 1, Math.floor(bcx / TILE_SIZE)));
     const startGy = Math.max(0, Math.min(this.tiles.length - 1, Math.floor(bcy / TILE_SIZE)));
     return findReachableBossStalkTile(this.tiles, { x: startGx, y: startGy }, {
       blockedTileKeys: this.hazardBlockedKeys,
-      canCrossEdge: (fx, fy, dir) => this.terrainBarriers.canCrossEdge(fx, fy, dir),
+      allowWalls: true,
+      voidMask: this.voidMask,
+      preferNear,
       minManhattanDist: 3,
     });
   }
@@ -5599,6 +6338,74 @@ export class GameSimulation {
     }
   }
 
+  private updateBossTelegraphs(dtMs: number): void {
+    if (this.bossTelegraphs.length === 0) return;
+    const { active, triggered } = stepBossTelegraphs(this.bossTelegraphs, dtMs);
+    this.bossTelegraphs = active;
+    if (triggered.length === 0) return;
+
+    const changedTiles: GridPoint[] = [];
+    for (const zone of triggered) {
+      this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.34);
+      audioController.playSfx(zone.kind === 'frost_nova' ? 'dash' : 'boom');
+      const cellKeys = new Set(zone.cells.map((c) => `${c.x},${c.y}`));
+      for (const cell of zone.cells) {
+        const cx = (cell.x + 0.5) * TILE_SIZE;
+        const cy = (cell.y + 0.5) * TILE_SIZE;
+        this.renderer.spawnBurstPx(cx, cy, zone.color, 7, 0.95, 0);
+        if (zone.breaksBlocks && this.tiles[cell.y]?.[cell.x] === TileType.BLOCK) {
+          this.tiles[cell.y][cell.x] = TileType.EMPTY;
+          changedTiles.push({ x: cell.x, y: cell.y });
+          this.maybeSpawnDropFromBlock(cell.x, cell.y, 0);
+        }
+      }
+      if (zone.delaysBombsMs && zone.delaysBombsMs > 0) {
+        for (const b of this.bombs) {
+          if (b.owner === 'player' && b.state !== 'CARRIED' && cellKeys.has(`${b.gx},${b.gy}`)) {
+            b.timerMs += zone.delaysBombsMs;
+            b.fuseTotalMs += zone.delaysBombsMs;
+          }
+        }
+      }
+      for (const p of this.players) {
+        if (p.isDead || p.isDowned || p.isJumping || p.ridingMinecartId) continue;
+        const pgx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
+        const pgy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+        if (!cellKeys.has(`${pgx},${pgy}`)) continue;
+        if (zone.damage > 0) {
+          this.damageBomber(p, zone.label);
+        }
+        if (zone.stunMs > 0) {
+          this.renderer.spawnRingPx(p.x + p.width / 2, p.y + p.height / 2, zone.color, 34, 0.28, 0);
+        }
+      }
+    }
+
+    if (changedTiles.length > 0) {
+      this.gridRevision += 1;
+      for (const pt of changedTiles) {
+        this.renderer.updateTerrainTile(
+          pt.x,
+          pt.y,
+          this.tiles,
+          this.mapVisualSalt,
+          this.dirtTiles,
+          this.wallTheme,
+          this.castleLayout,
+          this.tileRotations,
+          this.floorSprites,
+          this.floorRotations,
+          this.voidMask,
+          this.platformOverlays,
+          this.wallThemes,
+          this.edgeStairs,
+          this.floorTheme,
+          this.floorThemes
+        );
+      }
+    }
+  }
+
   private triggerBossBiomeAbility(
     boss: BossEntity,
     bcx: number,
@@ -5610,6 +6417,32 @@ export class GameSimulation {
     const gridW = this.tiles[0]?.length ?? 15;
     const pgx = targetGx;
     const pgy = targetGy;
+    const bossGx = Math.floor(bcx / TILE_SIZE);
+    const bossGy = Math.floor(bcy / TILE_SIZE);
+
+    // Every biome boss (including BOSS_ARANA!) telegraphs a unique ground pattern on the floor
+    if (this.bossTelegraphs.length < 2) {
+      const zone = createBossTelegraphZone({
+        id: `btg_${this.nextIdCounter++}`,
+        bossType: boss.bossType,
+        bossTile: { x: bossGx, y: bossGy },
+        targetTile: { x: pgx, y: pgy },
+        phase: boss.phase,
+        tiles: this.tiles,
+      });
+      if (zone) {
+        const spec = getBossTelegraphSpec(boss.bossType, boss.phase);
+        this.bossTelegraphs.push(zone);
+        boss.abilityCooldownMs = spec.cooldownMs;
+        boss.squashX = 1.22;
+        boss.squashY = 0.8;
+        audioController.playSfx('bossRoar');
+        this.spawnFloater(spec.label, bcx, boss.y - 12, spec.color);
+        if (boss.bossType === 'BOSS_ARANA') {
+          return;
+        }
+      }
+    }
 
     if (boss.bossType === 'BOSS_HIELO') {
       boss.pendingFrostMs = 640;
@@ -5971,14 +6804,50 @@ export class GameSimulation {
     if (visibleTarget) {
       boss.canSeePlayer = true;
       boss.lastKnownPlayerTile = { x: pgx, y: pgy };
-      boss.alertTimerMs = 3400;
+      boss.alertTimerMs = 5400;
     } else {
       boss.canSeePlayer = false;
-      boss.alertTimerMs = Math.max(0, (boss.alertTimerMs ?? 0) - dtMs);
-      if (boss.alertTimerMs <= 0) {
-        boss.lastKnownPlayerTile = null;
+      // Close corridor sense: hiding directly behind a thin wall won't break aggro instantly
+      const closestPlayer = [...activePlayers]
+        .filter((candidate) => !candidate.isJumping)
+        .sort(
+          (a, b) =>
+            Math.hypot(a.x + a.width / 2 - bcx, a.y + a.height / 2 - bcy) -
+            Math.hypot(b.x + b.width / 2 - bcx, b.y + b.height / 2 - bcy)
+        )[0];
+      if (
+        this.phase === 'playing' &&
+        closestPlayer &&
+        Math.hypot(
+          closestPlayer.x + closestPlayer.width / 2 - bcx,
+          closestPlayer.y + closestPlayer.height / 2 - bcy
+        ) <=
+          TILE_SIZE * 3.1
+      ) {
+        boss.lastKnownPlayerTile = {
+          x: Math.floor((closestPlayer.x + closestPlayer.width / 2) / TILE_SIZE),
+          y: Math.floor((closestPlayer.y + closestPlayer.height / 2) / TILE_SIZE),
+        };
+        boss.alertTimerMs = Math.max(boss.alertTimerMs ?? 0, 2400);
+      } else {
+        boss.alertTimerMs = Math.max(0, (boss.alertTimerMs ?? 0) - dtMs);
+        if (boss.alertTimerMs <= 0) {
+          boss.lastKnownPlayerTile = null;
+        }
       }
     }
+
+    const nearestLivingPlayer = [...activePlayers].sort(
+      (a, b) =>
+        Math.hypot(a.x + a.width / 2 - bcx, a.y + a.height / 2 - bcy) -
+        Math.hypot(b.x + b.width / 2 - bcx, b.y + b.height / 2 - bcy)
+    )[0];
+    const nearestLivingTile: GridPoint | null = nearestLivingPlayer
+      ? {
+          x: Math.floor((nearestLivingPlayer.x + nearestLivingPlayer.width / 2) / TILE_SIZE),
+          y: Math.floor((nearestLivingPlayer.y + nearestLivingPlayer.height / 2) / TILE_SIZE),
+        }
+      : null;
 
     const hasBossVisualLead = Boolean(boss.canSeePlayer || (boss.alertTimerMs ?? 0) > 0);
     const targetX = visibleTarget
@@ -6005,41 +6874,64 @@ export class GameSimulation {
     const bossGx = Math.max(0, Math.min((this.tiles[0]?.length ?? 1) - 1, Math.floor(bcx / TILE_SIZE)));
     const bossGy = Math.max(0, Math.min(this.tiles.length - 1, Math.floor(bcy / TILE_SIZE)));
     const bossAccent = WORLD_BIOMES.find((b) => b.bossType === boss.bossType)?.accentColor ?? '#fb7185';
-    let pathStepDir: Direction | null = null;
+
+    const steerTowardPoint = (goalTile: GridPoint, exactX: number, exactY: number, wallCost: number): void => {
+      if (canBossWalkDirect(this.tiles, boss.x, boss.y, boss.width, boss.height, exactX, exactY, this.voidMask)) {
+        const vx = exactX - bcx;
+        const vy = exactY - bcy;
+        const len = Math.hypot(vx, vy) || 1;
+        moveVecX = vx / len;
+        moveVecY = vy / len;
+        return;
+      }
+      const pathStep = findBossPathNextStep(
+        this.tiles,
+        { x: bossGx, y: bossGy },
+        goalTile,
+        {
+          blockedTileKeys: this.hazardBlockedKeys,
+          allowWalls: true,
+          wallStepCost: wallCost,
+          hazardStepCost: 3.0,
+          voidMask: this.voidMask,
+          blockStepCost: 1.18,
+        }
+      );
+      if (pathStep) {
+        const aimTile = pathStep.steerTile ?? pathStep.nextTile;
+        const aimX = (aimTile.x + 0.5) * TILE_SIZE;
+        const aimY = (aimTile.y + 0.5) * TILE_SIZE;
+        const vx = aimX - bcx;
+        const vy = aimY - bcy;
+        const len = Math.hypot(vx, vy) || 1;
+        moveVecX = vx / len;
+        moveVecY = vy / len;
+      } else {
+        const vx = exactX - bcx;
+        const vy = exactY - bcy;
+        const len = Math.hypot(vx, vy) || 1;
+        moveVecX = vx / len;
+        moveVecY = vy / len;
+      }
+    };
 
     if (boss.aiState === 'stalk') {
-      // Stalks/prowls along corridors using real pathfinding until spotting a bomber
+      // Smooth continuous stalking across corridors & interior walls toward the player's sector
       if (
         !boss.patrolTarget ||
         (boss.patrolTarget.x === bossGx && boss.patrolTarget.y === bossGy) ||
         Math.hypot((boss.patrolTarget.x + 0.5) * TILE_SIZE - bcx, (boss.patrolTarget.y + 0.5) * TILE_SIZE - bcy) <
-          TILE_SIZE * 0.55
+          TILE_SIZE * 0.65
       ) {
-        boss.patrolTarget = this.pickBossStalkTarget(bcx, bcy);
+        boss.patrolTarget = this.pickBossStalkTarget(bcx, bcy, nearestLivingTile);
       }
 
-      const pauseWindow = boss.aiStateTimerMs > 450 && Math.floor(boss.aiStateTimerMs / 650) % 3 === 1;
-      if (!pauseWindow && boss.patrolTarget) {
-        const pathStep = findBossPathNextStep(
-          this.tiles,
-          { x: bossGx, y: bossGy },
-          boss.patrolTarget,
-          {
-            blockedTileKeys: this.hazardBlockedKeys,
-            canCrossEdge: (fx, fy, dir) => this.terrainBarriers.canCrossEdge(fx, fy, dir),
-            blockStepCost: 1.45,
-          }
-        );
-        if (pathStep) {
-          pathStepDir = pathStep.dir;
-          const v = DIR_VECTOR[pathStep.dir];
-          moveVecX = v.dx;
-          moveVecY = v.dy;
-          targetSpeedMult = BOSS_CONFIG.stalkSpeedMult;
-          strideFreqHz = 5.4;
-        } else {
-          boss.patrolTarget = this.pickBossStalkTarget(bcx, bcy);
-        }
+      if (boss.patrolTarget) {
+        const patrolX = (boss.patrolTarget.x + 0.5) * TILE_SIZE;
+        const patrolY = (boss.patrolTarget.y + 0.5) * TILE_SIZE;
+        steerTowardPoint(boss.patrolTarget, patrolX, patrolY, 1.32);
+        targetSpeedMult = BOSS_CONFIG.stalkSpeedMult;
+        strideFreqHz = 5.4;
       }
 
       if (boss.canSeePlayer || (hasBossVisualLead && boss.aiStateTimerMs <= 0)) {
@@ -6051,12 +6943,12 @@ export class GameSimulation {
         this.renderer.spawnBurstPx(bcx, bcy + boss.height * 0.35, bossAccent, 12, 0.85);
         this.renderer.spawnRingPx(bcx, bcy + boss.height * 0.35, bossAccent, 52, 0.32, 0);
       } else if (boss.aiStateTimerMs <= 0) {
-        boss.aiStateTimerMs = 1500 + Math.random() * 900;
-        boss.patrolTarget = this.pickBossStalkTarget(bcx, bcy);
+        boss.aiStateTimerMs = 1350 + Math.random() * 750;
+        boss.patrolTarget = this.pickBossStalkTarget(bcx, bcy, nearestLivingTile);
       }
     } else if (boss.aiState === 'windup') {
-      // Freezes and rears up menacingly — triggers biome boss ability only if alerted to player
-      if (this.phase === 'playing' && hasBossVisualLead && boss.abilityCooldownMs <= 0 && boss.bossType !== 'BOSS_ARANA') {
+      // Freezes and rears up menacingly — triggers biome boss telegraphed ability when alerted
+      if (this.phase === 'playing' && hasBossVisualLead && boss.abilityCooldownMs <= 0) {
         this.triggerBossBiomeAbility(boss, bcx, bcy, pgx, pgy);
       }
       targetSpeedMult = 0;
@@ -6072,8 +6964,8 @@ export class GameSimulation {
           this.renderer.spawnRingPx(bcx, bcy + boss.height * 0.38, bossAccent, 54, 0.34, 0);
         } else {
           boss.aiState = 'stalk';
-          boss.aiStateTimerMs = 1600;
-          boss.patrolTarget = this.pickBossStalkTarget(bcx, bcy);
+          boss.aiStateTimerMs = 1400;
+          boss.patrolTarget = this.pickBossStalkTarget(bcx, bcy, nearestLivingTile);
         }
       }
     } else if (boss.aiState === 'chase') {
@@ -6082,30 +6974,16 @@ export class GameSimulation {
         boss.aiStateTimerMs = BOSS_CONFIG.recoverDurationMs[boss.phase];
       } else {
         const goalTile = { x: pgx, y: pgy };
-        const pathStep = findBossPathNextStep(
-          this.tiles,
-          { x: bossGx, y: bossGy },
-          goalTile,
-          {
-            blockedTileKeys: this.hazardBlockedKeys,
-            canCrossEdge: (fx, fy, dir) => this.terrainBarriers.canCrossEdge(fx, fy, dir),
-            blockStepCost: 1.45,
-          }
-        );
-        if (pathStep) {
-          pathStepDir = pathStep.dir;
-          const v = DIR_VECTOR[pathStep.dir];
-          moveVecX = v.dx;
-          moveVecY = v.dy;
-        } else {
-          moveVecX = dxToTarget / distToTarget;
-          moveVecY = dyToTarget / distToTarget;
-        }
+        steerTowardPoint(goalTile, targetX, targetY, 1.18);
         targetSpeedMult = BOSS_CONFIG.chaseSpeedMult[boss.phase];
-        strideFreqHz = 9.2;
+        strideFreqHz = 8.8;
 
         const elapsedChase = BOSS_CONFIG.chaseDurationMs[boss.phase] - boss.aiStateTimerMs;
-        if (boss.canSeePlayer && distToTarget < TILE_SIZE * 2.4 && elapsedChase > 480) {
+        if (
+          distToTarget < TILE_SIZE * 2.6 &&
+          elapsedChase > 420 &&
+          canBossWalkDirect(this.tiles, boss.x, boss.y, boss.width, boss.height, targetX, targetY, this.voidMask)
+        ) {
           boss.aiState = 'lunge';
           boss.aiStateTimerMs = BOSS_CONFIG.lungeDurationMs;
           boss.lungeDirX = dxToTarget / distToTarget;
@@ -6136,17 +7014,17 @@ export class GameSimulation {
         boss.squashY = 0.8;
       }
     } else if (boss.aiState === 'recover') {
-      if (hasBossVisualLead && distToTarget < TILE_SIZE * 2.8 && boss.aiStateTimerMs > 420) {
-        moveVecX = -(dxToTarget / distToTarget) * 0.6;
-        moveVecY = -(dyToTarget / distToTarget) * 0.6;
-        targetSpeedMult = 0.42;
+      if (hasBossVisualLead && distToTarget < TILE_SIZE * 2.2 && boss.aiStateTimerMs > 320) {
+        moveVecX = -(dxToTarget / distToTarget) * 0.45;
+        moveVecY = -(dyToTarget / distToTarget) * 0.45;
+        targetSpeedMult = 0.38;
         strideFreqHz = 4.4;
       }
       if (boss.aiStateTimerMs <= 0) {
         const [minS, maxS] = BOSS_CONFIG.stalkDurationMs[boss.phase];
         boss.aiState = 'stalk';
         boss.aiStateTimerMs = minS + Math.random() * (maxS - minS);
-        boss.patrolTarget = this.pickBossStalkTarget(bcx, bcy);
+        boss.patrolTarget = this.pickBossStalkTarget(bcx, bcy, nearestLivingTile);
       }
     }
 
@@ -6157,29 +7035,46 @@ export class GameSimulation {
         : moveVecX !== 0 || moveVecY !== 0
           ? Math.atan2(moveVecY, moveVecX)
           : directionToAngle(boss.dir);
-    boss.visionAngle = stepAngleToward(curBossAngle, desiredBossAngle, dtSec * 7.5);
+    boss.visionAngle = stepAngleToward(curBossAngle, desiredBossAngle, dtSec * 8.5);
 
-    // Step-burst walking gait: heavy strides with stomp shockwaves & corner-assisted corridor navigation
+    // Smooth heavy stride that glides continuously through interior walls & corridors without snagging
     let movedDist = 0;
     if (targetSpeedMult > 0 && (moveVecX !== 0 || moveVecY !== 0)) {
       const prevHalfCycle = Math.floor(boss.stridePhase * 2);
       boss.stridePhase += dtSec * strideFreqHz;
       const nextHalfCycle = Math.floor(boss.stridePhase * 2);
 
-      // Sharp step pulse: surges hard during 68% of stride, plants firmly during 32%
-      const cycleFrac = boss.stridePhase % 1;
+      // Continuous momentum curve: heavy stride pulse without choppy stops
       const gaitPulse =
         boss.aiState === 'lunge'
           ? 1.0
-          : cycleFrac < 0.68
-            ? 1.38
-            : 0.16;
+          : 0.86 + 0.24 * Math.sin(boss.stridePhase * Math.PI * 2);
+
+      const stepPx = boss.speed * phaseMult * targetSpeedMult * gaitPulse * TILE_SIZE * dtSec;
+      const moveRes = moveBossSmoothly({
+        tiles: this.tiles,
+        x: boss.x,
+        y: boss.y,
+        width: boss.width,
+        height: boss.height,
+        moveVecX,
+        moveVecY,
+        stepPx,
+        voidMask: this.voidMask,
+      });
+      boss.x = moveRes.x;
+      boss.y = moveRes.y;
+      boss.isPhasingWall = moveRes.isOverWall;
+      movedDist = moveRes.movedDist;
 
       if (nextHalfCycle !== prevHalfCycle && boss.stepDustCooldownMs <= 0) {
-        boss.stepDustCooldownMs = boss.aiState === 'chase' ? 95 : 175;
-        boss.squashX = 1.08;
-        boss.squashY = 0.92;
-        if (boss.aiState === 'chase' || boss.aiState === 'lunge') {
+        boss.stepDustCooldownMs = boss.aiState === 'chase' ? 95 : 165;
+        boss.squashX = 1.06;
+        boss.squashY = 0.94;
+        if (boss.isPhasingWall) {
+          this.renderer.spawnStepDustPx(bcx + (Math.random() - 0.5) * 20, bcy + 12, bossAccent, 4, 0);
+          this.renderer.spawnRingPx(bcx, bcy + 6, bossAccent, 32, 0.26, 0);
+        } else if (boss.aiState === 'chase' || boss.aiState === 'lunge') {
           this.renderer.spawnStepDustPx(bcx + (Math.random() - 0.5) * 20, boss.y + boss.height + 6, '#52525b', 3, 0);
           this.renderer.spawnRingPx(
             bcx,
@@ -6192,118 +7087,10 @@ export class GameSimulation {
         }
       }
 
-      const stepPx = boss.speed * phaseMult * targetSpeedMult * gaitPulse * TILE_SIZE * dtSec;
-      const prevX = boss.x;
-      const prevY = boss.y;
-      const bossBarriers = this.terrainBarriers.getNearbyBarrierRects(
-        boss.x,
-        boss.y,
-        boss.width,
-        boss.height,
-        stepPx + 14
-      );
-
-      if (pathStepDir !== null && (boss.aiState === 'stalk' || boss.aiState === 'chase')) {
-        const stepVec = DIR_VECTOR[pathStepDir];
-        const moveRes = movePlayerWithCornerAssist({
-          tiles: this.tiles,
-          x: boss.x,
-          y: boss.y,
-          width: boss.width,
-          height: boss.height,
-          dx: stepVec.dx,
-          dy: stepVec.dy,
-          stepPx,
-          assistMarginPx: 24,
-          bombs: [],
-          ignoreBombIds: new Set<string>(),
-          insetPx: 2,
-          ignoreBlocks: true,
-          barrierInsetPx: 2,
-          blockedRects: bossBarriers,
-          blockedTileKeys: this.hazardBlockedKeys,
-        });
-        boss.x = moveRes.x;
-        boss.y = moveRes.y;
-        if (!moveRes.moved && boss.aiState === 'stalk') {
-          boss.patrolTarget = null;
-        }
-      } else {
-        const nx = boss.x + moveVecX * stepPx;
-        const ny = boss.y + moveVecY * stepPx;
-        const bossOccupyOpts = {
-          canFly: false,
-          ignoreBlocks: true,
-          barrierInsetPx: 2,
-          blockedRects: bossBarriers,
-          blockedTileKeys: this.hazardBlockedKeys,
-        };
-
-        let movedX = false;
-        let movedY = false;
-        if (canOccupyRect(this.tiles, nx, boss.y, boss.width, boss.height, bossOccupyOpts)) {
-          boss.x = nx;
-          movedX = true;
-        } else if (boss.aiState === 'stalk') {
-          boss.patrolTarget = null;
-        }
-        if (canOccupyRect(this.tiles, boss.x, ny, boss.width, boss.height, bossOccupyOpts)) {
-          boss.y = ny;
-          movedY = true;
-        } else if (boss.aiState === 'stalk') {
-          boss.patrolTarget = null;
-        }
-
-        if ((boss.aiState === 'chase' || boss.aiState === 'lunge') && !movedX && Math.abs(moveVecX) > 0.15) {
-          const slideRes = movePlayerWithCornerAssist({
-            tiles: this.tiles,
-            x: boss.x,
-            y: boss.y,
-            width: boss.width,
-            height: boss.height,
-            dx: Math.sign(moveVecX),
-            dy: 0,
-            stepPx,
-            assistMarginPx: 24,
-            bombs: [],
-            ignoreBombIds: new Set<string>(),
-            insetPx: 2,
-            ignoreBlocks: true,
-            barrierInsetPx: 2,
-            blockedRects: bossBarriers,
-            blockedTileKeys: this.hazardBlockedKeys,
-          });
-          boss.x = slideRes.x;
-          boss.y = slideRes.y;
-        } else if ((boss.aiState === 'chase' || boss.aiState === 'lunge') && !movedY && Math.abs(moveVecY) > 0.15) {
-          const slideRes = movePlayerWithCornerAssist({
-            tiles: this.tiles,
-            x: boss.x,
-            y: boss.y,
-            width: boss.width,
-            height: boss.height,
-            dx: 0,
-            dy: Math.sign(moveVecY),
-            stepPx,
-            assistMarginPx: 24,
-            bombs: [],
-            ignoreBombIds: new Set<string>(),
-            insetPx: 2,
-            ignoreBlocks: true,
-            barrierInsetPx: 2,
-            blockedRects: bossBarriers,
-            blockedTileKeys: this.hazardBlockedKeys,
-          });
-          boss.x = slideRes.x;
-          boss.y = slideRes.y;
-        }
-      }
-
       // Crush any destructible BLOCK tiles touched by the boss!
       this.smashBlocksUnderBoss(boss, true);
 
-      movedDist = Math.hypot(boss.x - prevX, boss.y - prevY);
-      boss.isMoving = movedDist > 0.08;
+      boss.isMoving = movedDist > 0.05;
       if (boss.isMoving) {
         boss.walkCycle += movedDist / 13;
         if (Math.abs(moveVecX) > Math.abs(moveVecY)) {
@@ -6317,9 +7104,12 @@ export class GameSimulation {
         boss.squashX = 1.24;
         boss.squashY = 0.78;
         this.renderer.spawnCornerSparkPx(bcx, bcy, moveVecX, moveVecY, bossAccent, 0);
+      } else if (boss.aiState === 'stalk') {
+        boss.patrolTarget = null;
       }
     } else {
       boss.isMoving = false;
+      boss.isPhasingWall = isBossOverWall(this.tiles, boss.x, boss.y, boss.width, boss.height);
     }
 
     for (const bp of this.players) {
@@ -6358,7 +7148,7 @@ export class GameSimulation {
 
     if (boss.hp <= 0) {
       boss.defeated = true;
-      boss.koTimerMs = 600;
+      boss.koTimerMs = BOSS_DEFEAT_DURATION_MS;
       this.kills += 1;
       const pts = 500;
       this.addScoreForPlayer(attacker, pts);
@@ -6511,9 +7301,11 @@ export class GameSimulation {
       const def = PET_VARIANTS[p.pet.variant];
       const wasMounted = p.pet.mounted;
       const absRes = handlePetDamageAbsorption(p.pet);
+      p.pet.hurtDefeatMs = PET_HURT_DEFEAT_MS;
       if (wasMounted) {
         p.pet.x = p.x;
         p.pet.y = p.y;
+        p.mountTransition = createMountTransitionState('dismount', p.dir);
       }
       p.mount = null;
       p.isJumping = false;
@@ -6599,8 +7391,11 @@ export class GameSimulation {
 
         p.isDead = (p.livesLeft ?? 0) <= 0;
         if (p.isDead) {
+          p.defeatDurationMs = PLAYER_DEFEAT_DURATION_MS;
+          p.defeatTimerMs = PLAYER_DEFEAT_DURATION_MS;
           p.pet = null;
           p.mount = null;
+          p.mountTransition = null;
           this.petOwnerTiles.delete(p.id ?? 'p1');
         } else {
           // A lost life does not remove or relocate the bomber: restore health in place.
@@ -6627,7 +7422,7 @@ export class GameSimulation {
             this.pendingVictory = outcome.victory;
             this.pendingDeathCause = outcome.causeLabel;
             this.lastWinnerBannerLabel = outcome.bannerLabel;
-            this.deathCooldownMs = 450;
+            this.deathCooldownMs = PLAYER_DEFEAT_DURATION_MS + 60;
           }
         } else if (this.gameMode === 'ffa') {
           const activeAlive = this.players.filter(isPlayerStillInMatch);
@@ -6636,12 +7431,12 @@ export class GameSimulation {
             this.pendingVictory = outcome.victory;
             this.pendingDeathCause = outcome.causeLabel;
             this.lastWinnerBannerLabel = outcome.bannerLabel;
-            this.deathCooldownMs = 450;
+            this.deathCooldownMs = PLAYER_DEFEAT_DURATION_MS + 60;
           }
         } else if (isSquadDefeated(this.players)) {
           this.pendingVictory = false;
           this.pendingDeathCause = this.players.length > 1 ? `Escuadrón eliminado · ${cause}` : cause;
-          this.deathCooldownMs = 450;
+          this.deathCooldownMs = PLAYER_DEFEAT_DURATION_MS + 60;
         }
       } else {
         p.isDowned = true;
@@ -6690,6 +7485,26 @@ export class GameSimulation {
       } catch {
         // ignore
       }
+    }
+
+    if (!victory && isAdventureDeathEchoMode(this.gameMode)) {
+      const deadGx = Math.max(
+        1,
+        Math.min((this.tiles[0]?.length ?? 3) - 2, Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE))
+      );
+      const deadGy = Math.max(
+        1,
+        Math.min(this.tiles.length - 2, Math.floor((this.player.y + this.player.height / 2) / TILE_SIZE))
+      );
+      const snapshot = buildDeathEchoSnapshotFromPlayer(
+        this.player,
+        this.level,
+        deadGx,
+        deadGy,
+        this.selectedSkinId
+      );
+      this.activeDeathEchoSnapshot = snapshot;
+      saveDeathEchoSnapshot(snapshot);
     }
 
     this.clearSavedGame();
@@ -6842,6 +7657,7 @@ export class GameSimulation {
       trampolines: this.trampolines,
       conveyors: this.conveyors,
       traps: this.traps,
+      bossTelegraphs: this.bossTelegraphs,
       rails: this.rails,
       minecarts: this.minecarts,
       mapProps: this.activeMapProps,
@@ -6855,58 +7671,106 @@ export class GameSimulation {
   }
 
   private updateArenaMechanics(dtMs: number, dtSec: number): void {
-    // 1. Gently push standing players and grounded enemies along conveyor belts
+    // 1. Move standing players and grounded enemies along conveyor belts and cleanly to exit tile center
     if (this.conveyors.length > 0 && this.phase === 'playing') {
       for (const p of this.players) {
-        if (p.isDead || p.isDowned || p.isJumping || p.ridingMinecartId) continue;
+        const key = `p:${p.id || 'p1'}`;
+        if (p.isDead || p.isDowned || p.isJumping || p.ridingMinecartId) {
+          this.conveyorCarryStates.delete(key);
+          continue;
+        }
         const floorLevel = (p.floorLevel ?? 0) as FloorLevel;
         const floorTiles = this.getTilesForFloorLevel(floorLevel);
-        const gx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
-        const gy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
-        const belt = findConveyorAtTile(this.conveyors, gx, gy, floorLevel);
-        if (!belt) continue;
-        const { dx, dy } = directionToVector(belt.dir);
-        const step = belt.speedPxPerSec * CONVEYOR_ENTITY_SPEED_MULT * dtSec;
-        const nx = p.x + dx * step;
-        const ny = p.y + dy * step;
-        if (
-          canOccupyRect(floorTiles, nx, ny, p.width, p.height, {
-            insetPx: 2,
-            blockedTileKeys: this.hazardBlockedKeys,
-            blockedRects:
-              floorLevel === 0
-                ? this.terrainBarriers.getNearbyBarrierRects(nx, ny, p.width, p.height, 8)
-                : undefined,
-          })
-        ) {
-          p.x = nx;
-          p.y = ny;
+        const carryRes = stepConveyorCarryEntity({
+          x: p.x,
+          y: p.y,
+          width: p.width,
+          height: p.height,
+          floorLevel,
+          conveyors: this.conveyors,
+          tiles: floorTiles,
+          dtSec,
+          speedMultiplier: CONVEYOR_ENTITY_SPEED_MULT,
+          carryState: this.conveyorCarryStates.get(key) ?? null,
+          manualInputDir: this.playerManualInputDirs.get(p.id || 'p1') ?? null,
+          canOccupy: (nx, ny) =>
+            canOccupyRect(floorTiles, nx, ny, p.width, p.height, {
+              insetPx: 2,
+              blockedTileKeys: this.hazardBlockedKeys,
+              blockedRects:
+                floorLevel === 0
+                  ? this.terrainBarriers.getNearbyBarrierRects(nx, ny, p.width, p.height, 8)
+                  : undefined,
+            }),
+        });
+        if (carryRes.carryState) {
+          this.conveyorCarryStates.set(key, carryRes.carryState);
+        } else {
+          this.conveyorCarryStates.delete(key);
+        }
+        if (carryRes.moved) {
+          p.x = carryRes.x;
+          p.y = carryRes.y;
+          const fxFloor = floorLevel as 0 | 1;
+          const cd = (this.conveyorSparkCooldownMs.get(key) ?? 0) - dtMs;
+          if (cd <= 0 && carryRes.onBelt) {
+            this.conveyorSparkCooldownMs.set(key, 125);
+            this.renderer.spawnStepDustPx(p.x + p.width / 2, p.y + p.height + 2, '#fde047', 2, fxFloor);
+          } else {
+            this.conveyorSparkCooldownMs.set(key, Math.max(0, cd));
+          }
+          if (carryRes.finishedExit) {
+            this.renderer.spawnStepDustPx(p.x + p.width / 2, p.y + p.height + 2, '#fbbf24', 3, fxFloor);
+            this.renderer.spawnRingPx(p.x + p.width / 2, p.y + p.height, '#fbbf24', 22, 0.24, fxFloor);
+          }
         }
       }
       for (const e of this.enemies) {
-        if (e.dying || e.canFly || e.isJumping) continue;
+        const key = `e:${e.id}`;
+        if (e.dying || e.canFly || e.isJumping) {
+          this.conveyorCarryStates.delete(key);
+          continue;
+        }
         const floorLevel = (e.floorLevel ?? 0) as FloorLevel;
         const floorTiles = this.getTilesForFloorLevel(floorLevel);
-        const gx = Math.floor((e.x + e.width / 2) / TILE_SIZE);
-        const gy = Math.floor((e.y + e.height / 2) / TILE_SIZE);
-        const belt = findConveyorAtTile(this.conveyors, gx, gy, floorLevel);
-        if (!belt) continue;
-        const { dx, dy } = directionToVector(belt.dir);
-        const step = belt.speedPxPerSec * CONVEYOR_ENTITY_SPEED_MULT * 0.8 * dtSec;
-        const nx = e.x + dx * step;
-        const ny = e.y + dy * step;
-        if (
-          canOccupyRect(floorTiles, nx, ny, e.width, e.height, {
-            insetPx: 2,
-            blockedTileKeys: this.hazardBlockedKeys,
-            blockedRects:
-              floorLevel === 0
-                ? this.terrainBarriers.getNearbyBarrierRects(nx, ny, e.width, e.height, 8)
-                : undefined,
-          })
-        ) {
-          e.x = nx;
-          e.y = ny;
+        const carryRes = stepConveyorCarryEntity({
+          x: e.x,
+          y: e.y,
+          width: e.width,
+          height: e.height,
+          floorLevel,
+          conveyors: this.conveyors,
+          tiles: floorTiles,
+          dtSec,
+          speedMultiplier: CONVEYOR_ENTITY_SPEED_MULT * 0.8,
+          carryState: this.conveyorCarryStates.get(key) ?? null,
+          canOccupy: (nx, ny) =>
+            canOccupyRect(floorTiles, nx, ny, e.width, e.height, {
+              insetPx: 2,
+              blockedTileKeys: this.hazardBlockedKeys,
+              blockedRects:
+                floorLevel === 0
+                  ? this.terrainBarriers.getNearbyBarrierRects(nx, ny, e.width, e.height, 8)
+                  : undefined,
+            }),
+        });
+        if (carryRes.carryState) {
+          this.conveyorCarryStates.set(key, carryRes.carryState);
+        } else {
+          this.conveyorCarryStates.delete(key);
+        }
+        if (carryRes.moved) {
+          e.x = carryRes.x;
+          e.y = carryRes.y;
+          if (carryRes.finishedExit) {
+            this.renderer.spawnStepDustPx(
+              e.x + e.width / 2,
+              e.y + e.height + 2,
+              '#fbbf24',
+              2,
+              floorLevel as 0 | 1
+            );
+          }
         }
       }
     }
@@ -6944,28 +7808,54 @@ export class GameSimulation {
       if (ev.triggeredNow) {
         const cx = (trap.gx + 0.5) * TILE_SIZE;
         const cy = (trap.gy + 0.5) * TILE_SIZE;
-        audioController.playSfx(trap.kind === 'frost' ? 'dash' : 'hurt');
-        this.renderer.spawnBurstPx(
-          cx,
-          cy,
-          trap.kind === 'frost' ? '#38bdf8' : '#fb7185',
-          12,
-          0.95,
-          floorLevel
-        );
-        this.spawnFloater(
-          trap.kind === 'frost' ? '¡ESCARCHA!' : '¡PINCHOS!',
-          cx,
-          cy - 14,
-          trap.kind === 'frost' ? '#7dd3fc' : '#fb7185',
-          floorLevel
-        );
-        for (const b of bombsOn) {
-          if (trap.kind === 'spikes' && !b.manualTrigger) {
-            b.timerMs = Math.min(b.timerMs, TRAP_SPIKE_BOMB_FUSE_MS);
-          } else if (trap.kind === 'frost') {
-            b.timerMs += TRAP_FROST_BOMB_EXTEND_MS;
-            b.fuseTotalMs += TRAP_FROST_BOMB_EXTEND_MS;
+        if (trap.kind === 'boost') {
+          audioController.playTrapBoostSfx();
+          this.renderer.spawnRingPx(cx, cy, '#34d399', 46, 0.28, floorLevel);
+          this.renderer.spawnBurstPx(cx, cy, '#34d399', 14, 1.05, floorLevel);
+          this.spawnFloater('¡IMPULSO!', cx, cy - 16, '#6ee7b7', floorLevel);
+          const floorTiles = this.getTilesForFloorLevel(floorLevel);
+          const enemyTargets = this.enemies
+            .filter((e) => !e.dying && areOnSameFloor(e.floorLevel, floorLevel))
+            .map((e) => ({
+              x: Math.floor((e.x + e.width / 2) / TILE_SIZE),
+              y: Math.floor((e.y + e.height / 2) / TILE_SIZE),
+            }));
+          for (const b of bombsOn) {
+            const ownerPlayer = b.ownerPlayerId ? this.players.find((pl) => pl.id === b.ownerPlayerId) : null;
+            const launchDir = pickBoostTrapDirection(floorTiles, trap.gx, trap.gy, ownerPlayer?.dir ?? null, enemyTargets);
+            if (launchDir) {
+              const vec = directionToVector(launchDir);
+              b.state = 'SLIDING';
+              b.conveyorCarryDir = null;
+              b.vx = vec.dx * TRAP_BOOST_BOMB_SPEED;
+              b.vy = vec.dy * TRAP_BOOST_BOMB_SPEED;
+              b.passThroughOwners = [];
+            }
+          }
+        } else {
+          audioController.playSfx(trap.kind === 'frost' ? 'dash' : 'hurt');
+          this.renderer.spawnBurstPx(
+            cx,
+            cy,
+            trap.kind === 'frost' ? '#38bdf8' : '#fb7185',
+            12,
+            0.95,
+            floorLevel
+          );
+          this.spawnFloater(
+            trap.kind === 'frost' ? '¡ESCARCHA!' : '¡PINCHOS!',
+            cx,
+            cy - 14,
+            trap.kind === 'frost' ? '#7dd3fc' : '#fb7185',
+            floorLevel
+          );
+          for (const b of bombsOn) {
+            if (trap.kind === 'spikes' && !b.manualTrigger) {
+              b.timerMs = Math.min(b.timerMs, TRAP_SPIKE_BOMB_FUSE_MS);
+            } else if (trap.kind === 'frost') {
+              b.timerMs += TRAP_FROST_BOMB_EXTEND_MS;
+              b.fuseTotalMs += TRAP_FROST_BOMB_EXTEND_MS;
+            }
           }
         }
       }
@@ -6982,6 +7872,25 @@ export class GameSimulation {
             if (hitSet.has(e.id)) continue;
             hitSet.add(e.id);
             this.damageEnemy(e, 1);
+          }
+        } else if (trap.kind === 'boost') {
+          for (const p of playersOn) {
+            const key = p.id ?? 'p1';
+            if (hitSet.has(key)) continue;
+            hitSet.add(key);
+            this.applyTempBuffToPlayer(p, {
+              id: 'overdrive',
+              label: 'IMPULSO',
+              color: '#34d399',
+              remainingMs: TRAP_BOOST_BUFF_MS,
+              durationMs: TRAP_BOOST_BUFF_MS,
+            });
+            this.renderer.spawnRingPx(p.x + p.width / 2, p.y + p.height + 2, '#34d399', 30, 0.24, floorLevel);
+          }
+          for (const e of enemiesOn) {
+            if (hitSet.has(e.id)) continue;
+            hitSet.add(e.id);
+            e.stunTimerMs = Math.max(e.stunTimerMs, 650);
           }
         } else {
           for (const e of enemiesOn) {
@@ -7028,17 +7937,27 @@ export class GameSimulation {
     const ventCy = (geyser.gy + 0.55) * TILE_SIZE;
 
     // Visual embers and camera trauma
+    this.geyserLaunchCombo = this.geyserComboTimerMs > 0 ? this.geyserLaunchCombo + 1 : 1;
+    this.geyserComboTimerMs = 5000;
+    const combo = this.geyserLaunchCombo;
     this.renderer.spawnVentEmbersPx(ventCx, ventCy, 16, true, floorLevel);
-    this.shakeTrauma = Math.max(this.shakeTrauma, 0.38);
+    this.renderer.spawnRingPx(ventCx, ventCy, combo >= 2 ? '#fde047' : '#38bdf8', combo >= 2 ? 56 : 42, 0.3, floorLevel);
+    this.shakeTrauma = Math.max(this.shakeTrauma, combo >= 2 ? 0.44 : 0.38);
 
     // Audio & Floater feedback
-    audioController.playSfx('reward');
-    audioController.playSfx('dash');
-    this.spawnFloater('¡GÉISER!', ventCx, ventCy - 18, '#38bdf8', floorLevel);
+    audioController.playGeyserLaunchSfx(combo);
+    const label = combo >= 2 ? `¡GÉISER x${combo}!` : '¡GÉISER +1!';
+    this.spawnFloater(label, ventCx, ventCy - 18, combo >= 2 ? '#fde047' : '#38bdf8', floorLevel);
+    if (combo >= 2 && bomb.owner === 'player') {
+      const scorer = bomb.ownerPlayerId ? this.players.find((p) => p.id === bomb.ownerPlayerId) : this.player;
+      if (scorer) this.addScoreForPlayer(scorer, combo * 25);
+    }
 
-    // Launch the bomb high into the air towards random empty grass/dirt floor
+    // Launch the bomb high into the air towards random empty grass/dirt floor with +1 range boost
     const dist = Math.hypot(dest.x - geyser.gx, dest.y - geyser.gy);
     bomb.state = 'THROWN';
+    bomb.geyserBoosted = true;
+    bomb.conveyorCarryDir = null;
     bomb.startPx = ventCx;
     bomb.startPy = ventCy - 6;
     bomb.px = bomb.startPx;
@@ -7319,10 +8238,8 @@ export class GameSimulation {
       miniBoss: activeMiniBoss
         ? {
             name: activeMiniBoss.name,
-            hp: activeMiniBoss.hp,
-            maxHp: activeMiniBoss.maxHp,
-            trailingHp: activeMiniBoss.trailingHp ?? activeMiniBoss.hp,
             theme: activeMiniBoss.variantTheme ?? this.wallTheme,
+            isPlayerEcho: Boolean(this.activeDeathEchoSnapshot && isAdventureDeathEchoMode(this.gameMode)),
           }
         : null,
       godMode: this.player.godMode,
@@ -7389,7 +8306,7 @@ export class GameSimulation {
       ? `${snap.minecart.speedKmh}:${snap.minecart.hp}:${snap.minecart.isAirborne ? 1 : 0}:${snap.minecart.isBraking ? 1 : 0}:${snap.minecart.elevation}`
       : 'none';
     const matchSec = Math.ceil(snap.matchTimeLeftMs / 1000);
-    const hash = `${snap.phase}|${snap.gameMode}|${snap.level}|${snap.worldIndex}|${snap.score}|${snap.health}|${snap.hasShield}|${Math.floor(snap.dashEnergy / 10)}|${snap.bombsAvailable}/${snap.maxBombs}|${snap.bombRange}|${snap.speed}|${stockHash}|${petHash}|${cartHash}|${snap.capabilities.join(',')}|${snap.boss?.hp ?? -1}|${snap.miniBoss?.hp ?? -1}|${snap.godMode}|${snap.carryingBomb}|${snap.cameraMode}|${snap.visionLevel}|${snap.characterId}|${snap.skinId ?? 'original'}|${snap.wave}|${snap.bestSurvivalWave ?? 0}|${matchSec}|${snap.teamScores.alpha}-${snap.teamScores.beta}|${playersHash}|${buffsHash}`;
+    const hash = `${snap.phase}|${snap.gameMode}|${snap.level}|${snap.worldIndex}|${snap.score}|${snap.health}|${snap.hasShield}|${Math.floor(snap.dashEnergy / 10)}|${snap.bombsAvailable}/${snap.maxBombs}|${snap.bombRange}|${snap.speed}|${stockHash}|${petHash}|${cartHash}|${snap.capabilities.join(',')}|${snap.boss?.hp ?? -1}|${snap.miniBoss ? `${snap.miniBoss.name}:${snap.miniBoss.isPlayerEcho ? 1 : 0}` : 'none'}|${snap.godMode}|${snap.carryingBomb}|${snap.cameraMode}|${snap.visionLevel}|${snap.characterId}|${snap.skinId ?? 'original'}|${snap.wave}|${snap.bestSurvivalWave ?? 0}|${matchSec}|${snap.teamScores.alpha}-${snap.teamScores.beta}|${playersHash}|${buffsHash}`;
     if (!force && hash === this.lastHudHash) return;
     this.lastHudHash = hash;
     this.callbacks.onHudChange(snap);

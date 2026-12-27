@@ -18,6 +18,8 @@ export const TRAP_COOLDOWN_MS = 2400;
 export const TRAP_FROST_BOMB_EXTEND_MS = 1200;
 export const TRAP_SPIKE_BOMB_FUSE_MS = 180;
 export const TRAP_FROST_STUN_MS = 1100;
+export const TRAP_BOOST_BOMB_SPEED = 390;
+export const TRAP_BOOST_BUFF_MS = 2400;
 
 export function directionToVector(dir: Direction): { dx: number; dy: number } {
   switch (dir) {
@@ -188,7 +190,9 @@ export function generateArenaMechanics(params: {
     // Keep traps spaced at least 2 tiles apart so players always have clean detours
     const tooClose = traps.some((t) => Math.abs(t.gx - pt.x) + Math.abs(t.gy - pt.y) < 3);
     if (tooClose) continue;
-    const kind: PressureTrapKind = rng.next() < 0.55 ? 'spikes' : 'frost';
+    const rollKind = rng.next();
+    const kind: PressureTrapKind =
+      rollKind < 0.42 ? 'spikes' : rollKind < 0.75 ? 'frost' : 'boost';
     traps.push({
       id: `trap-${level}-${traps.length}`,
       floorLevel: 0,
@@ -683,3 +687,56 @@ export function stepPressureTrap(
   }
   return events;
 }
+
+/**
+ * Chooses the best cardinal launch direction for a bomb triggered by a 'boost' plate:
+ * prefers an open direction aligned with an enemy or destructible block downrange.
+ */
+export function pickBoostTrapDirection(
+  tiles: TileType[][],
+  gx: number,
+  gy: number,
+  preferredDir?: Direction | null,
+  targetTiles: readonly GridPoint[] = []
+): Direction | null {
+  const dirs: Direction[] = preferredDir
+    ? [
+        preferredDir,
+        ...(['right', 'left', 'down', 'up'] as Direction[]).filter((d) => d !== preferredDir),
+      ]
+    : ['right', 'left', 'down', 'up'];
+
+  let bestDir: Direction | null = null;
+  let bestScore = -1;
+
+  for (const dir of dirs) {
+    const { dx, dy } = directionToVector(dir);
+    const nx = gx + dx;
+    const ny = gy + dy;
+    if (tiles[ny]?.[nx] !== TileType.EMPTY) continue;
+
+    let score = dir === preferredDir ? 2 : 1;
+    for (let step = 1; step <= 6; step++) {
+      const tx = gx + dx * step;
+      const ty = gy + dy * step;
+      const t = tiles[ty]?.[tx];
+      if (t === undefined || t === TileType.WALL) break;
+      if (targetTiles.some((pt) => pt.x === tx && pt.y === ty)) {
+        score += Math.max(4, 10 - step);
+        break;
+      }
+      if (t === TileType.BLOCK) {
+        score += Math.max(1, 5 - Math.floor(step / 2));
+        break;
+      }
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestDir = dir;
+    }
+  }
+
+  return bestDir;
+}
+

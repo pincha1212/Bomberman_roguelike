@@ -168,6 +168,10 @@ export interface MatchRulesetConfig {
   startingRange: number; // 1..6
   startingSpeedMult: number; // 0.85..1.4
   powerupDropRate: number; // 0..0.9
+  skullsEnabled?: boolean;
+  itemBurnEnabled?: boolean;
+  rubberBombsEnabled?: boolean;
+  lineBombEnabled?: boolean;
 }
 
 export const MATCH_RULESET_STORAGE_KEY = 'bombermanMatchRulesetV1';
@@ -189,6 +193,10 @@ export const MATCH_RULESET_PRESETS: Record<
       startingRange: 2,
       startingSpeedMult: 1,
       powerupDropRate: 0.36,
+      skullsEnabled: true,
+      itemBurnEnabled: true,
+      rubberBombsEnabled: true,
+      lineBombEnabled: true,
     },
   },
   blitz: {
@@ -204,6 +212,10 @@ export const MATCH_RULESET_PRESETS: Record<
       startingRange: 3,
       startingSpeedMult: 1.18,
       powerupDropRate: 0.6,
+      skullsEnabled: true,
+      itemBurnEnabled: true,
+      rubberBombsEnabled: true,
+      lineBombEnabled: true,
     },
   },
   chaos: {
@@ -219,6 +231,10 @@ export const MATCH_RULESET_PRESETS: Record<
       startingRange: 5,
       startingSpeedMult: 1.28,
       powerupDropRate: 0.85,
+      skullsEnabled: true,
+      itemBurnEnabled: true,
+      rubberBombsEnabled: true,
+      lineBombEnabled: true,
     },
   },
   tank: {
@@ -234,6 +250,10 @@ export const MATCH_RULESET_PRESETS: Record<
       startingRange: 2,
       startingSpeedMult: 1,
       powerupDropRate: 0.45,
+      skullsEnabled: false,
+      itemBurnEnabled: false,
+      rubberBombsEnabled: true,
+      lineBombEnabled: true,
     },
   },
   duel: {
@@ -249,6 +269,10 @@ export const MATCH_RULESET_PRESETS: Record<
       startingRange: 3,
       startingSpeedMult: 1.1,
       powerupDropRate: 0.3,
+      skullsEnabled: true,
+      itemBurnEnabled: true,
+      rubberBombsEnabled: true,
+      lineBombEnabled: true,
     },
   },
 };
@@ -297,6 +321,10 @@ export function normalizeMatchRuleset(value: unknown): MatchRulesetConfig | unde
     startingRange: clampInt(r.startingRange, 1, 6, 2),
     startingSpeedMult: clampFloat(r.startingSpeedMult, 0.85, 1.4, 1),
     powerupDropRate: clampFloat(r.powerupDropRate, 0, 0.9, 0.36),
+    skullsEnabled: typeof r.skullsEnabled === 'boolean' ? r.skullsEnabled : true,
+    itemBurnEnabled: typeof r.itemBurnEnabled === 'boolean' ? r.itemBurnEnabled : true,
+    rubberBombsEnabled: typeof r.rubberBombsEnabled === 'boolean' ? r.rubberBombsEnabled : true,
+    lineBombEnabled: typeof r.lineBombEnabled === 'boolean' ? r.lineBombEnabled : true,
   };
 }
 

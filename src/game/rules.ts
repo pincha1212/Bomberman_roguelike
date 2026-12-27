@@ -51,10 +51,13 @@ const BOT_DIRECTION_ORDER: Record<BotPersonalityId, readonly Direction[]> = {
 
 const BOT_TARGET_PRIORITIES: Record<BotPersonalityId, Record<BotTargetKind, number>> = {
   guardian: { rescue: 0, item: 1, hostile: 2, block: 3 },
-  hunter: { hostile: 0, item: 1, block: 2, rescue: 3 },
-  tactician: { hostile: 0, item: 1, block: 2, rescue: 3 },
-  opportunist: { item: 0, hostile: 1, block: 2, rescue: 3 },
+  hunter: { rescue: 0, hostile: 1, item: 2, block: 3 },
+  tactician: { rescue: 0, hostile: 1, item: 2, block: 3 },
+  opportunist: { rescue: 0, item: 1, hostile: 2, block: 3 },
 };
+
+export const BOT_REVIVE_HOLD_DISTANCE = TILE_SIZE * 1.02;
+export const BOT_REVIVE_DURATION_MS = 1500;
 
 const OPPOSITE_BOT_DIRECTION: Record<Direction, Direction> = {
   up: 'down',
@@ -70,6 +73,99 @@ export function getBotPersonalityForPlayerIndex(index: number): BotPersonalityId
 
 export function getBotTargetPriority(personality: BotPersonalityId, targetKind: BotTargetKind): number {
   return BOT_TARGET_PRIORITIES[personality][targetKind];
+}
+
+/**
+ * Scores urgency bonuses for rescuing a downed teammate.
+ * Partial revive progress is strongly favored so bots finish in-progress rescues,
+ * and deduplication only splits bots when multiple teammates are downed.
+ */
+export function getBotRescueScoreBonus(params: {
+  personality: BotPersonalityId;
+  reviveProgressMs: number;
+  alreadyTargetedByOtherRescuer: boolean;
+  totalDownedAllies: number;
+}): number {
+  const personalityBonus = params.personality === 'guardian' ? 10 : 0;
+  const progressRatio = Math.max(0, Math.min(1, params.reviveProgressMs / BOT_REVIVE_DURATION_MS));
+  const progressBonus = progressRatio * 18;
+  const splitPenalty =
+    params.alreadyTargetedByOtherRescuer && params.totalDownedAllies > 1 ? 16 : 0;
+  return personalityBonus + progressBonus - splitPenalty;
+}
+
+/**
+ * Finds the nearest safe, reachable tile from which a bot can revive a downed ally.
+ * Both the ally's exact tile and its 4 cardinal neighbors sit inside the 1.15-tile revive radius.
+ */
+export function findBestRescueApproachTile(
+  allyTile: GridPoint,
+  reachableDistances: ReadonlyMap<string, number>,
+  dangerTiles: ReadonlySet<string>,
+  gridWidth: number,
+  gridHeight: number
+): { approach: GridPoint; distance: number } | null {
+  const candidates: GridPoint[] = [
+    { x: allyTile.x, y: allyTile.y },
+    ...BOT_CARDINAL_STEPS.map((step) => ({ x: allyTile.x + step.dx, y: allyTile.y + step.dy })),
+  ];
+
+  let best: { approach: GridPoint; distance: number } | null = null;
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    if (
+      candidate.x < 0 ||
+      candidate.y < 0 ||
+      candidate.x >= gridWidth ||
+      candidate.y >= gridHeight
+    ) {
+      continue;
+    }
+    const key = `${candidate.x},${candidate.y}`;
+    if (dangerTiles.has(key)) continue;
+    const distance = reachableDistances.get(key);
+    if (distance === undefined || !Number.isFinite(distance)) continue;
+    // Small preference for standing on the exact tile only when distances tie.
+    const isBetter =
+      !best ||
+      distance < best.distance ||
+      (distance === best.distance && i === 0);
+    if (isBetter) {
+      best = { approach: candidate, distance };
+    }
+  }
+  return best;
+}
+
+/**
+ * Determines whether a bot heading to or standing by a downed teammate should override
+ * defensive retreat thresholds so it commits to completing the revive.
+ */
+export function shouldBotCommitToRescue(params: {
+  inDanger: boolean;
+  healthRatio: number;
+  nearestThreatDistance: number;
+  reviveProgressMs: number;
+  personality: BotPersonalityId;
+  hasShield?: boolean;
+}): boolean {
+  if (params.inDanger) return false;
+  if (params.nearestThreatDistance <= 0) return false;
+  if (params.reviveProgressMs > 0) return true;
+  if (params.personality === 'guardian' || params.hasShield) return true;
+  return !(params.nearestThreatDistance <= 1 && params.healthRatio <= 0.25);
+}
+
+/**
+ * Returns true when a bot is safely inside the revive circle and should hold position
+ * instead of jittering or drifting away before the revive finishes.
+ */
+export function shouldBotHoldForRescue(params: {
+  distanceToAllyPx: number;
+  inDanger: boolean;
+  canCommit: boolean;
+}): boolean {
+  return !params.inDanger && params.canCommit && params.distanceToAllyPx <= BOT_REVIVE_HOLD_DISTANCE;
 }
 
 /**
@@ -574,14 +670,14 @@ export const ENEMY_BEHAVIOR_PARAMS: Record<
 
 export const BOSS_CONFIG = {
   phaseThresholds: { phase2: 0.66, phase3: 0.33 },
-  phaseSpeedMult: { 1: 1.0, 2: 1.12, 3: 1.24 } as Record<1 | 2 | 3, number>,
-  stalkDurationMs: { 1: [2100, 3100], 2: [1600, 2400], 3: [1200, 1850] } as Record<1 | 2 | 3, [number, number]>,
-  windupDurationMs: { 1: 520, 2: 430, 3: 350 } as Record<1 | 2 | 3, number>,
-  chaseDurationMs: { 1: 1850, 2: 2150, 3: 2450 } as Record<1 | 2 | 3, number>,
-  lungeDurationMs: 320,
-  recoverDurationMs: { 1: 1450, 2: 1180, 3: 920 } as Record<1 | 2 | 3, number>,
-  stalkSpeedMult: 0.54,
-  chaseSpeedMult: { 1: 1.58, 2: 1.76, 3: 1.96 } as Record<1 | 2 | 3, number>,
+  phaseSpeedMult: { 1: 1.0, 2: 1.14, 3: 1.28 } as Record<1 | 2 | 3, number>,
+  stalkDurationMs: { 1: [1650, 2450], 2: [1250, 1900], 3: [950, 1450] } as Record<1 | 2 | 3, [number, number]>,
+  windupDurationMs: { 1: 460, 2: 380, 3: 310 } as Record<1 | 2 | 3, number>,
+  chaseDurationMs: { 1: 2300, 2: 2650, 3: 3000 } as Record<1 | 2 | 3, number>,
+  lungeDurationMs: 360,
+  recoverDurationMs: { 1: 920, 2: 740, 3: 580 } as Record<1 | 2 | 3, number>,
+  stalkSpeedMult: 0.74,
+  chaseSpeedMult: { 1: 1.62, 2: 1.82, 3: 2.02 } as Record<1 | 2 | 3, number>,
   lungeSpeedMult: 2.65,
 };
 
@@ -1186,10 +1282,208 @@ export function movePlayerWithCornerAssist(params: {
 }
 
 /**
- * Finds the next walkable tile along the shortest corridor path for a boss.
- * Walls, hazard tiles (water/lava/voids), and closed terrain borders are impassable,
- * while destructible BLOCK tiles are traversable with a mild cost penalty so bosses
- * flow cleanly through open lanes when parallel and smash straight through crates blocking their path.
+/**
+ * Checks whether a boss rectangle lies strictly within playable interior bounds
+ * (never outside the outer perimeter frame or inside void cutouts), while freely
+ * passing through interior TileType.WALL pillars, TileType.BLOCKs, bombs, and curbs.
+ */
+export function canBossOccupyRect(
+  tiles: readonly (readonly TileType[])[],
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  options: {
+    insetPx?: number;
+    voidMask?: readonly (readonly boolean[])[];
+  } = {}
+): boolean {
+  const gridH = tiles.length;
+  const gridW = tiles[0]?.length ?? 0;
+  if (gridW < 3 || gridH < 3) return false;
+
+  const inset = options.insetPx ?? 2;
+  const voidMask = options.voidMask;
+  const minX = x + inset;
+  const maxX = x + width - inset;
+  const minY = y + inset;
+  const maxY = y + height - inset;
+
+  const minGx = Math.floor(minX / TILE_SIZE);
+  const maxGx = Math.floor(maxX / TILE_SIZE);
+  const minGy = Math.floor(minY / TILE_SIZE);
+  const maxGy = Math.floor(maxY / TILE_SIZE);
+
+  if (minGx < 1 || minGy < 1 || maxGx > gridW - 2 || maxGy > gridH - 2) {
+    return false;
+  }
+
+  if (voidMask) {
+    for (let gy = minGy; gy <= maxGy; gy++) {
+      const vRow = voidMask[gy];
+      if (!vRow) continue;
+      for (let gx = minGx; gx <= maxGx; gx++) {
+        if (vRow[gx]) return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Returns true if any interior part of the boss hitbox is currently overlapping a solid WALL tile.
+ */
+export function isBossOverWall(
+  tiles: readonly (readonly TileType[])[],
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  insetPx = 4
+): boolean {
+  const gridH = tiles.length;
+  const gridW = tiles[0]?.length ?? 0;
+  if (gridW === 0 || gridH === 0) return false;
+  const minGx = Math.max(0, Math.floor((x + insetPx) / TILE_SIZE));
+  const maxGx = Math.min(gridW - 1, Math.floor((x + width - insetPx) / TILE_SIZE));
+  const minGy = Math.max(0, Math.floor((y + insetPx) / TILE_SIZE));
+  const maxGy = Math.min(gridH - 1, Math.floor((y + height - insetPx) / TILE_SIZE));
+  for (let gy = minGy; gy <= maxGy; gy++) {
+    const row = tiles[gy];
+    if (!row) continue;
+    for (let gx = minGx; gx <= maxGx; gx++) {
+      if (row[gx] === TileType.WALL) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Sweeps from (x, y) to (targetCenterX - width/2, targetCenterY - height/2) to verify
+ * a boss can glide directly across interior walls/corridors without crossing outer borders or void cutouts.
+ */
+export function canBossWalkDirect(
+  tiles: readonly (readonly TileType[])[],
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  targetCenterX: number,
+  targetCenterY: number,
+  voidMask?: readonly (readonly boolean[])[]
+): boolean {
+  const targetX = targetCenterX - width / 2;
+  const targetY = targetCenterY - height / 2;
+  const dx = targetX - x;
+  const dy = targetY - y;
+  const dist = Math.hypot(dx, dy);
+  if (dist <= 1) {
+    return canBossOccupyRect(tiles, targetX, targetY, width, height, { voidMask });
+  }
+  const stepSize = TILE_SIZE * 0.4;
+  const steps = Math.max(1, Math.ceil(dist / stepSize));
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    if (!canBossOccupyRect(tiles, x + dx * t, y + dy * t, width, height, { voidMask })) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Moves a boss smoothly along any 2D vector (moveVecX, moveVecY), phasing cleanly through
+ * interior walls/blocks/curbs while sliding smoothly along outer arena boundaries and void cutouts.
+ */
+export function moveBossSmoothly(params: {
+  tiles: readonly (readonly TileType[])[];
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  moveVecX: number;
+  moveVecY: number;
+  stepPx: number;
+  voidMask?: readonly (readonly boolean[])[];
+  insetPx?: number;
+}): { x: number; y: number; moved: boolean; movedDist: number; isOverWall: boolean } {
+  const { tiles, width, height, moveVecX, moveVecY, stepPx, voidMask, insetPx = 2 } = params;
+  let { x, y } = params;
+  const mag = Math.hypot(moveVecX, moveVecY);
+  if (mag <= 1e-6 || stepPx <= 0) {
+    return {
+      x,
+      y,
+      moved: false,
+      movedDist: 0,
+      isOverWall: isBossOverWall(tiles, x, y, width, height),
+    };
+  }
+
+  const vx = moveVecX / mag;
+  const vy = moveVecY / mag;
+  const startX = x;
+  const startY = y;
+
+  // Sub-step large moves (e.g. high-speed lunge) so corners never tunnel into void cutouts
+  const maxSubStep = 8;
+  const subSteps = Math.max(1, Math.ceil(stepPx / maxSubStep));
+  const dtStep = stepPx / subSteps;
+
+  for (let s = 0; s < subSteps; s++) {
+    const nx = x + vx * dtStep;
+    const ny = y + vy * dtStep;
+    if (canBossOccupyRect(tiles, nx, ny, width, height, { insetPx, voidMask })) {
+      x = nx;
+      y = ny;
+      continue;
+    }
+
+    let slid = false;
+    // Slide along X or Y with full step magnitude when deflected by outer border or void boundary
+    if (Math.abs(vx) > 0.05) {
+      const slideX = x + Math.sign(vx) * dtStep;
+      if (canBossOccupyRect(tiles, slideX, y, width, height, { insetPx, voidMask })) {
+        x = slideX;
+        slid = true;
+      }
+    }
+    if (Math.abs(vy) > 0.05) {
+      const slideY = y + Math.sign(vy) * dtStep;
+      if (canBossOccupyRect(tiles, x, slideY, width, height, { insetPx, voidMask })) {
+        y = slideY;
+        slid = true;
+      }
+    }
+
+    // If clamped completely off playable space (e.g., spawned/pushed near edge), clamp gently inside
+    if (!slid && !canBossOccupyRect(tiles, x, y, width, height, { insetPx, voidMask })) {
+      const gridH = tiles.length;
+      const gridW = tiles[0]?.length ?? 0;
+      const minBoundX = TILE_SIZE - insetPx + 1;
+      const maxBoundX = Math.max(minBoundX, (gridW - 1) * TILE_SIZE - width + insetPx - 1);
+      const minBoundY = TILE_SIZE - insetPx + 1;
+      const maxBoundY = Math.max(minBoundY, (gridH - 1) * TILE_SIZE - height + insetPx - 1);
+      x = Math.max(minBoundX, Math.min(maxBoundX, x));
+      y = Math.max(minBoundY, Math.min(maxBoundY, y));
+    }
+  }
+
+  const movedDist = Math.hypot(x - startX, y - startY);
+  return {
+    x,
+    y,
+    moved: movedDist > 0.05,
+    movedDist,
+    isOverWall: isBossOverWall(tiles, x, y, width, height),
+  };
+}
+
+/**
+ * Finds the next tile (plus optional smoothed lookahead steer target) along the shortest path for a boss.
+ * When `allowWalls` is true, bosses can traverse interior TileType.WALL pillars seamlessly
+ * (with mild `wallStepCost` so parallel open lanes feel natural while wall-cuts ambush the player),
+ * while always staying inside outer arena bounds and outside void cutouts.
  */
 export function findBossPathNextStep(
   tiles: readonly (readonly TileType[])[],
@@ -1199,18 +1493,30 @@ export function findBossPathNextStep(
     blockedTileKeys?: ReadonlySet<string>;
     canCrossEdge?: (fromX: number, fromY: number, dir: Direction) => boolean;
     blockStepCost?: number;
+    allowWalls?: boolean;
+    wallStepCost?: number;
+    hazardStepCost?: number;
+    voidMask?: readonly (readonly boolean[])[];
   } = {}
-): { nextTile: GridPoint; dir: Direction; cost: number } | null {
+): { nextTile: GridPoint; dir: Direction; cost: number; steerTile?: GridPoint } | null {
   const height = tiles.length;
   const width = tiles[0]?.length ?? 0;
   if (width === 0 || height === 0) return null;
   if (start.x === goal.x && start.y === goal.y) return null;
 
-  const inBounds = (x: number, y: number): boolean => x >= 0 && y >= 0 && x < width && y < height;
-  if (!inBounds(start.x, start.y) || !inBounds(goal.x, goal.y)) return null;
-  if (tiles[goal.y]?.[goal.x] === TileType.WALL) return null;
+  const allowWalls = Boolean(options.allowWalls);
+  const voidMask = options.voidMask;
+  const inBounds = (x: number, y: number): boolean =>
+    allowWalls
+      ? x >= 1 && y >= 1 && x < width - 1 && y < height - 1 && !voidMask?.[y]?.[x]
+      : x >= 0 && y >= 0 && x < width && y < height;
 
-  const blockCost = options.blockStepCost ?? 1.45;
+  if (!inBounds(start.x, start.y) || !inBounds(goal.x, goal.y)) return null;
+  if (!allowWalls && tiles[goal.y]?.[goal.x] === TileType.WALL) return null;
+
+  const blockCost = options.blockStepCost ?? (allowWalls ? 1.18 : 1.45);
+  const wallCost = options.wallStepCost ?? 1.28;
+  const hazardCost = options.hazardStepCost;
   const total = width * height;
   const dist = new Float64Array(total);
   dist.fill(Infinity);
@@ -1222,26 +1528,50 @@ export function findBossPathNextStep(
   const goalIdx = goal.y * width + goal.x;
   dist[startIdx] = 0;
 
-  const active: number[] = [startIdx];
-
-  while (active.length > 0) {
-    let bestPos = 0;
-    let bestDist = dist[active[0]];
-    for (let i = 1; i < active.length; i++) {
-      const d = dist[active[i]];
-      if (d < bestDist) {
-        bestDist = d;
-        bestPos = i;
+  // Binary min-heap for fast pathfinding even on large multi-room arenas
+  const heap: number[] = [startIdx];
+  const pushHeap = (idx: number): void => {
+    heap.push(idx);
+    let i = heap.length - 1;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (dist[heap[p]] <= dist[heap[i]]) break;
+      const tmp = heap[p];
+      heap[p] = heap[i];
+      heap[i] = tmp;
+      i = p;
+    }
+  };
+  const popHeap = (): number => {
+    const top = heap[0];
+    const last = heap.pop()!;
+    if (heap.length > 0) {
+      heap[0] = last;
+      let i = 0;
+      const n = heap.length;
+      while (true) {
+        const l = i * 2 + 1;
+        const r = l + 1;
+        let smallest = i;
+        if (l < n && dist[heap[l]] < dist[heap[smallest]]) smallest = l;
+        if (r < n && dist[heap[r]] < dist[heap[smallest]]) smallest = r;
+        if (smallest === i) break;
+        const tmp = heap[i];
+        heap[i] = heap[smallest];
+        heap[smallest] = tmp;
+        i = smallest;
       }
     }
-    const currIdx = active[bestPos];
-    active[bestPos] = active[active.length - 1];
-    active.pop();
+    return top;
+  };
 
+  while (heap.length > 0) {
+    const currIdx = popHeap();
     if (visited[currIdx]) continue;
     visited[currIdx] = 1;
     if (currIdx === goalIdx) break;
 
+    const bestDist = dist[currIdx];
     const cx = currIdx % width;
     const cy = Math.floor(currIdx / width);
 
@@ -1249,18 +1579,23 @@ export function findBossPathNextStep(
       const nx = cx + step.dx;
       const ny = cy + step.dy;
       if (!inBounds(nx, ny)) continue;
-      if (tiles[ny][nx] === TileType.WALL) continue;
-      if (options.blockedTileKeys?.has(`${nx},${ny}`)) continue;
-      if (options.canCrossEdge && !options.canCrossEdge(cx, cy, step.dir)) continue;
+      const tile = tiles[ny][nx];
+      if (!allowWalls && tile === TileType.WALL) continue;
+      const isHazard = Boolean(options.blockedTileKeys?.has(`${nx},${ny}`));
+      if (isHazard && hazardCost === undefined) continue;
+      if (!allowWalls && options.canCrossEdge && !options.canCrossEdge(cx, cy, step.dir)) continue;
 
       const nIdx = ny * width + nx;
       if (visited[nIdx]) continue;
-      const stepCost = tiles[ny][nx] === TileType.BLOCK ? blockCost : 1;
+      let stepCost = tile === TileType.WALL ? wallCost : tile === TileType.BLOCK ? blockCost : 1;
+      if (isHazard && hazardCost !== undefined) {
+        stepCost = Math.max(stepCost, hazardCost);
+      }
       const nextCost = bestDist + stepCost;
       if (nextCost < dist[nIdx]) {
         dist[nIdx] = nextCost;
         parent[nIdx] = currIdx;
-        active.push(nIdx);
+        pushHeap(nIdx);
       }
     }
   }
@@ -1269,27 +1604,64 @@ export function findBossPathNextStep(
     return null;
   }
 
-  let walkIdx = goalIdx;
-  while (parent[walkIdx] !== -1 && parent[walkIdx] !== startIdx) {
-    walkIdx = parent[walkIdx];
+  // Reconstruct chain from start -> goal to support smooth diagonal lookahead steering
+  const chain: number[] = [];
+  let trace = goalIdx;
+  while (trace !== -1 && trace !== startIdx) {
+    chain.push(trace);
+    trace = parent[trace];
   }
-  const nx = walkIdx % width;
-  const ny = Math.floor(walkIdx / width);
+  if (chain.length === 0) return null;
+  chain.reverse();
+
+  const firstIdx = chain[0];
+  const nx = firstIdx % width;
+  const ny = Math.floor(firstIdx / width);
   const dx = nx - start.x;
   const dy = ny - start.y;
   const dir: Direction =
     dx > 0 ? 'right' : dx < 0 ? 'left' : dy > 0 ? 'down' : 'up';
 
+  // Pick furthest lookahead tile along the shortest path reachable via direct void-safe line
+  let steerIdx = firstIdx;
+  if (allowWalls && chain.length > 1) {
+    const startCenterX = (start.x + 0.5) * TILE_SIZE;
+    const startCenterY = (start.y + 0.5) * TILE_SIZE;
+    const limit = Math.min(chain.length - 1, 7);
+    for (let k = limit; k >= 1; k--) {
+      const cIdx = chain[k];
+      const tx = cIdx % width;
+      const ty = Math.floor(cIdx / width);
+      if (
+        canBossWalkDirect(
+          tiles,
+          startCenterX - 16,
+          startCenterY - 16,
+          32,
+          32,
+          (tx + 0.5) * TILE_SIZE,
+          (ty + 0.5) * TILE_SIZE,
+          voidMask
+        )
+      ) {
+        steerIdx = cIdx;
+        break;
+      }
+    }
+  }
+
   return {
     nextTile: { x: nx, y: ny },
     dir,
     cost: dist[goalIdx],
+    steerTile: { x: steerIdx % width, y: Math.floor(steerIdx / width) },
   };
 }
 
 /**
- * Picks a reachable stalk patrol tile for a boss (treating destructible BLOCKs as traversable
- * while respecting WALL pillars, hazards, and closed terrain edges).
+ * Picks a reachable stalk patrol tile for a boss.
+ * When `allowWalls` is enabled, bosses can roam across the entire playable island (cutting across
+ * interior walls) and optionally bias toward tiles near `preferNear` to maintain corridor pressure.
  */
 export function findReachableBossStalkTile(
   tiles: readonly (readonly TileType[])[],
@@ -1299,6 +1671,9 @@ export function findReachableBossStalkTile(
     canCrossEdge?: (fromX: number, fromY: number, dir: Direction) => boolean;
     minManhattanDist?: number;
     rng?: () => number;
+    allowWalls?: boolean;
+    voidMask?: readonly (readonly boolean[])[];
+    preferNear?: GridPoint | null;
   } = {}
 ): GridPoint {
   const height = tiles.length;
@@ -1306,32 +1681,53 @@ export function findReachableBossStalkTile(
   if (width === 0 || height === 0) return start;
   const rng = options.rng ?? Math.random;
   const minDist = options.minManhattanDist ?? 3;
+  const allowWalls = Boolean(options.allowWalls);
+  const voidMask = options.voidMask;
 
   const reachable = getBotReachableDistanceMap(
     start,
     width,
     height,
-    (x, y) => tiles[y]?.[x] !== TileType.WALL,
-    options.blockedTileKeys,
-    options.canCrossEdge
+    (x, y) =>
+      allowWalls
+        ? x >= 1 && y >= 1 && x < width - 1 && y < height - 1 && !voidMask?.[y]?.[x]
+        : tiles[y]?.[x] !== TileType.WALL,
+    allowWalls ? undefined : options.blockedTileKeys,
+    allowWalls ? undefined : options.canCrossEdge
   );
 
   const preferred: GridPoint[] = [];
+  const nearPlayerPool: GridPoint[] = [];
   const fallback: GridPoint[] = [];
+  const near = options.preferNear;
   for (const [key, d] of reachable.entries()) {
     if (d <= 0) continue;
     const comma = key.indexOf(',');
     const gx = Number(key.slice(0, comma));
     const gy = Number(key.slice(comma + 1));
     if (gx <= 0 || gy <= 0 || gx >= width - 1 || gy >= height - 1) continue;
-    if (d >= minDist && tiles[gy]?.[gx] === TileType.EMPTY) {
-      preferred.push({ x: gx, y: gy });
-    } else if (d >= 1) {
+    if (voidMask?.[gy]?.[gx]) continue;
+    const isHazard = Boolean(options.blockedTileKeys?.has(key));
+    if (!isHazard && d >= minDist && tiles[gy]?.[gx] === TileType.EMPTY) {
+      const pt = { x: gx, y: gy };
+      preferred.push(pt);
+      if (near) {
+        const distNear = Math.abs(gx - near.x) + Math.abs(gy - near.y);
+        if (distNear >= 2 && distNear <= 8) {
+          nearPlayerPool.push(pt);
+        }
+      }
+    } else if (!isHazard && d >= 1 && tiles[gy]?.[gx] !== TileType.WALL) {
       fallback.push({ x: gx, y: gy });
     }
   }
 
-  const pool = preferred.length > 0 ? preferred : fallback;
+  const pool =
+    nearPlayerPool.length > 0 && rng() < 0.78
+      ? nearPlayerPool
+      : preferred.length > 0
+        ? preferred
+        : fallback;
   if (pool.length === 0) return start;
   return pool[Math.floor(rng() * pool.length)];
 }

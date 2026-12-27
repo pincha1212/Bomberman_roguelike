@@ -6,6 +6,7 @@ import {
   ExplosionCell,
   GridPoint,
   PowerupId,
+  PressureTrapKind,
   TileType,
 } from './types';
 
@@ -253,6 +254,72 @@ export function powerupIdToBombPack(powerupId: PowerupId): { variant: BombVarian
 export function getEffectiveBombRange(baseRange: number, variant: BombVariantId): number {
   const spec = BOMB_VARIANTS[variant] ?? BOMB_VARIANTS.classic;
   return Math.max(1, baseRange + spec.rangeBonus);
+}
+
+export function resolveBombRangeWithBoost(
+  baseRange: number,
+  variant: BombVariantId,
+  geyserBoosted = false
+): number {
+  return getEffectiveBombRange(baseRange, variant) + (geyserBoosted ? 1 : 0);
+}
+
+export type BombTrapSynergy =
+  | 'overload_spikes'
+  | 'freeze_spikes'
+  | 'thermal_shock'
+  | 'boost_blast'
+  | 'none';
+
+/**
+ * Pure elemental interaction matrix between detonating bomb variants and floor pressure traps.
+ */
+export function resolveBombTrapSynergy(
+  bombVariant: BombVariantId,
+  trapKind: PressureTrapKind
+): BombTrapSynergy {
+  if (trapKind === 'spikes') {
+    if (bombVariant === 'cryo') return 'freeze_spikes';
+    if (bombVariant === 'pierce' || bombVariant === 'cluster') return 'overload_spikes';
+    return 'none';
+  }
+  if (trapKind === 'frost') {
+    return bombVariant === 'cryo' ? 'none' : 'thermal_shock';
+  }
+  if (trapKind === 'boost') {
+    return 'boost_blast';
+  }
+  return 'none';
+}
+
+export interface ChainSlowMoSpec {
+  timeScale: number;
+  durationMs: number;
+  hitstopMs: number;
+  bonusScore: number;
+}
+
+/**
+ * Micro slow-mo and escalating bonus spec for staggered chain detonations.
+ */
+export function getChainSlowMoSpec(chainDepth: number): ChainSlowMoSpec {
+  const depth = Math.max(0, Math.floor(chainDepth));
+  if (depth <= 0) {
+    return { timeScale: 1, durationMs: 0, hitstopMs: 0, bonusScore: 0 };
+  }
+  const clamped = Math.min(6, depth);
+  const timeScale = Math.max(0.46, 0.72 - (clamped - 1) * 0.05);
+  const durationMs = Math.min(260, 110 + (clamped - 1) * 28);
+  const hitstopMs = Math.min(58, 32 + (clamped - 1) * 5);
+  const bonusScore = clamped * 45;
+  return { timeScale, durationMs, hitstopMs, bonusScore };
+}
+
+export function isThermalShockBombPair(
+  detonatingVariant: BombVariantId,
+  otherBombVariant: BombVariantId
+): boolean {
+  return detonatingVariant !== 'cryo' && otherBombVariant === 'cryo';
 }
 
 export function computeBombExplosionCells(

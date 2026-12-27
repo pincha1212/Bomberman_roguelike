@@ -3,6 +3,8 @@ import type { OrthoTileKey } from '../engine/orthogonalAutotileAtlas';
 import {
   normalizeCustomMapData,
   type CustomMapData,
+  type CustomConveyorTile,
+  type CustomTrapTile,
   type TileRotation,
 } from './mapEditor';
 import { isMapPropKind, type MapProp } from './mapProps';
@@ -37,6 +39,8 @@ export interface FirestoreMapGeometry {
   rails: Array<{ gx: number; gy: number; kind: EditorRailKind; rotation: TileRotation }>;
   customSpawns: GridPoint[];
   props: MapProp[];
+  conveyors?: CustomConveyorTile[];
+  traps?: CustomTrapTile[];
   defaultRules?: MatchRulesetConfig;
 }
 
@@ -194,6 +198,8 @@ export function encodeCustomMapForFirestore(rawMap: CustomMapData): FirestoreMap
     rails,
     customSpawns,
     props,
+    ...(map.conveyors && map.conveyors.length > 0 ? { conveyors: map.conveyors.map((b) => ({ ...b })) } : {}),
+    ...(map.traps && map.traps.length > 0 ? { traps: map.traps.map((t) => ({ ...t })) } : {}),
   };
 
   if (map.wallTheme && VALID_WALL_THEME_LIST.includes(map.wallTheme)) {
@@ -341,6 +347,8 @@ export function decodeCustomMapFromFirestore(
     ...(payload.floorTheme ? { floorTheme: payload.floorTheme } : {}),
     ...(floorThemes ? { floorThemes } : {}),
     ...(props && props.length > 0 ? { props } : {}),
+    ...(Array.isArray(payload.conveyors) && payload.conveyors.length > 0 ? { conveyors: payload.conveyors } : {}),
+    ...(Array.isArray(payload.traps) && payload.traps.length > 0 ? { traps: payload.traps } : {}),
     ...(payload.defaultRules ? { defaultRules: payload.defaultRules } : {}),
   });
 }

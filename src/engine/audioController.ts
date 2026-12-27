@@ -1,4 +1,140 @@
-import { BombVariantId } from '../game/types';
+import { BombVariantId, WallThemeId } from '../game/types';
+
+export interface BiomeMusicPreset {
+  tempo: number;
+  bassWave: OscillatorType;
+  leadWave: OscillatorType;
+  bassGain: number;
+  leadGain: number;
+  bassNotes: readonly number[];
+  leadMelody: readonly number[];
+}
+
+export const BIOME_MUSIC_PRESETS: Record<WallThemeId, BiomeMusicPreset> = {
+  stone: {
+    tempo: 128,
+    bassWave: 'triangle',
+    leadWave: 'square',
+    bassGain: 0.22,
+    leadGain: 0.11,
+    bassNotes: [
+      110.0, 110.0, 164.81, 110.0, 87.31, 87.31, 130.81, 87.31,
+      130.81, 130.81, 196.0, 130.81, 98.0, 98.0, 146.83, 98.0,
+    ],
+    leadMelody: [
+      440.0, 0, 523.25, 659.25, 698.46, 659.25, 523.25, 0,
+      523.25, 587.33, 659.25, 0, 587.33, 523.25, 493.88, 523.25,
+      659.25, 0, 698.46, 783.99, 880.0, 783.99, 659.25, 0,
+      587.33, 659.25, 698.46, 587.33, 523.25, 493.88, 440.0, 0,
+    ],
+  },
+  ice: {
+    tempo: 122,
+    bassWave: 'sine',
+    leadWave: 'triangle',
+    bassGain: 0.23,
+    leadGain: 0.13,
+    bassNotes: [
+      146.83, 146.83, 220.0, 146.83, 116.54, 116.54, 174.61, 116.54,
+      130.81, 130.81, 196.0, 130.81, 110.0, 110.0, 164.81, 110.0,
+    ],
+    leadMelody: [
+      587.33, 0, 880.0, 783.99, 698.46, 0, 659.25, 587.33,
+      698.46, 0, 880.0, 1046.5, 932.33, 880.0, 783.99, 0,
+      659.25, 783.99, 880.0, 0, 1046.5, 880.0, 698.46, 0,
+      659.25, 587.33, 523.25, 587.33, 659.25, 0, 587.33, 0,
+    ],
+  },
+  volcanic: {
+    tempo: 142,
+    bassWave: 'sawtooth',
+    leadWave: 'square',
+    bassGain: 0.14,
+    leadGain: 0.095,
+    bassNotes: [
+      82.41, 82.41, 123.47, 82.41, 87.31, 87.31, 130.81, 87.31,
+      98.0, 98.0, 146.83, 98.0, 73.42, 73.42, 110.0, 82.41,
+    ],
+    leadMelody: [
+      329.63, 329.63, 0, 392.0, 440.0, 415.3, 392.0, 0,
+      493.88, 0, 440.0, 392.0, 349.23, 329.63, 293.66, 0,
+      659.25, 0, 622.25, 587.33, 523.25, 493.88, 440.0, 0,
+      392.0, 415.3, 440.0, 493.88, 523.25, 493.88, 329.63, 0,
+    ],
+  },
+  moss: {
+    tempo: 124,
+    bassWave: 'triangle',
+    leadWave: 'triangle',
+    bassGain: 0.22,
+    leadGain: 0.135,
+    bassNotes: [
+      130.81, 130.81, 196.0, 130.81, 110.0, 110.0, 164.81, 110.0,
+      87.31, 87.31, 130.81, 87.31, 98.0, 98.0, 146.83, 123.47,
+    ],
+    leadMelody: [
+      523.25, 0, 659.25, 783.99, 659.25, 587.33, 523.25, 0,
+      440.0, 523.25, 659.25, 0, 587.33, 523.25, 440.0, 0,
+      698.46, 0, 659.25, 523.25, 587.33, 659.25, 783.99, 0,
+      659.25, 587.33, 523.25, 493.88, 523.25, 0, 392.0, 0,
+    ],
+  },
+  coral: {
+    tempo: 132,
+    bassWave: 'sine',
+    leadWave: 'square',
+    bassGain: 0.24,
+    leadGain: 0.095,
+    bassNotes: [
+      164.81, 0, 246.94, 164.81, 146.83, 0, 220.0, 146.83,
+      130.81, 0, 196.0, 130.81, 146.83, 164.81, 196.0, 146.83,
+    ],
+    leadMelody: [
+      659.25, 783.99, 0, 659.25, 587.33, 0, 659.25, 783.99,
+      880.0, 0, 783.99, 659.25, 587.33, 523.25, 587.33, 0,
+      523.25, 659.25, 783.99, 0, 659.25, 587.33, 523.25, 493.88,
+      523.25, 0, 587.33, 659.25, 783.99, 659.25, 523.25, 0,
+    ],
+  },
+  obsidian: {
+    tempo: 136,
+    bassWave: 'sawtooth',
+    leadWave: 'triangle',
+    bassGain: 0.13,
+    leadGain: 0.12,
+    bassNotes: [
+      92.5, 92.5, 138.59, 92.5, 82.41, 82.41, 123.47, 82.41,
+      73.42, 73.42, 110.0, 73.42, 82.41, 92.5, 110.0, 92.5,
+    ],
+    leadMelody: [
+      369.99, 0, 440.0, 554.37, 493.88, 0, 440.0, 369.99,
+      554.37, 587.33, 659.25, 0, 554.37, 493.88, 440.0, 0,
+      739.99, 0, 659.25, 554.37, 493.88, 554.37, 659.25, 0,
+      554.37, 493.88, 440.0, 415.3, 369.99, 0, 440.0, 0,
+    ],
+  },
+  sandstone: {
+    tempo: 130,
+    bassWave: 'triangle',
+    leadWave: 'square',
+    bassGain: 0.21,
+    leadGain: 0.1,
+    bassNotes: [
+      110.0, 110.0, 164.81, 110.0, 116.54, 116.54, 174.61, 116.54,
+      110.0, 110.0, 164.81, 110.0, 98.0, 98.0, 146.83, 116.54,
+    ],
+    leadMelody: [
+      440.0, 466.16, 554.37, 0, 587.33, 554.37, 466.16, 440.0,
+      554.37, 0, 587.33, 659.25, 587.33, 554.37, 466.16, 0,
+      659.25, 0, 698.46, 659.25, 587.33, 554.37, 466.16, 0,
+      440.0, 466.16, 554.37, 466.16, 440.0, 0, 329.63, 0,
+    ],
+  },
+};
+
+export function getBiomeMusicPreset(theme: WallThemeId): BiomeMusicPreset {
+  return BIOME_MUSIC_PRESETS[theme] ?? BIOME_MUSIC_PRESETS.stone;
+}
 
 const STORAGE_KEY_MUSIC = 'bomberman_music_volume';
 const STORAGE_KEY_SFX = 'bomberman_sfx_volume';
@@ -42,6 +178,8 @@ class RetroAudioEngine {
   private nextNoteTime = 0;
   private previewDebounceTimer: number | null = null;
   private lastBossCrushSfxMs = 0;
+  private currentBiomeTheme: WallThemeId = 'stone';
+  private isBossMusic = false;
 
   constructor() {
     this.loadSettings();
@@ -544,6 +682,115 @@ class RetroAudioEngine {
     }
   }
 
+  public setBiomeTheme(theme: WallThemeId, isBoss = false): void {
+    this.currentBiomeTheme = theme;
+    this.isBossMusic = isBoss;
+  }
+
+  public playChainPopSfx(chainDepth = 1): void {
+    if (this.muted || this.sfxVolume <= 0) return;
+    const ctx = this.init();
+    if (!ctx || !this.sfxGain) return;
+    try {
+      const now = ctx.currentTime;
+      const pitch = Math.min(2.2, 1 + chainDepth * 0.14);
+      const freqs = [440 * pitch, 659.25 * pitch];
+      freqs.forEach((f, idx) => {
+        const t = now + idx * 0.032;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(f, t);
+        osc.frequency.exponentialRampToValueAtTime(f * 1.18, t + 0.075);
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.exponentialRampToValueAtTime(0.068, t + 0.006);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+        osc.connect(g);
+        g.connect(this.sfxGain!);
+        osc.start(t);
+        osc.stop(t + 0.1);
+      });
+    } catch {
+      // ignore Web Audio glitches
+    }
+  }
+
+  public playThermalSynergySfx(): void {
+    if (this.muted || this.sfxVolume <= 0) return;
+    const ctx = this.init();
+    if (!ctx || !this.sfxGain) return;
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(980, now);
+      osc.frequency.exponentialRampToValueAtTime(190, now + 0.24);
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(1600, now);
+      filter.frequency.exponentialRampToValueAtTime(480, now + 0.22);
+      filter.Q.value = 2.0;
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.exponentialRampToValueAtTime(0.09, now + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
+      osc.connect(filter);
+      filter.connect(g);
+      g.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.26);
+    } catch {
+      // ignore
+    }
+  }
+
+  public playTrapBoostSfx(): void {
+    if (this.muted || this.sfxVolume <= 0) return;
+    const ctx = this.init();
+    if (!ctx || !this.sfxGain) return;
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(240, now);
+      osc.frequency.exponentialRampToValueAtTime(760, now + 0.14);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.exponentialRampToValueAtTime(0.085, now + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+      osc.connect(g);
+      g.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.16);
+    } catch {
+      // ignore
+    }
+  }
+
+  public playGeyserLaunchSfx(combo = 1): void {
+    if (this.muted || this.sfxVolume <= 0) return;
+    const ctx = this.init();
+    if (!ctx || !this.sfxGain) return;
+    try {
+      const now = ctx.currentTime;
+      const pitch = Math.min(1.75, 1 + Math.max(0, combo - 1) * 0.12);
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(280 * pitch, now);
+      osc.frequency.exponentialRampToValueAtTime(840 * pitch, now + 0.18);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.exponentialRampToValueAtTime(0.08, now + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.2);
+      osc.connect(g);
+      g.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.21);
+    } catch {
+      // ignore
+    }
+  }
+
   private startChiptuneLoop(): void {
     this.isMusicPlaying = true;
     if (this.bgmIntervalId !== null) return;
@@ -553,19 +800,6 @@ class RetroAudioEngine {
     this.currentStep = 0;
     this.nextNoteTime = ctx.currentTime + 0.05;
 
-    const tempo = 128;
-    const stepDuration = 60 / tempo / 4;
-    const bassNotes = [
-      110.0, 110.0, 164.81, 110.0, 87.31, 87.31, 130.81, 87.31,
-      130.81, 130.81, 196.0, 130.81, 98.0, 98.0, 146.83, 98.0,
-    ];
-    const leadMelody = [
-      440.0, 0, 523.25, 659.25, 698.46, 659.25, 523.25, 0,
-      523.25, 587.33, 659.25, 0, 587.33, 523.25, 493.88, 523.25,
-      659.25, 0, 698.46, 783.99, 880.0, 783.99, 659.25, 0,
-      587.33, 659.25, 698.46, 587.33, 523.25, 493.88, 440.0, 0,
-    ];
-
     this.bgmIntervalId = window.setInterval(() => {
       if (!this.isMusicPlaying || this.isGamePaused || !this.ctx || !this.musicGain) return;
       if (this.ctx.state !== 'running') return;
@@ -573,6 +807,9 @@ class RetroAudioEngine {
         this.nextNoteTime = this.ctx.currentTime + 0.05;
         return;
       }
+      const preset = getBiomeMusicPreset(this.currentBiomeTheme);
+      const activeTempo = preset.tempo + (this.isBossMusic ? 14 : 0);
+      const stepDuration = 60 / activeTempo / 4;
       const now = this.ctx.currentTime;
       if (this.nextNoteTime < now - 0.3) {
         this.nextNoteTime = now + 0.02;
@@ -581,14 +818,15 @@ class RetroAudioEngine {
         const t = this.nextNoteTime;
         const step = this.currentStep;
 
-        const bassFreq = bassNotes[step % bassNotes.length];
+        const bassFreq = preset.bassNotes[step % preset.bassNotes.length];
         if (bassFreq > 0) {
           const osc = this.ctx.createOscillator();
           const g = this.ctx.createGain();
-          osc.type = 'triangle';
-          osc.frequency.setValueAtTime(bassFreq, t);
+          osc.type = preset.bassWave;
+          const bossAccent = this.isBossMusic && step % 4 === 0 ? 1.18 : 1;
+          osc.frequency.setValueAtTime(bassFreq * (this.isBossMusic ? 0.94 : 1), t);
           g.gain.setValueAtTime(0.0001, t);
-          g.gain.linearRampToValueAtTime(0.22, t + 0.01);
+          g.gain.linearRampToValueAtTime(preset.bassGain * bossAccent, t + 0.01);
           g.gain.exponentialRampToValueAtTime(0.001, t + stepDuration * 0.88);
           osc.connect(g);
           g.connect(this.musicGain);
@@ -596,14 +834,14 @@ class RetroAudioEngine {
           osc.stop(t + stepDuration);
         }
 
-        const leadFreq = leadMelody[step % leadMelody.length];
+        const leadFreq = preset.leadMelody[step % preset.leadMelody.length];
         if (leadFreq > 0) {
           const osc = this.ctx.createOscillator();
           const g = this.ctx.createGain();
-          osc.type = 'square';
+          osc.type = preset.leadWave;
           osc.frequency.setValueAtTime(leadFreq, t);
           g.gain.setValueAtTime(0.0001, t);
-          g.gain.linearRampToValueAtTime(0.11, t + 0.012);
+          g.gain.linearRampToValueAtTime(preset.leadGain, t + 0.012);
           g.gain.exponentialRampToValueAtTime(0.001, t + stepDuration * 0.82);
           osc.connect(g);
           g.connect(this.musicGain);

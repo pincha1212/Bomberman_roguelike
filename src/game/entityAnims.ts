@@ -1,0 +1,440 @@
+import type { Direction, EnemyTypeId, PetVariantId } from './types';
+
+export const PLAYER_DEFEAT_DURATION_MS = 780;
+export const ENEMY_DEFEAT_DURATION_MS = 480;
+export const BOSS_DEFEAT_DURATION_MS = 960;
+export const PET_HURT_DEFEAT_MS = 520;
+export const MOUNT_TRANSITION_MS = 280;
+export const DISMOUNT_TRANSITION_MS = 260;
+
+export type DefeatEntityKind = 'player' | 'enemy' | 'boss' | 'pet';
+
+export interface DefeatPoseFrame {
+  offsetX: number;
+  offsetY: number;
+  rotRad: number;
+  scaleX: number;
+  scaleY: number;
+  alpha: number;
+  flashWhite: boolean;
+  showDizzyStars: boolean;
+  showXEyes: boolean;
+  showGhostRise: boolean;
+  showDustRing: boolean;
+  dustRingProgress: number;
+  collapseRatio: number;
+}
+
+export interface BeastAnimFrame {
+  frameIndex: number;
+  offsetY: number;
+  scaleX: number;
+  scaleY: number;
+  rotRad: number;
+}
+
+export interface MountTransitionState {
+  kind: 'mount' | 'dismount';
+  dir: Direction;
+  timerMs: number;
+  durationMs: number;
+  /** World-space pixel offset from the beast anchor to the loose side position. */
+  sideOffsetX: number;
+  sideOffsetY: number;
+}
+
+export interface MountTransitionPose {
+  progress: number;
+  heroOffsetX: number;
+  heroOffsetY: number;
+  heroLiftPx: number;
+  heroScaleX: number;
+  heroScaleY: number;
+  heroRotRad: number;
+  beastOffsetY: number;
+  beastScaleX: number;
+  beastScaleY: number;
+  showDustPuff: boolean;
+  useVaultPose: boolean;
+}
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(1, value));
+}
+
+function easeOutCubic(t: number): number {
+  return 1 - Math.pow(1 - clamp01(t), 3);
+}
+
+/**
+ * Computes crisp, lightweight defeat/KO pose choreography for every player hero,
+ * enemy archetype, biome boss, and companion pet/mount — zero shadowBlur required.
+ */
+export function computeDefeatPose(
+  kind: DefeatEntityKind,
+  rawProgress: number,
+  options?: { enemyType?: EnemyTypeId; petVariant?: PetVariantId; timeMs?: number }
+): DefeatPoseFrame {
+  const p = clamp01(rawProgress);
+  const timeMs = options?.timeMs ?? p * 1000;
+
+  if (kind === 'player') {
+    // 0..0.28 impact recoil hop -> 0.28..0.62 tumble back flat -> 0.62..1.0 settle + rising puff
+    if (p < 0.28) {
+      const t = p / 0.28;
+      const hop = Math.sin(t * Math.PI) * 16;
+      return {
+        offsetX: -t * 6,
+        offsetY: -hop,
+        rotRad: -t * 0.45,
+        scaleX: 1 + Math.sin(t * Math.PI) * 0.14,
+        scaleY: 1 - Math.sin(t * Math.PI) * 0.1,
+        alpha: 1,
+        flashWhite: t < 0.45 && Math.floor(timeMs / 45) % 2 === 0,
+        showDizzyStars: false,
+        showXEyes: true,
+        showGhostRise: false,
+        showDustRing: false,
+        dustRingProgress: 0,
+        collapseRatio: t * 0.2,
+      };
+    }
+    if (p < 0.62) {
+      const t = (p - 0.28) / 0.34;
+      const eased = easeOutCubic(t);
+      const bounce = Math.abs(Math.sin(t * Math.PI * 1.4)) * (1 - t) * 7;
+      return {
+        offsetX: -6 - eased * 6,
+        offsetY: -bounce + eased * 6,
+        rotRad: -0.45 - eased * 1.08, // lands flat on back (~-1.53 rad)
+        scaleX: 1.05 - eased * 0.05,
+        scaleY: 0.94 + Math.sin(t * Math.PI) * 0.06,
+        alpha: 1,
+        flashWhite: false,
+        showDizzyStars: t > 0.35,
+        showXEyes: true,
+        showGhostRise: false,
+        showDustRing: true,
+        dustRingProgress: clamp01(t),
+        collapseRatio: 0.2 + eased * 0.8,
+      };
+    }
+    const t = (p - 0.62) / 0.38;
+    return {
+      offsetX: -12,
+      offsetY: 6 - t * 4,
+      rotRad: -1.53,
+      scaleX: 1,
+      scaleY: 0.92,
+      alpha: Math.max(0, 1 - Math.pow(t, 1.35)),
+      flashWhite: false,
+      showDizzyStars: true,
+      showXEyes: true,
+      showGhostRise: true,
+      showDustRing: t < 0.45,
+      dustRingProgress: clamp01(0.65 + t * 0.8),
+      collapseRatio: 1,
+    };
+  }
+
+  if (kind === 'boss') {
+    // Multi-stage heavy collapse: shudder recoil -> knee drop -> flat slam + fading dust waves
+    const shake = Math.sin(timeMs * 0.085) * (1 - p) * 6;
+    if (p < 0.42) {
+      const t = p / 0.42;
+      return {
+        offsetX: shake,
+        offsetY: -Math.sin(t * Math.PI) * 6 + t * 4,
+        rotRad: Math.sin(timeMs * 0.06) * 0.12 * (1 - t * 0.3),
+        scaleX: 1 + t * 0.08,
+        scaleY: 1 - t * 0.12,
+        alpha: 1,
+        flashWhite: Math.floor(timeMs / 55) % 2 === 0,
+        showDizzyStars: t > 0.5,
+        showXEyes: true,
+        showGhostRise: false,
+        showDustRing: t > 0.25,
+        dustRingProgress: clamp01((t - 0.25) / 0.75),
+        collapseRatio: t * 0.35,
+      };
+    }
+    if (p < 0.78) {
+      const t = (p - 0.42) / 0.36;
+      const e = easeOutCubic(t);
+      return {
+        offsetX: shake * 0.55,
+        offsetY: 4 + e * 14,
+        rotRad: -e * 0.38,
+        scaleX: 1.08 + e * 0.16,
+        scaleY: 0.88 - e * 0.42,
+        alpha: 1 - e * 0.22,
+        flashWhite: t < 0.25 && Math.floor(timeMs / 50) % 2 === 0,
+        showDizzyStars: true,
+        showXEyes: true,
+        showGhostRise: false,
+        showDustRing: true,
+        dustRingProgress: e,
+        collapseRatio: 0.35 + e * 0.65,
+      };
+    }
+    const t = p >= 1 ? 1 : (p - 0.78) / 0.22;
+    return {
+      offsetX: 0,
+      offsetY: 18 - t * 3,
+      rotRad: -0.38,
+      scaleX: 1.24 + t * 0.12,
+      scaleY: Math.max(0.2, 0.46 - t * 0.24),
+      alpha: t >= 1 ? 0 : Math.max(0, 0.78 * (1 - t)),
+      flashWhite: false,
+      showDizzyStars: false,
+      showXEyes: true,
+      showGhostRise: true,
+      showDustRing: true,
+      dustRingProgress: 0.5 + t * 0.5,
+      collapseRatio: 1,
+    };
+  }
+
+  if (kind === 'pet') {
+    // Injured companion KO hop -> settled crouched slump
+    const e = easeOutCubic(p);
+    const hop = Math.sin(clamp01(p * 1.9) * Math.PI) * (p < 0.52 ? 12 : 0);
+    return {
+      offsetX: -Math.sin(p * Math.PI) * 5,
+      offsetY: -hop + e * 5,
+      rotRad: p < 0.55 ? -Math.sin(p * Math.PI) * 0.38 : -0.18,
+      scaleX: 1 + e * 0.1,
+      scaleY: 1 - e * 0.16,
+      alpha: 0.86 + (1 - e) * 0.14,
+      flashWhite: p < 0.22 && Math.floor(timeMs / 45) % 2 === 0,
+      showDizzyStars: p > 0.3,
+      showXEyes: true,
+      showGhostRise: false,
+      showDustRing: p > 0.2 && p < 0.72,
+      dustRingProgress: clamp01((p - 0.2) / 0.52),
+      collapseRatio: e,
+    };
+  }
+
+  // Enemy archetypes: each has its own readable defeat motion
+  const enemyType = options?.enemyType ?? 'ARANA';
+  if (enemyType === 'DEATH_ECHO') {
+    // Spectral upward dissolve
+    const e = easeOutCubic(p);
+    return {
+      offsetX: Math.sin(p * Math.PI * 4) * 5 * (1 - p),
+      offsetY: -e * 24,
+      rotRad: Math.sin(p * Math.PI * 3) * 0.12,
+      scaleX: Math.max(0.35, 1 - e * 0.55),
+      scaleY: 1 + e * 0.45,
+      alpha: Math.max(0, 1 - Math.pow(p, 1.2)),
+      flashWhite: p < 0.22,
+      showDizzyStars: false,
+      showXEyes: p < 0.5,
+      showGhostRise: true,
+      showDustRing: p < 0.55,
+      dustRingProgress: clamp01(p * 1.8),
+      collapseRatio: e,
+    };
+  }
+  if (enemyType === 'VOLADOR') {
+    // Spiral wing-flutter tumble down to floor
+    const e = easeOutCubic(p);
+    const bounce = p > 0.65 ? Math.sin(((p - 0.65) / 0.35) * Math.PI) * 5 : 0;
+    return {
+      offsetX: Math.sin(p * Math.PI * 3) * 8 * (1 - p),
+      offsetY: e * 12 - bounce,
+      rotRad: e * 2.2 * (Math.sin(p * Math.PI) >= 0 ? 1 : 0.8),
+      scaleX: 1 + e * 0.1,
+      scaleY: Math.max(0.45, 1 - e * 0.4),
+      alpha: Math.max(0, 1 - Math.max(0, (p - 0.48) / 0.52)),
+      flashWhite: p < 0.18,
+      showDizzyStars: p > 0.35 && p < 0.88,
+      showXEyes: true,
+      showGhostRise: false,
+      showDustRing: p > 0.45,
+      dustRingProgress: clamp01((p - 0.45) / 0.55),
+      collapseRatio: e,
+    };
+  }
+  if (enemyType === 'ESCARABAJO') {
+    // Heavy armored beetle flips onto its back with a metallic bounce
+    const hop = p < 0.45 ? Math.sin((p / 0.45) * Math.PI) * 14 : 0;
+    const e = easeOutCubic(p);
+    return {
+      offsetX: -e * 8,
+      offsetY: -hop + e * 5,
+      rotRad: Math.PI * Math.min(1, p * 1.55), // flips upside down
+      scaleX: 1.06 + (p > 0.5 ? Math.sin(timeMs * 0.05) * 0.04 : 0),
+      scaleY: 0.92 - e * 0.1,
+      alpha: Math.max(0, 1 - Math.max(0, (p - 0.52) / 0.48)),
+      flashWhite: p < 0.2,
+      showDizzyStars: p > 0.32 && p < 0.9,
+      showXEyes: true,
+      showGhostRise: false,
+      showDustRing: p > 0.38,
+      dustRingProgress: clamp01((p - 0.38) / 0.62),
+      collapseRatio: e,
+    };
+  }
+  // ARANA: leaps slightly and curls upside down on its back
+  const hop = p < 0.4 ? Math.sin((p / 0.4) * Math.PI) * 11 : 0;
+  const e = easeOutCubic(p);
+  return {
+    offsetX: Math.sin(p * Math.PI) * 5,
+    offsetY: -hop + e * 6,
+    rotRad: Math.PI * Math.min(1, p * 1.8),
+    scaleX: 1.12 - e * 0.06,
+    scaleY: Math.max(0.55, 0.95 - e * 0.35),
+    alpha: Math.max(0, 1 - Math.max(0, (p - 0.5) / 0.5)),
+    flashWhite: p < 0.2,
+    showDizzyStars: p > 0.3 && p < 0.88,
+    showXEyes: true,
+    showGhostRise: false,
+    showDustRing: p > 0.35,
+    dustRingProgress: clamp01((p - 0.35) / 0.65),
+    collapseRatio: e,
+  };
+}
+
+/**
+ * Computes lively gallop, idle-breathing, jump-tuck, and sprint-lean transforms
+ * for companion mounts so they feel alive instead of freezing rigidly on frame 0.
+ */
+export function computeBeastAnimFrame(params: {
+  dir: Direction;
+  walkCycle: number;
+  isMoving: boolean;
+  isDashing?: boolean;
+  isJumping?: boolean;
+  isInjured?: boolean;
+  timeMs: number;
+}): BeastAnimFrame {
+  const { dir, walkCycle, isMoving, isDashing = false, isJumping = false, isInjured = false, timeMs } = params;
+
+  if (isInjured) {
+    // Soft exhausted breathing slump while recovering
+    const breath = Math.sin(timeMs * 0.006);
+    return {
+      frameIndex: 0,
+      offsetY: 4 + Math.max(0, breath) * 1.2,
+      scaleX: 1.04 + breath * 0.025,
+      scaleY: 0.84 - breath * 0.03,
+      rotRad: -0.14 + Math.sin(timeMs * 0.004) * 0.03,
+    };
+  }
+
+  if (isJumping) {
+    return {
+      frameIndex: 2,
+      offsetY: -2,
+      scaleX: 0.92,
+      scaleY: 1.12,
+      rotRad: dir === 'left' ? -0.12 : dir === 'right' ? 0.12 : 0,
+    };
+  }
+
+  if (isMoving) {
+    const speedMult = isDashing ? 1.8 : 1.35;
+    const frameIndex = ((Math.floor(walkCycle * speedMult) % 4) + 4) % 4;
+    const strideWave = Math.sin(walkCycle * (isDashing ? 2.4 : 2.0));
+    const bounce = Math.abs(Math.cos(walkCycle * (isDashing ? 1.2 : 1.0)));
+    const sideLean = dir === 'left' ? -1 : dir === 'right' ? 1 : 0;
+    return {
+      frameIndex,
+      offsetY: -bounce * (isDashing ? 4.2 : 2.8),
+      scaleX: 1 + (1 - bounce) * (isDashing ? 0.09 : 0.05),
+      scaleY: 1 - (1 - bounce) * (isDashing ? 0.07 : 0.04),
+      rotRad: sideLean * (isDashing ? 0.095 : 0.045) + strideWave * (sideLean === 0 ? 0.035 : 0.025),
+    };
+  }
+
+  // Living idle animation: subtle breathing cycle + gentle tail/head shift
+  const breath = Math.sin(timeMs * 0.0055);
+  const idleFrame = Math.floor(timeMs / 950) % 4 === 2 ? 1 : 0;
+  return {
+    frameIndex: idleFrame,
+    offsetY: breath * 0.65,
+    scaleX: 1 + breath * 0.022,
+    scaleY: 1 - breath * 0.024,
+    rotRad: 0,
+  };
+}
+
+export function createMountTransitionState(
+  kind: 'mount' | 'dismount',
+  dir: Direction
+): MountTransitionState {
+  const durationMs = kind === 'mount' ? MOUNT_TRANSITION_MS : DISMOUNT_TRANSITION_MS;
+  // Choose crisp lateral offset so the hero visibly hops onto or off the side of the mount
+  const sideOffsetX = dir === 'right' ? -24 : dir === 'left' ? 24 : -20;
+  const sideOffsetY = dir === 'down' ? -3 : dir === 'up' ? 6 : 2;
+  return {
+    kind,
+    dir,
+    timerMs: durationMs,
+    durationMs,
+    sideOffsetX,
+    sideOffsetY,
+  };
+}
+
+export function stepMountTransitionState(
+  state: MountTransitionState | null | undefined,
+  dtMs: number
+): MountTransitionState | null {
+  if (!state) return null;
+  const nextTimer = state.timerMs - Math.max(0, dtMs);
+  if (nextTimer <= 0) return null;
+  return {
+    ...state,
+    timerMs: nextTimer,
+  };
+}
+
+/**
+ * Computes a smooth parabolic vault arc for the hero leaping into ('mount')
+ * or off ('dismount') a companion pet's saddle, plus springy beast anticipation.
+ */
+export function computeMountTransitionPose(state: MountTransitionState): MountTransitionPose {
+  const progress = clamp01(1 - state.timerMs / Math.max(1, state.durationMs));
+  const arc = Math.sin(progress * Math.PI);
+
+  if (state.kind === 'mount') {
+    const e = easeOutCubic(progress);
+    const landingSquash = progress > 0.72 ? Math.sin(((progress - 0.72) / 0.28) * Math.PI) : 0;
+    return {
+      progress,
+      heroOffsetX: state.sideOffsetX * (1 - e),
+      heroOffsetY: state.sideOffsetY * (1 - e),
+      heroLiftPx: arc * 26,
+      heroScaleX: progress < 0.7 ? 0.92 : 1 + landingSquash * 0.14,
+      heroScaleY: progress < 0.7 ? 1.12 : 1 - landingSquash * 0.12,
+      heroRotRad: (state.sideOffsetX < 0 ? 1 : -1) * arc * 0.22,
+      beastOffsetY: landingSquash * 3,
+      beastScaleX: 1 + landingSquash * 0.12,
+      beastScaleY: 1 - landingSquash * 0.12,
+      showDustPuff: progress > 0.65,
+      useVaultPose: progress < 0.8,
+    };
+  }
+
+  // dismount: leaps off saddle to the side with landing squash & relief bounce on beast
+  const e = easeOutCubic(progress);
+  const pop = Math.sin(Math.min(1, progress * 1.45) * Math.PI);
+  return {
+    progress,
+    heroOffsetX: state.sideOffsetX * e,
+    heroOffsetY: state.sideOffsetY * e,
+    heroLiftPx: arc * 24,
+    heroScaleX: progress < 0.7 ? 0.93 : 1 + Math.sin(((progress - 0.7) / 0.3) * Math.PI) * 0.12,
+    heroScaleY: progress < 0.7 ? 1.1 : 1 - Math.sin(((progress - 0.7) / 0.3) * Math.PI) * 0.1,
+    heroRotRad: (state.sideOffsetX < 0 ? -1 : 1) * arc * 0.2,
+    beastOffsetY: -pop * 3,
+    beastScaleX: 1 - pop * 0.05,
+    beastScaleY: 1 + pop * 0.06,
+    showDustPuff: progress > 0.68,
+    useVaultPose: progress < 0.75,
+  };
+}

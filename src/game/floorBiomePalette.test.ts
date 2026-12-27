@@ -72,4 +72,21 @@ test('remapFloorPixel shifts grass/stone distinctly per biome while preserving l
 
   const woodBridge = remapFloorPixel(154, 102, 54, 255, 'ice', { isWoodTile: true });
   assert.ok(woodBridge[0] >= woodBridge[2], 'Wooden planks should stay warm wood even in ice biome');
+
+  // Shoreline grass/mud around a water tile must remap to biome ground ramps, NOT blue water
+  const waterBankGrassSand = remapFloorPixel(92, 148, 64, 255, 'sandstone', { isWaterTile: true });
+  assert.ok(
+    waterBankGrassSand[0] > waterBankGrassSand[2],
+    'Sandstone water bank grass should become warm sand, not blue water'
+  );
+  const waterBankGrassVolc = remapFloorPixel(92, 148, 64, 255, 'volcanic', { isWaterTile: true });
+  assert.ok(
+    waterBankGrassVolc[0] > waterBankGrassVolc[2],
+    'Volcanic water bank grass should become dark ash, not blue water'
+  );
+  const waterCoreSand = remapFloorPixel(66, 134, 186, 255, 'sandstone', { isWaterTile: true });
+  assert.ok(
+    waterCoreSand[2] > waterCoreSand[0],
+    'Actual water pixels inside the channel must stay water blue/cyan'
+  );
 });

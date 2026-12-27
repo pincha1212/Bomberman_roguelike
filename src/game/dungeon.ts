@@ -2,7 +2,7 @@ import { isHazardousFloorKey } from '../engine/floorSpriteRegistry';
 import { generateMinecartTrackNetwork, getReservedRailCorridorKeys } from './minecart';
 import { petVariantToPowerupId, pickPetEggVariantForLevel } from './pets';
 import { getWorldBiomeForLevel } from './powerups';
-import { isBossStage, isMiniBossStage, isOutsidePlayerSpawnSafetyZones } from './rules';
+import { isBossStage, isOutsidePlayerSpawnSafetyZones } from './rules';
 import {
   computeShapeAwareCornerSpawns,
   createShapeVoidMask,
@@ -900,18 +900,6 @@ export function generateArcadeStage(params: {
   const enemySpawns: Array<{ gx: number; gy: number; type: EnemyTypeId }> = [];
   const pool = [...enemyCandidates];
   const roster = biome.enemyRoster;
-  const isMiniBoss = !isBoss && isMiniBossStage(level);
-
-  if (isMiniBoss && pool.length > 0) {
-    let bestPoolIdx = pool.findIndex((pt) =>
-      cornerSpawns.every((sp) => Math.hypot(pt.x - sp.x, pt.y - sp.y) >= 6)
-    );
-    if (bestPoolIdx < 0) {
-      bestPoolIdx = rng.int(0, pool.length - 1);
-    }
-    const miniCell = pool.splice(bestPoolIdx, 1)[0];
-    enemySpawns.push({ gx: miniCell.x, gy: miniCell.y, type: 'DEATH_ECHO' });
-  }
 
   for (let i = enemySpawns.length; i < baseCount && pool.length > 0; i++) {
     const idx = rng.int(0, pool.length - 1);
@@ -919,7 +907,7 @@ export function generateArcadeStage(params: {
     const roll = rng.next();
     let type: EnemyTypeId = roster[0] ?? 'ARANA';
     if (!isBoss && roster.length > 1) {
-      if (i === (isMiniBoss ? 1 : 0)) {
+      if (i === 0) {
         type = roster[Math.min(1, roster.length - 1)];
       } else {
         const pickedIdx = Math.min(roster.length - 1, Math.floor(roll * roster.length));

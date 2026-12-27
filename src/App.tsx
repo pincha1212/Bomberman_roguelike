@@ -301,8 +301,7 @@ export const App: React.FC = () => {
               characterId: selectedCharacter,
               localP2: localP2Enabled,
               localP2CharacterId: localP2Character,
-              ruleset:
-                selectedMode === 'ffa' || selectedMode === 'teams2v2' ? matchRuleset : null,
+              ruleset: matchRuleset,
             });
           }}
           onResumeSavedGame={() => {
@@ -338,7 +337,7 @@ export const App: React.FC = () => {
               gameMode: targetMode,
               localP2: localP2Enabled,
               localP2CharacterId: localP2Character,
-              ruleset: customMap.defaultRules ?? (targetMode === 'ffa' || targetMode === 'teams2v2' ? matchRuleset : null),
+              ruleset: customMap.defaultRules ?? matchRuleset,
             });
           }}
           onRemixMap={(customMap) => {
@@ -367,9 +366,7 @@ export const App: React.FC = () => {
             } else {
               simRef.current?.startCustomMap(customMap, {
                 gameMode: selectedMode,
-                ruleset:
-                  customMap.defaultRules ??
-                  (selectedMode === 'ffa' || selectedMode === 'teams2v2' ? matchRuleset : null),
+                ruleset: customMap.defaultRules ?? matchRuleset,
               });
             }
           }}
@@ -437,8 +434,7 @@ export const App: React.FC = () => {
               characterId: selectedCharacter,
               localP2: localP2Enabled,
               localP2CharacterId: localP2Character,
-              ruleset:
-                selectedMode === 'ffa' || selectedMode === 'teams2v2' ? matchRuleset : null,
+              ruleset: matchRuleset,
             });
           }}
           onHardReset={() => {

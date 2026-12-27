@@ -48,6 +48,7 @@ export interface PetState {
   invincibleTimerMs: number;
   dangerAlert: boolean;
   abilityFlashMs: number;
+  hurtDefeatMs?: number;
 }
 
 export interface SonarPing {
@@ -277,6 +278,10 @@ export interface PlayerState {
   squashY: number;
   carryingBombId: string | null;
   actionAnim?: PlayerActionAnimState | null;
+  mountTransition?: import('./entityAnims').MountTransitionState | null;
+  defeatTimerMs?: number;
+  defeatDurationMs?: number;
+  skullCurse?: import('./classicMechanics').SkullCurseState | null;
   godMode: boolean;
   visionLevel: number;
   visionAngle: number;
@@ -308,6 +313,8 @@ export interface BombEntity {
   arcDurationMs?: number;
   startPx?: number;
   startPy?: number;
+  isRubber?: boolean;
+  rubberBouncesLeft?: number;
   passThroughOwners: string[];
   maxArcHeight?: number;
   manualTrigger?: boolean;
@@ -316,6 +323,7 @@ export interface BombEntity {
   chainDepth?: number;
   lastTickStage?: number;
   conveyorCarryDir?: Direction | null;
+  geyserBoosted?: boolean;
 }
 
 export interface ExplosionCell {
@@ -349,6 +357,9 @@ export interface ItemPickup {
   gy: number;
   powerupId: PowerupId;
   bobPhase: number;
+  isSkull?: boolean;
+  curseId?: import('./classicMechanics').SkullCurseId;
+  burnImmuneMs?: number;
 }
 
 export interface EnemyEntity {
@@ -376,6 +387,8 @@ export interface EnemyEntity {
   recentTiles: string[];
   walkCycle: number;
   isMiniBoss?: boolean;
+  echoBombRange?: number;
+  echoMaxBombs?: number;
   ghostTrails?: Array<{ x: number; y: number; dir: Direction; alpha: number; ttlMs: number }>;
   actionCooldownMs?: number;
   enraged?: boolean;
@@ -390,6 +403,7 @@ export interface EnemyEntity {
   canSeePlayer?: boolean;
   alertTimerMs?: number;
   lastKnownPlayerTile?: GridPoint | null;
+  isPhasingWall?: boolean;
 }
 
 export type BossAiState = 'stalk' | 'windup' | 'chase' | 'lunge' | 'recover';
@@ -431,6 +445,7 @@ export interface BossEntity {
   canSeePlayer?: boolean;
   alertTimerMs?: number;
   lastKnownPlayerTile?: GridPoint | null;
+  isPhasingWall?: boolean;
 }
 
 export interface CollapseBlock {
@@ -486,7 +501,7 @@ export interface ConveyorBelt {
   speedPxPerSec: number;
 }
 
-export type PressureTrapKind = 'spikes' | 'frost';
+export type PressureTrapKind = 'spikes' | 'frost' | 'boost';
 
 export type PressureTrapPhase = 'armed' | 'warning' | 'triggered' | 'cooldown';
 
@@ -564,7 +579,20 @@ export interface GeneratedMapData {
   wallThemes?: (WallThemeId | null)[][];
   floorTheme?: WallThemeId;
   floorThemes?: (WallThemeId | null)[][];
-  shape?: 'rect' | 'cross' | 'octagon' | 'diamond' | 'lShape' | 'tShape' | 'uShape' | 'ring';
+  shape?:
+    | 'rect'
+    | 'cross'
+    | 'octagon'
+    | 'diamond'
+    | 'lShape'
+    | 'tShape'
+    | 'uShape'
+    | 'ring'
+    | 'hourglass'
+    | 'twinHalls'
+    | 'bastion'
+    | 'clover'
+    | 'steps';
   tiles: TileType[][];
   voidMask?: boolean[][];
   floorTiles?: (AnyFloorTileKey | null)[][];
@@ -639,10 +667,8 @@ export interface HudSnapshot {
   } | null;
   miniBoss: {
     name: string;
-    hp: number;
-    maxHp: number;
-    trailingHp: number;
     theme: WallThemeId;
+    isPlayerEcho?: boolean;
   } | null;
   godMode: boolean;
   quality: QualityLevel;

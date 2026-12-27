@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   getBombVariantDataUrl,
-  getCharacterAvatarDataUrl,
   getPickupSpriteDataUrl,
   getSpriteSheetsVersion,
   subscribeSpriteSheetsReady,
@@ -327,97 +326,26 @@ export const TitleEmblem: React.FC<{ className?: string }> = ({ className = 'w-1
   </svg>
 );
 
+const CHARACTER_AVATAR_PATHS: Record<CharacterId, string> = {
+  classic: 'assets/sprites/bomberman-avatar.png',
+  ignis: 'assets/sprites/avatar-ignis.png',
+  volt: 'assets/sprites/avatar-volt.png',
+  titan: 'assets/sprites/avatar-titan.png',
+};
+
 export const CharacterAvatar: React.FC<{
   characterId: CharacterId;
   className?: string;
 }> = ({ characterId, className = 'w-10 h-10' }) => {
-  useSpriteSheetsVersion();
   const def = getCharacterDef(characterId);
-  if (characterId === 'classic') {
-    return (
-      <img
-        src={publicAsset('assets/sprites/bomberman-avatar.png')}
-        alt={def.name}
-        className={`${className} object-contain`}
-        style={{ imageRendering: 'pixelated' }}
-      />
-    );
-  }
-  const spriteUrl = getCharacterAvatarDataUrl(characterId);
-  if (spriteUrl) {
-    return (
-      <img
-        src={spriteUrl}
-        alt={def.name}
-        className={`${className} object-contain`}
-        style={{ imageRendering: 'pixelated' }}
-      />
-    );
-  }
-  const { palette, crestStyle } = def;
+  const avatarPath = CHARACTER_AVATAR_PATHS[characterId] ?? CHARACTER_AVATAR_PATHS.classic;
   return (
-    <svg viewBox="0 0 48 48" fill="none" className={className} aria-hidden="true">
-      {/* Subtle aura */}
-      <circle cx="24" cy="26" r="19" fill={palette.glow} fillOpacity="0.16" />
-
-      {/* Crest / Antenna */}
-      {crestStyle === 'antenna' && (
-        <>
-          <path d="M24 12V7" stroke="#0b1020" strokeWidth="2.4" strokeLinecap="round" />
-          <circle cx="24" cy="6" r="3.5" fill={palette.accent} stroke="#0b1020" strokeWidth="1.6" />
-        </>
-      )}
-      {crestStyle === 'flame' && (
-        <path
-          d="M24 3l4.5 7.5-2.5 2H22l-2.5-2L24 3z"
-          fill={palette.accent}
-          stroke="#0b1020"
-          strokeWidth="1.5"
-          strokeLinejoin="round"
-        />
-      )}
-      {crestStyle === 'visor' && (
-        <>
-          <path d="M24 12V7.5" stroke="#0b1020" strokeWidth="2" />
-          <circle cx="24" cy="6.5" r="2.8" fill={palette.accent} stroke="#0b1020" strokeWidth="1.4" />
-        </>
-      )}
-      {crestStyle === 'crown' && (
-        <path
-          d="M16 13l1.5-6 4 3 2.5-4.5 2.5 4.5 4-3L32 13H16z"
-          fill={palette.helmet}
-          stroke="#0b1020"
-          strokeWidth="1.5"
-          strokeLinejoin="round"
-        />
-      )}
-
-      {/* Shoulders / Suit */}
-      <path
-        d="M14 35c0-4 4.5-6 10-6s10 2 10 6v6H14v-6z"
-        fill={palette.suit}
-        stroke="#0b1020"
-        strokeWidth="2"
-      />
-      <rect x="19" y="34" width="10" height="3.2" rx="1.2" fill={palette.accent} stroke="#0b1020" strokeWidth="1.2" />
-
-      {/* Helmet */}
-      <ellipse cx="24" cy="22" rx="12.5" ry="10.5" fill={palette.helmet} stroke="#0b1020" strokeWidth="2.1" />
-      <path d="M13 24c2 4.5 20 4.5 22 0" stroke={palette.helmetShade} strokeWidth="2" strokeLinecap="round" opacity="0.55" />
-
-      {/* Face plate */}
-      <rect x="16" y="17.5" width="16" height="9.5" rx="4.2" fill="#fed7aa" stroke="#0b1020" strokeWidth="1.6" />
-
-      {/* Eyes / Tactical Visor */}
-      {crestStyle === 'visor' ? (
-        <rect x="17" y="19.5" width="14" height="5" rx="2.2" fill="#083344" stroke={palette.accent} strokeWidth="1.3" />
-      ) : (
-        <>
-          <rect x="19.5" y="19.5" width="2.6" height="4.8" rx="1.1" fill="#0b1020" />
-          <rect x="25.9" y="19.5" width="2.6" height="4.8" rx="1.1" fill="#0b1020" />
-        </>
-      )}
-    </svg>
+    <img
+      src={publicAsset(avatarPath)}
+      alt={def.name}
+      className={`${className} object-contain shrink-0`}
+      style={{ imageRendering: 'pixelated' }}
+    />
   );
 };
 

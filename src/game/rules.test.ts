@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   ENEMY_BASE_STATS,
   buildCollapseRingTiles,
+  canBossOccupyRect,
+  canBossWalkDirect,
   chooseEnemyDirection,
   computeExplosionCells,
   findBossPathNextStep,
@@ -17,13 +19,20 @@ import {
   findBotBreachBlockTarget,
   findBotPathDirection,
   findNearestReachableBlockTarget,
+  isBossOverWall,
+  moveBossSmoothly,
   movePlayerWithCornerAssist,
   shouldBotRetreat,
   getBotReachableDistanceMap,
   findBotSearchTile,
   findBotSupportTile,
+  findBestRescueApproachTile,
   getBotPersonalityForPlayerIndex,
+  getBotRescueScoreBonus,
   getBotTargetPriority,
+  shouldBotCommitToRescue,
+  shouldBotHoldForRescue,
+  BOT_REVIVE_HOLD_DISTANCE,
   isSafeEntitySpawnTile,
   isOutsidePlayerSpawnSafetyZones,
   initMapCollapse,
@@ -944,5 +953,221 @@ test('32x32 boss glides cleanly through 1-tile corridors between WALL pillars an
   }
   assert.ok(by <= 2 * TILE_SIZE + 16, `Expected boss to pass completely through 1-tile corridor past BLOCK, got y=${by}`);
 });
+
+test('all bot personalities prioritize teammate rescue above hostile, item, and block objectives', () => {
+  for (const role of ['guardian', 'hunter', 'tactician', 'opportunist'] as BotPersonalityId[]) {
+    assert.equal(getBotTargetPriority(role, 'rescue'), 0, `${role} should assign priority 0 to rescue`);
+    assert.equal(getBotTargetPriority(role, 'rescue') < getBotTargetPriority(role, 'hostile'), true, `${role}: rescue before hostile`);
+    assert.equal(getBotTargetPriority(role, 'rescue') < getBotTargetPriority(role, 'item'), true, `${role}: rescue before item`);
+    assert.equal(getBotTargetPriority(role, 'rescue') < getBotTargetPriority(role, 'block'), true, `${role}: rescue before block`);
+  }
+});
+
+test('bot rescue helpers favor in-progress revives, pick safe adjacent tiles, and split only when multiple allies are downed', () => {
+  const freshBonus = getBotRescueScoreBonus({
+    personality: 'hunter',
+    reviveProgressMs: 0,
+    alreadyTargetedByOtherRescuer: false,
+    totalDownedAllies: 1,
+  });
+  const halfDoneBonus = getBotRescueScoreBonus({
+    personality: 'hunter',
+    reviveProgressMs: 750,
+    alreadyTargetedByOtherRescuer: false,
+    totalDownedAllies: 1,
+  });
+  const guardianBonus = getBotRescueScoreBonus({
+    personality: 'guardian',
+    reviveProgressMs: 0,
+    alreadyTargetedByOtherRescuer: false,
+    totalDownedAllies: 1,
+  });
+  assert.equal(halfDoneBonus > freshBonus, true);
+  assert.equal(guardianBonus > freshBonus, true);
+
+  // Single downed ally: never penalize a second rescuer from stepping in.
+  const soleAllyTargeted = getBotRescueScoreBonus({
+    personality: 'tactician',
+    reviveProgressMs: 0,
+    alreadyTargetedByOtherRescuer: true,
+    totalDownedAllies: 1,
+  });
+  assert.equal(soleAllyTargeted, 0);
+
+  // Multiple downed allies: softly split bots so they cover both teammates.
+  const multiAllyTargeted = getBotRescueScoreBonus({
+    personality: 'tactician',
+    reviveProgressMs: 0,
+    alreadyTargetedByOtherRescuer: true,
+    totalDownedAllies: 2,
+  });
+  assert.equal(multiAllyTargeted < 0, true);
+
+  // If the downed ally's exact tile is threatened, choose a safe cardinal adjacent tile inside revive range.
+  const grid = makeOpenGrid(7);
+  const reachable = getBotReachableDistanceMap(
+    { x: 1, y: 3 },
+    7,
+    7,
+    (x, y) => grid[y]?.[x] === TileType.EMPTY,
+    new Set(['3,3'])
+  );
+  const approach = findBestRescueApproachTile({ x: 3, y: 3 }, reachable, new Set(['3,3']), 7, 7);
+  assert.ok(approach, 'Expected a safe adjacent rescue approach tile');
+  assert.deepEqual(approach.approach, { x: 2, y: 3 });
+
+  // Commit/hold rules: always dodge bomb danger, hold cleanly inside revive radius when safe.
+  assert.equal(
+    shouldBotCommitToRescue({
+      inDanger: true,
+      healthRatio: 1,
+      nearestThreatDistance: 5,
+      reviveProgressMs: 900,
+      personality: 'guardian',
+    }),
+    false
+  );
+  assert.equal(
+    shouldBotCommitToRescue({
+      inDanger: false,
+      healthRatio: 0.2,
+      nearestThreatDistance: 1,
+      reviveProgressMs: 500,
+      personality: 'hunter',
+    }),
+    true
+  );
+  assert.equal(
+    shouldBotCommitToRescue({
+      inDanger: false,
+      healthRatio: 0.2,
+      nearestThreatDistance: 1,
+      reviveProgressMs: 0,
+      personality: 'hunter',
+    }),
+    false
+  );
+  assert.equal(
+    shouldBotHoldForRescue({
+      distanceToAllyPx: BOT_REVIVE_HOLD_DISTANCE - 1,
+      inDanger: false,
+      canCommit: true,
+    }),
+    true
+  );
+  assert.equal(
+    shouldBotHoldForRescue({
+      distanceToAllyPx: BOT_REVIVE_HOLD_DISTANCE - 1,
+      inDanger: true,
+      canCommit: false,
+    }),
+    false
+  );
+});
+
+test('moveBossSmoothly glides through interior WALLs diagonally without snagging while staying inside outer borders and outside void cutouts', () => {
+  const grid = makeOpenGrid(9);
+  // Solid interior wall line separating left and right halves completely
+  for (let y = 1; y <= 7; y++) {
+    grid[y][4] = TileType.WALL;
+  }
+
+  let bx = 2 * TILE_SIZE + 8;
+  let by = 2 * TILE_SIZE + 8;
+  let sawOverWall = false;
+
+  for (let step = 0; step < 30; step++) {
+    const res = moveBossSmoothly({
+      tiles: grid,
+      x: bx,
+      y: by,
+      width: 32,
+      height: 32,
+      moveVecX: 1,
+      moveVecY: 0.75,
+      stepPx: 10,
+    });
+    assert.equal(res.moved, true, `Boss must move smoothly through interior wall at step ${step}`);
+    if (res.isOverWall) sawOverWall = true;
+    bx = res.x;
+    by = res.y;
+  }
+
+  assert.equal(sawOverWall, true, 'Boss should overlap interior WALL while phasing across it');
+  assert.ok(bx > 5 * TILE_SIZE, `Boss should cross interior wall to right half, got x=${bx}`);
+  assert.equal(isBossOverWall(grid, 4 * TILE_SIZE + 8, 4 * TILE_SIZE + 8, 32, 32), true);
+
+  // Outer perimeter containment + diagonal slide along outer wall
+  const edgeRes = moveBossSmoothly({
+    tiles: grid,
+    x: 1 * TILE_SIZE + 2,
+    y: 2 * TILE_SIZE + 8,
+    width: 32,
+    height: 32,
+    moveVecX: -1,
+    moveVecY: 1,
+    stepPx: 12,
+  });
+  assert.equal(edgeRes.moved, true, 'Boss must slide smoothly along outer arena wall rather than freezing');
+  assert.ok(edgeRes.x >= TILE_SIZE - 2, 'Boss cannot exit past left outer border wall');
+  assert.ok(edgeRes.y > 2 * TILE_SIZE + 8, 'Boss slides down along outer border wall');
+
+  // Void cutout containment on shaped maps
+  const voidMask = Array.from({ length: 9 }, () => Array.from({ length: 9 }, () => false));
+  voidMask[4][4] = true;
+  voidMask[4][5] = true;
+  assert.equal(
+    canBossOccupyRect(grid, 4 * TILE_SIZE + 8, 4 * TILE_SIZE + 8, 32, 32, { voidMask }),
+    false,
+    'Boss must not enter carved void cutout'
+  );
+  assert.equal(
+    canBossWalkDirect(grid, 2 * TILE_SIZE + 8, 4 * TILE_SIZE + 8, 32, 32, 6.5 * TILE_SIZE, 4.5 * TILE_SIZE, voidMask),
+    false,
+    'Direct line across void cutout must be rejected'
+  );
+  assert.equal(
+    canBossWalkDirect(grid, 2 * TILE_SIZE + 8, 2 * TILE_SIZE + 8, 32, 32, 6.5 * TILE_SIZE, 2.5 * TILE_SIZE, voidMask),
+    true,
+    'Direct line straight through interior wall with no void cutout must succeed'
+  );
+});
+
+test('findBossPathNextStep with allowWalls cuts through interior walls, routes around voidMask, and biases stalk near player', () => {
+  const grid = makeOpenGrid(9);
+  for (let y = 1; y <= 7; y++) {
+    grid[y][4] = TileType.WALL;
+  }
+
+  // With allowWalls=true, boss finds a path right through the solid interior wall at x=4
+  const wallCut = findBossPathNextStep(grid, { x: 2, y: 4 }, { x: 6, y: 4 }, {
+    allowWalls: true,
+    wallStepCost: 1.25,
+  });
+  assert.ok(wallCut, 'Boss should path straight across interior wall when allowWalls is true');
+  assert.equal(wallCut.dir, 'right');
+
+  // With voidMask gap in the middle, boss paths cleanly around the void cutout with a steerTile
+  const voidMask = Array.from({ length: 9 }, () => Array.from({ length: 9 }, () => false));
+  for (let y = 2; y <= 6; y++) voidMask[y][4] = true;
+  const aroundVoid = findBossPathNextStep(grid, { x: 2, y: 4 }, { x: 6, y: 4 }, {
+    allowWalls: true,
+    voidMask,
+  });
+  assert.ok(aroundVoid, 'Boss should route cleanly around carved void barrier');
+  assert.ok(aroundVoid.dir === 'up' || aroundVoid.dir === 'down');
+  assert.ok(aroundVoid.steerTile);
+
+  // Stalk target with preferNear biases within corridor ambush proximity
+  const stalk = findReachableBossStalkTile(grid, { x: 1, y: 1 }, {
+    allowWalls: true,
+    preferNear: { x: 6, y: 6 },
+    rng: () => 0.1,
+  });
+  const distToPlayer = Math.abs(stalk.x - 6) + Math.abs(stalk.y - 6);
+  assert.ok(distToPlayer >= 2 && distToPlayer <= 8, `Expected stalk near player, got dist=${distToPlayer}`);
+});
+
+
 
 

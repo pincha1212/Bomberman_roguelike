@@ -20,6 +20,7 @@ import {
   ORTHO_TILE_CATEGORIES,
   BRIDGE_ORTHO_TILE_SPECS,
   EDGE_ORTHO_TILE_SPECS,
+  ROAD_CAP_SPECS,
   STAIRS_ORTHO_TILE_SPECS,
   WIDE_ORTHO_TILE_SPECS,
   areOrthoFamiliesCompatible,
@@ -753,6 +754,148 @@ test('edge* plateaus merge smoothly around embedded WALL blocks instead of wrapp
   // Left center (0, 1) opens N, E, S + NE, SE corners -> card = N|E|S = 7, corner = NE|SE = 3
   assert.equal(map.get('0,1')?.key, `pathEdge_d_${ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_S}_${ORTHO_CORNER_NE | ORTHO_CORNER_SE}`);
 });
+
+test('water and lava channels resolve all 16 orthogonal masks, real end caps, isolated pools, wall/edge flush, and wide diagonals', () => {
+  for (const family of ['water', 'lava'] as OrthoAutotileFamily[]) {
+    const prefix = family === 'lava' ? 'pathLava' : 'pathWater';
+    for (let mask = 0; mask < 16; mask++) {
+      const resolved = resolveOrthoAutotile(family, mask, 2, 2);
+      assert.equal(isOrthoTileKey(resolved.key), true, `Family ${family} mask=${mask} key=${resolved.key}`);
+      assert.equal(getOrthoFamilyFromKey(resolved.key), family);
+      assert.equal(resolved.mask, mask);
+      if (family === 'water') {
+        assert.equal(isWaterSurfaceKey(resolved.key), true);
+        assert.equal(isLavaSurfaceKey(resolved.key), false);
+      } else {
+        assert.equal(isLavaSurfaceKey(resolved.key), true);
+        assert.equal(isWaterSurfaceKey(resolved.key), false);
+      }
+      assert.equal(isHazardousFloorKey(resolved.key, null), true);
+      assert.equal(isHazardousFloorKey(resolved.key, 'pathBridge_0'), false);
+    }
+
+    // Isolated pool uses dedicated closed pond sprite (never 4-way cross or straight tile)
+    assert.deepEqual(resolveOrthoAutotile(family, 0, 1, 1), { key: `${prefix}_iso`, rotation: 0, mask: 0 });
+    // Real dead-end caps use dedicated closed rounded caps oriented toward their single neighbor
+    assert.deepEqual(resolveOrthoAutotile(family, ORTHO_DIR_N, 1, 1), { key: `${prefix}_cap_n`, rotation: 0, mask: ORTHO_DIR_N });
+    assert.deepEqual(resolveOrthoAutotile(family, ORTHO_DIR_E, 1, 1), { key: `${prefix}_cap_e`, rotation: 0, mask: ORTHO_DIR_E });
+    assert.deepEqual(resolveOrthoAutotile(family, ORTHO_DIR_S, 1, 1), { key: `${prefix}_cap_s`, rotation: 0, mask: ORTHO_DIR_S });
+    assert.deepEqual(resolveOrthoAutotile(family, ORTHO_DIR_W, 1, 1), { key: `${prefix}_cap_w`, rotation: 0, mask: ORTHO_DIR_W });
+
+    // Port queries on caps and isolated pool match true open edges
+    assert.equal(getOrthoTilePorts(`${prefix}_iso`, 0), 0);
+    assert.equal(getOrthoTilePorts(`${prefix}_cap_n`, 0), ORTHO_DIR_N);
+    assert.equal(getOrthoTilePorts(`${prefix}_cap_e`, 0), ORTHO_DIR_E);
+    assert.equal(getOrthoTilePorts(`${prefix}_cap_s`, 0), ORTHO_DIR_S);
+    assert.equal(getOrthoTilePorts(`${prefix}_cap_w`, 0), ORTHO_DIR_W);
+
+    // 1. Straight channel in open floor gets two real rounded caps
+    const openStraight: (string | null)[][] = [
+      [null, null, null, null, null],
+      [null, `${prefix}_0`, `${prefix}_0`, `${prefix}_0`, null],
+      [null, null, null, null, null],
+    ];
+    const openUpdates = computeOrthoBoardReconnectUpdates(openStraight);
+    const openMap = new Map(openUpdates.map((u) => [`${u.gx},${u.gy}`, u]));
+    assert.equal(openMap.get('1,1')?.key, `${prefix}_cap_e`);
+    assert.ok(openMap.get('2,1')?.key === `${prefix}_0` || openMap.get('2,1')?.key === `${prefix}_9`);
+    assert.equal(openMap.get('3,1')?.key, `${prefix}_cap_w`);
+
+    // 2. Single isolated interior cell next to a wall stays a closed pool
+    const loneNextToWall: (string | null)[][] = [
+      ['pathFill_0', 'pathFill_0', 'pathFill_0'],
+      ['pathFill_0', `${prefix}_0`, 'pathFill_0'],
+      ['pathFill_0', 'pathFill_0', 'pathFill_0'],
+    ];
+    const loneUpdates = computeOrthoBoardReconnectUpdates(loneNextToWall, undefined, {
+      isBlockedCell: (x, y) => x === 0 && y === 1,
+    });
+    assert.equal(loneUpdates.find((u) => u.gx === 1 && u.gy === 1)?.key, `${prefix}_iso`);
+
+    // 3. Channel hitting a wall on the left stays flush (E|W straight) while open right end gets cap_w
+    const wallHitGrid: (string | null)[][] = [
+      ['pathFill_0', 'pathFill_0', 'pathFill_0', 'pathFill_0', 'pathFill_0'],
+      ['pathFill_0', `${prefix}_0`, `${prefix}_0`, `${prefix}_0`, 'pathFill_0'],
+      ['pathFill_0', 'pathFill_0', 'pathFill_0', 'pathFill_0', 'pathFill_0'],
+    ];
+    const wallHitUpdates = computeOrthoBoardReconnectUpdates(wallHitGrid, undefined, {
+      isBlockedCell: (x, y) => x === 0 && y === 1,
+    });
+    const wallHitMap = new Map(wallHitUpdates.map((u) => [`${u.gx},${u.gy}`, u]));
+    assert.ok(wallHitMap.get('1,1')?.key === `${prefix}_0` || wallHitMap.get('1,1')?.key === `${prefix}_9`);
+    assert.equal(wallHitMap.get('3,1')?.key, `${prefix}_cap_w`);
+
+    // 4. Channel reaching the left map edge stays open flush off the border
+    const edgeHitGrid: (string | null)[][] = [
+      ['pathFill_0', 'pathFill_0', 'pathFill_0', 'pathFill_0'],
+      [`${prefix}_0`, `${prefix}_0`, `${prefix}_0`, 'pathFill_0'],
+      ['pathFill_0', 'pathFill_0', 'pathFill_0', 'pathFill_0'],
+    ];
+    const edgeHitUpdates = computeOrthoBoardReconnectUpdates(edgeHitGrid);
+    const edgeHitMap = new Map(edgeHitUpdates.map((u) => [`${u.gx},${u.gy}`, u]));
+    assert.ok(edgeHitMap.get('0,1')?.key === `${prefix}_0` || edgeHitMap.get('0,1')?.key === `${prefix}_9`);
+    assert.equal(edgeHitMap.get('2,1')?.key, `${prefix}_cap_w`);
+
+    // 5. Diagonal 2x2 pool merges cleanly using wide blob specs
+    const wideGrid: (string | null)[][] = [
+      ['pathFill_0', 'pathFill_0', 'pathFill_0', 'pathFill_0'],
+      ['pathFill_0', `${prefix}_0`, `${prefix}_0`, 'pathFill_0'],
+      ['pathFill_0', `${prefix}_0`, `${prefix}_0`, 'pathFill_0'],
+      ['pathFill_0', 'pathFill_0', 'pathFill_0', 'pathFill_0'],
+    ];
+    const wideUpdates = computeOrthoBoardReconnectUpdates(wideGrid);
+    const wideMap = new Map(wideUpdates.map((u) => [`${u.gx},${u.gy}`, u]));
+    assert.equal(wideMap.get('1,1')?.key, `${prefix}_w_${ORTHO_DIR_E | ORTHO_DIR_S}_${ORTHO_CORNER_SE}`);
+    assert.equal(wideMap.get('2,1')?.key, `${prefix}_w_${ORTHO_DIR_W | ORTHO_DIR_S}_${ORTHO_CORNER_SW}`);
+    assert.equal(wideMap.get('1,2')?.key, `${prefix}_w_${ORTHO_DIR_N | ORTHO_DIR_E}_${ORTHO_CORNER_NE}`);
+    assert.equal(wideMap.get('2,2')?.key, `${prefix}_w_${ORTHO_DIR_N | ORTHO_DIR_W}_${ORTHO_CORNER_NW}`);
+  }
+});
+
+test('cobble, paving, and blend roads resolve dedicated closed dead-end caps, isolated nodes, and flush wall terminations', () => {
+  assert.equal(ROAD_CAP_SPECS.length, 15);
+  for (const spec of ROAD_CAP_SPECS) {
+    assert.equal(isOrthoTileKey(spec.key), true);
+    assert.equal(getOrthoFamilyFromKey(spec.key), spec.family);
+    assert.equal(getOrthoTilePorts(spec.key, 0), spec.cardMask);
+    assert.equal(getOrthoTileRegion(spec.key)?.alphaKeyBg, spec.category === 'pathPaving');
+  }
+
+  for (const family of ['cobble', 'paving', 'blend'] as const) {
+    const prefix = family === 'cobble' ? 'pathCobble' : family === 'paving' ? 'pathPaving' : 'pathBlend';
+    assert.deepEqual(resolveOrthoAutotile(family, 0, 1, 1), { key: `${prefix}_iso`, rotation: 0, mask: 0 });
+    assert.deepEqual(resolveOrthoAutotile(family, ORTHO_DIR_N, 1, 1), { key: `${prefix}_cap_n`, rotation: 0, mask: ORTHO_DIR_N });
+    assert.deepEqual(resolveOrthoAutotile(family, ORTHO_DIR_E, 1, 1), { key: `${prefix}_cap_e`, rotation: 0, mask: ORTHO_DIR_E });
+    assert.deepEqual(resolveOrthoAutotile(family, ORTHO_DIR_S, 1, 1), { key: `${prefix}_cap_s`, rotation: 0, mask: ORTHO_DIR_S });
+    assert.deepEqual(resolveOrthoAutotile(family, ORTHO_DIR_W, 1, 1), { key: `${prefix}_cap_w`, rotation: 0, mask: ORTHO_DIR_W });
+
+    // Open-ground road ends with real closed dead-end caps
+    const openRoad: (string | null)[][] = [
+      [null, null, null, null, null],
+      [null, `${prefix}_0`, `${prefix}_0`, `${prefix}_0`, null],
+      [null, null, null, null, null],
+    ];
+    const openUpdates = computeOrthoBoardReconnectUpdates(openRoad);
+    const openMap = new Map(openUpdates.map((u) => [`${u.gx},${u.gy}`, u]));
+    assert.equal(openMap.get('1,1')?.key, `${prefix}_cap_e`);
+    assert.equal(openMap.get('3,1')?.key, `${prefix}_cap_w`);
+
+    // Road running head-on into an in-bounds solid wall flushes straight into the wall face (no pinched grass gap)
+    const wallRoad: (string | null)[][] = [
+      [null, null, null, null, null],
+      [null, `${prefix}_0`, `${prefix}_0`, `${prefix}_0`, null],
+      [null, null, null, null, null],
+    ];
+    const wallUpdates = computeOrthoBoardReconnectUpdates(wallRoad, undefined, {
+      isBlockedCell: (x, y) => x === 0 && y === 1,
+    });
+    const wallMap = new Map(wallUpdates.map((u) => [`${u.gx},${u.gy}`, u]));
+    const leftPorts = getOrthoTilePorts(wallMap.get('1,1')!.key, wallMap.get('1,1')!.rotation);
+    assert.equal(leftPorts, ORTHO_DIR_E | ORTHO_DIR_W);
+    assert.equal(wallMap.get('3,1')?.key, `${prefix}_cap_w`);
+  }
+});
+
 
 
 

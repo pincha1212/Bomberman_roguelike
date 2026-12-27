@@ -251,14 +251,29 @@ describe('spriteManifest coverage', () => {
     assert.equal(footWalk.mode, 'walk');
   });
 
-  it('positions seated rider symmetrically inside the beast saddle for left and right', () => {
-    const left = getMountedRiderLayout('left', true, 0);
-    const right = getMountedRiderLayout('right', true, 0);
-    assert.equal(left.riderOffsetX, -right.riderOffsetX);
-    assert.equal(left.saddleAnchorX, -right.saddleAnchorX);
-    assert.equal(left.carriedBombOffsetY, right.carriedBombOffsetY);
-    assert.ok(left.gallopLeanRad < 0);
-    assert.ok(right.gallopLeanRad > 0);
+  it('positions seated rider symmetrically inside each mount saddle across all variants', () => {
+    const variants = ['amber', 'crimson', 'cyan', 'emerald'] as const;
+    for (const variant of variants) {
+      const down = getMountedRiderLayout('down', true, 0, variant);
+      const up = getMountedRiderLayout('up', false, 0, variant);
+      const left = getMountedRiderLayout('left', true, 0, variant);
+      const right = getMountedRiderLayout('right', true, 0, variant);
+
+      assert.equal(down.riderBehindBeast, true, `${variant} down should place rider behind mount face`);
+      assert.equal(up.riderBehindBeast, false);
+      assert.equal(left.riderBehindBeast, false);
+      assert.equal(right.riderBehindBeast, false);
+
+      assert.equal(left.riderOffsetX, -right.riderOffsetX);
+      assert.equal(left.saddleAnchorX, -right.saddleAnchorX);
+      assert.equal(left.carriedBombOffsetY, right.carriedBombOffsetY);
+      assert.ok(left.gallopLeanRad < 0);
+      assert.ok(right.gallopLeanRad > 0);
+      assert.ok(down.riderFeetOffsetY < down.beastOffsetY - 20);
+      assert.ok(up.riderFeetOffsetY < up.beastOffsetY - 18);
+      assert.ok(left.riderFeetOffsetY < left.beastOffsetY - 18);
+    }
+
     assert.deepEqual(CHARACTER_ACTION_SOURCE_MAP.volt.seated.down, {
       sheet: 'extra',
       mode: 'rowBlob',

@@ -68,7 +68,6 @@ import {
   createMapFromGameLevel,
   deleteLevelOverride,
   expandSymmetricPoints,
-  generatePerimeterRailLoop,
   getCustomRailVisualMask,
   getGridLineCells,
   getOrthogonalGridLineCells,
@@ -86,9 +85,6 @@ import {
   saveLevelOverride,
   trimMapToActiveBounds,
   ensureSolidPerimeterWalls,
-  generateRandomDestructibleBlocks,
-  generateRandomFloors,
-  generateRandomWalls,
   generateRandomMapLayers,
   MAP_GENERATION_STYLES,
   type CustomMapData,
@@ -105,7 +101,13 @@ import { directionsToOrthoMask, getEditorRailPorts } from '../game/minecart';
 import { getWorldBiomeForLevel } from '../game/powerups';
 import { isBossStage } from '../game/rules';
 import { getEdgeFamilyFromFloorAndOverlay } from '../game/terrainBarriers';
-import { TileType, type EditorRailKind, type WallThemeId } from '../game/types';
+import {
+  TileType,
+  type Direction,
+  type EditorRailKind,
+  type PressureTrapKind,
+  type WallThemeId,
+} from '../game/types';
 import {
   MAP_PROP_CATEGORIES,
   MAP_PROP_ORDER,
@@ -114,7 +116,6 @@ import {
   type MapPropCategory,
   type MapPropKind,
 } from '../game/mapProps';
-import { autoDecorateCustomMap } from '../game/mapEditor';
 import {
   getPropDataUrl,
   getPropSpriteVersion,
@@ -217,6 +218,11 @@ const ShapeIcon: React.FC<{ shape: MapShapePreset }> = ({ shape }) => {
     tShape: 'M2 2h16v6h-5v10H7V8H2z',
     uShape: 'M2 2h5v10h6V2h5v16H2z',
     ring: 'M2 2h16v16H2zm5 5v6h6V7z',
+    hourglass: 'M2 2h16v3l-4 5 4 5v3H2v-3l4-5-4-5z',
+    twinHalls: 'M2 2h6v5h4V2h6v16h-6v-5H8v5H2z',
+    bastion: 'M2 2h5v3h6V2h5v5h-3v6h3v5h-5v-3H7v3H2v-5h3V7H2z',
+    clover: 'M5 2h4l1 2 1-2h4a3 3 0 0 1 3 3v4l-2 1 2 1v4a3 3 0 0 1-3 3h-4l-1-2-1 2H5a3 3 0 0 1-3-3v-4l2-1-2-1V5a3 3 0 0 1 3-3z',
+    steps: 'M6 2h12v12h-4v4H2V6h4z',
   };
   return (
     <svg viewBox="0 0 20 20" className="h-4 w-4 shrink-0" aria-hidden="true">
@@ -254,6 +260,9 @@ export const MapEditor: React.FC<MapEditorProps> = ({
   const [selectedOrthoCategory, setSelectedOrthoCategory] = useState<OrthoTileCategory>('pathDirt');
   const [selectedFloorKey, setSelectedFloorKey] = useState<AnyFloorTileKey>('pathDirt_0');
   const [selectedPropKind, setSelectedPropKind] = useState<MapPropKind>('lantern');
+  const [selectedConveyorDir, setSelectedConveyorDir] = useState<Direction>('right');
+  const [selectedConveyorSpeed, setSelectedConveyorSpeed] = useState<number>(112);
+  const [selectedTrapKind, setSelectedTrapKind] = useState<PressureTrapKind>('boost');
   const [selectedPropCategory, setSelectedPropCategory] = useState<MapPropCategory | 'all'>('all');
   const [showPublishModal, setShowPublishModal] = useState(false);
   const [pubName, setPubName] = useState('');
@@ -280,7 +289,11 @@ export const MapEditor: React.FC<MapEditorProps> = ({
     floors: true,
     walls: true,
     blocks: true,
+    rails: true,
+    decorate: true,
     shapeAndSize: false,
+    shapePreset: 'auto',
+    rooms: 'auto',
   });
   const [genStyle, setGenStyle] = useState<MapGenerationStyle>('mixed');
   const [rotation, setRotation] = useState<TileRotation>(0);
@@ -804,6 +817,22 @@ export const MapEditor: React.FC<MapEditorProps> = ({
     return lookup;
   }, [map.props]);
 
+  const conveyorMap = useMemo(() => {
+    const lookup = new Map<string, { gx: number; gy: number; dir: Direction; speedPxPerSec?: number }>();
+    for (const b of map.conveyors ?? []) {
+      lookup.set(`${b.gx},${b.gy}`, b);
+    }
+    return lookup;
+  }, [map.conveyors]);
+
+  const trapMap = useMemo(() => {
+    const lookup = new Map<string, { gx: number; gy: number; kind: PressureTrapKind }>();
+    for (const t of map.traps ?? []) {
+      lookup.set(`${t.gx},${t.gy}`, t);
+    }
+    return lookup;
+  }, [map.traps]);
+
   const propUrls = useMemo(() => {
     void propSpriteVer;
     const urls = new Map<MapPropKind, string>();
@@ -837,6 +866,9 @@ export const MapEditor: React.FC<MapEditorProps> = ({
       selectedFloorKey,
       selectedFloorTheme,
       selectedPropKind,
+      selectedConveyorDir,
+      selectedConveyorSpeed,
+      selectedTrapKind,
       rotation,
       autoConnectOrtho,
       autoConnectRails,
@@ -946,53 +978,31 @@ export const MapEditor: React.FC<MapEditorProps> = ({
     setStatus('Muros perimetrales asegurados en todos los bordes exteriores y límites sin puente.');
   };
 
-  const handleGenerateRandom = () => {
-    const next = generateRandomMapLayers(
-      map,
-      { floors: true, walls: true, blocks: true, shapeAndSize: genLayers.shapeAndSize },
-      undefined,
-      genStyle
-    );
-    const label = MAP_GENERATION_STYLES.find((s) => s.id === genStyle)?.label ?? genStyle;
-    applyImmediate(next);
-    setSizeDraft({ width: next.width, height: next.height });
-    setStatus(`¡Mapa (${label}) generado! Zonas, estructuras, muros y bloques listos.`);
-  };
-
-  const handleGenerateSelectedLayers = () => {
-    const names: string[] = [];
-    if (genLayers.shapeAndSize) names.push('Forma/Tamaño');
-    if (genLayers.floors) names.push('Suelo');
-    if (genLayers.walls) names.push('Muros');
-    if (genLayers.blocks) names.push('Bloques');
-    if (names.length === 0) {
-      setStatus('Elegí al menos una capa (Suelo, Muros o Bloques) para generar.');
+  const handleGenerateMap = () => {
+    const hasExplicitShape = Boolean(genLayers.shapePreset && genLayers.shapePreset !== 'auto');
+    if (
+      !genLayers.floors &&
+      !genLayers.walls &&
+      !genLayers.blocks &&
+      !genLayers.rails &&
+      !genLayers.decorate &&
+      !genLayers.shapeAndSize &&
+      !hasExplicitShape
+    ) {
+      setStatus('Activá al menos una opción del generador (Suelo, Muros, Bloques, Rieles o Decorar).');
       return;
     }
-    const label = MAP_GENERATION_STYLES.find((s) => s.id === genStyle)?.label ?? genStyle;
     const next = generateRandomMapLayers(map, genLayers, undefined, genStyle);
+    const label = MAP_GENERATION_STYLES.find((s) => s.id === genStyle)?.label ?? genStyle;
+    const parts: string[] = [];
+    if (genLayers.walls) parts.push('Muros');
+    if (genLayers.floors) parts.push('Suelo');
+    if (genLayers.blocks) parts.push('Bloques');
+    if (genLayers.rails) parts.push(`Rieles (${next.rails.length})`);
+    if (genLayers.decorate) parts.push('Decoración');
     applyImmediate(next);
     setSizeDraft({ width: next.width, height: next.height });
-    setStatus(`Generado (${label}): ${names.join(' + ')}.`);
-  };
-
-  const handleGenerateBlocksOnly = () => {
-    const next = generateRandomDestructibleBlocks(map);
-    applyImmediate(next);
-    setStatus('Solo los bloques destructibles fueron generados adaptándose a cada zona del mapa.');
-  };
-
-  const handleGenerateWallsOnly = () => {
-    const next = generateRandomWalls(map, genStyle);
-    applyImmediate(next);
-    setStatus('Solo los muros sólidos fueron regenerados abriendo espacios y pasillos conectados.');
-  };
-
-  const handleGenerateFloorsOnly = () => {
-    const label = MAP_GENERATION_STYLES.find((s) => s.id === genStyle)?.label ?? genStyle;
-    const next = generateRandomFloors(map, undefined, genStyle);
-    applyImmediate(next);
-    setStatus(`Zonas y autotiles (${label}) regenerados adaptándose a muros y bordes.`);
+    setStatus(`Mapa (${label}) generado: ${parts.join(' + ') || 'Silueta actualizada'}.`);
   };
 
   const handleConnectPaths = () => {
@@ -1033,14 +1043,6 @@ export const MapEditor: React.FC<MapEditorProps> = ({
     }
     applyImmediate(res.next);
     setStatus(`Se eliminaron ${res.removed} bloques destruibles.`);
-  };
-
-  const handleCreateRailLoop = () => {
-    const res = generatePerimeterRailLoop(map);
-    if (res.notice) setStatus(res.notice);
-    if (res.next) {
-      applyImmediate(res.next);
-    }
   };
 
   const handleEyedropperAt = (x: number, y: number) => {
@@ -1486,6 +1488,152 @@ export const MapEditor: React.FC<MapEditorProps> = ({
               </div>
             </div>
 
+            {/* Unified Map Generator (single button + layers, rooms, rails, shape & style) */}
+            <div className="rounded-xl border border-amber-400/45 bg-[#0b1220] p-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h2 className="text-[11px] font-black uppercase tracking-wider text-amber-200">
+                  Generador de mapa
+                </h2>
+                <span className="text-[9px] font-semibold text-slate-400">
+                  Todo en 1 clic
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { key: 'floors', label: 'Suelo' },
+                    { key: 'walls', label: 'Muros' },
+                    { key: 'blocks', label: 'Bloques' },
+                    { key: 'rails', label: 'Rieles' },
+                    { key: 'decorate', label: 'Decorar' },
+                  ] as const
+                ).map((item) => {
+                  const checked = Boolean(genLayers[item.key]);
+                  return (
+                    <label
+                      key={item.key}
+                      className={
+                        'flex cursor-pointer items-center justify-center gap-1 rounded border px-1.5 py-1 text-[9.5px] font-bold transition select-none ' +
+                        (checked
+                          ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-100'
+                          : 'border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800')
+                      }
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setGenLayers((prev) => ({ ...prev, [item.key]: !prev[item.key] }))
+                        }
+                        aria-label={`Incluir ${item.label} al generar mapa`}
+                        className="h-3 w-3 accent-emerald-400"
+                      />
+                      <span>{item.label}</span>
+                    </label>
+                  );
+                })}
+                <label
+                  className={
+                    'flex cursor-pointer items-center justify-center gap-1 rounded border px-1.5 py-1 text-[9.5px] font-bold transition select-none ' +
+                    (genLayers.shapeAndSize
+                      ? 'border-sky-400/60 bg-sky-500/15 text-sky-100'
+                      : 'border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800')
+                  }
+                  title="Cambia tamaño y silueta automáticamente al generar"
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(genLayers.shapeAndSize)}
+                    onChange={() =>
+                      setGenLayers((prev) => ({ ...prev, shapeAndSize: !prev.shapeAndSize }))
+                    }
+                    aria-label="Variar tamaño y silueta al generar"
+                    className="h-3 w-3 accent-sky-400"
+                  />
+                  <span>Tamaño</span>
+                </label>
+              </div>
+
+              <div className="mt-2 grid grid-cols-2 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                  Salas
+                  <select
+                    value={String(genLayers.rooms ?? 'auto')}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setGenLayers((prev) => ({
+                        ...prev,
+                        rooms: v === 'auto' ? 'auto' : Number(v),
+                      }));
+                    }}
+                    aria-label="Cantidad de salas"
+                    className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[10px] font-bold text-slate-100"
+                  >
+                    <option value="auto">Auto</option>
+                    <option value="1">1 (Abierta)</option>
+                    <option value="2">2 Salas</option>
+                    <option value="4">4 Salas</option>
+                    <option value="6">6 Salas</option>
+                    <option value="9">9 Salas</option>
+                    <option value="12">12 Salas</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-0.5 text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                  Silueta
+                  <select
+                    value={genLayers.shapePreset ?? 'auto'}
+                    onChange={(e) =>
+                      setGenLayers((prev) => ({
+                        ...prev,
+                        shapePreset: e.target.value as MapShapePreset | 'auto',
+                      }))
+                    }
+                    aria-label="Silueta al generar"
+                    className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[10px] font-bold text-slate-100"
+                  >
+                    <option value="auto">Auto (variada)</option>
+                    {MAP_SHAPE_PRESETS.map((preset) => (
+                      <option key={preset.id} value={preset.id}>
+                        {preset.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div className="mt-2 grid grid-cols-5 gap-1">
+                {MAP_GENERATION_STYLES.map((styleOpt) => {
+                  const active = genStyle === styleOpt.id;
+                  return (
+                    <button
+                      key={styleOpt.id}
+                      type="button"
+                      onClick={() => setGenStyle(styleOpt.id)}
+                      title={styleOpt.description}
+                      aria-pressed={active}
+                      className={
+                        'rounded border px-1 py-1 text-[8.5px] font-bold transition truncate ' +
+                        (active
+                          ? 'border-sky-300 bg-sky-500/20 text-sky-100'
+                          : 'border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200')
+                      }
+                    >
+                      {styleOpt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleGenerateMap}
+                className="mt-2 w-full rounded-lg border border-amber-300/75 bg-amber-500/25 px-3 py-2 text-[11px] font-black tracking-wide text-amber-100 hover:bg-amber-500/35 transition shadow-sm"
+              >
+                ⚡ GENERAR MAPA
+              </button>
+            </div>
+
             {/* Shape & Cutout Tools (non-rectangular carving) */}
             <div className="rounded-xl border border-rose-400/35 bg-[#0b1220] p-3">
               <div className="mb-2 flex items-center justify-between gap-2">
@@ -1540,18 +1688,24 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                 </button>
               </div>
               <div className="grid grid-cols-2 gap-1">
-                {MAP_SHAPE_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => applyShape(preset.id)}
-                    aria-label={`Silueta ${preset.label}`}
-                    className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2 py-1.5 text-left text-[10px] font-bold text-slate-200 hover:border-rose-300/60 hover:bg-slate-800"
-                  >
-                    <ShapeIcon shape={preset.id} />
-                    <span>{preset.label}</span>
-                  </button>
-                ))}
+                {MAP_SHAPE_PRESETS.map((preset, idx) => {
+                  const spanLast = idx === MAP_SHAPE_PRESETS.length - 1 && MAP_SHAPE_PRESETS.length % 2 === 1;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => applyShape(preset.id)}
+                      aria-label={`Silueta ${preset.label}`}
+                      className={
+                        'flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2 py-1.5 text-left text-[10px] font-bold text-slate-200 hover:border-rose-300/60 hover:bg-slate-800 ' +
+                        (spanLast ? 'col-span-2 justify-center' : '')
+                      }
+                    >
+                      <ShapeIcon shape={preset.id} />
+                      <span>{preset.label}</span>
+                    </button>
+                  );
+                })}
               </div>
               <p className="mt-1.5 text-[9px] leading-snug text-slate-400">
                 Elegí una silueta o arrastrá con RECORTAR para quitar casillas y crear cualquier forma.
@@ -2021,17 +2175,6 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                 <h2 className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
                   Decoraciones ({map.props?.length ?? 0})
                 </h2>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = autoDecorateCustomMap(map, Math.floor(Math.random() * 1_000_000));
-                    applyImmediate(next);
-                    setStatus(`Auto-decorado listo: ${next.props?.length ?? 0} detalles seguros del bioma.`);
-                  }}
-                  className="rounded border border-emerald-400/50 bg-emerald-500/20 px-2 py-1 text-[9px] font-black text-emerald-200 hover:bg-emerald-500/30 transition"
-                >
-                  ⚡ AUTO-DECORAR
-                </button>
               </div>
               <div className="mb-2 flex flex-wrap gap-1">
                 {MAP_PROP_CATEGORIES.map((cat) => (
@@ -2125,38 +2268,6 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                 <h2 className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
                   Bloques y estructura
                 </h2>
-                <button
-                  type="button"
-                  onClick={
-                    mode === 'paint' && selectedTile === TileType.BLOCK
-                      ? handleGenerateBlocksOnly
-                      : mode === 'paint' && selectedTile === TileType.WALL
-                        ? handleGenerateWallsOnly
-                        : handleGenerateSelectedLayers
-                  }
-                  disabled={
-                    !(mode === 'paint' && (selectedTile === TileType.BLOCK || selectedTile === TileType.WALL)) &&
-                    !genLayers.floors &&
-                    !genLayers.walls &&
-                    !genLayers.blocks
-                  }
-                  className="rounded border border-amber-400/50 bg-amber-500/20 px-2 py-1 text-[9px] font-black text-amber-200 hover:bg-amber-500/30 disabled:opacity-40 transition shadow-sm"
-                  title={
-                    mode === 'paint' && selectedTile === TileType.BLOCK
-                      ? 'Regenera únicamente los bloques destruibles manteniendo suelos y muros intactos'
-                      : mode === 'paint' && selectedTile === TileType.WALL
-                        ? 'Regenera únicamente los muros sólidos sin bloquear pasillos'
-                        : 'Genera automáticamente solo las capas marcadas debajo'
-                  }
-                >
-                  {mode === 'paint' && selectedTile === TileType.BLOCK
-                    ? '⚡ GENERAR BLOQUES'
-                    : mode === 'paint' && selectedTile === TileType.WALL
-                      ? '⚡ GENERAR MUROS'
-                      : genLayers.floors && genLayers.walls && genLayers.blocks
-                        ? '⚡ GENERAR TODO'
-                        : '⚡ GENERAR CONJUNTO'}
-                </button>
               </div>
               <div className="grid grid-cols-3 gap-2">
                 {PALETTE.map((item) => {
@@ -2294,140 +2405,6 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                   </button>
                 </div>
               </div>
-
-              {/* Combined Selective Generator */}
-              <div className="mt-2.5 border-t border-slate-700/70 pt-2">
-                <p className="mb-1.5 text-[9px] font-bold uppercase tracking-wider text-amber-200/90">
-                  Elegir qué generar en conjunto
-                </p>
-                <div className="grid grid-cols-3 gap-1">
-                  {[
-                    { key: 'floors' as const, label: 'Suelo' },
-                    { key: 'walls' as const, label: 'Muros' },
-                    { key: 'blocks' as const, label: 'Bloques' },
-                  ].map((item) => {
-                    const checked = genLayers[item.key];
-                    return (
-                      <label
-                        key={item.key}
-                        className={
-                          'flex cursor-pointer items-center justify-center gap-1 rounded border px-1.5 py-1 text-[10px] font-bold transition select-none ' +
-                          (checked
-                            ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-100'
-                            : 'border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800')
-                        }
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setGenLayers((prev) => ({ ...prev, [item.key]: !prev[item.key] }))
-                          }
-                          aria-label={`Incluir ${item.label} al generar en conjunto`}
-                          className="h-3 w-3 accent-emerald-400"
-                        />
-                        <span>{item.label}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-                <label
-                  className={
-                    'mt-1.5 flex cursor-pointer items-center justify-between rounded border px-2 py-1 text-[9.5px] font-bold transition select-none ' +
-                    (genLayers.shapeAndSize
-                      ? 'border-sky-400/60 bg-sky-500/15 text-sky-100'
-                      : 'border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800')
-                  }
-                >
-                  <span>Variar tamaño y forma</span>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(genLayers.shapeAndSize)}
-                    onChange={() =>
-                      setGenLayers((prev) => ({ ...prev, shapeAndSize: !prev.shapeAndSize }))
-                    }
-                    aria-label="Variar tamaño y silueta al generar"
-                    className="h-3 w-3 accent-sky-400"
-                  />
-                </label>
-                <p className="mt-2 mb-1 text-[9px] font-bold uppercase tracking-wider text-slate-400">
-                  Zonas y estructuras
-                </p>
-                <div className="grid grid-cols-5 gap-1">
-                  {MAP_GENERATION_STYLES.map((styleOpt) => {
-                    const active = genStyle === styleOpt.id;
-                    return (
-                      <button
-                        key={styleOpt.id}
-                        type="button"
-                        onClick={() => setGenStyle(styleOpt.id)}
-                        title={styleOpt.description}
-                        aria-pressed={active}
-                        className={
-                          'rounded border px-1 py-1 text-[8.5px] font-bold transition truncate ' +
-                          (active
-                            ? 'border-sky-300 bg-sky-500/20 text-sky-100'
-                            : 'border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200')
-                        }
-                      >
-                        {styleOpt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-                <button
-                  type="button"
-                  onClick={handleGenerateSelectedLayers}
-                  disabled={!genLayers.floors && !genLayers.walls && !genLayers.blocks && !genLayers.shapeAndSize}
-                  className="mt-1.5 w-full rounded-md border border-amber-400/60 bg-amber-500/20 px-2 py-1.5 text-[10px] font-black text-amber-100 hover:bg-amber-500/30 disabled:opacity-40 transition"
-                >
-                  {(() => {
-                    const parts: string[] = [];
-                    if (genLayers.shapeAndSize) parts.push('Forma');
-                    if (genLayers.floors) parts.push('Suelo');
-                    if (genLayers.walls) parts.push('Muros');
-                    if (genLayers.blocks) parts.push('Bloques');
-                    return parts.length > 0
-                      ? `⚡ GENERAR: ${parts.join(' + ')}`
-                      : '⚡ ELEGÍ AL MENOS UNA CAPA';
-                  })()}
-                </button>
-              </div>
-
-              <div className="mt-2 grid grid-cols-4 gap-1 border-t border-slate-700/70 pt-2">
-                <button
-                  type="button"
-                  onClick={handleGenerateRandom}
-                  title="Genera mapa completo aleatorio (suelo, muros y bloques)"
-                  className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[9px] font-bold text-slate-200 hover:border-amber-400/50 hover:bg-amber-500/15"
-                >
-                  ⚡ Todo
-                </button>
-                <button
-                  type="button"
-                  onClick={handleGenerateFloorsOnly}
-                  title="Genera solo suelos y caminos según los muros actuales"
-                  className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[9px] font-bold text-emerald-200 hover:border-emerald-400/50 hover:bg-emerald-500/15"
-                >
-                  ⚡ Suelo
-                </button>
-                <button
-                  type="button"
-                  onClick={handleGenerateWallsOnly}
-                  title="Genera solo muros sólidos sin bloquear pasillos"
-                  className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[9px] font-bold text-sky-200 hover:border-sky-400/50 hover:bg-sky-500/15"
-                >
-                  ⚡ Muros
-                </button>
-                <button
-                  type="button"
-                  onClick={handleGenerateBlocksOnly}
-                  title="Genera solo bloques destruibles manteniendo suelos y muros"
-                  className="rounded border border-amber-400/40 bg-amber-500/15 px-1.5 py-1 text-[9px] font-black text-amber-200 hover:bg-amber-500/25"
-                >
-                  ⚡ Bloques
-                </button>
-              </div>
             </div>
 
             {/* Orientation */}
@@ -2546,21 +2523,13 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                   <span className="text-[10px] font-black text-amber-100">Impulsor</span>
                 </button>
               </div>
-              <div className="mt-1.5 grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={handleCreateRailLoop}
-                  title="Crea un circuito perimetral conectado automáticamente con 2 impulsores"
-                  className="rounded-lg border border-emerald-400/45 bg-emerald-500/15 px-2 py-1.5 text-[10px] font-black text-emerald-100 hover:bg-emerald-500/25"
-                >
-                  Circuito auto
-                </button>
+              <div className="mt-1.5">
                 <button
                   type="button"
                   onClick={() => setMode('eraseRail')}
                   aria-pressed={mode === 'eraseRail'}
                   className={
-                    'rounded-lg border px-2 py-1.5 text-[10px] font-bold ' +
+                    'w-full rounded-lg border px-2 py-1.5 text-[10px] font-bold ' +
                     (mode === 'eraseRail'
                       ? 'border-rose-300 bg-rose-500/15 text-rose-100'
                       : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800')
@@ -2654,6 +2623,138 @@ export const MapEditor: React.FC<MapEditorProps> = ({
               )}
             </div>
 
+            {/* Conveyors & Impulse/Trap Plates */}
+            <div className="rounded-xl border border-emerald-500/35 bg-[#0b1220] p-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-[11px] font-black uppercase tracking-wider text-emerald-200">
+                    Cintas y Placas
+                  </h2>
+                  <p className="text-[9px] text-slate-400">
+                    Cintas transportadoras y placas activas.
+                  </p>
+                </div>
+                {(map.conveyors?.length ?? 0) + (map.traps?.length ?? 0) > 0 && (
+                  <span className="text-[9px] font-bold text-emerald-300">
+                    {(map.conveyors?.length ?? 0) + (map.traps?.length ?? 0)}
+                  </span>
+                )}
+              </div>
+
+              <div className="mb-2 grid grid-cols-4 gap-1">
+                {(
+                  [
+                    { dir: 'up', label: '↑' },
+                    { dir: 'right', label: '→' },
+                    { dir: 'down', label: '↓' },
+                    { dir: 'left', label: '←' },
+                  ] as const
+                ).map((item) => {
+                  const active = mode === 'conveyor' && selectedConveyorDir === item.dir;
+                  return (
+                    <button
+                      key={item.dir}
+                      type="button"
+                      onClick={() => {
+                        setSelectedConveyorDir(item.dir);
+                        setMode('conveyor');
+                      }}
+                      aria-pressed={active}
+                      title={`Cinta transportadora hacia ${item.label}`}
+                      className={
+                        'rounded-md border px-1.5 py-1.5 text-xs font-black transition ' +
+                        (active
+                          ? 'border-amber-300 bg-amber-500/25 text-amber-100'
+                          : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800')
+                      }
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="mb-2 grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedConveyorSpeed(112);
+                    setMode('conveyor');
+                  }}
+                  aria-pressed={mode === 'conveyor' && selectedConveyorSpeed <= 120}
+                  className={
+                    'rounded-md border px-2 py-1 text-[9.5px] font-bold ' +
+                    (mode === 'conveyor' && selectedConveyorSpeed <= 120
+                      ? 'border-amber-300 bg-amber-500/20 text-amber-100'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800')
+                  }
+                >
+                  Cinta Normal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedConveyorSpeed(176);
+                    setMode('conveyor');
+                  }}
+                  aria-pressed={mode === 'conveyor' && selectedConveyorSpeed > 120}
+                  className={
+                    'rounded-md border px-2 py-1 text-[9.5px] font-bold ' +
+                    (mode === 'conveyor' && selectedConveyorSpeed > 120
+                      ? 'border-amber-300 bg-amber-500/20 text-amber-100'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800')
+                  }
+                >
+                  Cinta Rápida
+                </button>
+              </div>
+
+              <div className="mb-1.5 grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { kind: 'boost', label: 'Impulso', cls: 'border-emerald-300 bg-emerald-500/20 text-emerald-100' },
+                    { kind: 'spikes', label: 'Pinchos', cls: 'border-rose-300 bg-rose-500/20 text-rose-100' },
+                    { kind: 'frost', label: 'Escarcha', cls: 'border-sky-300 bg-sky-500/20 text-sky-100' },
+                  ] as const
+                ).map((item) => {
+                  const active = mode === 'trap' && selectedTrapKind === item.kind;
+                  return (
+                    <button
+                      key={item.kind}
+                      type="button"
+                      onClick={() => {
+                        setSelectedTrapKind(item.kind);
+                        setMode('trap');
+                      }}
+                      aria-pressed={active}
+                      className={
+                        'rounded-md border px-1.5 py-1.5 text-[9.5px] font-black transition ' +
+                        (active
+                          ? item.cls
+                          : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800')
+                      }
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setMode('eraseMechanic')}
+                aria-pressed={mode === 'eraseMechanic'}
+                className={
+                  'w-full rounded-md border px-2 py-1.5 text-[9.5px] font-black transition ' +
+                  (mode === 'eraseMechanic'
+                    ? 'border-amber-300 bg-amber-500/25 text-amber-100'
+                    : 'border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800')
+                }
+              >
+                Borrar mecanismo
+              </button>
+            </div>
+
             {/* Size & Shape */}
             <div className="rounded-xl border border-slate-700 bg-[#0b1220] p-3">
               <h2 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-300">
@@ -2715,6 +2816,27 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                   className="rounded-md border border-slate-700 bg-slate-900 px-1 py-1.5 text-[9px] font-bold"
                 >
                   ALTO
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applySize(37, 29)}
+                  className="rounded-md border border-slate-700 bg-slate-900 px-1 py-1.5 text-[9px] font-bold text-sky-200 hover:bg-slate-800"
+                >
+                  GRANDE 37×29
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applySize(55, 41)}
+                  className="rounded-md border border-slate-700 bg-slate-900 px-1 py-1.5 text-[9px] font-bold text-sky-200 hover:bg-slate-800"
+                >
+                  ÉPICO 55×41
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applySize(81, 61)}
+                  className="rounded-md border border-slate-700 bg-slate-900 px-1 py-1.5 text-[9px] font-bold text-amber-200 hover:bg-slate-800"
+                >
+                  COLOSAL 81×61
                 </button>
               </div>
             </div>
@@ -2848,11 +2970,18 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                 onPointerUp={finishDrag}
                 onPointerCancel={finishDrag}
                 className="mx-auto grid cursor-crosshair touch-none select-none gap-0"
-                style={{
-                  gridTemplateColumns: `repeat(${map.width},minmax(0,1fr))`,
-                  maxWidth: `min(100%, ${Math.round((map.width / map.height) * 760)}px)`,
-                  minWidth: Math.min(600, map.width * 20),
-                }}
+                style={
+                  map.width > 34 || map.height > 34
+                    ? {
+                        gridTemplateColumns: `repeat(${map.width}, 24px)`,
+                        width: `${map.width * 24}px`,
+                      }
+                    : {
+                        gridTemplateColumns: `repeat(${map.width},minmax(0,1fr))`,
+                        maxWidth: `min(100%, ${Math.round((map.width / map.height) * 760)}px)`,
+                        minWidth: Math.min(600, map.width * 20),
+                      }
+                }
               >
                 {map.tiles.map((row, y) =>
                   row.map((tile, x) => {
@@ -3002,6 +3131,47 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                             style={{ imageRendering: 'pixelated' }}
                           />
                         )}
+                        {!cellVoid && (() => {
+                          const belt = conveyorMap.get(`${x},${y}`);
+                          if (!belt) return null;
+                          const arrow =
+                            belt.dir === 'up' ? '▲' : belt.dir === 'down' ? '▼' : belt.dir === 'left' ? '◀' : '▶';
+                          const fast = (belt.speedPxPerSec ?? 112) > 120;
+                          return (
+                            <span
+                              aria-hidden="true"
+                              className={
+                                'pointer-events-none absolute inset-[2px] flex items-center justify-center rounded-[3px] border text-[10px] font-black ' +
+                                (fast
+                                  ? 'border-amber-300/90 bg-amber-500/45 text-amber-50'
+                                  : 'border-slate-300/70 bg-slate-900/70 text-amber-200')
+                              }
+                            >
+                              {arrow}
+                            </span>
+                          );
+                        })()}
+                        {!cellVoid && (() => {
+                          const trap = trapMap.get(`${x},${y}`);
+                          if (!trap) return null;
+                          const isBoost = trap.kind === 'boost';
+                          const isFrost = trap.kind === 'frost';
+                          return (
+                            <span
+                              aria-hidden="true"
+                              className={
+                                'pointer-events-none absolute inset-[3px] flex items-center justify-center rounded-[3px] border text-[9px] font-black ' +
+                                (isBoost
+                                  ? 'border-emerald-300/90 bg-emerald-500/40 text-emerald-50'
+                                  : isFrost
+                                    ? 'border-sky-300/90 bg-sky-500/40 text-sky-50'
+                                    : 'border-rose-300/90 bg-rose-500/40 text-rose-50')
+                              }
+                            >
+                              {isBoost ? '✦' : isFrost ? '❄' : '▲'}
+                            </span>
+                          );
+                        })()}
                         {!cellVoid && (() => {
                           const cellProp = propMap.get(`${x},${y}`);
                           if (!cellProp) return null;

@@ -36,7 +36,12 @@ export type MapShapePreset =
   | 'lShape'
   | 'tShape'
   | 'uShape'
-  | 'ring';
+  | 'ring'
+  | 'hourglass'
+  | 'twinHalls'
+  | 'bastion'
+  | 'clover'
+  | 'steps';
 
 export interface MapShapePresetMeta {
   id: MapShapePreset;
@@ -52,6 +57,11 @@ export const MAP_SHAPE_PRESETS: readonly MapShapePresetMeta[] = [
   { id: 'tShape', label: 'Forma T' },
   { id: 'uShape', label: 'Forma U' },
   { id: 'ring', label: 'Anillo' },
+  { id: 'hourglass', label: 'Reloj arena' },
+  { id: 'twinHalls', label: 'Salas gemelas' },
+  { id: 'bastion', label: 'Bastión' },
+  { id: 'clover', label: 'Trébol' },
+  { id: 'steps', label: 'Escalonado' },
 ] as const;
 
 export interface MapGenerationStyleOption {
@@ -146,7 +156,7 @@ export function createSeededRng(seed: number): Rng {
 }
 
 /**
- * Generates a boolean void cutout mask for any of the 8 supported map silhouettes.
+ * Generates a boolean void cutout mask for any of the 13 supported map silhouettes.
  * `true` means the cell is cut away (empty abyss outside the playable map).
  */
 export function createShapeVoidMask(
@@ -205,6 +215,44 @@ export function createShapeVoidMask(
         const innerY = Math.floor(height * 0.34);
         const innerBottom = Math.ceil(height * 0.66);
         outside = x >= innerX && x < innerRight && y >= innerY && y < innerBottom;
+      } else if (shape === 'hourglass') {
+        const waistNorm = Math.abs(y - cy) / Math.max(1, height / 2);
+        const indent = Math.max(0, Math.floor((1 - waistNorm * 1.18) * (width * 0.22)));
+        outside = indent >= 3 && (x < indent || x >= width - indent);
+      } else if (shape === 'twinHalls') {
+        const midLeft = Math.floor(width * 0.36);
+        const midRight = Math.ceil(width * 0.64);
+        const bridgeHalf = Math.max(3, Math.floor(height * 0.2));
+        outside = x >= midLeft && x < midRight && Math.abs(y - cy) > bridgeHalf;
+      } else if (shape === 'bastion') {
+        const notchW = Math.max(3, Math.floor(width * 0.14));
+        const notchH = Math.max(3, Math.floor(height * 0.14));
+        const midBandX = Math.abs(x - cx) < Math.max(2, Math.floor(width * 0.18));
+        const midBandY = Math.abs(y - cy) < Math.max(2, Math.floor(height * 0.18));
+        outside =
+          (midBandX && (y < notchH || y >= height - notchH)) ||
+          (midBandY && (x < notchW || x >= width - notchW));
+      } else if (shape === 'clover') {
+        const nx = (x - cx) / Math.max(1, rx - 0.5);
+        const ny = (y - cy) / Math.max(1, ry - 0.5);
+        const lobeDist = (lx: number, ly: number) => Math.hypot(nx - lx, ny - ly);
+        const minLobe = Math.min(
+          lobeDist(-0.42, -0.42),
+          lobeDist(0.42, -0.42),
+          lobeDist(-0.42, 0.42),
+          lobeDist(0.42, 0.42)
+        );
+        outside = minLobe > 0.66;
+      } else if (shape === 'steps') {
+        const cutW1 = Math.max(3, Math.floor(width * 0.24));
+        const cutH1 = Math.max(3, Math.floor(height * 0.22));
+        const cutW2 = Math.max(3, Math.floor(width * 0.14));
+        const cutH2 = Math.max(3, Math.floor(height * 0.4));
+        const tlStep = (x < cutW1 && y < cutH1) || (x < cutW2 && y < cutH2);
+        const brStep =
+          (x >= width - cutW1 && y >= height - cutH1) ||
+          (x >= width - cutW2 && y >= height - cutH2);
+        outside = tlStep || brStep;
       }
 
       mask[y][x] = outside;
@@ -340,10 +388,15 @@ const CAMPAIGN_SHAPES_NORMAL: readonly MapShapePreset[] = [
   'rect',
   'octagon',
   'cross',
+  'hourglass',
   'lShape',
   'diamond',
+  'twinHalls',
   'tShape',
+  'bastion',
   'uShape',
+  'clover',
+  'steps',
   'ring',
 ] as const;
 
@@ -353,6 +406,9 @@ const CAMPAIGN_SHAPES_BOSS: readonly MapShapePreset[] = [
   'octagon',
   'cross',
   'diamond',
+  'hourglass',
+  'bastion',
+  'clover',
   'lShape',
 ] as const;
 
@@ -528,6 +584,23 @@ export function getLandmarkCourtyardPillars(
         const shiftX = wx + (wx < cx ? 2 : -2);
         if (shiftX >= 4 && shiftX < width - 4) {
           open.add(`${shiftX},${wy}`);
+        }
+      }
+    }
+
+    // Scale extra balanced courtyards proportionally on large / colossal maps
+    if (width >= 34 || height >= 30) {
+      const cols = Math.max(2, Math.min(8, Math.round(width / 16)));
+      const rows = Math.max(2, Math.min(8, Math.round(height / 14)));
+      for (let gy = 0; gy < rows; gy += 1) {
+        for (let gx = 0; gx < cols; gx += 1) {
+          const pxRaw = Math.round(((gx + 0.5) / cols) * (width - 8)) + 4;
+          const pyRaw = Math.round(((gy + 0.5) / rows) * (height - 8)) + 4;
+          const px = snapEven(pxRaw, width);
+          const py = snapEven(pyRaw, height);
+          open.add(`${px},${py}`);
+          if (rng() < 0.7 && px + 2 < width - 4) open.add(`${px + 2},${py}`);
+          if (rng() < 0.45 && py + 2 < height - 4) open.add(`${px},${py + 2}`);
         }
       }
     }

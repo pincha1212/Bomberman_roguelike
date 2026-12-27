@@ -272,9 +272,9 @@ export function remapFloorPixel(
     return [nr, ng, nb, a];
   }
 
-  // Harmonize water depth gradients while keeping crisp specular ripples bright.
-  const isBlueWater = s > 0.16 && h >= 165 && h <= 245;
-  if (options.isWaterTile || isBlueWater) {
+  // Harmonize water depth gradients while keeping shoreline grass/mud banks mapped to their own biome ramps.
+  const isBlueWater = s > 0.14 && h >= 160 && h <= 250;
+  if (isBlueWater) {
     if (l > 0.84 && s < 0.35) return [r, g, b, a];
     const ramp = pal.waterRamp;
     const outH = lerpHue(h, ramp.h, 0.72);

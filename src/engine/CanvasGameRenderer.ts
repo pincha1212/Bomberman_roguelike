@@ -56,6 +56,7 @@ import {
   drawBomb2D,
   drawBombTelegraph2D,
   drawBoss2D,
+  drawBossTelegraphZone2D,
   drawCompanionPet2D,
   drawConveyorBelt2D,
   drawEnemy2D,
@@ -66,6 +67,7 @@ import {
   drawPlayer2D,
   drawPressureTrap2D,
   drawRoundedRect,
+  drawSkullPickup2D,
   drawSonarPings2D,
   drawTrampoline2D,
   drawWallTile2D,
@@ -158,6 +160,7 @@ export interface RenderFrameInput {
   trampolines: TrampolineEntity[];
   conveyors?: ConveyorBelt[];
   traps?: PressureTrap[];
+  bossTelegraphs?: import('../game/bossTelegraphs').BossTelegraphZone[];
   rails?: RailSegment[];
   minecarts?: MinecartEntity[];
   mapProps?: MapProp[];
@@ -1405,8 +1408,11 @@ export class CanvasGameRenderer {
       const py = sumY / focusPlayers.length;
       const spanW = Math.max(180, maxX - minX + TILE_SIZE * 5);
       const spanH = Math.max(180, maxY - minY + TILE_SIZE * 5);
-      const multiFitZoom = focusPlayers.length > 1 ? Math.min(availW / spanW, availH / spanH) : fitZoom * 1.54;
-      const targetZoom = Math.max(fitZoom, Math.min(1.62, multiFitZoom));
+      const multiFitZoom =
+        focusPlayers.length > 1
+          ? Math.min(availW / spanW, availH / spanH)
+          : Math.max(1.08, fitZoom * 1.54);
+      const targetZoom = Math.min(1.62, Math.max(focusPlayers.length > 1 ? fitZoom : 1.08, multiFitZoom));
 
       const halfVisW = availW / (2 * targetZoom);
       const halfVisH = availH / (2 * targetZoom);
@@ -1464,6 +1470,7 @@ export class CanvasGameRenderer {
       trampolines,
       conveyors = [],
       traps = [],
+      bossTelegraphs = [],
       rails = [],
       minecarts = [],
       mapProps = [],
@@ -1684,6 +1691,11 @@ export class CanvasGameRenderer {
       if (accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, t.gx, t.gy)) continue;
       drawTrampoline2D(ctx, t.gx * TILE_SIZE, t.gy * TILE_SIZE, t.phase, animTimeMs);
     }
+    if (bossTelegraphs.length > 0) {
+      for (const zone of bossTelegraphs) {
+        drawBossTelegraphZone2D(ctx, zone, animTimeMs);
+      }
+    }
 
     const rawDynamicLights = isPlayingVision
       ? collectPrioritizedDynamicLights(bombs, explosions, afterglows, animTimeMs, quality).map((light) => ({
@@ -1745,7 +1757,11 @@ export class CanvasGameRenderer {
       ctx.save();
       if (itemOffsetX !== 0 || itemOffsetY !== 0) ctx.translate(itemOffsetX, itemOffsetY);
       ctx.globalAlpha = alpha;
-      drawPickup2D(ctx, item, animTimeMs);
+      if (item.isSkull) {
+        drawSkullPickup2D(ctx, item, animTimeMs);
+      } else {
+        drawPickup2D(ctx, item, animTimeMs);
+      }
       ctx.restore();
     }
 
@@ -1909,7 +1925,9 @@ export class CanvasGameRenderer {
     }
 
     if (boss) {
-      const bossAccessible = !accessMask || isRectMaskAccessible(accessMask, gridW, gridH, boss.x, boss.y, boss.width, boss.height);
+      const bossAccessible =
+        !accessMask ||
+        isRectMaskAccessible(accessMask, gridW, gridH, boss.x - 14, boss.y - 14, boss.width + 28, boss.height + 28);
       if (!bossAccessible) {
         culledEntitiesCount += 1;
       } else {

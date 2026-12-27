@@ -97,12 +97,6 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
   const bossTrailPct = hud.boss
     ? Math.max(bossHpPct, Math.min(100, (hud.boss.trailingHp / hud.boss.maxHp) * 100))
     : 0;
-  const miniBossHpPct = hud.miniBoss
-    ? Math.max(0, Math.min(100, (hud.miniBoss.hp / hud.miniBoss.maxHp) * 100))
-    : 0;
-  const miniBossTrailPct = hud.miniBoss
-    ? Math.max(miniBossHpPct, Math.min(100, (hud.miniBoss.trailingHp / hud.miniBoss.maxHp) * 100))
-    : 0;
 
   const matchSecLeft = Math.max(0, Math.ceil(hud.matchTimeLeftMs / 1000));
   const matchMin = Math.floor(matchSecLeft / 60);
@@ -388,18 +382,16 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
         </div>
       )}
 
-      {/* Mini-Boss HP Strip */}
+      {/* Death Echo Presence Strip (intentionally NO HP bar or numbers) */}
       {!hud.boss && hud.miniBoss && (
-        <div className="flex items-center gap-2.5 bg-[#0b101d] border border-cyan-400/50 rounded-lg px-2.5 py-1">
-          <span className="text-[10px] font-bold text-cyan-200 uppercase truncate shrink-0">
+        <div className="flex items-center justify-between gap-2.5 bg-[#0b101d] border border-cyan-400/45 rounded-lg px-2.5 py-1">
+          <span className="text-[10px] font-bold text-cyan-200 tracking-wide truncate">
             {hud.miniBoss.name}
           </span>
-          <div className="flex-1 h-2 rounded-full bg-slate-900 border border-cyan-950 relative overflow-hidden">
-            <div className="absolute inset-y-0 left-0 bg-sky-200/75" style={{ width: `${miniBossTrailPct}%` }} />
-            <div className="absolute inset-y-0 left-0 bg-cyan-400" style={{ width: `${miniBossHpPct}%` }} />
-          </div>
-          <span className="font-mono-tabular text-[10px] font-bold text-cyan-300 shrink-0">
-            {Math.round(hud.miniBoss.hp)}/{hud.miniBoss.maxHp}
+          <span className="text-[10px] text-slate-300 whitespace-nowrap">
+            {hud.miniBoss.isPlayerEcho
+              ? 'Eco de tu caída · Derrótalo para recuperar tus ítems'
+              : 'Presencia espectral activa'}
           </span>
         </div>
       )}

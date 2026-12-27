@@ -77,9 +77,15 @@ export type OrthoTileKey =
   | `pathDirt_w_${number}_${number}`
   | `pathCobble_${number}`
   | `pathCobble_w_${number}_${number}`
+  | `pathCobble_cap_${'n' | 'e' | 's' | 'w'}`
+  | 'pathCobble_iso'
   | `pathPaving_${number}`
   | `pathPaving_w_${number}_${number}`
+  | `pathPaving_cap_${'n' | 'e' | 's' | 'w'}`
+  | 'pathPaving_iso'
   | `pathBlend_${number}`
+  | `pathBlend_cap_${'n' | 'e' | 's' | 'w'}`
+  | 'pathBlend_iso'
   | `pathRail_${number}`
   | `pathBridge_${number}`
   | `pathBridge_m_${number}_${number}`
@@ -88,8 +94,12 @@ export type OrthoTileKey =
   | `pathWoodStairs_m_${number}_${number}`
   | `pathWater_${number}`
   | `pathWater_w_${number}_${number}`
+  | `pathWater_cap_${'n' | 'e' | 's' | 'w'}`
+  | 'pathWater_iso'
   | `pathLava_${number}`
   | `pathLava_w_${number}_${number}`
+  | `pathLava_cap_${'n' | 'e' | 's' | 'w'}`
+  | 'pathLava_iso'
   | `pathEdge_${number}`
   | `pathEdge_d_${number}_${number}`
   | `pathEdge_s_${number}_${number}`
@@ -499,6 +509,102 @@ const WIDE_REGION_BY_KEY = new Map<string, OrthoTileRegion>(
   })
 );
 
+export interface ChannelCapSpec {
+  key: OrthoTileKey;
+  family: 'water' | 'lava';
+  category: 'pathWater' | 'pathLava';
+  cardMask: number;
+  label: string;
+}
+
+export const CHANNEL_CAP_SPECS: readonly ChannelCapSpec[] = (['water', 'lava'] as const).flatMap(
+  (family) => {
+    const category: 'pathWater' | 'pathLava' = family === 'lava' ? 'pathLava' : 'pathWater';
+    const baseLabel = family === 'lava' ? 'Lava' : 'Agua';
+    return [
+      { key: `${category}_cap_n` as OrthoTileKey, family, category, cardMask: ORTHO_DIR_N, label: `${baseLabel} extremo N` },
+      { key: `${category}_cap_e` as OrthoTileKey, family, category, cardMask: ORTHO_DIR_E, label: `${baseLabel} extremo E` },
+      { key: `${category}_cap_s` as OrthoTileKey, family, category, cardMask: ORTHO_DIR_S, label: `${baseLabel} extremo S` },
+      { key: `${category}_cap_w` as OrthoTileKey, family, category, cardMask: ORTHO_DIR_W, label: `${baseLabel} extremo O` },
+      { key: `${category}_iso` as OrthoTileKey, family, category, cardMask: 0, label: `${baseLabel} poza` },
+    ];
+  }
+);
+
+const CHANNEL_CAP_BY_KEY = new Map<string, ChannelCapSpec>(
+  CHANNEL_CAP_SPECS.map((spec) => [spec.key, spec])
+);
+
+const CHANNEL_CAP_REGION_BY_KEY = new Map<string, OrthoTileRegion>(
+  CHANNEL_CAP_SPECS.map((spec) => {
+    const baseTile = REGION_BY_KEY.get(`${spec.category}_2`)!;
+    return [
+      spec.key,
+      {
+        key: spec.key,
+        category: spec.category,
+        row: baseTile.row,
+        col: baseTile.col,
+        label: spec.label,
+        x: baseTile.x,
+        y: baseTile.y,
+        w: baseTile.w,
+        h: baseTile.h,
+        alphaKeyBg: false,
+      },
+    ];
+  })
+);
+
+export interface RoadCapSpec {
+  key: OrthoTileKey;
+  family: 'cobble' | 'paving' | 'blend';
+  category: 'pathCobble' | 'pathPaving' | 'pathBlend';
+  cardMask: number;
+  label: string;
+}
+
+export const ROAD_CAP_SPECS: readonly RoadCapSpec[] = (['cobble', 'paving', 'blend'] as const).flatMap(
+  (family) => {
+    const category: 'pathCobble' | 'pathPaving' | 'pathBlend' =
+      family === 'cobble' ? 'pathCobble' : family === 'paving' ? 'pathPaving' : 'pathBlend';
+    const baseLabel =
+      family === 'cobble' ? 'Adoquín' : family === 'paving' ? 'Patio' : 'Unión';
+    return [
+      { key: `${category}_cap_n` as OrthoTileKey, family, category, cardMask: ORTHO_DIR_N, label: `${baseLabel} extremo N` },
+      { key: `${category}_cap_e` as OrthoTileKey, family, category, cardMask: ORTHO_DIR_E, label: `${baseLabel} extremo E` },
+      { key: `${category}_cap_s` as OrthoTileKey, family, category, cardMask: ORTHO_DIR_S, label: `${baseLabel} extremo S` },
+      { key: `${category}_cap_w` as OrthoTileKey, family, category, cardMask: ORTHO_DIR_W, label: `${baseLabel} extremo O` },
+      { key: `${category}_iso` as OrthoTileKey, family, category, cardMask: 0, label: `${baseLabel} nodo` },
+    ];
+  }
+);
+
+const ROAD_CAP_BY_KEY = new Map<string, RoadCapSpec>(
+  ROAD_CAP_SPECS.map((spec) => [spec.key, spec])
+);
+
+const ROAD_CAP_REGION_BY_KEY = new Map<string, OrthoTileRegion>(
+  ROAD_CAP_SPECS.map((spec) => {
+    const baseTile = REGION_BY_KEY.get(`${spec.category}_2`)!;
+    return [
+      spec.key,
+      {
+        key: spec.key,
+        category: spec.category,
+        row: baseTile.row,
+        col: baseTile.col,
+        label: spec.label,
+        x: baseTile.x,
+        y: baseTile.y,
+        w: baseTile.w,
+        h: baseTile.h,
+        alphaKeyBg: spec.category === 'pathPaving',
+      },
+    ];
+  })
+);
+
 export interface BridgeCompositeSpec {
   key: OrthoTileKey;
   cardMask: number;
@@ -848,6 +954,8 @@ export function isOrthoTileKey(value: unknown): value is OrthoTileKey {
     typeof value === 'string' &&
     (REGION_BY_KEY.has(value) ||
       WIDE_TILE_BY_KEY.has(value) ||
+      CHANNEL_CAP_BY_KEY.has(value) ||
+      ROAD_CAP_BY_KEY.has(value) ||
       BRIDGE_COMPOSITE_BY_KEY.has(value) ||
       STAIRS_COMPOSITE_BY_KEY.has(value) ||
       WOOD_STAIRS_BASE_REGION_BY_KEY.has(value) ||
@@ -860,6 +968,8 @@ export function getOrthoTileRegion(key: OrthoTileKey): OrthoTileRegion | undefin
   return (
     REGION_BY_KEY.get(key) ??
     WIDE_REGION_BY_KEY.get(key) ??
+    CHANNEL_CAP_REGION_BY_KEY.get(key) ??
+    ROAD_CAP_REGION_BY_KEY.get(key) ??
     BRIDGE_COMPOSITE_REGION_BY_KEY.get(key) ??
     STAIRS_COMPOSITE_REGION_BY_KEY.get(key) ??
     WOOD_STAIRS_BASE_REGION_BY_KEY.get(key) ??
@@ -1154,6 +1264,14 @@ export function getOrthoTilePorts(key: string | null | undefined, rotation = 0):
   if (wide) {
     return rotateOrthoMask(wide.cardMask, rotation);
   }
+  const channelCap = CHANNEL_CAP_BY_KEY.get(key);
+  if (channelCap) {
+    return rotateOrthoMask(channelCap.cardMask, rotation);
+  }
+  const roadCap = ROAD_CAP_BY_KEY.get(key);
+  if (roadCap) {
+    return rotateOrthoMask(roadCap.cardMask, rotation);
+  }
   const edgeComp = EDGE_COMPOSITE_BY_KEY.get(key);
   if (edgeComp) {
     return rotateOrthoMask(edgeComp.cardMask, rotation);
@@ -1400,14 +1518,20 @@ export function resolveOrthoAutotile(
     const hKey: OrthoTileKey = alt === 0 ? 'pathCobble_9' : 'pathCobble_0';
     const vKey: OrthoTileKey = alt === 0 ? 'pathCobble_10' : alt === 1 ? 'pathCobble_11' : 'pathCobble_1';
     switch (mask) {
+      case 0:
+        return { key: 'pathCobble_iso', rotation: 0, mask };
       case ORTHO_DIR_E | ORTHO_DIR_W:
-      case ORTHO_DIR_E:
-      case ORTHO_DIR_W:
         return { key: hKey, rotation: 0, mask };
+      case ORTHO_DIR_E:
+        return { key: 'pathCobble_cap_e', rotation: 0, mask };
+      case ORTHO_DIR_W:
+        return { key: 'pathCobble_cap_w', rotation: 0, mask };
       case ORTHO_DIR_N | ORTHO_DIR_S:
-      case ORTHO_DIR_N:
-      case ORTHO_DIR_S:
         return { key: vKey, rotation: 0, mask };
+      case ORTHO_DIR_N:
+        return { key: 'pathCobble_cap_n', rotation: 0, mask };
+      case ORTHO_DIR_S:
+        return { key: 'pathCobble_cap_s', rotation: 0, mask };
       case ORTHO_DIR_E | ORTHO_DIR_S:
         return { key: 'pathCobble_2', rotation: 0, mask };
       case ORTHO_DIR_S | ORTHO_DIR_W:
@@ -1433,14 +1557,20 @@ export function resolveOrthoAutotile(
   if (family === 'paving') {
     const crossKey: OrthoTileKey = (hashCoord(gx, gy, 881) & 1) === 0 ? 'pathPaving_7' : 'pathPaving_8';
     switch (mask) {
+      case 0:
+        return { key: 'pathPaving_iso', rotation: 0, mask };
       case ORTHO_DIR_E | ORTHO_DIR_W:
-      case ORTHO_DIR_E:
-      case ORTHO_DIR_W:
         return { key: 'pathPaving_0', rotation: 0, mask };
+      case ORTHO_DIR_E:
+        return { key: 'pathPaving_cap_e', rotation: 0, mask };
+      case ORTHO_DIR_W:
+        return { key: 'pathPaving_cap_w', rotation: 0, mask };
       case ORTHO_DIR_N | ORTHO_DIR_S:
-      case ORTHO_DIR_N:
-      case ORTHO_DIR_S:
         return { key: 'pathPaving_1', rotation: 0, mask };
+      case ORTHO_DIR_N:
+        return { key: 'pathPaving_cap_n', rotation: 0, mask };
+      case ORTHO_DIR_S:
+        return { key: 'pathPaving_cap_s', rotation: 0, mask };
       case ORTHO_DIR_E | ORTHO_DIR_S:
         return { key: 'pathPaving_2', rotation: 0, mask };
       case ORTHO_DIR_S | ORTHO_DIR_W:
@@ -1466,14 +1596,20 @@ export function resolveOrthoAutotile(
   if (family === 'blend') {
     const crossKey: OrthoTileKey = (hashCoord(gx, gy, 911) & 1) === 0 ? 'pathBlend_1' : 'pathBlend_8';
     switch (mask) {
+      case 0:
+        return { key: 'pathBlend_iso', rotation: 0, mask };
       case ORTHO_DIR_E | ORTHO_DIR_W:
-      case ORTHO_DIR_E:
-      case ORTHO_DIR_W:
         return { key: 'pathBlend_0', rotation: 0, mask };
+      case ORTHO_DIR_E:
+        return { key: 'pathBlend_cap_e', rotation: 0, mask };
+      case ORTHO_DIR_W:
+        return { key: 'pathBlend_cap_w', rotation: 0, mask };
       case ORTHO_DIR_N | ORTHO_DIR_S:
-      case ORTHO_DIR_N:
-      case ORTHO_DIR_S:
         return { key: 'pathBlend_7', rotation: 0, mask };
+      case ORTHO_DIR_N:
+        return { key: 'pathBlend_cap_n', rotation: 0, mask };
+      case ORTHO_DIR_S:
+        return { key: 'pathBlend_cap_s', rotation: 0, mask };
       case ORTHO_DIR_E | ORTHO_DIR_S:
         return { key: 'pathBlend_2', rotation: 0, mask };
       case ORTHO_DIR_S | ORTHO_DIR_W:
@@ -1590,14 +1726,20 @@ export function resolveOrthoAutotile(
     (hashCoord(gx, gy, 997) & 1) === 0 ? `${channelCat}_7` : `${channelCat}_8`
   ) as OrthoTileKey;
   switch (mask) {
+    case 0:
+      return { key: `${channelCat}_iso` as OrthoTileKey, rotation: 0, mask };
     case ORTHO_DIR_E | ORTHO_DIR_W:
-    case ORTHO_DIR_E:
-    case ORTHO_DIR_W:
       return { key: hKey, rotation: 0, mask };
+    case ORTHO_DIR_E:
+      return { key: `${channelCat}_cap_e` as OrthoTileKey, rotation: 0, mask };
+    case ORTHO_DIR_W:
+      return { key: `${channelCat}_cap_w` as OrthoTileKey, rotation: 0, mask };
     case ORTHO_DIR_N | ORTHO_DIR_S:
-    case ORTHO_DIR_N:
-    case ORTHO_DIR_S:
       return { key: vKey, rotation: 0, mask };
+    case ORTHO_DIR_N:
+      return { key: `${channelCat}_cap_n` as OrthoTileKey, rotation: 0, mask };
+    case ORTHO_DIR_S:
+      return { key: `${channelCat}_cap_s` as OrthoTileKey, rotation: 0, mask };
     case ORTHO_DIR_E | ORTHO_DIR_S:
       return { key: `${channelCat}_2` as OrthoTileKey, rotation: 0, mask };
     case ORTHO_DIR_S | ORTHO_DIR_W:
@@ -1771,6 +1913,74 @@ function normalizeTileRotation(rot: number | undefined): 0 | 1 | 2 | 3 {
   return (((Math.trunc(rot ?? 0) % 4) + 4) % 4) as 0 | 1 | 2 | 3;
 }
 
+function isChannelAutotileFamily(family: OrthoAutotileFamily | null | undefined): boolean {
+  return family === 'water' || family === 'lava';
+}
+
+function isRoadAutotileFamily(family: OrthoAutotileFamily | null | undefined): boolean {
+  return Boolean(family && ROAD_AUTOTILE_FAMILIES.has(family));
+}
+
+function applyRoadBoundaryFlush(
+  rawCardMask: number,
+  cx: number,
+  cy: number,
+  width: number,
+  height: number,
+  isBlockedCell?: (x: number, y: number) => boolean
+): number {
+  if (
+    rawCardMask !== ORTHO_DIR_N &&
+    rawCardMask !== ORTHO_DIR_E &&
+    rawCardMask !== ORTHO_DIR_S &&
+    rawCardMask !== ORTHO_DIR_W
+  ) {
+    return rawCardMask;
+  }
+  const isWallNeighbor = (nx: number, ny: number): boolean =>
+    nx >= 0 && ny >= 0 && nx < width && ny < height && Boolean(isBlockedCell?.(nx, ny));
+  let mask = rawCardMask;
+  if (rawCardMask === ORTHO_DIR_N && isWallNeighbor(cx, cy + 1)) mask |= ORTHO_DIR_S;
+  else if (rawCardMask === ORTHO_DIR_S && isWallNeighbor(cx, cy - 1)) mask |= ORTHO_DIR_N;
+  else if (rawCardMask === ORTHO_DIR_E && isWallNeighbor(cx - 1, cy)) mask |= ORTHO_DIR_W;
+  else if (rawCardMask === ORTHO_DIR_W && isWallNeighbor(cx + 1, cy)) mask |= ORTHO_DIR_E;
+  return mask;
+}
+
+function isOutOfBoundsOrBlocked(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  isBlockedCell?: (x: number, y: number) => boolean
+): boolean {
+  if (x < 0 || y < 0 || x >= width || y >= height) return true;
+  return Boolean(isBlockedCell?.(x, y));
+}
+
+function applyChannelBoundaryFlush(
+  rawCardMask: number,
+  cx: number,
+  cy: number,
+  width: number,
+  height: number,
+  isBlockedCell?: (x: number, y: number) => boolean
+): number {
+  let mask = rawCardMask;
+  const hasRealNeighbor = rawCardMask !== 0;
+  const checkEdge = (nx: number, ny: number, bit: number) => {
+    const outOfBounds = nx < 0 || ny < 0 || nx >= width || ny >= height;
+    if (outOfBounds || (hasRealNeighbor && isBlockedCell?.(nx, ny))) {
+      mask |= bit;
+    }
+  };
+  checkEdge(cx, cy - 1, ORTHO_DIR_N);
+  checkEdge(cx + 1, cy, ORTHO_DIR_E);
+  checkEdge(cx, cy + 1, ORTHO_DIR_S);
+  checkEdge(cx - 1, cy, ORTHO_DIR_W);
+  return mask;
+}
+
 function resolveIsolatedOrExisting(
   family: OrthoAutotileFamily,
   gx: number,
@@ -1778,6 +1988,9 @@ function resolveIsolatedOrExisting(
   preferredKey?: string | null,
   preferredRotation?: 0 | 1 | 2 | 3
 ): ResolvedOrthoTile {
+  if (isChannelAutotileFamily(family)) {
+    return resolveOrthoAutotile(family, 0, gx, gy);
+  }
   if (
     preferredKey &&
     isOrthoTileKey(preferredKey) &&
@@ -2127,31 +2340,47 @@ export function computeOrthoAutotileUpdates(
     preferredRotation?: 0 | 1 | 2 | 3,
     preserveIsolatedStraight = false
   ): ResolvedOrthoTile => {
-    const cardMask = computeOrthoMask({
+    const rawCardMask = computeOrthoMask({
       north: doesNeighborConnect(cellFamily, cx, cy, cx, cy - 1, ORTHO_DIR_N),
       east: doesNeighborConnect(cellFamily, cx, cy, cx + 1, cy, ORTHO_DIR_E),
       south: doesNeighborConnect(cellFamily, cx, cy, cx, cy + 1, ORTHO_DIR_S),
       west: doesNeighborConnect(cellFamily, cx, cy, cx - 1, cy, ORTHO_DIR_W),
     });
+    const isChannel = isChannelAutotileFamily(cellFamily);
+    const cardMask = isChannel
+      ? applyChannelBoundaryFlush(rawCardMask, cx, cy, width, height, isBlockedCell)
+      : isRoadAutotileFamily(cellFamily)
+        ? applyRoadBoundaryFlush(rawCardMask, cx, cy, width, height, isBlockedCell)
+        : rawCardMask;
     if (cardMask === 0) {
       if (!preserveIsolatedStraight || isOrthoStraightKey(preferredKey)) {
         return resolveIsolatedOrExisting(cellFamily, cx, cy, preferredKey, preferredRotation);
       }
       return resolveOrthoAutotile(cellFamily, 0, cx, cy);
     }
+    const diagMerge = (dx: -1 | 1, dy: -1 | 1): boolean => {
+      if (
+        isChannel &&
+        rawCardMask !== 0 &&
+        isOutOfBoundsOrBlocked(cx + dx, cy + dy, width, height, isBlockedCell)
+      ) {
+        return true;
+      }
+      return doesDiagonalMerge(cellFamily, cx, cy, dx, dy);
+    };
     const cornerMask = computeOrthoCornerMask(cardMask, {
       northEast:
         (cardMask & (ORTHO_DIR_N | ORTHO_DIR_E)) === (ORTHO_DIR_N | ORTHO_DIR_E) &&
-        doesDiagonalMerge(cellFamily, cx, cy, 1, -1),
+        diagMerge(1, -1),
       southEast:
         (cardMask & (ORTHO_DIR_S | ORTHO_DIR_E)) === (ORTHO_DIR_S | ORTHO_DIR_E) &&
-        doesDiagonalMerge(cellFamily, cx, cy, 1, 1),
+        diagMerge(1, 1),
       southWest:
         (cardMask & (ORTHO_DIR_S | ORTHO_DIR_W)) === (ORTHO_DIR_S | ORTHO_DIR_W) &&
-        doesDiagonalMerge(cellFamily, cx, cy, -1, 1),
+        diagMerge(-1, 1),
       northWest:
         (cardMask & (ORTHO_DIR_N | ORTHO_DIR_W)) === (ORTHO_DIR_N | ORTHO_DIR_W) &&
-        doesDiagonalMerge(cellFamily, cx, cy, -1, -1),
+        diagMerge(-1, -1),
     });
     const resolved = resolveOrthoBlobAutotile(cellFamily, cardMask, cornerMask, cx, cy);
     if (isPlatformFamily(cellFamily)) {
@@ -2361,15 +2590,21 @@ export function computeOrthoNeighborsRefresh(
     if (!isValidActive(cx, cy)) continue;
     const cellFamily = getCellFamily(cx, cy);
     if (!cellFamily) continue;
-    const mask = computeOrthoMask({
+    const rawMask = computeOrthoMask({
       north: doesNeighborConnect(cellFamily, cx, cy, cx, cy - 1, ORTHO_DIR_N),
       east: doesNeighborConnect(cellFamily, cx, cy, cx + 1, cy, ORTHO_DIR_E),
       south: doesNeighborConnect(cellFamily, cx, cy, cx, cy + 1, ORTHO_DIR_S),
       west: doesNeighborConnect(cellFamily, cx, cy, cx - 1, cy, ORTHO_DIR_W),
     });
+    const isChannel = isChannelAutotileFamily(cellFamily);
+    const mask = isChannel
+      ? applyChannelBoundaryFlush(rawMask, cx, cy, width, height, isBlockedCell)
+      : isRoadAutotileFamily(cellFamily)
+        ? applyRoadBoundaryFlush(rawMask, cx, cy, width, height, isBlockedCell)
+        : rawMask;
     const existingKey = getCellKey(cx, cy);
     const existingRot = normalizeTileRotation(floorRotations?.[cy]?.[cx]);
-    if (mask === 0 && isOrthoStraightKey(existingKey)) {
+    if (mask === 0 && (isChannel || isOrthoStraightKey(existingKey))) {
       const isolated = resolveIsolatedOrExisting(cellFamily, cx, cy, existingKey, existingRot);
       updates.push({ gx: cx, gy: cy, key: isolated.key, rotation: isolated.rotation });
     } else {
@@ -2581,33 +2816,49 @@ export function computeOrthoBoardReconnectUpdates(
         if (onlyPlatforms && !isPlatformFamily(cellFamily)) continue;
         if (!onlyPlatforms && isPlatformFamily(cellFamily)) continue;
 
-        const mask = computeOrthoMask({
+        const rawMask = computeOrthoMask({
           north: doesNeighborConnect(cellFamily, x, y, x, y - 1, ORTHO_DIR_N),
           east: doesNeighborConnect(cellFamily, x, y, x + 1, y, ORTHO_DIR_E),
           south: doesNeighborConnect(cellFamily, x, y, x, y + 1, ORTHO_DIR_S),
           west: doesNeighborConnect(cellFamily, x, y, x - 1, y, ORTHO_DIR_W),
         });
+        const isChannel = isChannelAutotileFamily(cellFamily);
+        const mask = isChannel
+          ? applyChannelBoundaryFlush(rawMask, x, y, width, height, isBlockedCell)
+          : isRoadAutotileFamily(cellFamily)
+            ? applyRoadBoundaryFlush(rawMask, x, y, width, height, isBlockedCell)
+            : rawMask;
         const existingKey = workingTiles[y]?.[x];
         const existingRot = normalizeTileRotation(workingRotations[y]?.[x]);
-        if (mask === 0 && isOrthoStraightKey(existingKey)) {
+        if (mask === 0 && (isChannel || isOrthoStraightKey(existingKey))) {
           const isolated = resolveIsolatedOrExisting(cellFamily, x, y, existingKey, existingRot);
           workingTiles[y][x] = isolated.key;
           workingRotations[y][x] = isolated.rotation;
           updates.push({ gx: x, gy: y, key: isolated.key, rotation: isolated.rotation });
         } else {
+          const diagMerge = (dx: -1 | 1, dy: -1 | 1): boolean => {
+            if (
+              isChannel &&
+              rawMask !== 0 &&
+              isOutOfBoundsOrBlocked(x + dx, y + dy, width, height, isBlockedCell)
+            ) {
+              return true;
+            }
+            return doesDiagonalMerge(cellFamily, x, y, dx, dy);
+          };
           const cornerMask = computeOrthoCornerMask(mask, {
             northEast:
               (mask & (ORTHO_DIR_N | ORTHO_DIR_E)) === (ORTHO_DIR_N | ORTHO_DIR_E) &&
-              doesDiagonalMerge(cellFamily, x, y, 1, -1),
+              diagMerge(1, -1),
             southEast:
               (mask & (ORTHO_DIR_S | ORTHO_DIR_E)) === (ORTHO_DIR_S | ORTHO_DIR_E) &&
-              doesDiagonalMerge(cellFamily, x, y, 1, 1),
+              diagMerge(1, 1),
             southWest:
               (mask & (ORTHO_DIR_S | ORTHO_DIR_W)) === (ORTHO_DIR_S | ORTHO_DIR_W) &&
-              doesDiagonalMerge(cellFamily, x, y, -1, 1),
+              diagMerge(-1, 1),
             northWest:
               (mask & (ORTHO_DIR_N | ORTHO_DIR_W)) === (ORTHO_DIR_N | ORTHO_DIR_W) &&
-              doesDiagonalMerge(cellFamily, x, y, -1, -1),
+              diagMerge(-1, -1),
           });
           const resolved = resolveOrthoBlobAutotile(cellFamily, mask, cornerMask, x, y);
           const finalResolved = isPlatformFamily(cellFamily)
@@ -3210,6 +3461,58 @@ function bakeOrthoAtlasFromImage(img: HTMLImageElement): void {
     // BL (SW quadrant)
     const srcBL =
       !hasS && !hasW ? curveNE : hasS && !hasW ? vert : !hasS && hasW ? horiz : hasSW ? fillTile : cross;
+    ctx.drawImage(srcBL, 0, HALF, HALF, HALF, 0, HALF, HALF, HALF);
+
+    spriteCache.set(spec.key, canvas);
+  }
+
+  // Bake real 4-quadrant pixel-composited dead-end caps and isolated nodes for channels AND roads
+  // strictly from existing straight and curve tiles in the atlas (zero procedural blobs/shapes).
+  let blendCurveNE: HTMLCanvasElement | undefined;
+  const blendCurveNW = spriteCache.get('pathBlend_4');
+  if (blendCurveNW) {
+    const { canvas: neCanvas, ctx: neCtx } = makeCanvas(TILE_SIZE, TILE_SIZE);
+    neCtx.imageSmoothingEnabled = false;
+    neCtx.translate(HALF, HALF);
+    neCtx.rotate(Math.PI / 2);
+    neCtx.drawImage(blendCurveNW, -HALF, -HALF, TILE_SIZE, TILE_SIZE);
+    blendCurveNE = neCanvas;
+  }
+
+  for (const spec of [...CHANNEL_CAP_SPECS, ...ROAD_CAP_SPECS]) {
+    const horiz = spriteCache.get(`${spec.category}_0` as OrthoTileKey);
+    const vert = spriteCache.get(
+      (spec.category === 'pathBlend' ? 'pathBlend_7' : `${spec.category}_1`) as OrthoTileKey
+    );
+    const curveSE = spriteCache.get(`${spec.category}_2` as OrthoTileKey);
+    const curveSW = spriteCache.get(`${spec.category}_3` as OrthoTileKey);
+    const curveNW = spriteCache.get(`${spec.category}_4` as OrthoTileKey);
+    const curveNE =
+      spec.family === 'blend'
+        ? blendCurveNE
+        : rotatedCurveNE.get(spec.family as WideOrthoFamily);
+    if (!horiz || !vert || !curveSE || !curveSW || !curveNW || !curveNE) {
+      continue;
+    }
+
+    const { canvas, ctx } = makeCanvas(TILE_SIZE, TILE_SIZE);
+    ctx.imageSmoothingEnabled = false;
+    const hasN = (spec.cardMask & ORTHO_DIR_N) !== 0;
+    const hasE = (spec.cardMask & ORTHO_DIR_E) !== 0;
+    const hasS = (spec.cardMask & ORTHO_DIR_S) !== 0;
+    const hasW = (spec.cardMask & ORTHO_DIR_W) !== 0;
+
+    // TL (NW quadrant)
+    const srcTL = !hasN && !hasW ? curveSE : hasN && !hasW ? vert : horiz;
+    ctx.drawImage(srcTL, 0, 0, HALF, HALF, 0, 0, HALF, HALF);
+    // TR (NE quadrant)
+    const srcTR = !hasN && !hasE ? curveSW : hasN && !hasE ? vert : horiz;
+    ctx.drawImage(srcTR, HALF, 0, HALF, HALF, HALF, 0, HALF, HALF);
+    // BR (SE quadrant)
+    const srcBR = !hasS && !hasE ? curveNW : hasS && !hasE ? vert : horiz;
+    ctx.drawImage(srcBR, HALF, HALF, HALF, HALF, HALF, HALF, HALF, HALF);
+    // BL (SW quadrant)
+    const srcBL = !hasS && !hasW ? curveNE : hasS && !hasW ? vert : horiz;
     ctx.drawImage(srcBL, 0, HALF, HALF, HALF, 0, HALF, HALF, HALF);
 
     spriteCache.set(spec.key, canvas);

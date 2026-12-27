@@ -30,7 +30,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
         <h2 className="font-display text-lg text-slate-50 mt-1">PAUSA</h2>
       </div>
 
-      <div className="rounded-xl bg-[#0b101d] border border-[#243150] p-3.5 flex flex-col gap-3">
+      <div className="pt-3 border-t border-[#243150] flex flex-col gap-3">
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between text-xs font-semibold">
             <label htmlFor="range-music-volume" className="text-slate-200">
@@ -81,7 +81,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           id="btn-resume"
           type="button"
           onClick={onResume}
-          className="w-full py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#12182b] font-display text-xs tracking-wider shadow-[0_4px_0_#b45309] transition cursor-pointer"
+          className="w-full py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#12182b] font-display text-xs tracking-wider whitespace-nowrap shadow-[0_4px_0_#b45309] active:translate-y-0.5 transition-transform duration-150 cursor-pointer"
         >
           CONTINUAR
         </button>
@@ -89,14 +89,14 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           <button
             type="button"
             onClick={onReturnToTitle}
-            className="py-2.5 px-2 rounded-xl bg-[#1b243d] hover:bg-[#253154] border border-[#32436e] text-xs font-semibold text-slate-200 transition cursor-pointer"
+            className="py-2.5 px-2 rounded-xl bg-[#1b243d] hover:bg-[#253154] border border-[#32436e] text-xs font-semibold whitespace-nowrap text-slate-200 transition-colors duration-150 cursor-pointer"
           >
             MENÚ PRINCIPAL
           </button>
           <button
             type="button"
             onClick={onHardReset}
-            className="py-2.5 px-2 rounded-xl bg-rose-950/75 hover:bg-rose-900/80 border border-rose-500/45 text-xs font-semibold text-rose-200 transition cursor-pointer"
+            className="py-2.5 px-2 rounded-xl bg-rose-950/75 hover:bg-rose-900/80 border border-rose-500/45 text-xs font-semibold whitespace-nowrap text-rose-200 transition-colors duration-150 cursor-pointer"
           >
             REINICIAR PARTIDA
           </button>
@@ -156,7 +156,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
 
       {/* Standings / Squad Summary Table for all multi-player modes */}
       {summary.standings && summary.standings.length > 1 && (
-        <div className="rounded-xl bg-[#0b101d] border border-[#243150] p-3 flex flex-col gap-2">
+        <div className="pt-3 border-t border-[#243150] flex flex-col gap-2">
           <div className="text-[10px] font-bold tracking-wider uppercase text-slate-400">
             {summary.gameMode === 'ffa' || summary.gameMode === 'teams2v2'
               ? 'Clasificación de la Partida'
@@ -205,7 +205,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
       </div>
 
       {/* Global Leaderboard Sync */}
-      <div className="rounded-xl bg-[#0b101d] border border-[#243150] p-3 flex flex-col gap-2">
+      <div className="pt-3 border-t border-[#243150] flex flex-col gap-2">
         <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-300 tracking-wider uppercase">
           <TrophyIcon className="w-3.5 h-3.5" />
           <span>Clasificación global</span>
@@ -253,14 +253,14 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             e.currentTarget.blur();
             onRestart();
           }}
-          className="flex-1 py-3 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#12182b] font-display text-xs tracking-wider shadow-[0_5px_0_#b45309] cursor-pointer"
+          className="flex-1 py-3 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#12182b] font-display text-xs tracking-wider whitespace-nowrap shadow-[0_4px_0_#b45309] active:translate-y-0.5 transition-transform duration-150 cursor-pointer"
         >
           NUEVA PARTIDA
         </button>
         <button
           type="button"
           onClick={onHardReset}
-          className="py-3 px-3 rounded-xl bg-rose-950/75 hover:bg-rose-900 border border-rose-500/45 text-xs font-semibold text-rose-200 cursor-pointer"
+          className="py-3 px-3 rounded-xl bg-rose-950/75 hover:bg-rose-900 border border-rose-500/45 text-xs font-semibold whitespace-nowrap text-rose-200 transition-colors duration-150 cursor-pointer"
         >
           MENÚ PRINCIPAL
         </button>

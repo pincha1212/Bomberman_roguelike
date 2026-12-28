@@ -10,6 +10,11 @@ import {
   MATCH_RULESET_PRESETS,
   type MatchRulesetConfig,
 } from '../game/modes';
+import {
+  ARENA_MAP_PRESETS,
+  type ArenaMapSelection,
+} from '../game/arenaMaps';
+import { WORLD_BIOMES } from '../game/powerups';
 import { AuthBar } from './AuthBar';
 import { CharacterAvatar, FullscreenIcon, TitleEmblem, TrophyIcon } from './GameIcons';
 import { LeaderboardView } from './LeaderboardView';
@@ -25,6 +30,8 @@ interface TitleScreenProps {
   localP2Enabled: boolean;
   localP2Character: CharacterId;
   matchRuleset: MatchRulesetConfig;
+  arenaSelection: ArenaMapSelection;
+  hasSavedCustomMap: boolean;
   onSelectQuality: (q: QualityLevel) => void;
   onSelectMode: (mode: GameModeId) => void;
   onSelectCharacter: (charId: CharacterId) => void;
@@ -32,6 +39,7 @@ interface TitleScreenProps {
   onToggleLocalP2: (val: boolean) => void;
   onSelectP2Character: (charId: CharacterId) => void;
   onChangeMatchRuleset: (ruleset: MatchRulesetConfig) => void;
+  onChangeArenaSelection: (selection: ArenaMapSelection) => void;
   onStartGame: () => void;
   onResumeSavedGame: () => void;
   onOpenMapEditor: () => void;
@@ -56,6 +64,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   localP2Enabled,
   localP2Character,
   matchRuleset,
+  arenaSelection,
+  hasSavedCustomMap,
   onSelectQuality,
   onSelectMode,
   onSelectCharacter,
@@ -63,6 +73,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onToggleLocalP2,
   onSelectP2Character,
   onChangeMatchRuleset,
+  onChangeArenaSelection,
   onStartGame,
   onResumeSavedGame,
   onOpenMapEditor,
@@ -82,7 +93,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       role="dialog"
       aria-label="Menú principal Bomberman"
     >
-      <div className="w-full max-w-[540px] sm:max-w-[580px] my-auto rounded-2xl bg-[#111728]/96 border border-[#3a4c78] shadow-[0_24px_60px_rgba(0,0,0,0.82),0_6px_0_#070a14] p-4 sm:p-6 flex flex-col gap-3.5 text-slate-100">
+      <div className="w-full max-w-[540px] sm:max-w-[580px] my-auto rounded-2xl bg-[#111728]/96 border border-[#3a4c78] shadow-[0_24px_60px_rgba(0,0,0,0.82),0_6px_0_#070a14] p-3.5 sm:p-5 flex flex-col gap-2.5 text-slate-100">
         {/* Header Title Lockup */}
         <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#243150]">
           <div className="flex items-center gap-3.5 min-w-0">
@@ -193,6 +204,125 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               <p className="text-[10px] text-slate-400 leading-snug px-0.5">
                 {activeModeDef.description}
               </p>
+
+              {/* Map & Biome Selector across non-solo modes (Co-op, FFA, 2v2, Survival) */}
+              {selectedMode !== 'roguelike' && (
+                <div className="pt-2.5 border-t border-[#243150] flex flex-col gap-1.5" role="group" aria-label="Mapa y bioma">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="font-bold uppercase tracking-wider text-slate-300">Mapa</span>
+                    <span className="font-mono-tabular text-sky-300">
+                      {arenaSelection.presetId === 'saved_custom'
+                        ? 'Mi Mapa'
+                        : ARENA_MAP_PRESETS.find((p) => p.id === arenaSelection.presetId)?.label ?? 'Aleatorio'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 sm:grid-cols-7 gap-1" role="radiogroup" aria-label="Arquitectura del mapa">
+                    {ARENA_MAP_PRESETS.map((preset) => {
+                      const active = arenaSelection.presetId === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          title={preset.description}
+                          onClick={() =>
+                            onChangeArenaSelection({
+                              ...arenaSelection,
+                              presetId: preset.id,
+                            })
+                          }
+                          className={`px-1.5 py-1.5 rounded-lg text-[10px] font-bold border transition cursor-pointer truncate ${
+                            active
+                              ? 'bg-sky-500/20 border-sky-400 text-sky-100'
+                              : 'bg-[#0b101d] border-[#243150] text-slate-400 hover:border-slate-600'
+                          }`}
+                        >
+                          {preset.shortLabel}
+                        </button>
+                      );
+                    })}
+                    {hasSavedCustomMap && (
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={arenaSelection.presetId === 'saved_custom'}
+                        title="Jugar con tu mapa guardado en el Editor"
+                        onClick={() =>
+                          onChangeArenaSelection({
+                            ...arenaSelection,
+                            presetId: 'saved_custom',
+                          })
+                        }
+                        className={`px-1.5 py-1.5 rounded-lg text-[10px] font-bold border transition cursor-pointer truncate col-span-2 sm:col-span-7 ${
+                          arenaSelection.presetId === 'saved_custom'
+                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100'
+                            : 'bg-[#0b101d] border-[#243150] text-emerald-300/80 hover:border-emerald-500/60'
+                        }`}
+                      >
+                        Usar mi mapa guardado del Editor
+                      </button>
+                    )}
+                  </div>
+
+                  {arenaSelection.presetId !== 'saved_custom' && (
+                    <div className="flex flex-col gap-1 pt-0.5">
+                      <span className="text-[9.5px] font-bold uppercase tracking-wider text-slate-400">Bioma</span>
+                      <div className="grid grid-cols-4 sm:grid-cols-8 gap-1" role="radiogroup" aria-label="Bioma del mapa">
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={arenaSelection.biomeChoice === 'auto'}
+                          onClick={() =>
+                            onChangeArenaSelection({
+                              ...arenaSelection,
+                              biomeChoice: 'auto',
+                            })
+                          }
+                          className={`px-1 py-1 rounded-md text-[9.5px] font-bold border transition cursor-pointer truncate text-center ${
+                            arenaSelection.biomeChoice === 'auto'
+                              ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                              : 'bg-[#0b101d] border-[#243150] text-slate-400 hover:border-slate-600'
+                          }`}
+                        >
+                          Auto
+                        </button>
+                        {WORLD_BIOMES.map((biome) => {
+                          const active = arenaSelection.biomeChoice === biome.wallTheme;
+                          const shortTag = biome.wallTheme === 'obsidian' ? 'OBSID.' : biome.shortLabel;
+                          return (
+                            <button
+                              key={biome.wallTheme}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              title={biome.name}
+                              onClick={() =>
+                                onChangeArenaSelection({
+                                  ...arenaSelection,
+                                  biomeChoice: biome.wallTheme,
+                                })
+                              }
+                              className={`px-1 py-1 rounded-md text-[9px] font-bold border flex items-center justify-center gap-0.5 transition cursor-pointer truncate ${
+                                active
+                                  ? 'bg-slate-900 text-slate-100'
+                                  : 'bg-[#0b101d] border-[#243150] text-slate-400 hover:border-slate-600'
+                              }`}
+                              style={active ? { borderColor: biome.accentColor, color: biome.accentColor } : undefined}
+                            >
+                              <span
+                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                style={{ backgroundColor: biome.accentColor }}
+                              />
+                              <span className="truncate">{shortTag}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="pt-2.5 border-t border-[#243150] flex flex-col gap-2">
                 <div className="flex items-center justify-between gap-2">

@@ -1,4 +1,12 @@
 import { createRng, generateArcadeStage } from '../game/dungeon';
+import {
+  buildArenaLevelSeed,
+  getSavedArenaCustomMap,
+  resolveArenaBiomeTheme,
+  resolveArenaPresetGeneration,
+  type ArenaBiomeChoice,
+  type ArenaMapPresetId,
+} from '../game/arenaMaps';
 import { ensureWaterRailsHaveWalkablePlanks } from '../game/minecart';
 import {
   getMapSpawnPoints,
@@ -374,6 +382,8 @@ export class GameSimulation {
   private hazardBlockedKeys = new Set<string>();
   private voidMask: boolean[][] = [];
   private activeCustomMap: CustomMapData | null = null;
+  private arenaPresetId: ArenaMapPresetId = 'auto';
+  private arenaBiomeChoice: ArenaBiomeChoice = 'auto';
   private activeMapProps: MapProp[] = [];
   private propRuntimeStates = new Map<string, PropRuntimeState>();
   private combatDecals: CombatDecal[] = [];
@@ -707,6 +717,8 @@ export class GameSimulation {
           localP2CharacterId?: CharacterId;
           customMap?: CustomMapData;
           ruleset?: MatchRulesetConfig | null;
+          arenaPresetId?: ArenaMapPresetId;
+          arenaBiomeChoice?: ArenaBiomeChoice;
         }
   ): void {
     this.clearAllInputs();
@@ -714,7 +726,12 @@ export class GameSimulation {
 
     const opts = typeof optionsOrLevel === 'number' ? { initialLevel: optionsOrLevel } : (optionsOrLevel ?? {});
     const startLv = Math.max(1, Math.floor(opts.initialLevel ?? 1));
-    this.activeCustomMap = opts.customMap ? normalizeCustomMapData(opts.customMap) : null;
+    if (opts.arenaPresetId) this.arenaPresetId = opts.arenaPresetId;
+    if (opts.arenaBiomeChoice) this.arenaBiomeChoice = opts.arenaBiomeChoice;
+    const requestedCustom =
+      opts.customMap ??
+      (this.arenaPresetId === 'saved_custom' ? getSavedArenaCustomMap() ?? undefined : undefined);
+    this.activeCustomMap = requestedCustom ? normalizeCustomMapData(requestedCustom) : null;
     if (opts.gameMode) this.gameMode = opts.gameMode;
     if (opts.characterId) this.selectedCharacterId = opts.characterId;
     if (typeof opts.localP2 === 'boolean') this.localP2Enabled = opts.localP2;
@@ -1704,12 +1721,29 @@ export class GameSimulation {
     const stageRng = createRng(`${seed}|level:${level}`);
     const biome = getWorldBiomeForLevel(level);
 
+    const usesArenaSelection = isPvpMode || isSurvival || this.gameMode === 'coop';
+    const stageSeed = usesArenaSelection
+      ? buildArenaLevelSeed(seed, this.arenaPresetId, this.arenaBiomeChoice, this.gameMode)
+      : seed;
+    const arenaGen = usesArenaSelection
+      ? resolveArenaPresetGeneration(this.arenaPresetId, `${stageSeed}|lv:${level}`)
+      : null;
+    const arenaWallTheme = usesArenaSelection
+      ? this.gameMode === 'coop' && this.arenaBiomeChoice === 'auto'
+        ? undefined
+        : resolveArenaBiomeTheme(this.arenaBiomeChoice, `${stageSeed}|lv:${level}`, level)
+      : undefined;
+
     const generated = generateArcadeStage({
-      seed,
+      seed: stageSeed,
       level,
       isBoss: this.currentIsBoss,
       playerCount: modeDef.maxPlayers,
-      connectedRooms: !isPvpMode && !isSurvival && !this.currentIsBoss && (level % 4 === 2 || level % 4 === 3),
+      connectedRooms: arenaGen
+        ? !this.currentIsBoss && arenaGen.connectedRooms
+        : !isPvpMode && !isSurvival && !this.currentIsBoss && (level % 4 === 2 || level % 4 === 3),
+      roomComposition: arenaGen?.roomComposition,
+      wallTheme: arenaWallTheme,
     });
 
     const matchingCustomMap =
@@ -2003,9 +2037,10 @@ export class GameSimulation {
 
     this.playerMinecartDesiredDir.clear();
     this.cartRamCooldownMs.clear();
+    const hasVoidCutouts = this.voidMask.some((row) => row.some(Boolean));
     const trackNet = activeMap
       ? buildCustomMinecartTrackNetwork(activeMap.rails, activeMap.tiles)
-      : generated.shape && generated.shape !== 'rect'
+      : (generated.shape && generated.shape !== 'rect') || hasVoidCutouts
         ? { rails: [], spawnRails: [] }
         : generateMinecartTrackNetwork({
             width: generated.width,

@@ -246,6 +246,20 @@ export class CanvasGameRenderer {
   private cachedBgIsCastle = false;
   private cachedBgW = 0;
   private cachedBgH = 0;
+  private cachedLiquidCells: Array<{
+    gx: number;
+    gy: number;
+    px: number;
+    py: number;
+    isWater: boolean;
+    hasN: boolean;
+    hasS: boolean;
+    hasW: boolean;
+    hasE: boolean;
+    cellHashVal: number;
+  }> = [];
+  private cachedLiquidFloorRef: (AnyFloorTileKey | null)[][] | undefined = undefined;
+  private cachedLiquidOverlayRef: (OrthoTileKey | null)[][] | undefined = undefined;
 
   private camX = 360;
   private camY = 360;
@@ -304,6 +318,50 @@ export class CanvasGameRenderer {
     }
     this.glowSpriteCache.set(cacheKey, c);
     return c;
+  }
+
+  private rebuildLiquidCellsCache(
+    gridW: number,
+    gridH: number,
+    voidMask?: boolean[][],
+    floorSprites?: (AnyFloorTileKey | null)[][],
+    platformOverlays?: (OrthoTileKey | null)[][]
+  ): void {
+    this.cachedLiquidFloorRef = floorSprites;
+    this.cachedLiquidOverlayRef = platformOverlays;
+    const next: typeof this.cachedLiquidCells = [];
+    if (!floorSprites || floorSprites.length === 0) {
+      this.cachedLiquidCells = next;
+      return;
+    }
+    for (let gy = 0; gy < gridH; gy++) {
+      const fRow = floorSprites[gy];
+      if (!fRow) continue;
+      const oRow = platformOverlays?.[gy];
+      for (let gx = 0; gx < gridW; gx++) {
+        if (voidMask?.[gy]?.[gx]) continue;
+        const fKey = fRow[gx];
+        if (!fKey) continue;
+        if (oRow?.[gx]) continue; // Keep elevated bridge decks clean; water flows beneath
+        const isWater = isWaterSurfaceKey(fKey);
+        const isLava = !isWater && isLavaSurfaceKey(fKey);
+        if (!isWater && !isLava) continue;
+        const checkSame = isWater ? isWaterSurfaceKey : isLavaSurfaceKey;
+        next.push({
+          gx,
+          gy,
+          px: gx * TILE_SIZE,
+          py: gy * TILE_SIZE,
+          isWater,
+          hasN: checkSame(floorSprites[gy - 1]?.[gx] ?? null),
+          hasS: checkSame(floorSprites[gy + 1]?.[gx] ?? null),
+          hasW: checkSame(fRow[gx - 1] ?? null),
+          hasE: checkSame(fRow[gx + 1] ?? null),
+          cellHashVal: ((gx * 73 + gy * 139) % 100) / 100,
+        });
+      }
+    }
+    this.cachedLiquidCells = next;
   }
 
   constructor(mountEl: HTMLElement) {
@@ -1050,6 +1108,7 @@ export class CanvasGameRenderer {
     this.cachedFloorThemesRef = floorThemes;
     this.cachedGridW = gridW;
     this.cachedGridH = gridH;
+    this.rebuildLiquidCellsCache(gridW, gridH, voidMask, floorSprites, platformOverlays);
 
     const worldW = gridW * TILE_SIZE;
     const worldH = gridH * TILE_SIZE;
@@ -1660,48 +1719,37 @@ export class CanvasGameRenderer {
 
     // 3.05 Animated water ripples, shoreline foam, caustics & bubbling lava crusts (active in all quality modes)
     if (floorSprites && floorSprites.length > 0) {
-      const flowShift = Math.floor((animTimeMs * 0.016) % 16);
-      const pulse = 0.24 + 0.14 * Math.sin(animTimeMs * 0.0045);
-      const rippleFrames = getWaterRippleFrames();
-      const lavaFrames = getLavaBubbleFrames();
-      ctx.save();
-      ctx.imageSmoothingEnabled = false;
-      for (let gy = 0; gy < gridH; gy++) {
-        const fRow = floorSprites[gy];
-        if (!fRow) continue;
-        const oRow = platformOverlays?.[gy];
-        const rowOffset = gy * gridW;
-        for (let gx = 0; gx < gridW; gx++) {
-          if (accessMask && accessMask[rowOffset + gx] === 0) continue;
-          if (voidMask?.[gy]?.[gx]) continue;
-          const fKey = fRow[gx];
-          if (!fKey) continue;
-          const oKey = oRow?.[gx] ?? null;
-          if (oKey) continue; // Keep elevated bridge decks clean; water flows beneath static shadow
-          const isWater = isWaterSurfaceKey(fKey);
-          const isLava = !isWater && isLavaSurfaceKey(fKey);
-          if (!isWater && !isLava) continue;
-          const px = gx * TILE_SIZE;
-          const py = gy * TILE_SIZE;
-          const cellHashVal = ((gx * 73 + gy * 139) % 100) / 100;
+      if (
+        this.cachedLiquidFloorRef !== floorSprites ||
+        this.cachedLiquidOverlayRef !== platformOverlays
+      ) {
+        this.rebuildLiquidCellsCache(gridW, gridH, voidMask, floorSprites, platformOverlays);
+      }
+      if (this.cachedLiquidCells.length > 0) {
+        const flowShift = Math.floor((animTimeMs * 0.016) % 16);
+        const pulse = 0.24 + 0.14 * Math.sin(animTimeMs * 0.0045);
+        const rippleFrames = getWaterRippleFrames();
+        const lavaFrames = getLavaBubbleFrames();
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        for (let i = 0; i < this.cachedLiquidCells.length; i++) {
+          const cell = this.cachedLiquidCells[i];
+          const { gx, gy, px, py, isWater, hasN, hasS, hasW, hasE, cellHashVal } = cell;
+          if (accessMask && accessMask[gy * gridW + gx] === 0) continue;
 
           if (isWater) {
             // Crisp shoreline foam where water meets non-water edges
             const foamAlpha = (0.36 + 0.16 * Math.sin(animTimeMs * 0.0042 + gx * 0.9 + gy * 1.1)).toFixed(3);
             ctx.fillStyle = `rgba(224, 242, 254, ${foamAlpha})`;
             const foamWave = Math.sin(animTimeMs * 0.003 + gx * 1.2 + gy * 0.8) > 0 ? 3 : 2;
-            const nIsW = isWaterSurfaceKey(floorSprites[gy - 1]?.[gx] ?? null);
-            const sIsW = isWaterSurfaceKey(floorSprites[gy + 1]?.[gx] ?? null);
-            const wIsW = isWaterSurfaceKey(fRow[gx - 1] ?? null);
-            const eIsW = isWaterSurfaceKey(fRow[gx + 1] ?? null);
-            if (!nIsW) ctx.fillRect(px + 2, py + 1, TILE_SIZE - 4, foamWave);
-            if (!sIsW) ctx.fillRect(px + 2, py + TILE_SIZE - 1 - foamWave, TILE_SIZE - 4, foamWave);
-            if (!wIsW) ctx.fillRect(px + 1, py + 2, foamWave, TILE_SIZE - 4);
-            if (!eIsW) ctx.fillRect(px + TILE_SIZE - 1 - foamWave, py + 2, foamWave, TILE_SIZE - 4);
+            if (!hasN) ctx.fillRect(px + 2, py + 1, TILE_SIZE - 4, foamWave);
+            if (!hasS) ctx.fillRect(px + 2, py + TILE_SIZE - 1 - foamWave, TILE_SIZE - 4, foamWave);
+            if (!hasW) ctx.fillRect(px + 1, py + 2, foamWave, TILE_SIZE - 4);
+            if (!hasE) ctx.fillRect(px + TILE_SIZE - 1 - foamWave, py + 2, foamWave, TILE_SIZE - 4);
 
             // Animated pixel-art ripple ring popping periodically on water cells
             if (rippleFrames.length > 0 && cellHashVal < 0.38) {
-              const phase = ((animTimeMs * 0.0022 + gx * 0.37 + gy * 0.61) % 3.2);
+              const phase = (animTimeMs * 0.0022 + gx * 0.37 + gy * 0.61) % 3.2;
               if (phase < 1.2) {
                 const fIdx = Math.min(rippleFrames.length - 1, Math.floor((phase / 1.2) * rippleFrames.length));
                 ctx.globalAlpha = 0.58 * (1 - phase / 1.25);
@@ -1713,17 +1761,13 @@ export class CanvasGameRenderer {
             // Subtle magma glow rim & animated basalt bubble popping
             const heatAlpha = (0.28 + 0.16 * Math.sin(animTimeMs * 0.0052 + gx * 1.1 + gy * 0.7)).toFixed(3);
             ctx.fillStyle = `rgba(251, 146, 60, ${heatAlpha})`;
-            const nIsL = isLavaSurfaceKey(floorSprites[gy - 1]?.[gx] ?? null);
-            const sIsL = isLavaSurfaceKey(floorSprites[gy + 1]?.[gx] ?? null);
-            const wIsL = isLavaSurfaceKey(fRow[gx - 1] ?? null);
-            const eIsL = isLavaSurfaceKey(fRow[gx + 1] ?? null);
-            if (!nIsL) ctx.fillRect(px + 1, py + 1, TILE_SIZE - 2, 2);
-            if (!sIsL) ctx.fillRect(px + 1, py + TILE_SIZE - 3, TILE_SIZE - 2, 2);
-            if (!wIsL) ctx.fillRect(px + 1, py + 1, 2, TILE_SIZE - 2);
-            if (!eIsL) ctx.fillRect(px + TILE_SIZE - 3, py + 1, 2, TILE_SIZE - 2);
+            if (!hasN) ctx.fillRect(px + 1, py + 1, TILE_SIZE - 2, 2);
+            if (!hasS) ctx.fillRect(px + 1, py + TILE_SIZE - 3, TILE_SIZE - 2, 2);
+            if (!hasW) ctx.fillRect(px + 1, py + 1, 2, TILE_SIZE - 2);
+            if (!hasE) ctx.fillRect(px + TILE_SIZE - 3, py + 1, 2, TILE_SIZE - 2);
 
             if (lavaFrames.length > 0 && cellHashVal < 0.44) {
-              const phase = ((animTimeMs * 0.0019 + gx * 0.53 + gy * 0.29) % 2.8);
+              const phase = (animTimeMs * 0.0019 + gx * 0.53 + gy * 0.29) % 2.8;
               if (phase < 1.35) {
                 const fIdx = Math.min(lavaFrames.length - 1, Math.floor((phase / 1.35) * lavaFrames.length));
                 ctx.globalAlpha = 0.85;
@@ -1736,14 +1780,14 @@ export class CanvasGameRenderer {
           // Smooth directional shimmer crests
           const off = (flowShift + gx * 7 + gy * 11) % 34;
           const off2 = (flowShift + gx * 13 + gy * 5 + 17) % 36;
-          ctx.fillStyle = isLava
+          ctx.fillStyle = !isWater
             ? `rgba(254, 240, 138, ${(pulse * 0.95).toFixed(3)})`
             : `rgba(224, 242, 254, ${(pulse * 0.9).toFixed(3)})`;
           ctx.fillRect(px + 4 + off, py + 12 + ((gx + gy) % 2) * 4, 8, 2);
           ctx.fillRect(px + 4 + off2, py + 31 - ((gx + gy) % 2) * 3, 6, 2);
         }
+        ctx.restore();
       }
-      ctx.restore();
     }
 
     // 3a. The authored courtyard's cliffs, staircases, ladders, bridges, tunnel portal, and flickering torches.

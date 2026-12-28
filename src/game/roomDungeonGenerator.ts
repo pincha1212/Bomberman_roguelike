@@ -626,19 +626,61 @@ function buildConnectedRoomsAttempt(
   const useHazardRiver =
     allowBiomeHazards &&
     (archetype === 'split_hazard' ||
-      (archetype !== 'terraced' && rng() < (wallTheme === 'volcanic' || wallTheme === 'obsidian' || wallTheme === 'coral' || wallTheme === 'moss' ? 0.72 : 0.45)));
+      (archetype !== 'terraced' &&
+        rng() <
+          (wallTheme === 'volcanic' ||
+          wallTheme === 'obsidian' ||
+          wallTheme === 'coral' ||
+          wallTheme === 'moss'
+            ? 0.72
+            : 0.45)));
 
+  // Compute room centroid spread so rivers slice organically BETWEEN rooms instead of cutting empty margins
   const riverIsVert = rng() < 0.55;
-  const riverStart = riverIsVert
-    ? Math.max(4, Math.floor(width * 0.42))
-    : Math.max(4, Math.floor(height * 0.42));
-  const riverWidth = 2 + (rng() < 0.5 ? 1 : 0);
+  const axisMax = riverIsVert ? width : height;
+  const crossMax = riverIsVert ? height : width;
+  const roomCenters = rooms.map((r) => (riverIsVert ? r.cx : r.cy)).sort((a, b) => a - b);
+  let weightedCenter = Math.floor(axisMax * (0.4 + rng() * 0.2));
+  if (roomCenters.length >= 2) {
+    let bestGap = -1;
+    for (let i = 0; i < roomCenters.length - 1; i++) {
+      const gapSpan = roomCenters[i + 1] - roomCenters[i];
+      if (gapSpan > bestGap) {
+        bestGap = gapSpan;
+        weightedCenter = Math.floor((roomCenters[i] + roomCenters[i + 1]) / 2);
+      }
+    }
+  }
+  const baseRiverCenter = Math.max(4, Math.min(axisMax - 5, weightedCenter));
+  const curveAmp1 = 1.1 + rng() * 1.65;
+  const curveAmp2 = 0.4 + rng() * 0.75;
+  const curveFreq1 = (Math.PI * (1.2 + rng() * 1.0)) / Math.max(10, crossMax);
+  const curveFreq2 = (Math.PI * (2.6 + rng() * 1.2)) / Math.max(10, crossMax);
+  const curvePhase1 = rng() * Math.PI * 2;
+  const curvePhase2 = rng() * Math.PI * 2;
+  const widthPhase = rng() * Math.PI * 2;
+  const baseWidth = 2 + (rng() < 0.35 ? 1 : 0);
+
+  const riverSpanByCoord = new Array<{ start: number; end: number }>(crossMax);
+  for (let t = 0; t < crossMax; t++) {
+    const wave =
+      Math.sin(t * curveFreq1 + curvePhase1) * curveAmp1 +
+      Math.cos(t * curveFreq2 + curvePhase2) * curveAmp2;
+    const widthPulse = Math.sin(t * curveFreq1 * 1.45 + widthPhase);
+    const localW = Math.max(2, Math.min(4, baseWidth + (widthPulse > 0.48 ? 1 : widthPulse < -0.68 ? -1 : 0)));
+    const center = Math.round(baseRiverCenter + wave);
+    const half = Math.floor(localW / 2);
+    const start = Math.max(2, Math.min(axisMax - localW - 2, center - half));
+    riverSpanByCoord[t] = { start, end: start + localW - 1 };
+  }
 
   const isInRiverBand = (x: number, y: number): boolean => {
     if (!useHazardRiver) return false;
-    return riverIsVert
-      ? x >= riverStart && x < riverStart + riverWidth
-      : y >= riverStart && y < riverStart + riverWidth;
+    const t = riverIsVert ? y : x;
+    const a = riverIsVert ? x : y;
+    const span = riverSpanByCoord[t];
+    if (!span) return false;
+    return a >= span.start && a <= span.end;
   };
 
   // Mark room footprint mask & paint room interiors (dry biome-matched floors!)
@@ -662,8 +704,9 @@ function buildConnectedRoomsAttempt(
     }
   }
 
-  // Paint living biome river/lava bands outside rooms (never flooding room interiors!)
+  // Paint living meandering biome river/lava bands outside rooms (never flooding room interiors!)
   if (useHazardRiver) {
+    const riverCells: GridPoint[] = [];
     for (let y = 1; y < height - 1; y++) {
       for (let x = 1; x < width - 1; x++) {
         if (roomCellMask[y][x]) continue;
@@ -673,8 +716,39 @@ function buildConnectedRoomsAttempt(
         const alt = (x + y) % 2 === 0;
         floorTiles[y][x] =
           primaryHazard === 'lava'
-            ? alt ? 'pathFill_12' : 'pathFill_13'
-            : alt ? 'pathFill_9' : 'pathFill_10';
+            ? alt
+              ? 'pathFill_12'
+              : 'pathFill_13'
+            : alt
+              ? 'pathFill_9'
+              : 'pathFill_10';
+        riverCells.push({ x, y });
+      }
+    }
+
+    // Subtle dry bank rim on selected outer void cells directly flanking the river
+    // so curved canals visually frame cleanly inside the biome instead of raw water rectangles.
+    for (const rc of riverCells) {
+      for (const [dx, dy] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ] as const) {
+        const bx = rc.x + dx;
+        const by = rc.y + dy;
+        if (bx <= 0 || by <= 0 || bx >= width - 1 || by >= height - 1) continue;
+        if (roomCellMask[by][bx] || !voidMask[by][bx]) continue;
+        // Only frame the bank if it isn't needed as an open abyss drop and touches a room or stays organic
+        const touchesRoom =
+          roomCellMask[by - 1]?.[bx] ||
+          roomCellMask[by + 1]?.[bx] ||
+          roomCellMask[by]?.[bx - 1] ||
+          roomCellMask[by]?.[bx + 1];
+        if (!touchesRoom) continue;
+        voidMask[by][bx] = false;
+        tiles[by][bx] = TileType.EMPTY;
+        floorTiles[by][bx] = pickDryRoomFloorKey(wallTheme, 1, bx, by, style);
       }
     }
   }

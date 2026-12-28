@@ -261,7 +261,7 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     label: 'Cactus',
     category: 'nature',
     layer: 'low',
-    biomes: ['sandstone', 'volcanic'],
+    biomes: ['sandstone'],
     blastReaction: 'splinter',
     decalOnBlast: 'splinters',
     rustles: true,

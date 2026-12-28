@@ -61,6 +61,7 @@ import {
   applyMapEditorFloodFill,
   applyMapShapePreset,
   applyWallThemeToLayer,
+  autoDecorateCustomMap,
   autoGenerateMapEdgeStairs,
   clearAllDestructibleBlocks,
   connectAllMapPaths,
@@ -87,6 +88,8 @@ import {
   ensureSolidPerimeterWalls,
   generateRandomMapLayers,
   MAP_GENERATION_STYLES,
+  ROOM_COMPOSITION_OPTIONS,
+  ROOM_CONNECTOR_OPTIONS,
   type CustomMapData,
   type EditorDrawShape,
   type EditorSymmetryMode,
@@ -94,6 +97,8 @@ import {
   type MapGenerationStyle,
   type MapShapePreset,
   type RandomGenerationLayers,
+  type RoomCompositionArchetype,
+  type RoomConnectorKind,
   type TileRotation,
   type ToolMode,
 } from '../game/mapEditor';
@@ -112,9 +117,12 @@ import {
   MAP_PROP_CATEGORIES,
   MAP_PROP_ORDER,
   MAP_PROPS_CATALOG,
+  PROP_DENSITY_OPTIONS,
+  type AutoDecorateLayerScope,
   type MapProp,
   type MapPropCategory,
   type MapPropKind,
+  type PropDensityLevel,
 } from '../game/mapProps';
 import {
   getPropDataUrl,
@@ -264,6 +272,10 @@ export const MapEditor: React.FC<MapEditorProps> = ({
   const [selectedConveyorSpeed, setSelectedConveyorSpeed] = useState<number>(112);
   const [selectedTrapKind, setSelectedTrapKind] = useState<PressureTrapKind>('boost');
   const [selectedPropCategory, setSelectedPropCategory] = useState<MapPropCategory | 'all'>('all');
+  const [propBrushSize, setPropBrushSize] = useState<1 | 3 | 5>(1);
+  const [propDensity, setPropDensity] = useState<PropDensityLevel>('medium');
+  const [propBiomeOnly, setPropBiomeOnly] = useState<boolean>(false);
+  const [previewBlastState, setPreviewBlastState] = useState<boolean>(false);
   const [showPublishModal, setShowPublishModal] = useState(false);
   const [pubName, setPubName] = useState('');
   const [pubDesc, setPubDesc] = useState('');
@@ -294,6 +306,9 @@ export const MapEditor: React.FC<MapEditorProps> = ({
     shapeAndSize: false,
     shapePreset: 'auto',
     rooms: 'auto',
+    connectedRooms: false,
+    connectorKind: 'mixed',
+    composition: 'auto',
   });
   const [genStyle, setGenStyle] = useState<MapGenerationStyle>('mixed');
   const [rotation, setRotation] = useState<TileRotation>(0);
@@ -866,6 +881,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({
       selectedFloorKey,
       selectedFloorTheme,
       selectedPropKind,
+      selectedPropBrushSize: propBrushSize,
       selectedConveyorDir,
       selectedConveyorSpeed,
       selectedTrapKind,
@@ -987,6 +1003,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({
       !genLayers.rails &&
       !genLayers.decorate &&
       !genLayers.shapeAndSize &&
+      !genLayers.connectedRooms &&
       !hasExplicitShape
     ) {
       setStatus('Activá al menos una opción del generador (Suelo, Muros, Bloques, Rieles o Decorar).');
@@ -995,10 +1012,19 @@ export const MapEditor: React.FC<MapEditorProps> = ({
     const next = generateRandomMapLayers(map, genLayers, undefined, genStyle);
     const label = MAP_GENERATION_STYLES.find((s) => s.id === genStyle)?.label ?? genStyle;
     const parts: string[] = [];
-    if (genLayers.walls) parts.push('Muros');
-    if (genLayers.floors) parts.push('Suelo');
+    if (genLayers.connectedRooms) {
+      const connLabel =
+        ROOM_CONNECTOR_OPTIONS.find((c) => c.id === (genLayers.connectorKind ?? 'mixed'))?.label ?? 'Mixto';
+      const compLabel =
+        ROOM_COMPOSITION_OPTIONS.find((c) => c.id === (genLayers.composition ?? 'auto'))?.label ?? 'Auto';
+      const biomeLabel = WALL_THEME_META.find((m) => m.id === (next.wallTheme ?? 'stone'))?.label ?? (next.wallTheme ?? 'stone');
+      parts.push(`Salas puenteadas (${compLabel}, ${connLabel}, bioma ${biomeLabel})`);
+    } else {
+      if (genLayers.walls) parts.push('Muros');
+      if (genLayers.floors) parts.push('Suelo');
+      if (genLayers.rails) parts.push(`Rieles (${next.rails.length})`);
+    }
     if (genLayers.blocks) parts.push('Bloques');
-    if (genLayers.rails) parts.push(`Rieles (${next.rails.length})`);
     if (genLayers.decorate) parts.push('Decoración');
     applyImmediate(next);
     setSizeDraft({ width: next.width, height: next.height });
@@ -1602,6 +1628,89 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                 </label>
               </div>
 
+              <div className="mt-2 grid grid-cols-2 items-end gap-1.5">
+                <label
+                  className={
+                    'col-span-2 flex h-[26px] cursor-pointer items-center justify-center gap-1.5 rounded border px-2 text-[9.5px] font-bold transition select-none whitespace-nowrap focus-within:outline focus-within:outline-2 focus-within:outline-amber-300 ' +
+                    (genLayers.connectedRooms
+                      ? 'border-amber-400/70 bg-amber-500/20 text-amber-100'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800')
+                  }
+                  title="Genera salas de distintos tamaños conectadas por puentes de piedra, escaleras o pasillos sobre abismo, agua o lava"
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(genLayers.connectedRooms)}
+                    onChange={() =>
+                      setGenLayers((prev) => ({
+                        ...prev,
+                        connectedRooms: !prev.connectedRooms,
+                      }))
+                    }
+                    aria-label="Generar salas puenteadas con puentes o escaleras"
+                    className="h-3 w-3 accent-amber-400 focus-visible:outline-none"
+                  />
+                  <span>Salas puenteadas</span>
+                </label>
+                <label className="flex flex-col gap-0.5 text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                  Composición
+                  <select
+                    value={genLayers.composition ?? 'auto'}
+                    disabled={!genLayers.connectedRooms}
+                    onChange={(e) =>
+                      setGenLayers((prev) => ({
+                        ...prev,
+                        composition: e.target.value as RoomCompositionArchetype,
+                      }))
+                    }
+                    aria-label="Composición de salas conectadas"
+                    className="h-[26px] rounded border border-slate-700 bg-slate-900 px-1.5 text-[10px] font-bold text-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    {ROOM_COMPOSITION_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex flex-col gap-0.5 text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                  Conector
+                  <select
+                    value={genLayers.connectorKind ?? 'mixed'}
+                    disabled={!genLayers.connectedRooms}
+                    onChange={(e) =>
+                      setGenLayers((prev) => ({
+                        ...prev,
+                        connectorKind: e.target.value as RoomConnectorKind,
+                      }))
+                    }
+                    aria-label="Tipo de conector entre salas"
+                    className="h-[26px] rounded border border-slate-700 bg-slate-900 px-1.5 text-[10px] font-bold text-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    {ROOM_CONNECTOR_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              {genLayers.connectedRooms && (
+                <p className="mt-1 text-[9px] leading-tight text-amber-200/80">
+                  {genLayers.rooms === 'auto' ? '4 salas · ' : `${genLayers.rooms} salas · `}
+                  {(
+                    ROOM_COMPOSITION_OPTIONS.find((opt) => opt.id === (genLayers.composition ?? 'auto'))?.label ??
+                    'Auto'
+                  )}
+                  {' · '}
+                  {(
+                    ROOM_CONNECTOR_OPTIONS.find((opt) => opt.id === (genLayers.connectorKind ?? 'mixed'))?.label ??
+                    'Mixto'
+                  ).toLowerCase()}
+                  {' (sin madera sobre lava)'}
+                </p>
+              )}
+
               <div className="mt-2 grid grid-cols-5 gap-1">
                 {MAP_GENERATION_STYLES.map((styleOpt) => {
                   const active = genStyle === styleOpt.id;
@@ -2172,30 +2281,101 @@ export const MapEditor: React.FC<MapEditorProps> = ({
             {/* Decoraciones & Props del Bioma */}
             <div className="rounded-xl border border-slate-700 bg-[#0b1220] p-3">
               <div className="mb-2 flex items-center justify-between gap-2">
-                <h2 className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
-                  Decoraciones ({map.props?.length ?? 0})
+                <h2 className="whitespace-nowrap text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                  Decoraciones
                 </h2>
+                <span className="whitespace-nowrap text-[10px] font-semibold tabular-nums text-slate-400">
+                  {map.props?.length ?? 0} props ·{' '}
+                  {WALL_THEME_META.find((m) => m.id === (map.wallTheme ?? 'stone'))?.label ?? 'Piedra'}
+                </span>
               </div>
-              <div className="mb-2 flex flex-wrap gap-1">
-                {MAP_PROP_CATEGORIES.map((cat) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => setSelectedPropCategory(cat.id)}
-                    className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold border transition ${
-                      selectedPropCategory === cat.id
-                        ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
-                        : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-600'
-                    }`}
-                  >
-                    {cat.label}
-                  </button>
-                ))}
+
+              {/* Brush Mode Segmented Control */}
+              <div className="mb-2 grid grid-cols-4 gap-1">
+                {([
+                  { id: '1', label: '1×1', size: 1 as const },
+                  { id: '3', label: '3×3', size: 3 as const },
+                  { id: '5', label: '5×5', size: 5 as const },
+                ] as const).map((b) => {
+                  const active = mode === 'prop' && propBrushSize === b.size;
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => {
+                        setEditScope('all');
+                        setPropBrushSize(b.size);
+                        setMode('prop');
+                        setStatus(
+                          b.size === 1
+                            ? `Pincel individual: ${MAP_PROPS_CATALOG[selectedPropKind].label}.`
+                            : `Dispersar ${b.label}: ${MAP_PROPS_CATALOG[selectedPropKind].label}.`
+                        );
+                      }}
+                      className={`whitespace-nowrap rounded border px-1.5 py-1 text-[10px] font-bold transition focus-visible:outline-2 focus-visible:outline-emerald-400 ${
+                        active
+                          ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
+                          : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      {b.label}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditScope('all');
+                    setMode('eraseProp');
+                    setStatus('Modo borrar decoración: haz clic sobre un objeto decorativo.');
+                  }}
+                  className={`whitespace-nowrap rounded border px-1.5 py-1 text-[10px] font-bold transition focus-visible:outline-2 focus-visible:outline-rose-400 ${
+                    mode === 'eraseProp'
+                      ? 'border-rose-400 bg-rose-500/25 text-rose-100'
+                      : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-600'
+                  }`}
+                >
+                  Borrar
+                </button>
               </div>
-              <div className="grid grid-cols-5 gap-1">
-                {MAP_PROP_ORDER.filter(
-                  (k) => selectedPropCategory === 'all' || MAP_PROPS_CATALOG[k].category === selectedPropCategory
-                ).map((kind) => {
+
+              {/* Categories + Biome Filter */}
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1">
+                  {MAP_PROP_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setSelectedPropCategory(cat.id)}
+                      className={`whitespace-nowrap rounded border px-1.5 py-0.5 text-[9.5px] font-bold transition focus-visible:outline-2 focus-visible:outline-emerald-400 ${
+                        selectedPropCategory === cat.id
+                          ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
+                          : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-600'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <label className="mb-2 flex cursor-pointer items-center justify-between gap-2 border-y border-slate-800/80 py-1 text-[10px] text-slate-300">
+                <span className="whitespace-nowrap">Solo bioma actual</span>
+                <input
+                  type="checkbox"
+                  checked={propBiomeOnly}
+                  onChange={(e) => setPropBiomeOnly(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-emerald-400"
+                />
+              </label>
+
+              {/* Scrollable 40-sprite pixel art grid */}
+              <div className="grid max-h-52 grid-cols-5 gap-1 overflow-y-auto pr-0.5">
+                {MAP_PROP_ORDER.filter((k) => {
+                  const def = MAP_PROPS_CATALOG[k];
+                  if (selectedPropCategory !== 'all' && def.category !== selectedPropCategory) return false;
+                  if (propBiomeOnly && !def.biomes.includes(map.wallTheme ?? 'stone')) return false;
+                  return true;
+                }).map((kind) => {
                   const def = MAP_PROPS_CATALOG[kind];
                   const active = mode === 'prop' && selectedPropKind === kind;
                   const url = propUrls.get(kind);
@@ -2207,11 +2387,17 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                         setEditScope('all');
                         setSelectedPropKind(kind);
                         setMode('prop');
-                        setStatus(`Decoración: ${def.label}. Haz clic en casillas transitables vacías.`);
+                        setStatus(
+                          def.wallMountable
+                            ? `Adorno de muro: ${def.label}. Colocalo sobre muros o bordes.`
+                            : def.waterAllowed
+                              ? `Decoración acuática: ${def.label}. Colocalo en agua o suelo.`
+                              : `Decoración: ${def.label}. Haz clic en casillas transitables vacías.`
+                        );
                       }}
-                      title={def.label}
+                      title={`${def.label}${def.wallMountable ? ' (muro)' : def.waterAllowed ? ' (agua)' : ''}`}
                       aria-label={`Decoración ${def.label}`}
-                      className={`flex flex-col items-center justify-center rounded-md border p-1 transition ${
+                      className={`flex flex-col items-center justify-center rounded-md border p-1 transition focus-visible:outline-2 focus-visible:outline-emerald-400 ${
                         active
                           ? 'border-emerald-300 bg-emerald-500/25 shadow-sm'
                           : 'border-slate-800 bg-slate-950 hover:border-slate-600'
@@ -2232,21 +2418,66 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                   );
                 })}
               </div>
+
+              {/* Density & Scoped Auto-Decorate */}
+              <div className="mt-2.5 border-t border-slate-800 pt-2">
+                <div className="mb-1 flex items-center justify-between text-[9.5px] font-bold uppercase tracking-wider text-slate-400">
+                  <span>Densidad auto</span>
+                </div>
+                <div className="mb-1.5 grid grid-cols-4 gap-1">
+                  {PROP_DENSITY_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setPropDensity(opt.id)}
+                      className={`whitespace-nowrap rounded border px-1 py-0.5 text-[9.5px] font-bold transition focus-visible:outline-2 focus-visible:outline-emerald-400 ${
+                        propDensity === opt.id
+                          ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
+                          : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-600'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  {([
+                    { scope: 'all' as AutoDecorateLayerScope, label: 'Auto' },
+                    { scope: 'ground' as AutoDecorateLayerScope, label: 'Suelo' },
+                    { scope: 'walls' as AutoDecorateLayerScope, label: 'Muros' },
+                    { scope: 'lights' as AutoDecorateLayerScope, label: 'Luces' },
+                  ] as const).map((item) => (
+                    <button
+                      key={item.scope}
+                      type="button"
+                      onClick={() => {
+                        const seed = (Date.now() ^ Math.floor(Math.random() * 0xfffff)) >>> 0;
+                        const next = autoDecorateCustomMap(map, seed, {
+                          density: propDensity,
+                          layerScope: item.scope,
+                        });
+                        applyImmediate(next);
+                        setStatus(`Auto-decoración (${item.label}, ${propDensity}): ${next.props?.length ?? 0} props.`);
+                      }}
+                      className="whitespace-nowrap rounded border border-emerald-500/40 bg-emerald-500/10 px-1 py-1 text-[9.5px] font-bold text-emerald-200 transition hover:bg-emerald-500/20 focus-visible:outline-2 focus-visible:outline-emerald-400"
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="mt-2 grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    setEditScope('all');
-                    setMode('eraseProp');
-                    setStatus('Modo borrar decoración: haz clic sobre un objeto decorativo.');
-                  }}
-                  className={`rounded-md border px-2 py-1 text-[10px] font-bold transition ${
-                    mode === 'eraseProp'
-                      ? 'border-rose-400 bg-rose-500/25 text-rose-100'
+                  onClick={() => setPreviewBlastState((v) => !v)}
+                  className={`whitespace-nowrap rounded-md border px-2 py-1 text-[10px] font-bold transition focus-visible:outline-2 focus-visible:outline-amber-400 ${
+                    previewBlastState
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-100'
                       : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
                   }`}
                 >
-                  Borrar deco
+                  {previewBlastState ? 'Vista normal' : 'Probar impacto'}
                 </button>
                 <button
                   type="button"
@@ -2255,7 +2486,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                     applyImmediate({ ...map, props: undefined });
                     setStatus('Decoraciones limpiadas.');
                   }}
-                  className="rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] font-bold text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+                  className="whitespace-nowrap rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] font-bold text-slate-300 hover:bg-slate-800 disabled:opacity-40"
                 >
                   Limpiar todo
                 </button>
@@ -3174,9 +3405,14 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                         })()}
                         {!cellVoid && (() => {
                           const cellProp = propMap.get(`${x},${y}`);
-                          if (!cellProp) return null;
+                          if (!cellProp || MAP_PROPS_CATALOG[cellProp.kind]?.layer === 'wall') return null;
                           const pUrl = propUrls.get(cellProp.kind);
                           if (!pUrl) return null;
+                          const def = MAP_PROPS_CATALOG[cellProp.kind];
+                          const isDestroyedPreview =
+                            previewBlastState &&
+                            (def.blastReaction === 'burn' || def.blastReaction === 'splinter') &&
+                            (x * 31 + y * 17) % 10 < 4;
                           return (
                             <img
                               src={pUrl}
@@ -3184,7 +3420,13 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                               aria-hidden="true"
                               draggable={false}
                               className="pointer-events-none absolute inset-0 h-full w-full object-contain"
-                              style={{ imageRendering: 'pixelated' }}
+                              style={{
+                                imageRendering: 'pixelated',
+                                opacity: isDestroyedPreview ? 0.25 : 1,
+                                filter: previewBlastState
+                                  ? 'brightness(0.58) saturate(0.45) sepia(0.35)'
+                                  : undefined,
+                              }}
                             />
                           );
                         })()}
@@ -3207,6 +3449,27 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                               style={tileStyle(tile, false)}
                             />
                           ))}
+                        {!cellVoid && (() => {
+                          const cellProp = propMap.get(`${x},${y}`);
+                          if (!cellProp || MAP_PROPS_CATALOG[cellProp.kind]?.layer !== 'wall') return null;
+                          const pUrl = propUrls.get(cellProp.kind);
+                          if (!pUrl) return null;
+                          return (
+                            <img
+                              src={pUrl}
+                              alt=""
+                              aria-hidden="true"
+                              draggable={false}
+                              className="pointer-events-none absolute inset-0 z-10 h-full w-full object-contain"
+                              style={{
+                                imageRendering: 'pixelated',
+                                filter: previewBlastState
+                                  ? 'brightness(0.58) saturate(0.45) sepia(0.35)'
+                                  : undefined,
+                              }}
+                            />
+                          );
+                        })()}
                         {rail && railVisual && (
                           railUrl ? (
                             <span

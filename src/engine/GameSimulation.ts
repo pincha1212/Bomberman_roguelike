@@ -1,4 +1,5 @@
 import { createRng, generateArcadeStage } from '../game/dungeon';
+import { ensureWaterRailsHaveWalkablePlanks } from '../game/minecart';
 import {
   getMapSpawnPoints,
   isCustomMapPlayable,
@@ -7,9 +8,26 @@ import {
   normalizeCustomMapData,
   type CustomMapData,
 } from '../game/mapEditor';
-import type { MapProp } from '../game/mapProps';
+import {
+  autoDecorateMap,
+  computeContextualWallDecorations,
+  createPropRuntimeStates,
+  pushCombatDecal,
+  reactPropsToBlast,
+  rustlePropsNearEntity,
+  tickPropRuntimeStates,
+  type CombatDecal,
+  type ContextualWallAttachment,
+  type MapProp,
+  type PropRuntimeState,
+} from '../game/mapProps';
 import type { AnyFloorTileKey } from './floorSpriteRegistry';
-import { isHazardousFloorKey, type OrthoTileKey } from './orthogonalAutotileAtlas';
+import {
+  isHazardousFloorKey,
+  isLavaSurfaceKey,
+  isWaterSurfaceKey,
+  type OrthoTileKey,
+} from './orthogonalAutotileAtlas';
 import { resolveEffectiveFloorTheme } from '../game/floorBiomePalette';
 import { getBotRosterExcluding, getCharacterDef } from '../game/characters';
 import { ExplosionAfterglow } from '../game/lighting';
@@ -357,6 +375,9 @@ export class GameSimulation {
   private voidMask: boolean[][] = [];
   private activeCustomMap: CustomMapData | null = null;
   private activeMapProps: MapProp[] = [];
+  private propRuntimeStates = new Map<string, PropRuntimeState>();
+  private combatDecals: CombatDecal[] = [];
+  private contextualDecorations: ContextualWallAttachment[] = [];
   private activeRuleset: MatchRulesetConfig | null = null;
   private castleLayout: CastleCourtyardLayout | null = null;
   private dirtTiles: boolean[][] = [];
@@ -664,6 +685,9 @@ export class GameSimulation {
     this.currentIsBoss = false;
     this.activeCustomMap = null;
     this.activeMapProps = [];
+    this.propRuntimeStates = new Map();
+    this.combatDecals = [];
+    this.contextualDecorations = [];
     this.activeRuleset = null;
     this.player = this.createInitialPlayer(this.selectedCharacterId, 'p1', 'local1', 'none');
     this.players = [this.player];
@@ -1685,6 +1709,7 @@ export class GameSimulation {
       level,
       isBoss: this.currentIsBoss,
       playerCount: modeDef.maxPlayers,
+      connectedRooms: !isPvpMode && !isSurvival && !this.currentIsBoss && (level % 4 === 2 || level % 4 === 3),
     });
 
     const matchingCustomMap =
@@ -1780,6 +1805,21 @@ export class GameSimulation {
         ? generated.voidMask.map((row) => [...row])
         : [];
     this.tiles = generated.tiles;
+    const previewRails = activeMap?.rails ?? generated.rails ?? [];
+    if (previewRails.length > 0 && this.tiles.length > 0) {
+      if (this.platformOverlays.length < this.tiles.length) {
+        const w = this.tiles[0]?.length ?? 0;
+        this.platformOverlays = Array.from({ length: this.tiles.length }, () =>
+          Array.from({ length: w }, () => null)
+        );
+      }
+      ensureWaterRailsHaveWalkablePlanks({
+        rails: previewRails,
+        voidMask: this.voidMask,
+        floorTiles: this.floorSprites,
+        platformOverlays: this.platformOverlays,
+      });
+    }
     this.rebuildTerrainRuleSets();
     this.castleLayout = null;
     this.dirtTiles = this.tiles.map((row) => row.map(() => false));
@@ -1982,6 +2022,44 @@ export class GameSimulation {
         idx % 2 === 0 ? 'right' : 'left'
       )
     );
+
+    // Populate Decoration Update props (custom map props or automatic biome pass),
+    // reactive states, combat decals ring, and derived wall/corner/shoreline attachments.
+    if (!activeMap?.props || activeMap.props.length === 0) {
+      let seedNum = level * 7919;
+      for (let i = 0; i < seed.length; i++) {
+        seedNum = Math.imul(seedNum ^ seed.charCodeAt(i), 16777619) >>> 0;
+      }
+      this.activeMapProps = autoDecorateMap(
+        {
+          name: activeMap?.name ?? `stage-${level}`,
+          width: generated.width,
+          height: generated.height,
+          tiles: this.tiles,
+          floorTiles: this.floorSprites,
+          platformOverlays: this.platformOverlays,
+          edgeStairs: this.edgeStairs,
+          voidMask: this.voidMask,
+          rails: this.rails.map((r) => ({ gx: r.gx, gy: r.gy, kind: 'straight', rotation: 0 })),
+          customSpawns: spawns,
+          wallTheme: this.wallTheme,
+          wallThemes: this.wallThemes,
+        },
+        seedNum,
+        { density: 'medium', layerScope: 'all' }
+      );
+    }
+    this.combatDecals = [];
+    this.propRuntimeStates = createPropRuntimeStates(this.activeMapProps);
+    this.contextualDecorations = computeContextualWallDecorations({
+      tiles: this.tiles,
+      voidMask: this.voidMask,
+      floorTiles: this.floorSprites,
+      platformOverlays: this.platformOverlays,
+      wallTheme: this.wallTheme,
+      wallThemes: this.wallThemes,
+      existingProps: this.activeMapProps,
+    });
 
     if (isPvpMode) {
       this.enemies = [];
@@ -2498,6 +2576,29 @@ export class GameSimulation {
 
     this.elapsedMs += dtMs;
     this.updateFloaters(dtMs);
+    if (this.propRuntimeStates.size > 0) {
+      for (const e of this.enemies) {
+        if (e.dying || (e.floorLevel ?? 0) !== 0) continue;
+        if (e.speed > 0) {
+          const egx = Math.floor((e.x + e.width * 0.5) / TILE_SIZE);
+          const egy = Math.floor((e.y + e.height * 0.5) / TILE_SIZE);
+          rustlePropsNearEntity(this.propRuntimeStates, egx, egy, e.dir ?? 'right');
+        }
+      }
+      if (this.boss && !this.boss.defeated) {
+        const b = this.boss;
+        const minGx = Math.floor(b.x / TILE_SIZE);
+        const maxGx = Math.floor((b.x + b.width) / TILE_SIZE);
+        const minGy = Math.floor((b.y + b.height * 0.55) / TILE_SIZE);
+        const maxGy = Math.floor((b.y + b.height) / TILE_SIZE);
+        for (let gy = minGy; gy <= maxGy; gy++) {
+          for (let gx = minGx; gx <= maxGx; gx++) {
+            rustlePropsNearEntity(this.propRuntimeStates, gx, gy, 'right');
+          }
+        }
+      }
+    }
+    tickPropRuntimeStates(this.propRuntimeStates, dtMs);
     this.shakeTrauma = Math.max(0, this.shakeTrauma - dtSec * 2.2);
 
     // Timed competitive matches (FFA & 2v2, respects custom ruleset duration)
@@ -3455,6 +3556,11 @@ export class GameSimulation {
           p.isDashing ? 5 : isRiding ? 3 : 2,
           fxFloor
         );
+        if (fxFloor === 0 && this.propRuntimeStates.size > 0) {
+          const stepGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
+          const stepGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+          rustlePropsNearEntity(this.propRuntimeStates, stepGx, stepGy, p.dir);
+        }
       }
       if (res.slidCorner && cornerSparkCd <= 0) {
         this.playerCornerSparkCooldownMs.set(ownerTag, 115);
@@ -5332,6 +5438,39 @@ export class GameSimulation {
       bomb.owner === 'boss',
       floorLevel
     );
+
+    if (floorLevel === 0) {
+      const reaction = reactPropsToBlast(this.propRuntimeStates, cells, TILE_SIZE, this.wallTheme);
+      for (const decal of reaction.decals) {
+        pushCombatDecal(this.combatDecals, decal);
+      }
+      for (const burst of reaction.bursts) {
+        this.renderer.spawnBurstPx(burst.x, burst.y, burst.color, 6, 0.72, 0);
+        this.renderer.spawnBurstPx(burst.x, burst.y, burst.secondaryColor, 4, 0.56, 0);
+      }
+      // Subtle environmental feedback when blast crosses unbridged water or lava tiles
+      for (const c of cells) {
+        const fk = this.floorSprites[c.gy]?.[c.gx] ?? null;
+        const ok = this.platformOverlays[c.gy]?.[c.gx] ?? null;
+        if (!fk || ok) continue;
+        if (isWaterSurfaceKey(fk)) {
+          this.renderer.spawnBurstPx((c.gx + 0.5) * TILE_SIZE, (c.gy + 0.5) * TILE_SIZE, '#e0f2fe', 5, 0.65, 0);
+          pushCombatDecal(this.combatDecals, {
+            x: (c.gx + 0.5) * TILE_SIZE,
+            y: (c.gy + 0.5) * TILE_SIZE,
+            gx: c.gx,
+            gy: c.gy,
+            kind: 'splash',
+            angle: (c.gx * 1.7 + c.gy * 0.9) % (Math.PI * 2),
+            scale: 0.9,
+            alpha: 0.56,
+            seed: 0.5,
+          });
+        } else if (isLavaSurfaceKey(fk)) {
+          this.renderer.spawnBurstPx((c.gx + 0.5) * TILE_SIZE, (c.gy + 0.5) * TILE_SIZE, '#fb923c', 6, 0.85, 0);
+        }
+      }
+    }
 
     const blockScorer =
       (bomb.ownerPlayerId ? this.players.find((p) => p.id === bomb.ownerPlayerId) : undefined) ?? this.player;
@@ -7661,6 +7800,9 @@ export class GameSimulation {
       rails: this.rails,
       minecarts: this.minecarts,
       mapProps: this.activeMapProps,
+      propRuntimeStates: this.propRuntimeStates,
+      combatDecals: this.combatDecals,
+      contextualDecorations: this.contextualDecorations,
       sonarPings: this.sonarPings,
       sonarRevealMs: this.sonarRevealMs,
       shakeTrauma: this.shakeTrauma,

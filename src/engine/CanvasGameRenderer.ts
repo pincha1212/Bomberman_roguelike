@@ -111,8 +111,21 @@ import {
   isWaterSurfaceKey,
   type OrthoTileKey,
 } from './orthogonalAutotileAtlas';
-import { drawMapProps2D } from './propSprites';
-import type { MapProp } from '../game/mapProps';
+import {
+  drawCombatDecals2D,
+  drawContextualWallDecorations2D,
+  drawMapProps2D,
+  drawStealthCanopy2D,
+  getLavaBubbleFrames,
+  getWaterRippleFrames,
+} from './propSprites';
+import {
+  getStealthVegetationStateAt,
+  type CombatDecal,
+  type ContextualWallAttachment,
+  type MapProp,
+  type PropRuntimeState,
+} from '../game/mapProps';
 import { getEdgeFamilyFromFloorAndOverlay } from '../game/terrainBarriers';
 
 function drawAtTileRotation2D(ctx: CanvasRenderingContext2D, px: number, py: number, rotation: number, draw: (x: number, y: number) => void): void {
@@ -164,6 +177,10 @@ export interface RenderFrameInput {
   rails?: RailSegment[];
   minecarts?: MinecartEntity[];
   mapProps?: MapProp[];
+  propRuntimeStates?: ReadonlyMap<string, PropRuntimeState>;
+  combatDecals?: CombatDecal[];
+  contextualDecorations?: ContextualWallAttachment[];
+  forceBlastPreview?: boolean;
   sonarPings?: SonarPing[];
   sonarRevealMs?: number;
   shakeTrauma: number;
@@ -1474,6 +1491,10 @@ export class CanvasGameRenderer {
       rails = [],
       minecarts = [],
       mapProps = [],
+      propRuntimeStates,
+      combatDecals = [],
+      contextualDecorations = [],
+      forceBlastPreview = false,
       sonarPings = [],
       sonarRevealMs = 0,
       shakeTrauma,
@@ -1614,7 +1635,16 @@ export class CanvasGameRenderer {
     }
 
     const accessInfo = isPlayingVision
-      ? this.resolveAccessibleMask(tiles, observers, gridRevision, gridW, gridH, voidMask)
+      ? this.resolveAccessibleMask(
+          tiles,
+          observers,
+          gridRevision,
+          gridW,
+          gridH,
+          voidMask,
+          floorSprites,
+          platformOverlays
+        )
       : null;
     const accessMask = accessInfo ? accessInfo.mask : null;
 
@@ -1628,11 +1658,14 @@ export class CanvasGameRenderer {
     // 3. Cached static tiles plus the surrounding architectural void apron.
     ctx.drawImage(this.terrainCanvas, -TERRAIN_PADDING_PX, -TERRAIN_PADDING_PX);
 
-    // 3.05 Subtle lightweight animated flow crests on accessible unbridged water & lava tiles
+    // 3.05 Animated water ripples, shoreline foam, caustics & bubbling lava crusts (active in all quality modes)
     if (floorSprites && floorSprites.length > 0) {
       const flowShift = Math.floor((animTimeMs * 0.016) % 16);
       const pulse = 0.24 + 0.14 * Math.sin(animTimeMs * 0.0045);
+      const rippleFrames = getWaterRippleFrames();
+      const lavaFrames = getLavaBubbleFrames();
       ctx.save();
+      ctx.imageSmoothingEnabled = false;
       for (let gy = 0; gy < gridH; gy++) {
         const fRow = floorSprites[gy];
         if (!fRow) continue;
@@ -1650,6 +1683,57 @@ export class CanvasGameRenderer {
           if (!isWater && !isLava) continue;
           const px = gx * TILE_SIZE;
           const py = gy * TILE_SIZE;
+          const cellHashVal = ((gx * 73 + gy * 139) % 100) / 100;
+
+          if (isWater) {
+            // Crisp shoreline foam where water meets non-water edges
+            const foamAlpha = (0.36 + 0.16 * Math.sin(animTimeMs * 0.0042 + gx * 0.9 + gy * 1.1)).toFixed(3);
+            ctx.fillStyle = `rgba(224, 242, 254, ${foamAlpha})`;
+            const foamWave = Math.sin(animTimeMs * 0.003 + gx * 1.2 + gy * 0.8) > 0 ? 3 : 2;
+            const nIsW = isWaterSurfaceKey(floorSprites[gy - 1]?.[gx] ?? null);
+            const sIsW = isWaterSurfaceKey(floorSprites[gy + 1]?.[gx] ?? null);
+            const wIsW = isWaterSurfaceKey(fRow[gx - 1] ?? null);
+            const eIsW = isWaterSurfaceKey(fRow[gx + 1] ?? null);
+            if (!nIsW) ctx.fillRect(px + 2, py + 1, TILE_SIZE - 4, foamWave);
+            if (!sIsW) ctx.fillRect(px + 2, py + TILE_SIZE - 1 - foamWave, TILE_SIZE - 4, foamWave);
+            if (!wIsW) ctx.fillRect(px + 1, py + 2, foamWave, TILE_SIZE - 4);
+            if (!eIsW) ctx.fillRect(px + TILE_SIZE - 1 - foamWave, py + 2, foamWave, TILE_SIZE - 4);
+
+            // Animated pixel-art ripple ring popping periodically on water cells
+            if (rippleFrames.length > 0 && cellHashVal < 0.38) {
+              const phase = ((animTimeMs * 0.0022 + gx * 0.37 + gy * 0.61) % 3.2);
+              if (phase < 1.2) {
+                const fIdx = Math.min(rippleFrames.length - 1, Math.floor((phase / 1.2) * rippleFrames.length));
+                ctx.globalAlpha = 0.58 * (1 - phase / 1.25);
+                ctx.drawImage(rippleFrames[fIdx], px + 10, py + 10, 28, 28);
+                ctx.globalAlpha = 1;
+              }
+            }
+          } else {
+            // Subtle magma glow rim & animated basalt bubble popping
+            const heatAlpha = (0.28 + 0.16 * Math.sin(animTimeMs * 0.0052 + gx * 1.1 + gy * 0.7)).toFixed(3);
+            ctx.fillStyle = `rgba(251, 146, 60, ${heatAlpha})`;
+            const nIsL = isLavaSurfaceKey(floorSprites[gy - 1]?.[gx] ?? null);
+            const sIsL = isLavaSurfaceKey(floorSprites[gy + 1]?.[gx] ?? null);
+            const wIsL = isLavaSurfaceKey(fRow[gx - 1] ?? null);
+            const eIsL = isLavaSurfaceKey(fRow[gx + 1] ?? null);
+            if (!nIsL) ctx.fillRect(px + 1, py + 1, TILE_SIZE - 2, 2);
+            if (!sIsL) ctx.fillRect(px + 1, py + TILE_SIZE - 3, TILE_SIZE - 2, 2);
+            if (!wIsL) ctx.fillRect(px + 1, py + 1, 2, TILE_SIZE - 2);
+            if (!eIsL) ctx.fillRect(px + TILE_SIZE - 3, py + 1, 2, TILE_SIZE - 2);
+
+            if (lavaFrames.length > 0 && cellHashVal < 0.44) {
+              const phase = ((animTimeMs * 0.0019 + gx * 0.53 + gy * 0.29) % 2.8);
+              if (phase < 1.35) {
+                const fIdx = Math.min(lavaFrames.length - 1, Math.floor((phase / 1.35) * lavaFrames.length));
+                ctx.globalAlpha = 0.85;
+                ctx.drawImage(lavaFrames[fIdx], px + 12, py + 12, 24, 24);
+                ctx.globalAlpha = 1;
+              }
+            }
+          }
+
+          // Smooth directional shimmer crests
           const off = (flowShift + gx * 7 + gy * 11) % 34;
           const off2 = (flowShift + gx * 13 + gy * 5 + 17) % 36;
           ctx.fillStyle = isLava
@@ -1670,9 +1754,21 @@ export class CanvasGameRenderer {
       drawCornerBeaconGlows2D(ctx, gridW, gridH, wallTheme, animTimeMs);
     }
 
-    // 3a.2 Ground-level biome props (flowers, cracked slabs, logs, bones, shells, lava vents)
+    // 3a.15 Persistent combat decals (scorch marks, ash, wood splinters, frost puddles, slag cracks, splashes)
+    if (combatDecals.length > 0) {
+      drawCombatDecals2D(ctx, combatDecals, accessMask, gridW);
+    }
+
+    // 3a.2 Derived contextual wall-face, corner & shoreline attachments (zero storage cost)
+    if (contextualDecorations.length > 0) {
+      drawContextualWallDecorations2D(ctx, contextualDecorations, animTimeMs, accessMask, gridW);
+    }
+
+    // 3a.25 Ground-level & wall-mounted biome props
     if (mapProps.length > 0) {
-      drawMapProps2D(ctx, mapProps, 'ground', animTimeMs, accessMask, gridW);
+      const propOpts = { runtimeStates: propRuntimeStates, forceBlastPreview };
+      drawMapProps2D(ctx, mapProps, 'ground', animTimeMs, accessMask, gridW, propOpts);
+      drawMapProps2D(ctx, mapProps, 'wall', animTimeMs, accessMask, gridW, propOpts);
     }
 
     // 3b. Ground rails, pass-under lanes, conveyor belts, pressure traps, and Trampolines (culled in standby zones)
@@ -2255,7 +2351,11 @@ export class CanvasGameRenderer {
 
     // 11b. Low decorative biome props (lanterns, braziers, crystals, bushes, banners, flags)
     if (mapProps.length > 0) {
-      drawMapProps2D(ctx, mapProps, 'low', animTimeMs, accessMask, gridW);
+      drawMapProps2D(ctx, mapProps, 'low', animTimeMs, accessMask, gridW, {
+        runtimeStates: propRuntimeStates,
+        forceBlastPreview,
+        wallTheme,
+      });
     }
 
     if (phase !== 'title') {
@@ -2302,6 +2402,21 @@ export class CanvasGameRenderer {
           );
         }
 
+        const pCenterGx = Math.floor((bp.x + bp.width * 0.5) / TILE_SIZE);
+        const pCenterGy = Math.floor((bp.y + bp.height * 0.5) / TILE_SIZE);
+        const stealthCover =
+          bomberFloor === 0 && propRuntimeStates
+            ? getStealthVegetationStateAt(propRuntimeStates, pCenterGx, pCenterGy)
+            : null;
+        if (stealthCover) {
+          if (isPrimaryOrAlly) {
+            pAlpha *= 0.84;
+          } else {
+            // Rivals are softly concealed inside foliage; rustling leaves betray moving players
+            pAlpha *= stealthCover.rustleTimerMs > 0 ? 0.44 : 0.18;
+          }
+        }
+
         if (pAlpha <= 0.02) continue;
 
         if (!bp.ridingMinecartId) {
@@ -2339,6 +2454,14 @@ export class CanvasGameRenderer {
           }
         }
       }
+    }
+
+    // 12a. Front stealth vegetation canopy (clipped bottom ~64% so enemy tops peek out & bosses tower above)
+    if (mapProps.length > 0 && !forceBlastPreview) {
+      drawStealthCanopy2D(ctx, mapProps, animTimeMs, accessMask, gridW, {
+        runtimeStates: propRuntimeStates,
+        wallTheme,
+      });
     }
 
     // 12b. Elevated pass-under viaduct bridge spans + elevated/airborne Minecarts
@@ -2539,7 +2662,9 @@ export class CanvasGameRenderer {
     gridRevision: number,
     gridW: number,
     gridH: number,
-    voidMask?: boolean[][]
+    voidMask?: boolean[][],
+    floorSprites?: (AnyFloorTileKey | null)[][],
+    platformOverlays?: (OrthoTileKey | null)[][]
   ): { mask: Uint8Array; accessibleCount: number } {
     const total = gridW * gridH;
     const obsKey = computeObserverTileKey(observers);
@@ -2566,6 +2691,12 @@ export class CanvasGameRenderer {
 
     const res = computeAccessibleTileMask(tiles, observers, {
       voidMask,
+      isVoidBridged:
+        floorSprites || platformOverlays
+          ? (gx, gy) =>
+              isBridgeFloorKey(floorSprites?.[gy]?.[gx] ?? null) ||
+              isBridgeFloorKey(platformOverlays?.[gy]?.[gx] ?? null)
+          : undefined,
       outMask: this.accessibleMaskBuf,
       queueBuf: this.accessibleQueueBuf,
     });

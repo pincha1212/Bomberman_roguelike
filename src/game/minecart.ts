@@ -15,7 +15,10 @@ import {
   ORTHO_DIR_N,
   ORTHO_DIR_S,
   ORTHO_DIR_W,
+  isWalkableCrossingKey,
+  isWaterSurfaceKey,
   resolveOrthoAutotile,
+  type OrthoTileKey,
   type ResolvedOrthoTile,
 } from '../engine/orthogonalAutotileAtlas';
 
@@ -59,6 +62,32 @@ export function getEditorRailPorts(rail:CustomRailTile):Direction[]{
  // Base fork matches editor glyph '┬' (down/left/right) and railDirectionsToEditorPiece rotation table.
  const base:Direction[]=rail.kind==='curve'?['up','right']:['down','left','right'];
  return base.map(d=>rotateRailDirection(d,rail.rotation));
+}
+export function pickRailWaterPlankKey(rail: CustomRailTile): OrthoTileKey {
+  const ports = getEditorRailPorts(rail);
+  const horiz = ports.includes('left') || ports.includes('right');
+  const vert = ports.includes('up') || ports.includes('down');
+  return vert && !horiz ? 'pathBridge_7' : 'pathBridge_6';
+}
+export function ensureWaterRailsHaveWalkablePlanks(params: {
+  rails: readonly CustomRailTile[];
+  voidMask?: readonly (readonly boolean[])[];
+  floorTiles: readonly (readonly (string | null)[])[];
+  platformOverlays: (OrthoTileKey | null)[][];
+}): boolean {
+  const { rails, voidMask, floorTiles, platformOverlays } = params;
+  let changed = false;
+  for (const rail of rails) {
+    if (voidMask?.[rail.gy]?.[rail.gx]) continue;
+    const fk = floorTiles[rail.gy]?.[rail.gx] ?? null;
+    const ok = platformOverlays[rail.gy]?.[rail.gx] ?? null;
+    if (isWaterSurfaceKey(fk) && !isWalkableCrossingKey(ok)) {
+      if (!platformOverlays[rail.gy]) continue;
+      platformOverlays[rail.gy][rail.gx] = pickRailWaterPlankKey(rail);
+      changed = true;
+    }
+  }
+  return changed;
 }
 export function directionsToOrthoMask(directions:readonly Direction[]):number{
  let mask=0;

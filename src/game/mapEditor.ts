@@ -4,6 +4,7 @@ import {
   areOrthoFamiliesCompatible,
   buildEffectiveEdgeGrid,
   buildEffectivePlatformGrid,
+  canPlaceBridgeOverSurface,
   canonicalizePlatformOverlayKey,
   computeOrthoAutotileUpdates,
   computeOrthoBoardReconnectUpdates,
@@ -15,15 +16,21 @@ import {
   isBridgeFloorKey,
   isEdgeAutotileFamily,
   isHazardousFloorKey,
+  isLavaSurfaceKey,
   isOrthoStraightKey,
   isPavingFloorKey,
   isPlatformFamily,
   isPreservableEdgeKey,
   isPreservableOverlayKey,
   isRailedPlatformKey,
+  isStoneBridgeOrStairKey,
+  isWalkableCrossingKey,
+  isWaterSurfaceKey,
+  isWoodBridgeOrStairKey,
   isWoodStairsFloorKey,
   resolveOrthoAutotile,
   resolveOrthoBlobAutotile,
+  WOOD_ON_LAVA_BRIDGE_NOTICE,
   type OrthoAutotileFamily,
   type OrthoTileKey,
 } from '../engine/orthogonalAutotileAtlas';
@@ -34,6 +41,7 @@ import {
 } from './dungeon';
 import {
   directionsToOrthoMask,
+  ensureWaterRailsHaveWalkablePlanks,
   getEditorRailPorts,
 } from './minecart';
 import { isValidFloorBiomeId } from './floorBiomePalette';
@@ -82,13 +90,31 @@ import {
   sanitizeEdgeStairsGrid,
 } from './terrainBarriers';
 import {
+  MAP_PROPS_CATALOG,
+  MAX_MAP_PROPS,
   autoDecorateMap,
   isMapPropKind,
   sanitizeMapProps,
+  type AutoDecorateLayerScope,
   type MapProp,
   type MapPropKind,
+  type PropDensityLevel,
 } from './mapProps';
 import { normalizeMatchRuleset, type MatchRulesetConfig } from './modes';
+import {
+  ROOM_COMPOSITION_OPTIONS,
+  ROOM_CONNECTOR_OPTIONS,
+  generateConnectedRoomsLayout,
+  type RoomCompositionArchetype,
+  type RoomConnectorKind,
+} from './roomDungeonGenerator';
+
+export {
+  ROOM_COMPOSITION_OPTIONS,
+  ROOM_CONNECTOR_OPTIONS,
+  type RoomCompositionArchetype,
+  type RoomConnectorKind,
+};
 
 export {
   MAP_GENERATION_STYLES,
@@ -2060,13 +2086,20 @@ export interface RandomGenerationLayers {
   shapeAndSize?: boolean;
   shapePreset?: MapShapePreset | 'auto';
   rooms?: number | 'auto';
+  /** Generates isolated rooms suspended over void chasms connected by stone bridges or stairs. */
+  connectedRooms?: boolean;
+  /** Connector style when `connectedRooms` is active (`mixed`, `stone_bridge`, `stone_stairs`, `wood_stairs`). */
+  connectorKind?: RoomConnectorKind;
+  /** Spatial composition archetype when `connectedRooms` is active. */
+  composition?: RoomCompositionArchetype;
 }
 
 /**
  * Regenerates any chosen combination of layers (`floors`, `walls`, `blocks`, `rails`, `decorate`,
- * `shapePreset`, `rooms`, and optionally `shapeAndSize` to vary arena dimensions & silhouette):
+ * `shapePreset`, `rooms`, `connectedRooms`, `connectorKind`, and optionally `shapeAndSize` to vary arena dimensions & silhouette):
  * - Unselected layers keep their existing tiles/floors intact.
  * - Generates coherent multi-zone districts with 47-tile autotile borders & stair connectors.
+ * - When `connectedRooms` is active, carves separate rooms linked by stone bridges or stairs across void gaps.
  * - When `rails` is active, builds organic, large meandering minecart tracks with curves, forks & boost pads.
  */
 export function generateRandomMapLayers(
@@ -2083,12 +2116,76 @@ export function generateRandomMapLayers(
     !layers.rails &&
     !layers.decorate &&
     !layers.shapeAndSize &&
+    !layers.connectedRooms &&
     !hasExplicitShape
   ) {
     return map;
   }
 
   const effectiveSeed = seedInput ?? `${Date.now()}:${Math.floor(Math.random() * 1_000_000)}`;
+
+  // Connected multi-room dungeon mode: distinct rooms linked via stone bridges or stairs over abyss void
+  if (layers.connectedRooms) {
+    const requestedRooms =
+      typeof layers.rooms === 'number' && Number.isFinite(layers.rooms) && layers.rooms >= 2
+        ? Math.min(12, Math.max(2, Math.round(layers.rooms)))
+        : 4;
+    const minW = requestedRooms >= 9 ? 35 : requestedRooms >= 6 ? 31 : 25;
+    const minH = requestedRooms >= 9 ? 27 : requestedRooms >= 6 ? 25 : 21;
+    const targetW = layers.shapeAndSize ? Math.max(minW, Math.min(41, 25 + (hashSeed(`${String(effectiveSeed)}|rw`) % 13))) : Math.max(minW, map.width);
+    const targetH = layers.shapeAndSize ? Math.max(minH, Math.min(31, 21 + (hashSeed(`${String(effectiveSeed)}|rh`) % 9))) : Math.max(minH, map.height);
+
+    const activeWallTheme: WallThemeId = map.wallTheme ?? 'stone';
+    const layout = generateConnectedRoomsLayout({
+      width: targetW,
+      height: targetH,
+      targetRooms: requestedRooms,
+      connectorKind: layers.connectorKind ?? 'mixed',
+      composition: layers.composition ?? 'auto',
+      style,
+      wallTheme: activeWallTheme,
+      seed: effectiveSeed,
+      includeBlocks: layers.blocks,
+      addLoops: requestedRooms >= 4,
+      allowBiomeHazards: true,
+    });
+
+    let roomMap: CustomMapData = {
+      ...map,
+      width: layout.width,
+      height: layout.height,
+      tiles: layout.tiles,
+      rotations: layout.rotations,
+      floorTiles: layout.floorTiles,
+      floorRotations: layout.floorRotations,
+      platformOverlays: compactPlatformOverlays(layout.platformOverlays),
+      edgeStairs: undefined,
+      voidMask: layout.voidMask,
+      rails: [],
+      customSpawns: layout.spawnPoints.length > 0 ? layout.spawnPoints : undefined,
+      wallTheme: layout.wallTheme,
+      wallThemes: undefined,
+      props: undefined,
+      conveyors: undefined,
+      traps: undefined,
+    };
+
+    if (layers.decorate) {
+      const blockedCells: GridPoint[] = [];
+      for (const room of layout.rooms) {
+        for (const d of room.doorways) blockedCells.push(d);
+      }
+      for (const corr of layout.corridors) {
+        for (const c of corr.cells) blockedCells.push(c);
+      }
+      roomMap = autoDecorateCustomMap(roomMap, hashSeed(`${String(effectiveSeed)}|deco`), {
+        density: 'medium',
+        layerScope: 'all',
+        blockedCells,
+      });
+    }
+    return roomMap;
+  }
   let baseMap = map;
 
   if (layers.shapeAndSize) {
@@ -2371,20 +2468,32 @@ export function createMapFromGameLevel(
   const platformOverlaysRaw: (OrthoTileKey | null)[][] = generated.platformOverlays
     ? generated.platformOverlays.map((row) => [...row])
     : createEmptyPlatformOverlayGrid(width, height);
-  const platformOverlays = compactPlatformOverlays(platformOverlaysRaw);
 
   const rails: CustomRailTile[] = (generated.rails ?? [])
-    .filter(
-      (r) =>
-        r.gx > 0 &&
-        r.gy > 0 &&
-        r.gx < width - 1 &&
-        r.gy < height - 1 &&
-        !isVoidCell(voidMask, r.gx, r.gy) &&
-        tiles[r.gy]?.[r.gx] === TileType.EMPTY &&
-        !isHazardousFloorKey(floorTiles[r.gy]?.[r.gx] ?? null, platformOverlaysRaw[r.gy]?.[r.gx] ?? null)
-    )
+    .filter((r) => {
+      if (
+        r.gx <= 0 ||
+        r.gy <= 0 ||
+        r.gx >= width - 1 ||
+        r.gy >= height - 1 ||
+        isVoidCell(voidMask, r.gx, r.gy) ||
+        tiles[r.gy]?.[r.gx] !== TileType.EMPTY
+      ) {
+        return false;
+      }
+      const fk = floorTiles[r.gy]?.[r.gx] ?? null;
+      const ok = platformOverlaysRaw[r.gy]?.[r.gx] ?? null;
+      return !(isLavaSurfaceKey(fk) && !isStoneBridgeOrStairKey(ok));
+    })
     .map((r) => ({ ...r }));
+
+  ensureWaterRailsHaveWalkablePlanks({
+    rails,
+    voidMask,
+    floorTiles,
+    platformOverlays: platformOverlaysRaw,
+  });
+  const platformOverlays = compactPlatformOverlays(platformOverlaysRaw);
 
   const wallThemes = generated.wallThemes
     ? compactWallThemes(generated.wallThemes.map((row) => [...row]))
@@ -2767,6 +2876,12 @@ export function normalizeCustomMapData(value: unknown): CustomMapData | null {
       rotation: r.rotation as TileRotation,
     });
   }
+  ensureWaterRailsHaveWalkablePlanks({
+    rails,
+    voidMask,
+    floorTiles,
+    platformOverlays,
+  });
 
   let customSpawns: GridPoint[] | undefined = undefined;
   const rawSpawns = (c as { customSpawns?: unknown }).customSpawns;
@@ -3026,6 +3141,7 @@ export interface MapEditorCellActionOptions {
   selectedFloorKey?: AnyFloorTileKey;
   selectedFloorTheme?: WallThemeId;
   selectedPropKind?: MapPropKind;
+  selectedPropBrushSize?: 1 | 3 | 5;
   selectedConveyorDir?: Direction;
   selectedConveyorSpeed?: number;
   selectedTrapKind?: PressureTrapKind;
@@ -3036,8 +3152,17 @@ export interface MapEditorCellActionOptions {
   isInitialClick?: boolean;
 }
 
-export function autoDecorateCustomMap(map: CustomMapData, seed?: number): CustomMapData {
-  const props = autoDecorateMap(map, seed);
+export function autoDecorateCustomMap(
+  map: CustomMapData,
+  seed?: number,
+  options?: { density?: PropDensityLevel; layerScope?: AutoDecorateLayerScope; blockedCells?: readonly GridPoint[] }
+): CustomMapData {
+  const props = autoDecorateMap(map, seed, {
+    density: options?.density,
+    layerScope: options?.layerScope,
+    existingProps: map.props,
+    blockedCells: options?.blockedCells,
+  });
   return {
     ...map,
     props: props.length > 0 ? props : undefined,
@@ -3186,20 +3311,81 @@ export function applyMapEditorCellAction(
   if (mode === 'prop') {
     const kind = opts.selectedPropKind;
     if (!kind || !isMapPropKind(kind)) return { next: null };
-    if (x <= 0 || y <= 0 || x >= current.width - 1 || y >= current.height - 1) {
-      return { next: null, notice: 'No se pueden colocar decoraciones en el borde exterior.' };
+    const def = MAP_PROPS_CATALOG[kind];
+    const brushSize: 1 | 3 | 5 = opts.selectedPropBrushSize ?? 1;
+    const radius = Math.floor(brushSize / 2);
+
+    const canPlacePropAt = (cx: number, cy: number): boolean => {
+      if (cx < 0 || cy < 0 || cx >= current.width || cy >= current.height) return false;
+      if (current.voidMask[cy]?.[cx]) return false;
+      const t = current.tiles[cy]?.[cx];
+      if (def.wallMountable) {
+        return t === TileType.WALL || t === TileType.EMPTY;
+      }
+      if (cx <= 0 || cy <= 0 || cx >= current.width - 1 || cy >= current.height - 1) return false;
+      if (t !== TileType.EMPTY) return false;
+      const fk = current.floorTiles[cy]?.[cx] ?? null;
+      const ok = current.platformOverlays?.[cy]?.[cx] ?? null;
+      if (isHazardousFloorKey(fk, ok)) {
+        return Boolean(def.waterAllowed && isWaterSurfaceKey(fk) && !ok);
+      }
+      return true;
+    };
+
+    if (brushSize === 1) {
+      if (!canPlacePropAt(x, y)) {
+        return {
+          next: null,
+          notice: def.wallMountable
+            ? 'Este adorno va sobre muros o casillas vacías (no en abismo).'
+            : def.waterAllowed
+              ? 'Este adorno va sobre agua o casillas transitables vacías.'
+              : 'Las decoraciones solo van en casillas transitables vacías.',
+        };
+      }
+      const prevProps = current.props ?? [];
+      const existing = prevProps.find((p) => p.gx === x && p.gy === y);
+      if (existing && existing.kind === kind) return { next: null };
+      if (!existing && prevProps.length >= MAX_MAP_PROPS) {
+        return { next: null, notice: `Límite máximo alcanzado (${MAX_MAP_PROPS} decoraciones).` };
+      }
+      const nextProps: MapProp[] = [
+        ...prevProps.filter((p) => !(p.gx === x && p.gy === y)),
+        { gx: x, gy: y, kind, variant: (x * 7 + y * 13) % 4 },
+      ];
+      return { next: { ...current, props: nextProps } };
     }
-    if (cellIsVoid || current.tiles[y][x] !== TileType.EMPTY) {
-      return { next: null, notice: 'Las decoraciones solo van en casillas transitables vacías.' };
-    }
+
+    // Scatter brush (3x3 or 5x5)
     const prevProps = current.props ?? [];
-    const existing = prevProps.find((p) => p.gx === x && p.gy === y);
-    if (existing && existing.kind === kind) return { next: null };
-    const nextProps: MapProp[] = [
-      ...prevProps.filter((p) => !(p.gx === x && p.gy === y)),
-      { gx: x, gy: y, kind, variant: (x * 7 + y * 13) % 4 },
-    ];
-    return { next: { ...current, props: nextProps } };
+    const byKey = new Map<string, MapProp>();
+    for (const p of prevProps) byKey.set(`${p.gx},${p.gy}`, p);
+    const keepChance = brushSize === 3 ? 0.55 : 0.36;
+    let changed = 0;
+
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        const cx = x + dx;
+        const cy = y + dy;
+        if (!canPlacePropAt(cx, cy)) continue;
+        // Skip spawn tiles when scattering non-wall props
+        if (!def.wallMountable && isMapSpawnSafeTile(cx, cy, current.tiles, current.voidMask, current.customSpawns)) {
+          continue;
+        }
+        const isCenter = dx === 0 && dy === 0;
+        const h = (((cx * 374761393 + cy * 668265263 + kind.length * 1442695041) >>> 0) % 1000) / 1000;
+        if (!isCenter && h > keepChance) continue;
+        const key = `${cx},${cy}`;
+        const existing = byKey.get(key);
+        if (existing && existing.kind === kind) continue;
+        if (!existing && byKey.size >= MAX_MAP_PROPS) break;
+        byKey.set(key, { gx: cx, gy: cy, kind, variant: (cx * 7 + cy * 13) % 4 });
+        changed += 1;
+      }
+    }
+
+    if (changed === 0) return { next: null };
+    return { next: { ...current, props: Array.from(byKey.values()) } };
   }
 
   if (mode === 'eraseProp') {
@@ -3471,6 +3657,68 @@ export function applyMapEditorCellAction(
     const isBlockedForFloor = placingBridgeOnVoid
       ? (cx: number, cy: number) => (cx === x && cy === y ? false : current.tiles[cy]?.[cx] === TileType.WALL)
       : isBlockedWall;
+
+    // Enforce bridge material rule: wood burns on lava (both directions checked cleanly).
+    if (paintingPlatform) {
+      const check = canPlaceBridgeOverSurface(selectedFloorKey, existingFloor);
+      if (!check.allowed) {
+        return { next: null, notice: check.reason ?? WOOD_ON_LAVA_BRIDGE_NOTICE };
+      }
+      // Preserve animated water/lava river tile underneath when placing a valid bridge/stair overlay
+      if (
+        existingOverlay === null &&
+        (isWaterSurfaceKey(existingFloor) || isLavaSurfaceKey(existingFloor)) &&
+        !cellIsVoid
+      ) {
+        const floorTiles = current.floorTiles.map((row) => [...row]);
+        const floorRotations = current.floorRotations.map((row) => [...row]);
+        const platformOverlays = clonePlatformOverlayGrid(current);
+        let chosenOverlay: OrthoTileKey = selectedFloorKey as OrthoTileKey;
+        if (targetFamily) {
+          const eff = buildEffectivePlatformGrid(floorTiles, platformOverlays);
+          const isExplicitShape = !isOrthoStraightKey(selectedFloorKey);
+          const updates = computeOrthoAutotileUpdates(
+            eff,
+            x,
+            y,
+            targetFamily,
+            current.voidMask,
+            {
+              floorRotations,
+              isBlockedCell: isBlockedForFloor,
+              preferredKey: selectedFloorKey,
+              preferredRotation: rotation,
+              forceExactPiece: isExplicitShape,
+            }
+          );
+          for (const u of updates) {
+            if (u.gx === x && u.gy === y) {
+              chosenOverlay = u.key;
+              floorRotations[y][x] = u.rotation;
+            } else if (
+              platformOverlays[u.gy]?.[u.gx] &&
+              getOrthoFamilyFromKey(platformOverlays[u.gy][u.gx]) === targetFamily
+            ) {
+              platformOverlays[u.gy][u.gx] = u.key;
+            }
+          }
+        }
+        platformOverlays[y][x] = chosenOverlay;
+        return {
+          next: {
+            ...current,
+            floorTiles,
+            floorRotations,
+            platformOverlays: compactPlatformOverlays(platformOverlays),
+          },
+        };
+      }
+    } else if (
+      isLavaSurfaceKey(selectedFloorKey) &&
+      (isWoodBridgeOrStairKey(activeRailingKey) || isWoodBridgeOrStairKey(existingOverlay) || isWoodBridgeOrStairKey(existingFloor))
+    ) {
+      return { next: null, notice: WOOD_ON_LAVA_BRIDGE_NOTICE };
+    }
 
     // Case A: Painting a non-platform floor inside an existing railed structure or terrain border
     if (!paintingPlatform && !paintingEdgeOrBorder && preserveRailings && activeRailingKey !== null) {
@@ -3936,6 +4184,14 @@ export function applyMapEditorCellAction(
         );
       }
 
+      if (current.rails.length > 0) {
+        ensureWaterRailsHaveWalkablePlanks({
+          rails: current.rails,
+          voidMask: current.voidMask,
+          floorTiles,
+          platformOverlays: platformOverlaysBase,
+        });
+      }
       const compactedOverlays = compactPlatformOverlays(platformOverlaysBase);
       if (placingBridgeOnVoid && current.tiles[y][x] === TileType.WALL) {
         const tiles = current.tiles.map((row, ry) => (ry === y ? [...row] : row));
@@ -3985,8 +4241,17 @@ export function applyMapEditorCellAction(
       );
     }
 
+    const waterPlanked =
+      current.rails.length > 0 &&
+      ensureWaterRailsHaveWalkablePlanks({
+        rails: current.rails,
+        voidMask: current.voidMask,
+        floorTiles,
+        platformOverlays: platformOverlaysBase,
+      });
+
     const reopenedVoid = placingBridgeOnVoid && current.tiles[y][x] === TileType.WALL;
-    if (!changedCell && !neighborsUpdated && !reopenedVoid) return { next: null };
+    if (!changedCell && !neighborsUpdated && !reopenedVoid && !waterPlanked) return { next: null };
 
     const compactedOverlays = compactPlatformOverlays(platformOverlaysBase);
     if (reopenedVoid) {
@@ -4071,11 +4336,17 @@ export function applyMapEditorCellAction(
     if (current.tiles[y][x] !== TileType.EMPTY) {
       return { next: null, notice: 'Los rieles se colocan sobre suelo libre o puentes.' };
     }
+    const fk = current.floorTiles[y]?.[x] ?? null;
+    const ok = current.platformOverlays?.[y]?.[x] ?? null;
+    if (isLavaSurfaceKey(fk) && !isStoneBridgeOrStairKey(ok)) {
+      return { next: null, notice: 'Los rieles no van sobre lava sin puente de piedra.' };
+    }
     if (
       !autoConnectRails &&
       existingRail &&
       existingRail.kind === selectedRail &&
-      existingRail.rotation === rotation
+      existingRail.rotation === rotation &&
+      !(isWaterSurfaceKey(fk) && !isWalkableCrossingKey(ok))
     ) {
       return { next: null };
     }
@@ -4086,7 +4357,15 @@ export function applyMapEditorCellAction(
     const nextRails = autoConnectRails
       ? autoConnectCustomRails(nextRailsRaw, { x, y })
       : nextRailsRaw;
+    const platformOverlays = clonePlatformOverlayGrid(current);
+    const convertedWater = ensureWaterRailsHaveWalkablePlanks({
+      rails: nextRails,
+      voidMask: current.voidMask,
+      floorTiles: current.floorTiles,
+      platformOverlays,
+    });
     const unchanged =
+      !convertedWater &&
       nextRails.length === current.rails.length &&
       nextRails.every((nr) => {
         const prev = current.rails.find((r) => r.gx === nr.gx && r.gy === nr.gy);
@@ -4097,7 +4376,13 @@ export function applyMapEditorCellAction(
       next: {
         ...current,
         rails: nextRails,
+        ...(convertedWater
+          ? { platformOverlays: compactPlatformOverlays(platformOverlays) }
+          : {}),
       },
+      ...(convertedWater
+        ? { notice: 'Riel sobre agua convertido automáticamente en paso transitable.' }
+        : {}),
     };
   }
 
@@ -4641,7 +4926,9 @@ export function generateRandomRailNetwork(
     if (isVoidCell(map.voidMask, x, y) && !isCellVoidBridged(map, x, y)) return false;
     if (tiles[y]?.[x] === TileType.WALL) return false;
     if (spawnSafeKeys.has(`${x},${y}`)) return false;
-    if (isHazardousFloorKey(map.floorTiles[y]?.[x] ?? null, map.platformOverlays?.[y]?.[x] ?? null)) {
+    const fk = map.floorTiles[y]?.[x] ?? null;
+    const ok = map.platformOverlays?.[y]?.[x] ?? null;
+    if (isLavaSurfaceKey(fk) && !isStoneBridgeOrStairKey(ok)) {
       return false;
     }
     return true;
@@ -4771,10 +5058,20 @@ export function generateRandomRailNetwork(
     rotation: 0,
   }));
   const rails = autoConnectCustomRails(rawRails);
+  const platformOverlays = clonePlatformOverlayGrid(map);
+  const bridgedWater = ensureWaterRailsHaveWalkablePlanks({
+    rails,
+    voidMask: map.voidMask,
+    floorTiles: map.floorTiles,
+    platformOverlays,
+  });
   return {
     ...map,
     tiles,
     rails,
+    ...(bridgedWater
+      ? { platformOverlays: compactPlatformOverlays(platformOverlays) }
+      : {}),
   };
 }
 
@@ -4801,7 +5098,9 @@ export function generatePerimeterRailLoop(map: CustomMapData): BulkEditResult {
   for (const pt of coords) {
     if (isVoidCell(map.voidMask, pt.x, pt.y) && !isCellVoidBridged(map, pt.x, pt.y)) continue;
     if (tiles[pt.y]?.[pt.x] === TileType.WALL) continue;
-    if (isHazardousFloorKey(map.floorTiles[pt.y]?.[pt.x] ?? null, map.platformOverlays?.[pt.y]?.[pt.x] ?? null)) continue;
+    const fk = map.floorTiles[pt.y]?.[pt.x] ?? null;
+    const ok = map.platformOverlays?.[pt.y]?.[pt.x] ?? null;
+    if (isLavaSurfaceKey(fk) && !isStoneBridgeOrStairKey(ok)) continue;
     if (isMapSpawnSafeTile(pt.x, pt.y, tiles, map.voidMask, map.customSpawns)) continue;
     const key = `${pt.x},${pt.y}`;
     if (railSet.has(key)) continue;
@@ -4822,8 +5121,22 @@ export function generatePerimeterRailLoop(map: CustomMapData): BulkEditResult {
 
   const kept = map.rails.filter((r) => !railSet.has(`${r.gx},${r.gy}`));
   const rails = autoConnectCustomRails([...kept, ...added]);
+  const platformOverlays = clonePlatformOverlayGrid(map);
+  const bridgedWater = ensureWaterRailsHaveWalkablePlanks({
+    rails,
+    voidMask: map.voidMask,
+    floorTiles: map.floorTiles,
+    platformOverlays,
+  });
   return {
-    next: { ...map, tiles, rails },
+    next: {
+      ...map,
+      tiles,
+      rails,
+      ...(bridgedWater
+        ? { platformOverlays: compactPlatformOverlays(platformOverlays) }
+        : {}),
+    },
     count: added.length,
     notice: `¡Circuito de rieles creado con ${added.length} vías y ${boostCount} impulsores!`,
   };

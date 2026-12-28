@@ -1352,6 +1352,62 @@ export function isHazardousFloorKey(
   return isWaterSurfaceKey(floorKey) || isLavaSurfaceKey(floorKey);
 }
 
+export type BridgeMaterial = 'stone' | 'wood';
+
+export const WOOD_ON_LAVA_BRIDGE_NOTICE =
+  'Los puentes de madera se queman sobre la lava; usá puente o escalera de piedra.';
+
+/**
+ * Classifies a bridge, plank, or stair key by its real atlas material:
+ * - `stone`: `pathBridge_8..10`, `pathStairs_*`, `pathPaving_*` (fireproof — safe on lava & water)
+ * - `wood`: `pathBridge_0..7`, `pathBridge_m_*`, `pathWoodStairs_*`, `wood_*` (burns on lava!)
+ */
+export function getBridgeMaterial(key: string | null | undefined): BridgeMaterial | null {
+  if (typeof key !== 'string') return null;
+  if (
+    key === 'pathBridge_8' ||
+    key === 'pathBridge_9' ||
+    key === 'pathBridge_10' ||
+    key.startsWith('pathStairs_')
+  ) {
+    return 'stone';
+  }
+  if (
+    key.startsWith('pathBridge_') ||
+    key.startsWith('pathWoodStairs_') ||
+    key.startsWith('wood_')
+  ) {
+    return 'wood';
+  }
+  return null;
+}
+
+export function isWoodBridgeOrStairKey(key: string | null | undefined): boolean {
+  return getBridgeMaterial(key) === 'wood';
+}
+
+export function isStoneBridgeOrStairKey(key: string | null | undefined): boolean {
+  return getBridgeMaterial(key) === 'stone';
+}
+
+/**
+ * Single source of truth for bridge placement over any terrain surface.
+ * - Over lava (`pathLava_*`, `pathFill_12`, `pathFill_13`, `lava_*`): ONLY `stone` crossings are allowed.
+ * - Over water (`pathWater_*`, `pathFill_9`, `pathFill_10`, `water_*`): both `stone` and `wood` are allowed.
+ * - Over void, dry floor, or terrace: both `stone` and `wood` are allowed.
+ */
+export function canPlaceBridgeOverSurface(
+  bridgeKey: string | null | undefined,
+  surfaceFloorKey: string | null | undefined
+): { allowed: boolean; reason?: string } {
+  if (!bridgeKey) return { allowed: true };
+  const mat = getBridgeMaterial(bridgeKey);
+  if (mat === 'wood' && isLavaSurfaceKey(surfaceFloorKey)) {
+    return { allowed: false, reason: WOOD_ON_LAVA_BRIDGE_NOTICE };
+  }
+  return { allowed: true };
+}
+
 export function isImpassableOrthoCategory(category: OrthoTileCategory): boolean {
   return category === 'pathWater' || category === 'pathLava';
 }

@@ -8,9 +8,9 @@ import {
 } from './biomeWeather';
 import { VALID_WALL_THEMES } from './floorBiomePalette';
 
-test('biomeWeather covers all 7 biomes with quality-gated particle budgets', () => {
-  assert.equal(getBiomeWeatherParticleCount('low'), 0);
-  assert.ok(getBiomeWeatherParticleCount('medium') > 0);
+test('biomeWeather covers all 7 biomes with active particle budgets in all quality modes', () => {
+  assert.ok(getBiomeWeatherParticleCount('low') > 0);
+  assert.ok(getBiomeWeatherParticleCount('medium') > getBiomeWeatherParticleCount('low'));
   assert.ok(getBiomeWeatherParticleCount('high') > getBiomeWeatherParticleCount('medium'));
 
   for (const biome of VALID_WALL_THEMES) {

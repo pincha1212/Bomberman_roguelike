@@ -628,6 +628,7 @@ export function computeAccessibleTileMask(
   observers: readonly Pick<VisionObserver, 'x' | 'y'>[],
   options: {
     voidMask?: readonly (readonly boolean[])[];
+    isVoidBridged?: (gx: number, gy: number) => boolean;
     outMask?: Uint8Array;
     queueBuf?: Int32Array;
   } = {}
@@ -650,11 +651,12 @@ export function computeAccessibleTileMask(
       ? options.queueBuf
       : new Int32Array(total);
   const voidMask = options.voidMask;
+  const isVoidBridged = options.isVoidBridged;
   const isOpenTile = (gx: number, gy: number): boolean => {
     if (gx < 0 || gy < 0 || gx >= gridW || gy >= gridH) return false;
     const t = tiles[gy]?.[gx];
     if (t === undefined || t === TileType.WALL || t === TileType.BLOCK) return false;
-    if (voidMask?.[gy]?.[gx]) return false;
+    if (voidMask?.[gy]?.[gx] && !isVoidBridged?.(gx, gy)) return false;
     return true;
   };
 

@@ -3,9 +3,17 @@ import assert from 'node:assert/strict';
 import {
   MAP_PROP_ORDER,
   MAP_PROPS_CATALOG,
+  MAX_COMBAT_DECALS,
   autoDecorateMap,
+  computeContextualWallDecorations,
+  createPropRuntimeStates,
   isMapPropKind,
+  pushCombatDecal,
+  reactPropsToBlast,
+  rustlePropsNearEntity,
   sanitizeMapProps,
+  tickPropRuntimeStates,
+  type CombatDecal,
 } from './mapProps';
 import { TileType } from './types';
 
@@ -23,10 +31,11 @@ function makeSimpleArena(width = 15, height = 13) {
   const voidMask = Array.from({ length: height }, () =>
     Array.from({ length: width }, () => false)
   );
-  // Carve one void cell and one lava hazard cell to verify auto-decorate skips them
+  // Carve one void cell, one lava cell, and one water cell to verify rules
   voidMask[5][5] = true;
   tiles[5][5] = TileType.WALL;
   floorTiles[3][5] = 'lava_0';
+  floorTiles[7][7] = 'water_0';
   const rails = [{ gx: 7, gy: 5, kind: 'straight' as const, rotation: 0 as const }];
   return {
     name: 'Test Arena',
@@ -40,19 +49,21 @@ function makeSimpleArena(width = 15, height = 13) {
   };
 }
 
-test('MAP_PROPS_CATALOG exposes exactly 20 valid biome props', () => {
-  assert.equal(MAP_PROP_ORDER.length, 20);
+test('MAP_PROPS_CATALOG exposes exactly 40 valid biome props with blast reactions', () => {
+  assert.equal(MAP_PROP_ORDER.length, 40);
   for (const kind of MAP_PROP_ORDER) {
     assert.equal(isMapPropKind(kind), true);
-    assert.ok(MAP_PROPS_CATALOG[kind].label.length > 0);
-    assert.ok(MAP_PROPS_CATALOG[kind].biomes.length > 0);
+    const def = MAP_PROPS_CATALOG[kind];
+    assert.ok(def.label.length > 0);
+    assert.ok(def.biomes.length > 0);
+    assert.ok(def.blastReaction);
   }
   assert.equal(isMapPropKind('invalid_prop'), false);
 });
 
-test('autoDecorateMap never places props on walls, voids, hazards, rails, or spawns', () => {
+test('autoDecorateMap respects wallMountable, water lilypads, voids, lava, rails, and spawns', () => {
   const arena = makeSimpleArena();
-  const props = autoDecorateMap(arena, 42);
+  const props = autoDecorateMap(arena, 42, { density: 'medium', layerScope: 'all' });
   assert.ok(props.length >= 6, `Expected at least 6 props, got ${props.length}`);
 
   const spawns = [
@@ -68,17 +79,42 @@ test('autoDecorateMap never places props on walls, voids, hazards, rails, or spa
     assert.equal(seen.has(key), false, `Duplicate prop at ${key}`);
     seen.add(key);
     assert.equal(arena.voidMask[p.gy][p.gx], false);
-    assert.equal(arena.tiles[p.gy][p.gx], TileType.EMPTY);
-    assert.notEqual(arena.floorTiles[p.gy][p.gx], 'lava_0');
-    assert.equal(
-      arena.rails.some((r) => r.gx === p.gx && r.gy === p.gy),
-      false
-    );
-    assert.equal(
-      spawns.some((sp) => sp.x === p.gx && sp.y === p.gy),
-      false
-    );
+    const def = MAP_PROPS_CATALOG[p.kind];
+    if (def.wallMountable) {
+      assert.ok(
+        arena.tiles[p.gy][p.gx] === TileType.WALL || arena.tiles[p.gy][p.gx] === TileType.EMPTY
+      );
+    } else {
+      assert.equal(arena.tiles[p.gy][p.gx], TileType.EMPTY);
+      assert.notEqual(arena.floorTiles[p.gy][p.gx], 'lava_0');
+      if (arena.floorTiles[p.gy][p.gx] === 'water_0') {
+        assert.equal(def.waterAllowed, true);
+      }
+      assert.equal(
+        arena.rails.some((r) => r.gx === p.gx && r.gy === p.gy),
+        false
+      );
+      assert.equal(
+        spawns.some((sp) => sp.x === p.gx && sp.y === p.gy),
+        false
+      );
+    }
   }
+});
+
+test('autoDecorateMap scales with density and preserves untouched layers in scoped mode', () => {
+  const arena = makeSimpleArena(19, 15);
+  const low = autoDecorateMap(arena, 123, { density: 'low', layerScope: 'ground' });
+  const dense = autoDecorateMap(arena, 123, { density: 'dense', layerScope: 'ground' });
+  assert.ok(dense.length >= low.length, `Expected dense (${dense.length}) >= low (${low.length})`);
+
+  const customWall = { gx: 2, gy: 0, kind: 'wall_shield' as const, variant: 0 };
+  const groundOnly = autoDecorateMap(arena, 77, {
+    density: 'medium',
+    layerScope: 'ground',
+    existingProps: [customWall],
+  });
+  assert.ok(groundOnly.some((p) => p.gx === 2 && p.gy === 0 && p.kind === 'wall_shield'));
 });
 
 test('autoDecorateMap is deterministic for the same seed', () => {
@@ -86,21 +122,98 @@ test('autoDecorateMap is deterministic for the same seed', () => {
   assert.deepEqual(autoDecorateMap(arena, 999), autoDecorateMap(arena, 999));
 });
 
-test('sanitizeMapProps strips out-of-bounds, duplicates, and props on walls', () => {
+test('sanitizeMapProps allows wallMountable props on walls while blocking non-wall props on walls', () => {
   const arena = makeSimpleArena();
   const sanitized = sanitizeMapProps(
     [
-      { gx: 0, gy: 0, kind: 'bush' },
-      { gx: 2, gy: 2, kind: 'lantern' }, // WALL
-      { gx: 5, gy: 5, kind: 'crystal' }, // VOID
+      { gx: 0, gy: 0, kind: 'bush' }, // outer perimeter non-wall -> dropped
+      { gx: 2, gy: 0, kind: 'wall_torch' }, // wallMountable on perimeter wall -> kept
+      { gx: 2, gy: 2, kind: 'lantern' }, // non-wall on WALL -> dropped
+      { gx: 2, gy: 2, kind: 'wall_vine' }, // wallMountable on WALL -> kept
+      { gx: 5, gy: 5, kind: 'crystal' }, // VOID -> dropped
       { gx: 3, gy: 3, kind: 'bush' },
-      { gx: 3, gy: 3, kind: 'flowers' }, // duplicate coord
-      { gx: 4, gy: 3, kind: 'not_real' },
+      { gx: 3, gy: 3, kind: 'flowers' }, // duplicate coord -> dropped
+      { gx: 4, gy: 3, kind: 'not_real' }, // invalid -> dropped
     ],
     arena.width,
     arena.height,
     arena.tiles,
     arena.voidMask
   );
-  assert.deepEqual(sanitized, [{ gx: 3, gy: 3, kind: 'bush', variant: 0 }]);
+  assert.deepEqual(sanitized, [
+    { gx: 2, gy: 0, kind: 'wall_torch', variant: 0 },
+    { gx: 2, gy: 2, kind: 'wall_vine', variant: 0 },
+    { gx: 3, gy: 3, kind: 'bush', variant: 0 },
+  ]);
+});
+
+test('computeContextualWallDecorations attaches details only to valid south faces and shorelines', () => {
+  const arena = makeSimpleArena();
+  const attachments = computeContextualWallDecorations({
+    tiles: arena.tiles,
+    voidMask: arena.voidMask,
+    floorTiles: arena.floorTiles,
+    wallTheme: arena.wallTheme,
+  });
+  assert.ok(attachments.length > 0);
+  for (const att of attachments) {
+    assert.equal(arena.voidMask[att.gy][att.gx], false);
+    if (att.slot === 'south_face' || att.slot === 'corner_nw' || att.slot === 'corner_ne') {
+      assert.equal(arena.tiles[att.gy][att.gx], TileType.WALL);
+      assert.equal(arena.tiles[att.gy + 1][att.gx], TileType.EMPTY);
+    } else if (att.slot === 'shore_water') {
+      assert.equal(att.kind, 'lily_pad');
+    } else if (att.slot === 'shore_lava') {
+      assert.equal(att.kind, 'lava_vent');
+    }
+  }
+});
+
+test('reactive prop state machine rustles, reacts to blasts, and caps decals ring buffer', () => {
+  const states = createPropRuntimeStates([
+    { gx: 3, gy: 3, kind: 'bush', variant: 0 },
+    { gx: 4, gy: 3, kind: 'crate_small', variant: 0 },
+    { gx: 5, gy: 3, kind: 'lantern', variant: 0 },
+  ]);
+
+  rustlePropsNearEntity(states, 3, 3, 'left');
+  assert.ok((states.get('3,3')?.rustleTimerMs ?? 0) > 0);
+  assert.equal(states.get('3,3')?.rustleDir, -1);
+
+  tickPropRuntimeStates(states, 200);
+  assert.equal(states.get('3,3')?.rustleTimerMs, 140);
+
+  const reaction = reactPropsToBlast(
+    states,
+    [
+      { gx: 3, gy: 3 },
+      { gx: 4, gy: 3 },
+      { gx: 5, gy: 3 },
+      { gx: 6, gy: 3 },
+    ],
+    48
+  );
+  assert.equal(states.get('3,3')?.damageState, 'scorched');
+  assert.equal(states.get('4,3')?.damageState, 'destroyed');
+  assert.ok((states.get('5,3')?.extinguishTimerMs ?? 0) > 0);
+  assert.equal(reaction.bursts.length, 3);
+  assert.equal(reaction.decals.length, 2);
+  assert.ok(reaction.decals.every((d) => d.kind !== 'scorch' && d.kind !== 'slag_crack'));
+
+  // Ring buffer cap enforcement
+  const ring: CombatDecal[] = [];
+  for (let i = 0; i < MAX_COMBAT_DECALS + 15; i++) {
+    pushCombatDecal(ring, {
+      x: i,
+      y: 0,
+      gx: 1,
+      gy: 1,
+      kind: 'scorch',
+      angle: 0,
+      scale: 1,
+      alpha: 0.5,
+      seed: 0.5,
+    });
+  }
+  assert.equal(ring.length, MAX_COMBAT_DECALS);
 });

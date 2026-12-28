@@ -28,7 +28,7 @@ export interface BotPathOptions {
   canCrossEdge?: (fromX: number, fromY: number, direction: Direction) => boolean;
 }
 
-const BOT_CARDINAL_STEPS: readonly { dx: number; dy: number; dir: Direction }[] = [
+export const BOT_CARDINAL_STEPS: readonly { dx: number; dy: number; dir: Direction }[] = [
   { dx: 0, dy: -1, dir: 'up' },
   { dx: 0, dy: 1, dir: 'down' },
   { dx: -1, dy: 0, dir: 'left' },

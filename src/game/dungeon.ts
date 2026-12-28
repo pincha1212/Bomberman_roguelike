@@ -1,8 +1,22 @@
 import { isHazardousFloorKey } from '../engine/floorSpriteRegistry';
-import { generateMinecartTrackNetwork, getReservedRailCorridorKeys } from './minecart';
+import {
+  isBridgeFloorKey,
+  isLavaSurfaceKey,
+  isWaterSurfaceKey,
+} from '../engine/orthogonalAutotileAtlas';
+import {
+  ensureWaterRailsHaveWalkablePlanks,
+  generateMinecartTrackNetwork,
+  getReservedRailCorridorKeys,
+} from './minecart';
 import { petVariantToPowerupId, pickPetEggVariantForLevel } from './pets';
-import { getWorldBiomeForLevel } from './powerups';
-import { isBossStage, isOutsidePlayerSpawnSafetyZones } from './rules';
+import { getWorldBiomeByTheme, getWorldBiomeForLevel } from './powerups';
+import {
+  BOT_CARDINAL_STEPS,
+  isBossStage,
+  isOutsidePlayerSpawnSafetyZones,
+  resolvePlayablePlayerSpawns,
+} from './rules';
 import {
   computeShapeAwareCornerSpawns,
   createShapeVoidMask,
@@ -13,7 +27,15 @@ import {
   resolveCampaignStageBlueprint,
   sealVoidPerimeterWalls,
 } from './mapBiomeGenerator';
-import { autoGenerateEdgeStairs } from './terrainBarriers';
+import {
+  generateConnectedRoomsLayout,
+  type RoomCompositionArchetype,
+} from './roomDungeonGenerator';
+import {
+  autoGenerateEdgeStairs,
+  buildTerrainBarrierGrid,
+  directionToOrthoBit,
+} from './terrainBarriers';
 import {
   CustomRailTile,
   Direction,
@@ -89,7 +111,8 @@ function key(x: number, y: number): string {
 export function getReachableNonWallTiles(
   tiles: TileType[][],
   start: GridPoint,
-  blockedKeys?: ReadonlySet<string>
+  blockedKeys?: ReadonlySet<string>,
+  canCrossEdge?: (fromX: number, fromY: number, dir: Direction) => boolean
 ): Set<string> {
   const height = tiles.length;
   const width = tiles[0]?.length ?? 0;
@@ -98,22 +121,17 @@ export function getReachableNonWallTiles(
   }
   const visited = new Set<string>([key(start.x, start.y)]);
   const queue: GridPoint[] = [start];
-  const dirs = [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1],
-  ];
 
   while (queue.length > 0) {
     const curr = queue.shift()!;
-    for (const [dx, dy] of dirs) {
-      const nx = curr.x + dx;
-      const ny = curr.y + dy;
+    for (const step of BOT_CARDINAL_STEPS) {
+      const nx = curr.x + step.dx;
+      const ny = curr.y + step.dy;
       if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
       if (tiles[ny][nx] === TileType.WALL) continue;
       const k = key(nx, ny);
       if (blockedKeys?.has(k) || visited.has(k)) continue;
+      if (canCrossEdge && !canCrossEdge(curr.x, curr.y, step.dir)) continue;
       visited.add(k);
       queue.push({ x: nx, y: ny });
     }
@@ -661,14 +679,203 @@ export function generateArcadeStage(params: {
   level: number;
   isBoss?: boolean;
   playerCount?: number;
+  connectedRooms?: boolean;
+  roomComposition?: RoomCompositionArchetype;
+  wallTheme?: WallThemeId;
 }): GeneratedMapData {
   const { seed, level } = params;
   const isBoss = params.isBoss ?? isBossStage(level);
   const playerCount = Math.max(1, Math.min(4, Math.floor(params.playerCount ?? 1)));
   const rng = createRng(`${seed}|level:${level}|${isBoss ? 'boss' : 'stage'}`);
-  const biome = getWorldBiomeForLevel(level);
+  const biome = params.wallTheme ? getWorldBiomeByTheme(params.wallTheme) : getWorldBiomeForLevel(level);
   const destructibleVariant = selectLevelDestructibleVariant(seed, level);
   const wallTheme = biome.wallTheme;
+
+  if (params.connectedRooms) {
+    const roomCount = isBoss ? 3 : Math.min(7, Math.max(4, 4 + (hashSeed(`${seed}|rc:${level}`) % 3)));
+    const targetW = roomCount >= 6 ? 33 : 29;
+    const targetH = roomCount >= 6 ? 25 : 23;
+    const layout = generateConnectedRoomsLayout({
+      width: targetW,
+      height: targetH,
+      targetRooms: roomCount,
+      connectorKind: 'mixed',
+      composition: params.roomComposition ?? 'auto',
+      wallTheme,
+      seed: `${seed}|rooms:${level}`,
+      includeBlocks: true,
+      addLoops: true,
+      isBoss,
+      allowBiomeHazards: true,
+    });
+
+    const { tiles, voidMask, floorTiles, floorRotations, platformOverlays } = layout;
+    const barrierGrid = buildTerrainBarrierGrid(floorTiles, floorRotations, platformOverlays);
+    const collisionVoidMask = voidMask.map((row, y) =>
+      row.map(
+        (isV, x) =>
+          Boolean(isV) &&
+          !(isBridgeFloorKey(floorTiles[y]?.[x]) || isBridgeFloorKey(platformOverlays[y]?.[x]))
+      )
+    );
+
+    const hazardBlockedKeys = new Set<string>();
+    const corridorKeys = new Set<string>();
+    for (const corr of layout.corridors) {
+      for (const c of corr.cells) corridorKeys.add(key(c.x, c.y));
+    }
+    for (const rm of layout.rooms) {
+      for (const d of rm.doorways) corridorKeys.add(key(d.x, d.y));
+    }
+    for (let y = 0; y < layout.height; y++) {
+      for (let x = 0; x < layout.width; x++) {
+        if (collisionVoidMask[y]?.[x]) {
+          hazardBlockedKeys.add(key(x, y));
+          continue;
+        }
+        if (isHazardousFloorKey(floorTiles[y]?.[x] ?? null, platformOverlays[y]?.[x] ?? null)) {
+          hazardBlockedKeys.add(key(x, y));
+        }
+      }
+    }
+
+    const allSpawns = resolvePlayablePlayerSpawns({
+      tiles,
+      voidMask: collisionVoidMask,
+      preferredSpawns: layout.spawnPoints.slice(0, 4),
+      playerCount: 4,
+      blockedKeys: hazardBlockedKeys,
+      canCrossEdge: barrierGrid.canCrossEdge,
+    });
+    const cornerSpawns = allSpawns.slice(0, playerCount);
+    const playerSpawn: GridPoint = cornerSpawns[0] ?? layout.entrance;
+
+    const reachable = getReachableNonWallTiles(
+      tiles,
+      playerSpawn,
+      hazardBlockedKeys,
+      barrierGrid.canCrossEdge
+    );
+    const safeKeys = new Set<string>();
+    for (const sp of allSpawns) {
+      safeKeys.add(key(sp.x, sp.y));
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        safeKeys.add(key(sp.x + dx, sp.y + dy));
+      }
+    }
+
+    const openCandidates: GridPoint[] = [];
+    const blockCells: GridPoint[] = [];
+    for (let y = 1; y < layout.height - 1; y++) {
+      for (let x = 1; x < layout.width - 1; x++) {
+        if (voidMask[y]?.[x]) continue;
+        const k = key(x, y);
+        if (tiles[y][x] === TileType.BLOCK && !hazardBlockedKeys.has(k)) {
+          blockCells.push({ x, y });
+        } else if (
+          tiles[y][x] === TileType.EMPTY &&
+          !hazardBlockedKeys.has(k) &&
+          !corridorKeys.has(k) &&
+          reachable.has(k)
+        ) {
+          openCandidates.push({ x, y });
+        }
+      }
+    }
+
+    const enemySpawns: Array<{ gx: number; gy: number; type: EnemyTypeId }> = [];
+    const enemyPool = biome.enemyRoster;
+    const desiredEnemies = isBoss ? 1 : Math.min(8, Math.max(4, 3 + Math.floor(level * 0.45)));
+    const enemyCandidates = openCandidates.filter((pt) =>
+      cornerSpawns.every((sp) => Math.hypot(pt.x - sp.x, pt.y - sp.y) >= 4.2) &&
+      !safeKeys.has(key(pt.x, pt.y))
+    );
+    shuffleInPlace(enemyCandidates, rng);
+    const chosenEnemyKeys = new Set<string>();
+    for (const pt of enemyCandidates) {
+      if (enemySpawns.length >= desiredEnemies) break;
+      const k = key(pt.x, pt.y);
+      if (chosenEnemyKeys.has(k)) continue;
+      chosenEnemyKeys.add(k);
+      enemySpawns.push({
+        gx: pt.x,
+        gy: pt.y,
+        type: rng.pick(enemyPool) ?? enemyPool[0],
+      });
+    }
+
+    const itemSpawns: Array<{ gx: number; gy: number; powerupId: PowerupId }> = [];
+    if (blockCells.length > 0) {
+      const mountCell = rng.pick(blockCells);
+      if (mountCell) {
+        itemSpawns.push({
+          gx: mountCell.x,
+          gy: mountCell.y,
+          powerupId: petVariantToPowerupId(pickPetEggVariantForLevel(seed, level)),
+        });
+      }
+      const rest = blockCells.filter((b) => !mountCell || b.x !== mountCell.x || b.y !== mountCell.y);
+      const visionCell = rng.pick(rest);
+      if (visionCell) itemSpawns.push({ gx: visionCell.x, gy: visionCell.y, powerupId: 'VISION_UP' });
+      const rest2 = rest.filter((b) => !visionCell || b.x !== visionCell.x || b.y !== visionCell.y);
+      const powerCell = rng.pick(rest2);
+      if (powerCell) {
+        itemSpawns.push({
+          gx: powerCell.x,
+          gy: powerCell.y,
+          powerupId: rng.pick(['BOMB_UP', 'FIRE_UP', 'SPEED_UP', 'KICK', 'GRAB'] as PowerupId[]) ?? 'BOMB_UP',
+        });
+      }
+      const rest3 = rest2.filter((b) => !powerCell || b.x !== powerCell.x || b.y !== powerCell.y);
+      const packCell = rng.pick(rest3);
+      if (packCell) {
+        itemSpawns.push({
+          gx: packCell.x,
+          gy: packCell.y,
+          powerupId: rng.pick(['BOMB_PACK_PIERCE', 'BOMB_PACK_CRYO', 'BOMB_PACK_CLUSTER', 'BOMB_PACK_REMOTE'] as PowerupId[]) ?? 'BOMB_PACK_PIERCE',
+        });
+      }
+    }
+
+    const trampolineSpawns: Array<{ gx: number; gy: number }> = [];
+    const tPool = openCandidates.filter(
+      (pt) =>
+        !safeKeys.has(key(pt.x, pt.y)) &&
+        !chosenEnemyKeys.has(key(pt.x, pt.y)) &&
+        cornerSpawns.every((sp) => Math.abs(pt.x - sp.x) + Math.abs(pt.y - sp.y) >= 3)
+    );
+    shuffleInPlace(tPool, rng);
+    for (let i = 0; i < Math.min(3, tPool.length); i++) {
+      trampolineSpawns.push({ gx: tPool[i].x, gy: tPool[i].y });
+    }
+
+    return {
+      width: layout.width,
+      height: layout.height,
+      seed,
+      worldIndex: biome.worldIndex,
+      worldName: biome.name,
+      bossType: biome.bossType,
+      destructibleVariant,
+      wallTheme,
+      wallThemes: undefined,
+      floorTheme: wallTheme,
+      shape: 'rect',
+      tiles,
+      voidMask,
+      floorTiles,
+      floorRotations,
+      platformOverlays,
+      rails: [],
+      spawnPoints: allSpawns,
+      castleLayout: null,
+      platform: null,
+      playerSpawn,
+      enemySpawns,
+      itemSpawns,
+      trampolines: trampolineSpawns,
+    };
+  }
 
   const blueprint = resolveCampaignStageBlueprint(seed, level, isBoss, wallTheme);
   const { width, height, shape, style, hazardKind } = blueprint;
@@ -775,6 +982,12 @@ export function generateArcadeStage(params: {
     }
   );
   const { floorTiles, floorRotations, platformOverlays } = floorResult;
+  ensureWaterRailsHaveWalkablePlanks({
+    rails: validRails,
+    voidMask,
+    floorTiles,
+    platformOverlays,
+  });
 
   // Populate context-aware destructible crates (automatically avoids spawns, rails, rail gaps, stairs/bridges, and water/lava!)
   const reservedRailAndGapKeys = new Set<string>([...candidateRailKeys, ...validRailKeySet]);
@@ -1002,13 +1215,131 @@ export function generateArcadeStage(params: {
   }
 
   // Auto-generate crossing stairs along contiguous raised terrain borders facing open walkable cells
-  const edgeStairs = autoGenerateEdgeStairs(
+  let edgeStairs = autoGenerateEdgeStairs(
     tiles,
     floorTiles,
     floorRotations,
     platformOverlays,
     voidMask
   );
+
+  // Repair pass: verify every corner spawn is truly reachable from playerSpawn under real terrainBarriers & void rules
+  const repairVoidMask = voidMask.map((row, y) =>
+    row.map(
+      (isV, x) =>
+        Boolean(isV) &&
+        !(isBridgeFloorKey(floorTiles[y]?.[x]) || isBridgeFloorKey(platformOverlays[y]?.[x]))
+    )
+  );
+  const nonWalkableForRepair = new Set<string>(hazardBlockedKeys);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (repairVoidMask[y]?.[x]) nonWalkableForRepair.add(key(x, y));
+    }
+  }
+
+  for (let pass = 0; pass < 24; pass++) {
+    const barrierGrid = buildTerrainBarrierGrid(floorTiles, floorRotations, platformOverlays, edgeStairs);
+    const reached = getReachableNonWallTiles(
+      tiles,
+      playerSpawn,
+      nonWalkableForRepair,
+      barrierGrid.canCrossEdge
+    );
+    const missingSpawns = allCornerSpawns.filter((sp) => !reached.has(key(sp.x, sp.y)));
+    if (missingSpawns.length === 0) break;
+
+    let repairedEdge = false;
+    for (const cellKey of reached) {
+      if (repairedEdge) break;
+      const [cx, cy] = cellKey.split(',').map(Number);
+      for (const step of BOT_CARDINAL_STEPS) {
+        const nx = cx + step.dx;
+        const ny = cy + step.dy;
+        if (nx <= 0 || ny <= 0 || nx >= width - 1 || ny >= height - 1) continue;
+        if (tiles[ny][nx] === TileType.WALL || nonWalkableForRepair.has(key(nx, ny))) continue;
+        if (reached.has(key(nx, ny))) continue;
+        if (barrierGrid.canCrossEdge(cx, cy, step.dir)) continue;
+
+        const curSpec = barrierGrid.specs[cy]?.[cx] ?? null;
+        const nextSpec = barrierGrid.specs[ny]?.[nx] ?? null;
+        const bit = directionToOrthoBit(step.dir);
+        const oppBit = directionToOrthoBit(
+          step.dir === 'right' ? 'left' : step.dir === 'left' ? 'right' : step.dir === 'down' ? 'up' : 'down'
+        );
+
+        if (curSpec?.kind === 'edge' && (curSpec.closedMask & bit) !== 0) {
+          if (!edgeStairs) {
+            edgeStairs = Array.from({ length: height }, () => Array.from({ length: width }, () => null));
+          }
+          edgeStairs[cy][cx] = (edgeStairs[cy][cx] ?? 0) | bit;
+          repairedEdge = true;
+          break;
+        }
+        if (nextSpec?.kind === 'edge' && (nextSpec.closedMask & oppBit) !== 0) {
+          if (!edgeStairs) {
+            edgeStairs = Array.from({ length: height }, () => Array.from({ length: width }, () => null));
+          }
+          edgeStairs[ny][nx] = (edgeStairs[ny][nx] ?? 0) | oppBit;
+          repairedEdge = true;
+          break;
+        }
+        if (
+          curSpec?.kind === 'railing' &&
+          !voidMask[cy]?.[cx] &&
+          !isWaterSurfaceKey(floorTiles[cy]?.[cx]) &&
+          !isLavaSurfaceKey(floorTiles[cy]?.[cx])
+        ) {
+          platformOverlays[cy][cx] = null;
+          repairedEdge = true;
+          break;
+        }
+        if (
+          nextSpec?.kind === 'railing' &&
+          !voidMask[ny]?.[nx] &&
+          !isWaterSurfaceKey(floorTiles[ny]?.[nx]) &&
+          !isLavaSurfaceKey(floorTiles[ny]?.[nx])
+        ) {
+          platformOverlays[ny][nx] = null;
+          repairedEdge = true;
+          break;
+        }
+      }
+    }
+
+    if (!repairedEdge) {
+      // Fallback: if an outer corner spawn is cut off by a pure non-barrier wall pocket, carve a doorway
+      const target = missingSpawns[0];
+      const dx = target.x < width / 2 ? 1 : -1;
+      const dy = target.y < height / 2 ? 1 : -1;
+      if (tiles[target.y]?.[target.x + dx] === TileType.WALL && target.x + dx > 0 && target.x + dx < width - 1) {
+        tiles[target.y][target.x + dx] = TileType.EMPTY;
+      } else if (tiles[target.y + dy]?.[target.x] === TileType.WALL && target.y + dy > 0 && target.y + dy < height - 1) {
+        tiles[target.y + dy][target.x] = TileType.EMPTY;
+      } else {
+        break;
+      }
+    }
+  }
+
+  const finalBarrierGrid = buildTerrainBarrierGrid(floorTiles, floorRotations, platformOverlays, edgeStairs);
+  const verifiedSpawns = resolvePlayablePlayerSpawns({
+    tiles,
+    voidMask: repairVoidMask,
+    preferredSpawns: allCornerSpawns,
+    playerCount: 4,
+    blockedKeys: nonWalkableForRepair,
+    canCrossEdge: finalBarrierGrid.canCrossEdge,
+  });
+  const verifiedPlayerSpawn = verifiedSpawns[0] ?? playerSpawn;
+  const finalReachable = getReachableNonWallTiles(
+    tiles,
+    verifiedPlayerSpawn,
+    nonWalkableForRepair,
+    finalBarrierGrid.canCrossEdge
+  );
+  const filteredEnemySpawns = enemySpawns.filter((e) => finalReachable.has(key(e.gx, e.gy)));
+  const filteredTrampolineSpawns = trampolineSpawns.filter((t) => finalReachable.has(key(t.gx, t.gy)));
 
   // Filter any null wallThemes cells strictly to WALL / BLOCK
   const wallThemesGrid = wallThemeResult.wallThemes;
@@ -1032,12 +1363,12 @@ export function generateArcadeStage(params: {
     platformOverlays,
     ...(edgeStairs ? { edgeStairs } : {}),
     rails: validRails,
-    spawnPoints: allCornerSpawns,
+    spawnPoints: verifiedSpawns,
     castleLayout: null,
     platform: null,
-    playerSpawn,
-    enemySpawns,
+    playerSpawn: verifiedPlayerSpawn,
+    enemySpawns: filteredEnemySpawns,
     itemSpawns,
-    trampolines: trampolineSpawns,
+    trampolines: filteredTrampolineSpawns,
   };
 }

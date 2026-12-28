@@ -98,9 +98,9 @@ export const BIOME_WEATHER_CONFIGS: Record<WallThemeId, BiomeWeatherConfig> = {
 };
 
 export function getBiomeWeatherParticleCount(quality: QualityLevel): number {
-  if (quality === 'low') return 0;
-  if (quality === 'high') return 30;
-  return 16;
+  if (quality === 'low') return 18;
+  if (quality === 'high') return 36;
+  return 26;
 }
 
 export function getBiomeWeatherConfig(theme: WallThemeId | undefined): BiomeWeatherConfig {

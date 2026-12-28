@@ -1212,6 +1212,14 @@ export function connectAllMapPaths(map: CustomMapData): CustomMapData {
     for (const u of roadUpdates) {
       if (isBridgeFloorKey(floorTiles[u.gy][u.gx])) continue;
       if (isPreservableEdgeKey(floorTiles[u.gy][u.gx])) continue;
+      if (floorTiles[u.gy][u.gx] === 'pathBlend_0' && u.key === 'pathBlend_0') continue;
+      if (
+        floorTiles[u.gy][u.gx] === 'pathBlend_7' &&
+        u.key === 'pathBlend_7' &&
+        floorRotations[u.gy][u.gx] % 2 === u.rotation % 2
+      ) {
+        continue;
+      }
       if (floorTiles[u.gy][u.gx] !== u.key || floorRotations[u.gy][u.gx] !== u.rotation) {
         floorTiles[u.gy][u.gx] = u.key;
         floorRotations[u.gy][u.gx] = u.rotation;
@@ -2044,6 +2052,7 @@ export function generateRandomFloors(
   let floorTiles: (AnyFloorTileKey | null)[][];
   let floorRotations: TileRotation[][];
   let platformOverlays: (OrthoTileKey | null)[][];
+  let edgeStairs: (number | null)[][] | undefined;
 
   if (useClassicFamilySeed) {
     const families: OrthoAutotileFamily[] = ['dirt', 'cobble', 'paving', 'water'];
@@ -2052,11 +2061,13 @@ export function generateRandomFloors(
     floorTiles = base.floorTiles;
     floorRotations = base.floorRotations;
     platformOverlays = existingOverlays;
+    edgeStairs = sanitizeEdgeStairsGrid(map.edgeStairs, floorTiles, floorRotations, platformOverlays);
   } else {
     const biome = generateBiomeFloorLayers(map.tiles, voidMask, effectiveStyle, seedInput);
     floorTiles = biome.floorTiles;
     floorRotations = biome.floorRotations;
     platformOverlays = biome.platformOverlays;
+    edgeStairs = biome.edgeStairs;
   }
 
   let preservedVoidBridge = false;
@@ -2070,11 +2081,14 @@ export function generateRandomFloors(
       }
     }
   }
+  const compactedOverlays = compactPlatformOverlays(platformOverlays);
+  const sanitizedStairs = sanitizeEdgeStairsGrid(edgeStairs, floorTiles, floorRotations, compactedOverlays);
   const updated: CustomMapData = {
     ...map,
     floorTiles,
     floorRotations,
-    platformOverlays: compactPlatformOverlays(platformOverlays),
+    platformOverlays: compactedOverlays,
+    ...(sanitizedStairs ? { edgeStairs: sanitizedStairs } : { edgeStairs: undefined }),
   };
   return preservedVoidBridge ? connectAllMapPaths(updated) : updated;
 }
@@ -2290,7 +2304,8 @@ export function generateRandomMapLayers(
         current.floorTiles,
         current.floorRotations,
         current.platformOverlays,
-        current.voidMask
+        current.voidMask,
+        layers.floors ? current.edgeStairs : undefined
       )
     : sanitizeEdgeStairsGrid(
         current.edgeStairs,
@@ -2303,6 +2318,9 @@ export function generateRandomMapLayers(
     ...current,
     ...(edgeStairs ? { edgeStairs } : { edgeStairs: undefined }),
   };
+  if (layers.floors || layers.walls) {
+    current = connectAllMapPaths(current);
+  }
 
   if (layers.decorate) {
     current = autoDecorateCustomMap(current, hashSeed(`${String(effectiveSeed)}|deco`));
@@ -5323,11 +5341,12 @@ export function autoGenerateMapEdgeStairs(map: CustomMapData): {
   }
 
   const added = Math.max(0, nextCount - prevCount);
+  const next = connectAllMapPaths({
+    ...map,
+    ...(nextGrid ? { edgeStairs: nextGrid } : { edgeStairs: undefined }),
+  });
   return {
-    next: {
-      ...map,
-      ...(nextGrid ? { edgeStairs: nextGrid } : { edgeStairs: undefined }),
-    },
+    next,
     count: added,
     notice:
       added > 0

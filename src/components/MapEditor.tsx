@@ -20,8 +20,10 @@ import {
   getBiomeFloorSwatchDataUrl,
   getCombinedFloorTilesetVersion,
   getEdgeStairsOverlayDataUrl,
-  getFusedTransitionDataUrl,
   getRailedFloorDataUrl,
+  getSeamlessTerrainCacheKey,
+  getSeamlessTerrainCanvas,
+  getSeamlessTerrainDataUrl,
   isTransparentFloorOverlayKey,
   subscribeAnyFloorTilesetLoaded,
 } from '../engine/floorSpriteRegistry';
@@ -38,11 +40,15 @@ import {
   getOrthoTileDataUrl,
   getOrthoTileRegion,
   getOrthoTileRegionsByCategory,
+  isAnyStairsFloorKey,
+  isBridgeFloorKey,
   isHazardousFloorKey,
   isLavaSurfaceKey,
   isOrthoStraightKey,
   isOrthoTileKey,
+  isPreservableEdgeKey,
   isWaterSurfaceKey,
+  pickOrthoGrassKey,
   resolveOrthoAutotile,
   type OrthoTileCategory,
   type OrthoTileKey,
@@ -538,15 +544,25 @@ export const MapEditor: React.FC<MapEditorProps> = ({
       .filter((r): r is NonNullable<typeof r> => Boolean(r));
   }, [selectedAtlas, selectedOrthoCategory]);
 
+  const mapUsesOrthoFloor = useMemo(
+    () =>
+      map.floorTiles.some((row) => row.some((k) => isOrthoTileKey(k))) ||
+      Boolean(map.platformOverlays?.some((row) => row.some((k) => isOrthoTileKey(k)))),
+    [map.floorTiles, map.platformOverlays]
+  );
+
   const organicTransitionsMap = useMemo(() => {
     const out = new Map<string, OrganicTransitionPick>();
     for (let y = 0; y < map.height; y++) {
       for (let x = 0; x < map.width; x++) {
         if (map.voidMask?.[y]?.[x] || map.tiles[y]?.[x] === TileType.WALL) continue;
-        if (map.platformOverlays?.[y]?.[x]) continue;
+        const ov = map.platformOverlays?.[y]?.[x] ?? null;
+        if (ov && (isBridgeFloorKey(ov) || isAnyStairsFloorKey(ov))) continue;
         const pick = pickOrganicTransitionForCell({
           floorTiles: map.floorTiles,
+          floorRotations: map.floorRotations,
           platformOverlays: map.platformOverlays,
+          edgeStairs: map.edgeStairs,
           tiles: map.tiles,
           voidMask: map.voidMask,
           x,
@@ -556,9 +572,9 @@ export const MapEditor: React.FC<MapEditorProps> = ({
       }
     }
     return out;
-  }, [map.floorTiles, map.height, map.platformOverlays, map.tiles, map.voidMask, map.width]);
+  }, [map.edgeStairs, map.floorRotations, map.floorTiles, map.height, map.platformOverlays, map.tiles, map.voidMask, map.width]);
 
-  // Build biome-themed data URL lookup whenever either real sprite sheet finishes loading
+  // Build biome-themed data URL lookup whenever any real sprite sheet finishes loading
   const spriteUrls = useMemo(() => {
     const urls = new Map<string, string>();
     if (atlasVersion <= 0) return urls;
@@ -586,25 +602,30 @@ export const MapEditor: React.FC<MapEditorProps> = ({
             const url = getAnyFloorTileDataUrl(key, cellTheme);
             if (url) urls.set(mapKey, url);
           }
-        }
-        const organic = organicTransitionsMap.get(`${x},${y}`);
-        if (organic && key) {
-          const rot = map.floorRotations[y]?.[x] ?? 0;
-          const fusedMapKey = `${cellTheme}|fused|${key}|${rot}|${organic.key}|${organic.rotation}`;
-          if (!urls.has(fusedMapKey)) {
-            const fusedUrl = getFusedTransitionDataUrl(
-              key,
-              rot,
-              organic.key,
-              organic.rotation,
-              cellTheme
-            );
-            if (fusedUrl) urls.set(fusedMapKey, fusedUrl);
-          }
-          const orgKey = `${cellTheme}|${organic.key}`;
-          if (!urls.has(orgKey)) {
-            const url = getAnyFloorTileDataUrl(organic.key, cellTheme);
-            if (url) urls.set(orgKey, url);
+          const organic = organicTransitionsMap.get(`${x},${y}`) ?? null;
+          const seamlessParams = {
+            floorTiles: map.floorTiles,
+            floorRotations: map.floorRotations,
+            floorThemes: map.floorThemes,
+            mapFloorTheme: map.floorTheme ?? null,
+            wallTheme: map.wallTheme ?? 'stone',
+            platformOverlays: map.platformOverlays,
+            edgeStairs: map.edgeStairs,
+            tiles: map.tiles,
+            voidMask: map.voidMask,
+            x,
+            y,
+            floorTheme: cellTheme,
+            organicPick: organic,
+          };
+          const sKey = getSeamlessTerrainCacheKey(seamlessParams);
+          if (sKey) {
+            let sUrl = urls.get(`seamless|${sKey}`);
+            if (!sUrl) {
+              sUrl = getSeamlessTerrainDataUrl(seamlessParams) ?? undefined;
+              if (sUrl) urls.set(`seamless|${sKey}`, sUrl);
+            }
+            if (sUrl) urls.set(`cell|${x},${y}`, sUrl);
           }
         }
       }
@@ -630,6 +651,9 @@ export const MapEditor: React.FC<MapEditorProps> = ({
       'grass_10',
       'grass_11',
       'pathFill_0',
+      'pathFill_1',
+      'pathFill_2',
+      'pathFill_3',
     ];
     for (const th of usedThemes) {
       for (const gk of baseGrassKeys) {
@@ -641,7 +665,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({
       }
     }
     return urls;
-  }, [atlasVersion, categoryRegions, map.floorRotations, map.floorTheme, map.floorThemes, map.floorTiles, map.height, map.wallTheme, map.width, organicTransitionsMap, quickFillRegions, selectedFloorTheme]);
+  }, [atlasVersion, categoryRegions, map.edgeStairs, map.floorRotations, map.floorTheme, map.floorThemes, map.floorTiles, map.height, map.platformOverlays, map.tiles, map.voidMask, map.wallTheme, map.width, organicTransitionsMap, quickFillRegions, selectedFloorTheme]);
 
   const floorBiomeSwatches = useMemo(() => {
     const swatches = new Map<WallThemeId, string>();
@@ -669,15 +693,46 @@ export const MapEditor: React.FC<MapEditorProps> = ({
           mapFloorTheme: map.floorTheme ?? null,
           wallTheme: map.wallTheme ?? 'stone',
         });
-        const cacheKey = `${cellTheme}|${floorKey ?? ''}|${floorRot}|${railingKey}`;
-        if (!urls.has(cacheKey)) {
-          const url = getRailedFloorDataUrl(floorKey, floorRot, railingKey, 0, cellTheme);
+        const isEdge = isPreservableEdgeKey(railingKey) && Boolean(floorKey);
+        const seamlessParams = isEdge
+          ? {
+              floorTiles: map.floorTiles,
+              floorRotations: map.floorRotations,
+              floorThemes: map.floorThemes,
+              mapFloorTheme: map.floorTheme ?? null,
+              wallTheme: map.wallTheme ?? 'stone',
+              platformOverlays: map.platformOverlays,
+              edgeStairs: map.edgeStairs,
+              tiles: map.tiles,
+              voidMask: map.voidMask,
+              x,
+              y,
+              floorTheme: cellTheme,
+              organicPick: organicTransitionsMap.get(`${x},${y}`) ?? null,
+            }
+          : null;
+        const seamTag = seamlessParams ? (getSeamlessTerrainCacheKey(seamlessParams) ?? '') : '';
+        const cacheKey = `${cellTheme}|${floorKey ?? ''}|${floorRot}|${railingKey}|${seamTag}`;
+        let url = urls.get(cacheKey);
+        if (!url) {
+          const baseCanvasOverride = seamlessParams ? getSeamlessTerrainCanvas(seamlessParams) : null;
+          url =
+            getRailedFloorDataUrl(
+              floorKey,
+              floorRot,
+              railingKey,
+              0,
+              cellTheme,
+              baseCanvasOverride,
+              seamTag
+            ) ?? undefined;
           if (url) urls.set(cacheKey, url);
         }
+        if (url) urls.set(`cell|${x},${y}`, url);
       }
     }
     return urls;
-  }, [atlasVersion, map.floorRotations, map.floorTheme, map.floorThemes, map.floorTiles, map.height, map.platformOverlays, map.wallTheme, map.width]);
+  }, [atlasVersion, map.edgeStairs, map.floorRotations, map.floorTheme, map.floorThemes, map.floorTiles, map.height, map.platformOverlays, map.tiles, map.voidMask, map.wallTheme, map.width, organicTransitionsMap]);
 
   const edgeStairUrls = useMemo(() => {
     const urls = new Map<string, string>();
@@ -2222,7 +2277,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({
               </div>
 
               <p className="mb-1 text-[9px] font-bold uppercase tracking-wider text-sky-200/90">
-                Transiciones orgánicas (22)
+                Transiciones orgánicas (30)
               </p>
               <div
                 className="mb-2 grid grid-cols-2 gap-1"
@@ -3342,34 +3397,15 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                       mapFloorTheme: map.floorTheme ?? null,
                       wallTheme: map.wallTheme ?? 'stone',
                     });
-                    const compositeKey = railingKey
-                      ? `${cellFloorTheme}|${floorKey ?? ''}|${floorRot}|${railingKey}`
-                      : null;
-                    const compositeUrl = compositeKey ? (compositeUrls.get(compositeKey) ?? null) : null;
-                    const organicTransition =
+                    const compositeUrl = railingKey ? (compositeUrls.get(`cell|${x},${y}`) ?? null) : null;
+                    const seamlessUrl =
                       !railingKey && !cellVoid && floorKey
-                        ? (organicTransitionsMap.get(`${x},${y}`) ?? null)
-                        : null;
-                    const fusedUrl =
-                      !railingKey && !cellVoid && floorKey && organicTransition
-                        ? (spriteUrls.get(
-                            `${cellFloorTheme}|fused|${floorKey}|${floorRot}|${organicTransition.key}|${organicTransition.rotation}`
-                          ) ?? null)
+                        ? (spriteUrls.get(`cell|${x},${y}`) ?? null)
                         : null;
                     const floorUrl = railingKey
                       ? (compositeUrl ?? getOrthoTileDataUrl(railingKey, cellFloorTheme))
-                      : organicTransition
-                        ? (fusedUrl ??
-                          spriteUrls.get(`${cellFloorTheme}|${organicTransition.key}`) ??
-                          (floorKey ? (spriteUrls.get(`${cellFloorTheme}|${floorKey}`) ?? null) : null))
-                        : (floorKey ? (spriteUrls.get(`${cellFloorTheme}|${floorKey}`) ?? null) : null);
-                    const renderFloorRot = railingKey
-                      ? 0
-                      : organicTransition
-                        ? fusedUrl
-                          ? 0
-                          : organicTransition.rotation
-                        : floorRot;
+                      : seamlessUrl ?? (floorKey ? (spriteUrls.get(`${cellFloorTheme}|${floorKey}`) ?? null) : null);
+                    const renderFloorRot = railingKey || seamlessUrl ? 0 : floorRot;
                     const rail = cellVoid && !cellBridgedVoid ? undefined : railMap.get(`${x},${y}`);
                     const railVisual = rail
                       ? resolveOrthoAutotile('rail', getCustomRailVisualMask(rail, railMap), x, y)
@@ -3422,8 +3458,10 @@ export const MapEditor: React.FC<MapEditorProps> = ({
 
                     const activeOverlay = railingKey ?? (floorKey && isTransparentFloorOverlayKey(floorKey) ? floorKey : null);
                     const showBaseGrass = !cellVoid && (!floorUrl || (Boolean(activeOverlay) && (!railingKey || !floorKey)));
+                    const preferOrthoGrass = mapUsesOrthoFloor || isOrthoTileKey(activeOverlay);
                     const baseGrassUrl = showBaseGrass
-                      ? (spriteUrls.get(`${cellFloorTheme}|${pickFloorGrassKey(x, y)}`) ??
+                      ? ((preferOrthoGrass ? spriteUrls.get(`${cellFloorTheme}|${pickOrthoGrassKey(x, y)}`) : null) ??
+                          spriteUrls.get(`${cellFloorTheme}|${pickFloorGrassKey(x, y)}`) ??
                           spriteUrls.get(`${cellFloorTheme}|pathFill_0`) ??
                           null)
                       : null;

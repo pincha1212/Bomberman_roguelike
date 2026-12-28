@@ -8,17 +8,10 @@ export type CastleArchKey =
   | 'cliffFace0'
   | 'cliffFace1'
   | 'cliffFace2'
-  | 'platformCornerL'
-  | 'platformCornerR'
-  | 'platformCornerWallL'
-  | 'platformCornerWallR'
   | 'balustradeRail'
   | 'ashlarWall'
-  | 'balustradeFull'
   | 'stairWide'
-  | 'stairNarrow'
   | 'stairSide'
-  | 'woodRamp'
   | 'woodPlanks'
   | 'cliffLadder';
 
@@ -31,33 +24,24 @@ export interface CastleArchRegion {
   w: number;
   h: number;
   mode: ArchExtractionMode;
-  /** True for cropped architectural sub-slices derived from one of the 11 main pieces. */
+  /** True for cropped architectural sub-slices derived from a primary piece. */
   isSubSlice?: boolean;
 }
 
 /**
- * Exact pixel-verified architectural sprite regions from `/public/assets/aistudio/image_b8373ac6.png` (1344x756).
- * Includes the 11 primary pieces plus cropped tiling sub-slices (balustrades, ashlar platform walls,
- * cliff rock ledges, masonry corner skirts, and pure oak ramp planking).
+ * Exact pixel-verified active architectural sprite regions from `/public/assets/aistudio/image_b8373ac6.png` (1344x756).
  */
 export const CASTLE_ARCH_REGIONS: readonly CastleArchRegion[] = [
-  // Row 1: Rock cliffs (terrace lip + mossy rock wall), platform corners, balustrade + ashlar wall
+  // Row 1: Rock cliffs (terrace lip + mossy rock wall), balustrade rail + ashlar wall
   { key: 'cliffFace0', x: 60, y: 165, w: 172, h: 170, mode: 'keyVerticalBand' },
   { key: 'cliffFace1', x: 271, y: 165, w: 172, h: 170, mode: 'keyVerticalBand' },
   { key: 'cliffFace2', x: 481, y: 165, w: 172, h: 171, mode: 'keyVerticalBand' },
-  { key: 'platformCornerL', x: 691, y: 83, w: 173, h: 255, mode: 'keyBgAndTrim' },
-  { key: 'platformCornerR', x: 901, y: 83, w: 171, h: 255, mode: 'keyBgAndTrim' },
-  { key: 'platformCornerWallL', x: 691, y: 196, w: 173, h: 142, mode: 'keyBgAndTrim', isSubSlice: true },
-  { key: 'platformCornerWallR', x: 901, y: 196, w: 171, h: 142, mode: 'keyBgAndTrim', isSubSlice: true },
-  { key: 'balustradeFull', x: 1112, y: 108, w: 171, h: 229, mode: 'keyVerticalBand' },
   { key: 'balustradeRail', x: 1112, y: 108, w: 171, h: 82, mode: 'keyVerticalBand', isSubSlice: true },
   { key: 'ashlarWall', x: 1112, y: 189, w: 171, h: 148, mode: 'opaqueSlice', isSubSlice: true },
 
-  // Row 2: Wide stairs, narrow stairs, side stairs, wood ramp + planks, and iron-framed cliff ladder
+  // Row 2: Wide stairs, side stairs, oak ramp planking, and iron-framed cliff ladder
   { key: 'stairWide', x: 63, y: 415, w: 251, h: 267, mode: 'keyBgAndTrim' },
-  { key: 'stairNarrow', x: 377, y: 419, w: 150, h: 259, mode: 'keyBgAndTrim' },
   { key: 'stairSide', x: 584, y: 419, w: 237, h: 259, mode: 'keyBgAndTrim' },
-  { key: 'woodRamp', x: 880, y: 419, w: 193, h: 261, mode: 'keyBgAndTrim' },
   { key: 'woodPlanks', x: 929, y: 562, w: 94, h: 108, mode: 'opaqueSlice', isSubSlice: true },
   { key: 'cliffLadder', x: 1112, y: 454, w: 171, h: 185, mode: 'keyVerticalBand' },
 ] as const;

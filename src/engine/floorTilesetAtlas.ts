@@ -247,7 +247,7 @@ export function pickFloorGrassKey(gx: number, gy: number): FloorTileKey {
   return 'grass_0';
 }
 
-export function pickFloorDirtKey(gx: number, gy: number): FloorTileKey {
+function pickFloorDirtKey(gx: number, gy: number): FloorTileKey {
   const roll = hashTile(gx, gy, 211) % 6;
   if (roll < 2) return 'grass_4';
   if (roll < 4) return 'grass_5';
@@ -255,7 +255,7 @@ export function pickFloorDirtKey(gx: number, gy: number): FloorTileKey {
   return 'cobble_10';
 }
 
-export function pickFloorCobbleKey(gx: number, gy: number): FloorTileKey {
+function pickFloorCobbleKey(gx: number, gy: number): FloorTileKey {
   const roll = hashTile(gx, gy, 307) % 12;
   if (roll < 4) return 'cobble_0';
   if (roll < 7) return 'cobble_1';
@@ -265,7 +265,7 @@ export function pickFloorCobbleKey(gx: number, gy: number): FloorTileKey {
   return 'cobble_3';
 }
 
-export function pickFloorFortressKey(gx: number, gy: number): FloorTileKey {
+function pickFloorFortressKey(gx: number, gy: number): FloorTileKey {
   const roll = hashTile(gx, gy, 409) % 12;
   if (roll < 4) return 'fortress_0';
   if (roll < 7) return 'fortress_1';
@@ -275,7 +275,7 @@ export function pickFloorFortressKey(gx: number, gy: number): FloorTileKey {
   return 'fortress_3';
 }
 
-export function pickFloorSlateKey(gx: number, gy: number): FloorTileKey {
+function pickFloorSlateKey(gx: number, gy: number): FloorTileKey {
   const roll = hashTile(gx, gy, 503) % 16;
   if (roll < 5) return 'fortress_4';
   if (roll < 9) return 'fortress_5';
@@ -283,17 +283,6 @@ export function pickFloorSlateKey(gx: number, gy: number): FloorTileKey {
   if (roll < 14) return 'fortress_9';
   if (roll === 14) return 'fortress_10';
   return 'fortress_11';
-}
-
-export function pickFloorScorchKey(gx: number, gy: number): FloorTileKey {
-  const roll = hashTile(gx, gy, 613) % 3;
-  if (roll === 0) return 'debris_8';
-  if (roll === 1) return 'debris_2';
-  return 'debris_6';
-}
-
-export function pickFloorWoodKey(gx: number, gy: number): FloorTileKey {
-  return (hashTile(gx, gy, 701) & 1) === 0 ? 'wood_0' : 'wood_3';
 }
 
 export function mapArenaSurfaceToFloorTileKey(

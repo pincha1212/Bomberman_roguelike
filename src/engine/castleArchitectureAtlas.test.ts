@@ -59,7 +59,7 @@ describe('castleArchitectureAtlas', () => {
   it('defines unique in-bounds architectural regions without overlap among primary slices', () => {
     const keys = new Set<string>();
     const primaries = CASTLE_ARCH_REGIONS.filter((r) => !r.isSubSlice);
-    assert.equal(primaries.length, 11);
+    assert.equal(primaries.length, 6);
 
     for (const r of CASTLE_ARCH_REGIONS) {
       assert.equal(keys.has(r.key), false, `Duplicate key: ${r.key}`);

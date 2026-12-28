@@ -394,7 +394,14 @@ test('generateRandomMapContent keeps stair and bridge exit aprons free of destru
   }
 });
 
-test('generateBiomeFloorLayers eliminates isolated edge boxes, 1-tile land islands, and abrupt non-overlay dirt-paving cuts', () => {
+test('generateBiomeFloorLayers eliminates isolated edge boxes, 1-tile land islands, and abrupt non-overlay dirt-paving cuts', async () => {
+  const {
+    ORTHO_DIR_E,
+    ORTHO_DIR_N,
+    ORTHO_DIR_S,
+    ORTHO_DIR_W,
+    isSeparatedByTerrainEdge,
+  } = await import('../engine/orthogonalAutotileAtlas');
   const base = createDefaultCustomMap(27, 21);
   for (const styleId of ['mixed', 'terrace_garden', 'oasis_bridges', 'ruins'] as const) {
     for (let s = 0; s < 6; s += 1) {
@@ -422,15 +429,30 @@ test('generateBiomeFloorLayers eliminates isolated edge boxes, 1-tile land islan
           let totalLandNeighbors = 0;
           let adjDirt = 0;
           let adjPaving = 0;
-          for (const [dx, dy] of [
-            [0, -1],
-            [1, 0],
-            [0, 1],
-            [-1, 0],
+          for (const [dx, dy, bit] of [
+            [0, -1, ORTHO_DIR_N],
+            [1, 0, ORTHO_DIR_E],
+            [0, 1, ORTHO_DIR_S],
+            [-1, 0, ORTHO_DIR_W],
           ] as const) {
             const nx = x + dx;
             const ny = y + dy;
             if (base.voidMask[ny]?.[nx] || base.tiles[ny]?.[nx] === TileType.WALL) continue;
+            if (
+              isSeparatedByTerrainEdge(
+                layers.floorTiles,
+                layers.floorRotations,
+                layers.platformOverlays,
+                x,
+                y,
+                nx,
+                ny,
+                bit,
+                layers.edgeStairs
+              )
+            ) {
+              continue;
+            }
             const nOverlay = layers.platformOverlays[ny]?.[nx] ?? null;
             const nFam = getOrthoFamilyFromKey(layers.floorTiles[ny]?.[nx]);
             if (nFam === 'dirt' || nFam === 'cobble' || nFam === 'paving' || nFam === 'blend') {
@@ -462,15 +484,17 @@ test('generateBiomeFloorLayers eliminates isolated edge boxes, 1-tile land islan
   }
 });
 
-test('generated roads and plazas inside raised terraces never connect directly across non-stairway terrace borders', async () => {
+test('generated roads, plazas, and canals cap at closed terrain borders/railings and connect only through edgeStairs and open doors', async () => {
   const {
     ORTHO_DIR_E,
     ORTHO_DIR_N,
     ORTHO_DIR_S,
     ORTHO_DIR_W,
+    areOrthoFamiliesCompatible,
     getOrthoTilePorts,
     isEdgeAutotileFamily,
     isPlatformFamily,
+    isSeparatedByTerrainEdge,
   } = await import('../engine/orthogonalAutotileAtlas');
 
   const dirChecks = [
@@ -486,29 +510,45 @@ test('generated roads and plazas inside raised terraces never connect directly a
     for (let y = 1; y < base.height - 1; y += 1) {
       for (let x = 1; x < base.width - 1; x += 1) {
         if (base.voidMask[y][x] || base.tiles[y][x] === TileType.WALL) continue;
-        const overlay = layers.platformOverlays[y][x];
-        const overlayFam = getOrthoFamilyFromKey(overlay);
-        if (!isEdgeAutotileFamily(overlayFam)) continue;
         const floorKey = layers.floorTiles[y][x];
         const floorRot = layers.floorRotations[y][x] ?? 0;
         const floorFam = getOrthoFamilyFromKey(floorKey);
-        if (!floorKey || isEdgeAutotileFamily(floorFam) || isPlatformFamily(floorFam)) continue;
+        if (!floorKey || !floorFam || isEdgeAutotileFamily(floorFam) || isPlatformFamily(floorFam)) continue;
         const ports = getOrthoTilePorts(floorKey, floorRot);
+        const isChannel = floorFam === 'water' || floorFam === 'lava';
 
         for (const { dx, dy, bit } of dirChecks) {
           const nx = x + dx;
           const ny = y + dy;
           if (base.voidMask[ny]?.[nx] || base.tiles[ny]?.[nx] === TileType.WALL) continue;
-          const nOverlay = layers.platformOverlays[ny]?.[nx] ?? null;
-          const nOverlayFam = getOrthoFamilyFromKey(nOverlay);
-          if (nOverlayFam === overlayFam) continue;
-          // Non-same-terrace neighbor only allowed when it is a stair/bridge doorway
-          if (nOverlay && isPlatformFamily(nOverlayFam)) continue;
-          assert.equal(
-            ports & bit,
-            0,
-            `${styleId}: terrace floor ${floorKey} at (${x},${y}) connected port ${bit} across edge border to (${nx},${ny})`
+          const blockedByBarrier = isSeparatedByTerrainEdge(
+            layers.floorTiles,
+            layers.floorRotations,
+            layers.platformOverlays,
+            x,
+            y,
+            nx,
+            ny,
+            bit,
+            layers.edgeStairs,
+            { ignoreRailedPlatforms: isChannel }
           );
+          if (blockedByBarrier) {
+            assert.equal(
+              ports & bit,
+              0,
+              `${styleId}: ${floorKey} at (${x},${y}) must NOT bleed through closed terrain border/railing toward (${nx},${ny})`
+            );
+            continue;
+          }
+          const nFloorFam = getOrthoFamilyFromKey(layers.floorTiles[ny]?.[nx]);
+          if (nFloorFam && areOrthoFamiliesCompatible(floorFam, nFloorFam)) {
+            assert.equal(
+              ports & bit,
+              bit,
+              `${styleId}: floor ${floorKey} at (${x},${y}) should connect through open stair/interior toward compatible ${layers.floorTiles[ny]?.[nx]}`
+            );
+          }
         }
       }
     }

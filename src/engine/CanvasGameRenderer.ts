@@ -74,7 +74,6 @@ import {
   getTerrainSpriteVersion,
 } from './sprites2d';
 import {
-  drawArenaSurfaceTile2D,
   drawBossArenaCenterMedallion2D,
   drawCornerBeaconGlows2D,
   drawFloorContactOcclusion2D,
@@ -100,16 +99,21 @@ import {
   type AnyFloorTileKey,
   drawAnyFloorSpriteTile2D,
   drawEdgeStairsOverlay2D,
-  drawFusedTransitionOverBaseFloor2D,
   drawRailedFloorComposite2D,
+  drawSeamlessTerrainCell2D,
   getCombinedFloorTilesetVersion,
+  getSeamlessTerrainCanvas,
   isTransparentFloorOverlayKey,
 } from './floorSpriteRegistry';
 import {
+  drawOrthoTileSprite2D,
   isBridgeFloorKey,
   isHazardousFloorKey,
   isLavaSurfaceKey,
+  isOrthoTileKey,
+  isPreservableEdgeKey,
   isWaterSurfaceKey,
+  pickOrthoGrassKey,
   type OrthoTileKey,
 } from './orthogonalAutotileAtlas';
 import { pickOrganicTransitionForCell } from './terrainTransitionsAtlas';
@@ -524,6 +528,11 @@ export class CanvasGameRenderer {
       (maxY - minY + 1) * TILE_SIZE
     );
 
+    const mapUsesOrthoFloor = Boolean(
+      floorSprites?.some((row) => row?.some((k) => isOrthoTileKey(k))) ||
+        platformOverlays?.some((row) => row?.some((k) => isOrthoTileKey(k)))
+    );
+
     // Pass 1: Biome floor tiles (draw bridges & railed custom floors directly over ground or void abyss)
     for (let ty = minY; ty <= maxY; ty++) {
       for (let tx = minX; tx <= maxX; tx++) {
@@ -594,6 +603,36 @@ export class CanvasGameRenderer {
             );
           }
         };
+        const drawMatchedGrassUnderlay = (x: number, y: number) => {
+          const preferOrthoGrass = mapUsesOrthoFloor || isOrthoTileKey(customFloorKey) || isOrthoTileKey(railingKey);
+          if (
+            preferOrthoGrass &&
+            drawOrthoTileSprite2D(
+              tCtx,
+              pickOrthoGrassKey(x, y),
+              x * TILE_SIZE,
+              y * TILE_SIZE,
+              0,
+              TILE_SIZE,
+              cellFloorTheme
+            )
+          ) {
+            return;
+          }
+          if (
+            !drawFloorSpriteTile2D(
+              tCtx,
+              pickFloorGrassKey(x, y),
+              x * TILE_SIZE,
+              y * TILE_SIZE,
+              0,
+              TILE_SIZE,
+              cellFloorTheme
+            )
+          ) {
+            drawFloorTile2D(tCtx, x, y, x * TILE_SIZE, y * TILE_SIZE, CLASSIC_ARENA_PALETTE, cellFloorTheme, gridW, gridH);
+          }
+        };
         if (railingKey) {
           if (customFloorKey && isWaterSurfaceKey(customFloorKey)) {
             drawAnyFloorSpriteTile2D(
@@ -607,19 +646,41 @@ export class CanvasGameRenderer {
             );
           } else if (castleLayout) {
             drawCastleFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, castleLayout);
-          } else if (
-            !drawFloorSpriteTile2D(
-              tCtx,
-              pickFloorGrassKey(tx, ty),
-              tx * TILE_SIZE,
-              ty * TILE_SIZE,
-              0,
-              TILE_SIZE,
-              cellFloorTheme
-            )
-          ) {
-            drawFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, cellFloorTheme, gridW, gridH);
+          } else {
+            drawMatchedGrassUnderlay(tx, ty);
           }
+          const edgeOrganicPick =
+            customFloorKey && isPreservableEdgeKey(railingKey)
+              ? pickOrganicTransitionForCell({
+                  floorTiles: floorSprites,
+                  floorRotations,
+                  platformOverlays,
+                  edgeStairs,
+                  tiles,
+                  voidMask,
+                  x: tx,
+                  y: ty,
+                  mapSalt,
+                })
+              : null;
+          const seamlessEdgeBase =
+            customFloorKey && isPreservableEdgeKey(railingKey)
+              ? getSeamlessTerrainCanvas({
+                  floorTiles: floorSprites,
+                  floorRotations,
+                  floorThemes,
+                  mapFloorTheme: floorTheme ?? null,
+                  wallTheme,
+                  platformOverlays,
+                  edgeStairs,
+                  tiles,
+                  voidMask,
+                  x: tx,
+                  y: ty,
+                  floorTheme: cellFloorTheme,
+                  organicPick: edgeOrganicPick,
+                })
+              : null;
           if (
             drawRailedFloorComposite2D(
               tCtx,
@@ -630,7 +691,8 @@ export class CanvasGameRenderer {
               tx * TILE_SIZE,
               ty * TILE_SIZE,
               TILE_SIZE,
-              cellFloorTheme
+              cellFloorTheme,
+              seamlessEdgeBase
             ) ||
             drawAnyFloorSpriteTile2D(
               tCtx,
@@ -650,24 +712,15 @@ export class CanvasGameRenderer {
           if (isTransparentFloorOverlayKey(customFloorKey)) {
             if (castleLayout) {
               drawCastleFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, castleLayout);
-            } else if (
-              !drawFloorSpriteTile2D(
-                tCtx,
-                pickFloorGrassKey(tx, ty),
-                tx * TILE_SIZE,
-                ty * TILE_SIZE,
-                0,
-                TILE_SIZE,
-                cellFloorTheme
-              )
-            ) {
-              drawFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, cellFloorTheme, gridW, gridH);
+            } else {
+              drawMatchedGrassUnderlay(tx, ty);
             }
           }
-          const baseFloorRot = floorRotations?.[ty]?.[tx] ?? 0;
           const organicPick = pickOrganicTransitionForCell({
             floorTiles: floorSprites,
+            floorRotations,
             platformOverlays,
+            edgeStairs,
             tiles,
             voidMask,
             x: tx,
@@ -675,32 +728,24 @@ export class CanvasGameRenderer {
             mapSalt,
           });
           if (
-            organicPick &&
-            drawFusedTransitionOverBaseFloor2D(
-              tCtx,
-              customFloorKey,
-              baseFloorRot,
-              organicPick.key,
-              organicPick.rotation,
-              tx * TILE_SIZE,
-              ty * TILE_SIZE,
-              TILE_SIZE,
-              cellFloorTheme
-            )
-          ) {
-            maybeDrawStairs();
-            continue;
-          }
-          if (
-            drawAnyFloorSpriteTile2D(
-              tCtx,
-              customFloorKey,
-              tx * TILE_SIZE,
-              ty * TILE_SIZE,
-              baseFloorRot,
-              TILE_SIZE,
-              cellFloorTheme
-            )
+            drawSeamlessTerrainCell2D(tCtx, {
+              floorTiles: floorSprites,
+              floorRotations,
+              floorThemes,
+              mapFloorTheme: floorTheme ?? null,
+              wallTheme,
+              platformOverlays,
+              edgeStairs,
+              tiles,
+              voidMask,
+              x: tx,
+              y: ty,
+              pxX: tx * TILE_SIZE,
+              pyY: ty * TILE_SIZE,
+              size: TILE_SIZE,
+              floorTheme: cellFloorTheme,
+              organicPick,
+            })
           ) {
             maybeDrawStairs();
             continue;
@@ -708,20 +753,8 @@ export class CanvasGameRenderer {
         }
         if (castleLayout) {
           drawCastleFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, castleLayout);
-        } else if (
-          drawFloorSpriteTile2D(
-            tCtx,
-            pickFloorGrassKey(tx, ty),
-            tx * TILE_SIZE,
-            ty * TILE_SIZE,
-            0,
-            TILE_SIZE,
-            cellFloorTheme
-          )
-        ) {
-          continue;
         } else {
-          drawFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, cellFloorTheme, gridW, gridH);
+          drawMatchedGrassUnderlay(tx, ty);
         }
       }
     }
@@ -1120,6 +1153,10 @@ export class CanvasGameRenderer {
     this.cachedGridW = gridW;
     this.cachedGridH = gridH;
     this.rebuildLiquidCellsCache(gridW, gridH, voidMask, floorSprites, platformOverlays);
+    const mapUsesOrthoFloor = Boolean(
+      floorSprites?.some((row) => row?.some((k) => isOrthoTileKey(k))) ||
+        platformOverlays?.some((row) => row?.some((k) => isOrthoTileKey(k)))
+    );
 
     const worldW = gridW * TILE_SIZE;
     const worldH = gridH * TILE_SIZE;
@@ -1210,6 +1247,36 @@ export class CanvasGameRenderer {
               );
             }
           };
+          const drawMatchedGrassUnderlay = (x: number, y: number) => {
+            const preferOrthoGrass = mapUsesOrthoFloor || isOrthoTileKey(customFloorKey) || isOrthoTileKey(railingKey);
+            if (
+              preferOrthoGrass &&
+              drawOrthoTileSprite2D(
+                tCtx,
+                pickOrthoGrassKey(x, y),
+                x * TILE_SIZE,
+                y * TILE_SIZE,
+                0,
+                TILE_SIZE,
+                cellFloorTheme
+              )
+            ) {
+              return;
+            }
+            if (
+              !drawFloorSpriteTile2D(
+                tCtx,
+                pickFloorGrassKey(x, y),
+                x * TILE_SIZE,
+                y * TILE_SIZE,
+                0,
+                TILE_SIZE,
+                cellFloorTheme
+              )
+            ) {
+              drawFloorTile2D(tCtx, x, y, x * TILE_SIZE, y * TILE_SIZE, CLASSIC_ARENA_PALETTE, cellFloorTheme, gridW, gridH);
+            }
+          };
           if (railingKey) {
             if (customFloorKey && isWaterSurfaceKey(customFloorKey)) {
               drawAnyFloorSpriteTile2D(
@@ -1223,19 +1290,41 @@ export class CanvasGameRenderer {
               );
             } else if (castleLayout) {
               drawCastleFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, castleLayout);
-            } else if (
-              !drawFloorSpriteTile2D(
-                tCtx,
-                pickFloorGrassKey(gx, gy),
-                gx * TILE_SIZE,
-                gy * TILE_SIZE,
-                0,
-                TILE_SIZE,
-                cellFloorTheme
-              )
-            ) {
-              drawFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, cellFloorTheme, gridW, gridH);
+            } else {
+              drawMatchedGrassUnderlay(gx, gy);
             }
+            const edgeOrganicPick =
+              customFloorKey && isPreservableEdgeKey(railingKey)
+                ? pickOrganicTransitionForCell({
+                    floorTiles: floorSprites,
+                    floorRotations,
+                    platformOverlays,
+                    edgeStairs,
+                    tiles,
+                    voidMask,
+                    x: gx,
+                    y: gy,
+                    mapSalt,
+                  })
+                : null;
+            const seamlessEdgeBase =
+              customFloorKey && isPreservableEdgeKey(railingKey)
+                ? getSeamlessTerrainCanvas({
+                    floorTiles: floorSprites,
+                    floorRotations,
+                    floorThemes,
+                    mapFloorTheme: floorTheme ?? null,
+                    wallTheme,
+                    platformOverlays,
+                    edgeStairs,
+                    tiles,
+                    voidMask,
+                    x: gx,
+                    y: gy,
+                    floorTheme: cellFloorTheme,
+                    organicPick: edgeOrganicPick,
+                  })
+                : null;
             if (
               drawRailedFloorComposite2D(
                 tCtx,
@@ -1246,7 +1335,8 @@ export class CanvasGameRenderer {
                 gx * TILE_SIZE,
                 gy * TILE_SIZE,
                 TILE_SIZE,
-                cellFloorTheme
+                cellFloorTheme,
+                seamlessEdgeBase
               ) ||
               drawAnyFloorSpriteTile2D(
                 tCtx,
@@ -1266,24 +1356,15 @@ export class CanvasGameRenderer {
             if (isTransparentFloorOverlayKey(customFloorKey)) {
               if (castleLayout) {
                 drawCastleFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, castleLayout);
-              } else if (
-                !drawFloorSpriteTile2D(
-                  tCtx,
-                  pickFloorGrassKey(gx, gy),
-                  gx * TILE_SIZE,
-                  gy * TILE_SIZE,
-                  0,
-                  TILE_SIZE,
-                  cellFloorTheme
-                )
-              ) {
-                drawFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, cellFloorTheme, gridW, gridH);
+              } else {
+                drawMatchedGrassUnderlay(gx, gy);
               }
             }
-            const baseFloorRot = floorRotations?.[gy]?.[gx] ?? 0;
             const organicPick = pickOrganicTransitionForCell({
               floorTiles: floorSprites,
+              floorRotations,
               platformOverlays,
+              edgeStairs,
               tiles,
               voidMask,
               x: gx,
@@ -1291,32 +1372,24 @@ export class CanvasGameRenderer {
               mapSalt,
             });
             if (
-              organicPick &&
-              drawFusedTransitionOverBaseFloor2D(
-                tCtx,
-                customFloorKey,
-                baseFloorRot,
-                organicPick.key,
-                organicPick.rotation,
-                gx * TILE_SIZE,
-                gy * TILE_SIZE,
-                TILE_SIZE,
-                cellFloorTheme
-              )
-            ) {
-              maybeDrawStairs();
-              continue;
-            }
-            if (
-              drawAnyFloorSpriteTile2D(
-                tCtx,
-                customFloorKey,
-                gx * TILE_SIZE,
-                gy * TILE_SIZE,
-                baseFloorRot,
-                TILE_SIZE,
-                cellFloorTheme
-              )
+              drawSeamlessTerrainCell2D(tCtx, {
+                floorTiles: floorSprites,
+                floorRotations,
+                floorThemes,
+                mapFloorTheme: floorTheme ?? null,
+                wallTheme,
+                platformOverlays,
+                edgeStairs,
+                tiles,
+                voidMask,
+                x: gx,
+                y: gy,
+                pxX: gx * TILE_SIZE,
+                pyY: gy * TILE_SIZE,
+                size: TILE_SIZE,
+                floorTheme: cellFloorTheme,
+                organicPick,
+              })
             ) {
               maybeDrawStairs();
               continue;
@@ -1329,6 +1402,20 @@ export class CanvasGameRenderer {
           } else {
             drawCastleVoidApron2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE);
           }
+        } else if (
+          inside &&
+          mapUsesOrthoFloor &&
+          drawOrthoTileSprite2D(
+            tCtx,
+            pickOrthoGrassKey(gx, gy),
+            gx * TILE_SIZE,
+            gy * TILE_SIZE,
+            0,
+            TILE_SIZE,
+            cellFloorTheme
+          )
+        ) {
+          continue;
         } else if (
           inside &&
           drawFloorSpriteTile2D(
@@ -1347,10 +1434,6 @@ export class CanvasGameRenderer {
           continue;
         } else {
           drawFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, cellFloorTheme, gridW, gridH);
-          if (inside) {
-            const surface = castleLayout?.surfaceTiles[gy]?.[gx];
-            if (surface) drawArenaSurfaceTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, surface);
-          }
         }
       }
     }

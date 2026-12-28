@@ -8,15 +8,10 @@ import {
   CASTLE_TILESET_REGIONS,
   CASTLE_TILESET_SHEET_HEIGHT,
   CASTLE_TILESET_SHEET_WIDTH,
-  getGrassEdgeKeysForNeighbors,
   keyDarkGrayBackgroundRgba,
-  keySlateSideFromEdgeOverlayRgba,
   pickCastleCliffKey,
   pickCastleDestructibleKey,
-  pickCastleGrassKey,
   pickCastlePillarKey,
-  pickCastleSandstoneKey,
-  pickCastleSlateKey,
 } from './castleTilesetAtlas';
 
 function decodePngRgb(filePath: string): { width: number; height: number; pixels: Buffer; bpp: number } {
@@ -64,8 +59,8 @@ function decodePngRgb(filePath: string): { width: number; height: number; pixels
 }
 
 describe('castleTilesetAtlas', () => {
-  it('defines 34 unique non-overlapping regions inside the real tileset sheet', () => {
-    assert.equal(CASTLE_TILESET_REGIONS.length, 34);
+  it('defines 12 unique non-overlapping active regions inside the real tileset sheet', () => {
+    assert.equal(CASTLE_TILESET_REGIONS.length, 12);
     const keys = new Set<string>();
 
     for (let i = 0; i < CASTLE_TILESET_REGIONS.length; i++) {
@@ -85,7 +80,7 @@ describe('castleTilesetAtlas', () => {
     }
   });
 
-  it('matches actual pixel dimensions and non-empty artwork across all 34 sliced regions of image_d12985ce.png', () => {
+  it('matches actual pixel dimensions and non-empty artwork across all 12 sliced regions of image_d12985ce.png', () => {
     const absPath = path.resolve('public', CASTLE_TILESET_ASSET_PATH);
     const { width, height, pixels, bpp } = decodePngRgb(absPath);
     assert.equal(width, CASTLE_TILESET_SHEET_WIDTH);
@@ -141,52 +136,15 @@ describe('castleTilesetAtlas', () => {
     assert.equal(data[(3 * w + 3) * 4 + 3], 255); // puddle pixel kept
   });
 
-  it('keys slate half from Row 2 edge overlays while preserving grass overhang', () => {
-    const w = 4;
-    const h = 10;
-    const data = new Uint8ClampedArray(w * h * 4);
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        const pi = (y * w + x) * 4;
-        if (y < 3) {
-          // vibrant grass
-          data[pi] = 101;
-          data[pi + 1] = 139;
-          data[pi + 2] = 63;
-        } else {
-          // blue-gray slate
-          data[pi] = 78;
-          data[pi + 1] = 97;
-          data[pi + 2] = 110;
-        }
-        data[pi + 3] = 255;
-      }
-    }
-    keySlateSideFromEdgeOverlayRgba(data, w, h, 'bottom');
-    assert.equal(data[(1 * w + 1) * 4 + 3], 255); // grass top stays opaque
-    assert.equal(data[(8 * w + 1) * 4 + 3], 0); // slate bottom becomes transparent
-  });
-
-  it('deterministically selects valid floor, cliff, pillar, block, and grass-edge keys', () => {
-    const validGrass = new Set(['grass0', 'grass1', 'grass2', 'grass3']);
-    const validSlate = new Set(['slate0', 'slate1']);
-    const validSand = new Set(['sandstone0', 'sandstone1', 'sandstoneGrid']);
+  it('deterministically selects valid cliff, pillar, and destructible block keys', () => {
     const validCliff = new Set(['cliff0', 'cliff1', 'cliff2']);
     const validPillar = new Set(['pillar0', 'pillar1']);
     const validBlock = new Set(['crate0', 'crate1', 'brickBlock', 'barrel']);
 
     for (let i = 0; i < 16; i++) {
-      assert.ok(validGrass.has(pickCastleGrassKey(i, i * 3)));
-      assert.ok(validSlate.has(pickCastleSlateKey(i, i * 5)));
-      assert.ok(validSand.has(pickCastleSandstoneKey(i, i * 7)));
       assert.ok(validCliff.has(pickCastleCliffKey(i, 18)));
       assert.ok(validPillar.has(pickCastlePillarKey(i, i + 2)));
       assert.ok(validBlock.has(pickCastleDestructibleKey(i, i * 2, 99)));
     }
-
-    assert.deepEqual(
-      getGrassEdgeKeysForNeighbors({ north: 'grass', west: 'grass', south: 'slate', east: 'cobble' }),
-      ['edgeGrassTop', 'edgeGrassLeft']
-    );
   });
 });

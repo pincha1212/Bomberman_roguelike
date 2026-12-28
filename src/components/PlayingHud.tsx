@@ -489,7 +489,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
       </div>
 
       {/* Compact Active Capabilities, Minecart Mount & Pet Action Strip */}
-      {(activeSkills.length > 0 || hud.carryingBomb || pet || hud.minecart) && (
+      {(activeSkills.length > 0 || hud.carryingBomb || pet || hud.minecart || hud.onRailForMinecartMount) && (
         <div className="fixed bottom-14 sm:bottom-3 left-3 z-20 pointer-events-none flex flex-wrap items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#11182c]/92 border border-[#2b3b64] font-mono-tabular text-[10px] font-bold text-sky-300 shadow-lg">
           {hud.minecart && (
             <span
@@ -507,6 +507,14 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
               )}
             </span>
           )}
+          {!hud.minecart && hud.onRailForMinecartMount && (
+            <span
+              data-minecart-mount-prompt="true"
+              className="inline-flex items-center gap-1.5 text-amber-300 border-r border-slate-700 pr-2"
+            >
+              <span>[E] VAGONETA</span>
+            </span>
+          )}
           {hud.carryingBomb && (
             <span className="text-amber-300 inline-flex items-center gap-1">
               <ThrowIcon className="w-4 h-4 shrink-0" />
@@ -517,8 +525,12 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
             (pet.status === 'healthy' ? (
               <span className="inline-flex items-center gap-1.5" style={{ color: pet.color }}>
                 <span>{PET_ABILITY_SHORT[pet.variant] ?? 'HABILIDAD'} [SHIFT]</span>
-                <span className="text-slate-400">·</span>
-                <span className="text-slate-300">{pet.mounted ? '[E] SEGUIR' : '[E] MONTAR'}</span>
+                {!hud.minecart && !hud.onRailForMinecartMount && (
+                  <>
+                    <span className="text-slate-400">·</span>
+                    <span className="text-slate-300">{pet.mounted ? '[E] SEGUIR' : '[E] MONTAR'}</span>
+                  </>
+                )}
               </span>
             ) : (
               <span className="text-rose-300">

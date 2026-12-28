@@ -723,6 +723,66 @@ export function findNearbyBoardableMinecart(params: {
   return best;
 }
 
+export const MINECART_MOUNT_INITIAL_SPEED_PX = 115;
+
+/**
+ * Returns the ground-level rail segment directly beneath the player's center,
+ * or null when not standing on rails or on an elevated/secondary board.
+ */
+export function getRailSegmentAtPlayer(params: {
+  playerX: number;
+  playerY: number;
+  playerWidth: number;
+  playerHeight: number;
+  railMap: ReadonlyMap<string, RailSegment>;
+  floorLevel?: FloorLevel;
+}): RailSegment | null {
+  const floorLevel = params.floorLevel ?? 0;
+  if (floorLevel !== 0) return null;
+  const gx = Math.floor((params.playerX + params.playerWidth / 2) / TILE_SIZE);
+  const gy = Math.floor((params.playerY + params.playerHeight / 2) / TILE_SIZE);
+  return params.railMap.get(railKey(gx, gy)) ?? null;
+}
+
+/**
+ * Chooses the best initial travel direction when mounting a minecart on a rail tile.
+ * Prefers the player's facing direction if it connects to a valid outgoing rail.
+ */
+export function pickInitialMinecartMountDir(
+  rail: RailSegment,
+  facingDir: Direction
+): Direction {
+  const outgoing =
+    rail.linkedConnections !== undefined
+      ? [...rail.linkedConnections, ...(rail.jumpConnections ?? [])]
+      : rail.connections;
+  if (outgoing.includes(facingDir)) return facingDir;
+  if (outgoing.length > 0) return outgoing[0];
+  if (rail.connections.includes(facingDir)) return facingDir;
+  return rail.connections[0] ?? facingDir;
+}
+
+/**
+ * Spawns and mounts a minecart directly on the player's current rail tile.
+ * Used when the player presses E on rails instead of auto-spawning parked carts.
+ */
+export function mountMinecartOnRail(params: {
+  id: string;
+  playerId: string;
+  rail: RailSegment;
+  facingDir: Direction;
+  floorLevel?: FloorLevel;
+  maxHp?: number;
+  initialSpeedPx?: number;
+}): MinecartEntity {
+  const dir = pickInitialMinecartMountDir(params.rail, params.facingDir);
+  const cart = createMinecartEntity(params.id, params.rail, dir, params.maxHp ?? MINECART_MAX_HP);
+  cart.floorLevel = params.floorLevel ?? 0;
+  cart.riderPlayerId = params.playerId;
+  cart.speedPxPerSec = params.initialSpeedPx ?? MINECART_MOUNT_INITIAL_SPEED_PX;
+  return cart;
+}
+
 export function getBotMinecartInput(params: {
   cart: MinecartEntity;
   railMap: ReadonlyMap<string, RailSegment>;

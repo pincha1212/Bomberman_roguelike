@@ -1,4 +1,3 @@
-import minecartTrackUrl from '../assets/images/minecart_track_sheet_1797955795012.jpg';
 import minecartVehicleUrl from '../assets/images/minecart_vehicle_clean_4dir_1797955731810.jpg';
 import { getCharacterDef } from '../game/characters';
 import { getEffectiveHeroColors } from '../game/skins';

@@ -247,12 +247,12 @@ import {
   applyDamageToMinecart,
   buildRailMap,
   buildCustomMinecartTrackNetwork,
-  createMinecartEntity,
-  findNearbyBoardableMinecart,
   generateMinecartTrackNetwork,
   getBotMinecartInput,
   getMinecartObstacleTileKeys,
   getMinecartRamComboBonus,
+  getRailSegmentAtPlayer,
+  mountMinecartOnRail,
   railKey,
   resolveMinecartEnemyImpact,
   resolveMinecartVsMinecartBounce,
@@ -1049,9 +1049,71 @@ export class GameSimulation {
     this.triggerActionForPlayer(this.player);
   }
 
+  private getRailForMinecartMount(p: PlayerState): RailSegment | null {
+    if (this.phase !== 'playing' || p.isDead || p.isDowned || p.isJumping || p.ridingMinecartId) {
+      return null;
+    }
+    return getRailSegmentAtPlayer({
+      playerX: p.x,
+      playerY: p.y,
+      playerWidth: p.width,
+      playerHeight: p.height,
+      railMap: this.railMap,
+      floorLevel: p.floorLevel,
+    });
+  }
+
+  private mountMinecartForPlayer(p: PlayerState, emitFx = true): boolean {
+    const rail = this.getRailForMinecartMount(p);
+    if (!rail) return false;
+
+    const occupied = this.minecarts.some(
+      (c) => c.hp > 0 && c.riderPlayerId !== null && c.gx === rail.gx && c.gy === rail.gy && areOnSameFloor(c.floorLevel, p.floorLevel)
+    );
+    if (occupied) return false;
+
+    const playerId = p.id || 'p1';
+    const cart = mountMinecartOnRail({
+      id: `cart_mount_${this.level}_${this.nextIdCounter++}`,
+      playerId,
+      rail,
+      facingDir: p.dir,
+      floorLevel: (p.floorLevel ?? 0) as FloorLevel,
+    });
+    this.minecarts.push(cart);
+    p.ridingMinecartId = cart.id;
+    p.isDashing = false;
+    p.x = cart.x + (cart.width - p.width) / 2;
+    p.y = cart.y + (cart.height - p.height) / 2;
+    p.dir = cart.dir;
+    this.playerMinecartDesiredDir.set(playerId, null);
+
+    if (emitFx && p.controlSlot !== 'ai') {
+      audioController.playSfx('click');
+      this.renderer.spawnBurstPx(
+        cart.x + cart.width / 2,
+        cart.y + cart.height / 2 + 8,
+        '#fbbf24',
+        10,
+        0.9,
+        (cart.floorLevel ?? 0) as 0 | 1
+      );
+      this.spawnFloater(
+        '¡EN VAGÓN!',
+        cart.x + cart.width / 2,
+        cart.y - 10,
+        '#fbbf24',
+        (cart.floorLevel ?? 0) as FloorLevel
+      );
+      this.emitHud(true);
+    }
+    return true;
+  }
+
   private dismountMinecart(p: PlayerState, emitFx = true): boolean {
     if (!p.ridingMinecartId) return false;
-    const cart = this.minecarts.find((c) => c.id === p.ridingMinecartId);
+    const cartId = p.ridingMinecartId;
+    const cart = this.minecarts.find((c) => c.id === cartId);
     if (cart && (cart.isAirborne || cart.elevation > 0)) {
       if (emitFx && p.controlSlot !== 'ai') {
         this.spawnFloater('EN PUENTE', p.x + p.width / 2, p.y - 10, '#facc15');
@@ -1061,14 +1123,15 @@ export class GameSimulation {
 
     p.ridingMinecartId = null;
     this.playerMinecartDesiredDir.delete(p.id || 'p1');
+    this.minecartRamCombo.delete(cartId);
+    this.cartRamCooldownMs.delete(cartId);
     if (cart) {
       cart.riderPlayerId = null;
-      cart.dismountLockMs = 720;
-      cart.speedPxPerSec = Math.min(cart.speedPxPerSec, 70);
       p.x = cart.gx * TILE_SIZE + (TILE_SIZE - p.width) / 2;
       p.y = cart.gy * TILE_SIZE + (TILE_SIZE - p.height) / 2;
       p.isInvincible = true;
       p.invincibleTimerMs = Math.max(p.invincibleTimerMs, 260);
+      this.minecarts = this.minecarts.filter((c) => c.id !== cartId);
     }
 
     if (emitFx && p.controlSlot !== 'ai') {
@@ -2119,13 +2182,8 @@ export class GameSimulation {
           });
     this.rails = trackNet.rails;
     this.railMap = buildRailMap(this.rails);
-    this.minecarts = trackNet.spawnRails.map((spawnRail, idx) =>
-      createMinecartEntity(
-        `cart_${level}_${idx}_${this.nextIdCounter++}`,
-        spawnRail,
-        idx % 2 === 0 ? 'right' : 'left'
-      )
-    );
+    // Minecarts now appear strictly as mounts summoned with [E] while standing on rails.
+    this.minecarts = [];
 
     // Populate contextual biome decorations (custom map props or automatic spatial pass),
     // reactive states, combat decals ring, and derived wall/corner/shoreline attachments.
@@ -2626,6 +2684,8 @@ export class GameSimulation {
       } else if (code === 'KeyE' && !isInputTarget) {
         if (this.player.ridingMinecartId) {
           this.dismountMinecart(this.player, true);
+        } else if (this.mountMinecartForPlayer(this.player, true)) {
+          // Mounted minecart directly on the active rail tile
         } else {
           this.togglePetStance();
         }
@@ -4742,7 +4802,6 @@ export class GameSimulation {
 
     for (const cart of this.minecarts) {
       if (cart.hp <= 0) continue;
-      const dangerSet = this.getDangerousTileSet((cart.floorLevel ?? 0) as FloorLevel);
 
       let rider: PlayerState | null = cart.riderPlayerId
         ? (this.players.find((p) => p.id === cart.riderPlayerId && !p.isDead && !p.isDowned) ?? null)
@@ -4753,44 +4812,17 @@ export class GameSimulation {
       }
       if (cart.riderPlayerId && !rider) {
         cart.riderPlayerId = null;
+        cart.hp = 0;
+        this.minecartRamCombo.delete(cart.id);
+        this.cartRamCooldownMs.delete(cart.id);
+        continue;
+      }
+      if (!rider) {
+        cart.hp = 0;
+        continue;
       }
 
-      // 1. Try auto-boarding if parked/free at ground level
-      if (!rider && !cart.isAirborne && cart.elevation === 0 && cart.dismountLockMs <= 0) {
-        for (const candidate of this.players) {
-          if (candidate.isDead || candidate.isDowned || candidate.isJumping || candidate.ridingMinecartId) continue;
-          if (candidate.controlSlot === 'ai' && dangerSet.has(railKey(cart.gx, cart.gy))) continue;
-          const match = findNearbyBoardableMinecart({
-            playerX: candidate.x,
-            playerY: candidate.y,
-            playerWidth: candidate.width,
-            playerHeight: candidate.height,
-            floorLevel: candidate.floorLevel,
-            minecarts: [cart],
-          });
-          if (match) {
-            cart.riderPlayerId = candidate.id || 'p1';
-            candidate.ridingMinecartId = cart.id;
-            candidate.isDashing = false;
-            cart.speedPxPerSec = Math.max(cart.speedPxPerSec, 115);
-            rider = candidate;
-            if (candidate.controlSlot !== 'ai') {
-              audioController.playSfx('click');
-              this.spawnFloater(
-                '¡EN VAGÓN!',
-                cart.x + cart.width / 2,
-                cart.y - 10,
-                '#fbbf24',
-                (cart.floorLevel ?? 0) as FloorLevel
-              );
-              this.emitHud(true);
-            }
-            break;
-          }
-        }
-      }
-
-      const riderTag = rider ? (rider.id || 'p1') : null;
+      const riderTag = rider.id || 'p1';
       const desiredDir = riderTag ? (this.playerMinecartDesiredDir.get(riderTag) ?? null) : null;
       const stepRes = stepMinecartMovement({
         cart,
@@ -5047,6 +5079,11 @@ export class GameSimulation {
           this.spawnFloater('¡CLANG!', mx, my - 14, '#e2e8f0', (a.floorLevel ?? 0) as FloorLevel);
         }
       }
+    }
+
+    // Drop destroyed or unmounted minecarts so zero empty sprites remain parked on rails
+    if (this.minecarts.some((c) => c.hp <= 0 || !c.riderPlayerId)) {
+      this.minecarts = this.minecarts.filter((c) => c.hp > 0 && Boolean(c.riderPlayerId));
     }
   }
 
@@ -8600,6 +8637,7 @@ export class GameSimulation {
           elevation: activeCart.elevation,
         };
       })(),
+      onRailForMinecartMount: Boolean(this.getRailForMinecartMount(this.player)),
     };
   }
 
@@ -8615,7 +8653,7 @@ export class GameSimulation {
     const buffsHash = snap.tempBuffs.map((tb) => `${tb.id}:${Math.ceil(tb.remainingMs / 1000)}`).join(',');
     const cartHash = snap.minecart
       ? `${snap.minecart.speedKmh}:${snap.minecart.hp}:${snap.minecart.isAirborne ? 1 : 0}:${snap.minecart.isBraking ? 1 : 0}:${snap.minecart.elevation}`
-      : 'none';
+      : `none:${snap.onRailForMinecartMount ? 1 : 0}`;
     const matchSec = Math.ceil(snap.matchTimeLeftMs / 1000);
     const hash = `${snap.phase}|${snap.gameMode}|${snap.level}|${snap.worldIndex}|${snap.score}|${snap.health}|${snap.hasShield}|${Math.floor(snap.dashEnergy / 10)}|${snap.bombsAvailable}/${snap.maxBombs}|${snap.bombRange}|${snap.speed}|${stockHash}|${petHash}|${cartHash}|${snap.capabilities.join(',')}|${snap.boss?.hp ?? -1}|${snap.miniBoss ? `${snap.miniBoss.name}:${snap.miniBoss.isPlayerEcho ? 1 : 0}` : 'none'}|${snap.godMode}|${snap.carryingBomb}|${snap.cameraMode}|${snap.visionLevel}|${snap.characterId}|${snap.skinId ?? 'original'}|${snap.wave}|${snap.bestSurvivalWave ?? 0}|${matchSec}|${snap.teamScores.alpha}-${snap.teamScores.beta}|${playersHash}|${buffsHash}`;
     if (!force && hash === this.lastHudHash) return;

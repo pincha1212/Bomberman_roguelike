@@ -237,9 +237,17 @@ function lerpHue(from: number, to: number, t: number): number {
   return (((from + diff * t) % 360) + 360) % 360;
 }
 
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  if (edge1 <= edge0) return x >= edge1 ? 1 : 0;
+  const t = clamp01((x - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
 /**
  * Pure per-pixel biome remapper that preserves shading, mortar cracks,
- * luminance variation, water depth gradients, wood grain, and molten lava.
+ * luminance variation, water depth gradients, wood grain, and molten lava
+ * while smoothly blending across hue/saturation bands so transition seams
+ * never speckle across any biome.
  */
 export function remapFloorPixel(
   r: number,
@@ -273,7 +281,7 @@ export function remapFloorPixel(
   }
 
   // Harmonize water depth gradients while keeping shoreline grass/mud banks mapped to their own biome ramps.
-  const isBlueWater = s > 0.14 && h >= 160 && h <= 250;
+  const isBlueWater = s > 0.14 && h >= 165 && h <= 250;
   if (isBlueWater) {
     if (l > 0.84 && s < 0.35) return [r, g, b, a];
     const ramp = pal.waterRamp;
@@ -284,27 +292,49 @@ export function remapFloorPixel(
     return [nr, ng, nb, a];
   }
 
-  // Classify surface pixel by hue/saturation band so grass, dirt, and stone each remap authentically.
-  let ramp: HslRamp;
-  let blend = 0.88;
-  if (s > 0.14 && h >= 58 && h <= 165) {
-    // Grass / moss / foliage band
-    ramp = pal.grassRamp;
-    blend = 0.92;
-  } else if (s > 0.15 && h >= 14 && h < 58) {
-    // Dirt / sand / warm earth band
-    ramp = pal.dirtRamp;
-    blend = 0.88;
-  } else {
-    // Stone / cobble / neutral masonry band
-    ramp = pal.stoneRamp;
-    blend = 0.86;
+  // Smoothly weight grass, dirt, and stone ramps instead of hard threshold cliffs
+  // so mossy pebbles and warm cobbles stay cohesive in ice, coral, obsidian, and volcanic biomes.
+  const grassHueW = smoothstep(52, 68, h) * (1 - smoothstep(152, 170, h));
+  const wGrass = smoothstep(0.11, 0.24, s) * grassHueW;
+
+  const dirtHueW = smoothstep(10, 20, h) * (1 - smoothstep(46, 62, h));
+  const wDirt = smoothstep(0.15, 0.28, s) * dirtHueW * (1 - wGrass);
+
+  const wStone = Math.max(0, 1 - wGrass - wDirt);
+
+  // Combine weighted targets smoothly using circular hue blending
+  const baseHue =
+    wStone >= wGrass && wStone >= wDirt
+      ? pal.stoneRamp.h
+      : wDirt >= wGrass
+        ? pal.dirtRamp.h
+        : pal.grassRamp.h;
+
+  let targetH = baseHue;
+  const gShare = wGrass;
+  const dShare = wDirt;
+  if (gShare > 0.001 && pal.grassRamp.h !== baseHue) {
+    targetH = lerpHue(targetH, pal.grassRamp.h, gShare);
+  }
+  if (dShare > 0.001 && pal.dirtRamp.h !== baseHue) {
+    targetH = lerpHue(targetH, pal.dirtRamp.h, dShare);
+  }
+  if (wStone > 0.001 && pal.stoneRamp.h !== baseHue) {
+    targetH = lerpHue(targetH, pal.stoneRamp.h, wStone * 0.85);
   }
 
-  const outH = lerpHue(h, ramp.h, blend);
-  const satBlend = s < 0.12 ? ramp.s : s * 0.32 + ramp.s * 0.68;
+  const targetS =
+    pal.stoneRamp.s * wStone + pal.dirtRamp.s * wDirt + pal.grassRamp.s * wGrass;
+  const targetLScale =
+    pal.stoneRamp.lScale * wStone + pal.dirtRamp.lScale * wDirt + pal.grassRamp.lScale * wGrass;
+  const targetLBias =
+    pal.stoneRamp.lBias * wStone + pal.dirtRamp.lBias * wDirt + pal.grassRamp.lBias * wGrass;
+  const blend = 0.86 * wStone + 0.88 * wDirt + 0.92 * wGrass;
+
+  const outH = lerpHue(h, targetH, blend);
+  const satBlend = s < 0.12 ? targetS : s * 0.32 + targetS * 0.68;
   const outS = clamp01(satBlend);
-  const outL = clamp01(l * ramp.lScale + ramp.lBias);
+  const outL = clamp01(l * targetLScale + targetLBias);
   const [nr, ng, nb] = hslToRgb(outH, outS, outL);
   return [nr, ng, nb, a];
 }

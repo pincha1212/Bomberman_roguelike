@@ -13,9 +13,13 @@ import {
   getEditorRailPorts,
   getMinecartObstacleTileKeys,
   getMinecartRamComboBonus,
+  getRailSegmentAtPlayer,
   getReservedRailCorridorKeys,
   directionsToOrthoMask,
   MINECART_ARMOR_BREAK_SPEED_PX,
+  MINECART_MOUNT_INITIAL_SPEED_PX,
+  mountMinecartOnRail,
+  pickInitialMinecartMountDir,
   railKey,
   resolveMinecartEnemyImpact,
   resolveMinecartVsMinecartBounce,
@@ -386,3 +390,69 @@ test('high-speed minecart shatters 2-HP armor, boosts boss damage, escalates com
   }
   assert.ok(booster.speedPxPerSec > booster.maxSpeedPxPerSec);
 });
+
+test('minecart mount helpers only activate on ground-level rails and orient toward player facing dir', () => {
+  const network = generateMinecartTrackNetwork({ width: 15, height: 15, isBoss: false });
+  const railMap = buildRailMap(network.rails);
+  const horizontalRail = railMap.get(railKey(4, 3))!;
+  assert.ok(horizontalRail);
+
+  // Off-rail player returns null
+  assert.equal(
+    getRailSegmentAtPlayer({
+      playerX: 1 * TILE_SIZE,
+      playerY: 1 * TILE_SIZE,
+      playerWidth: 32,
+      playerHeight: 32,
+      railMap,
+      floorLevel: 0,
+    }),
+    null
+  );
+
+  // Secondary floor level returns null even directly over rail coordinates
+  assert.equal(
+    getRailSegmentAtPlayer({
+      playerX: horizontalRail.gx * TILE_SIZE,
+      playerY: horizontalRail.gy * TILE_SIZE,
+      playerWidth: 32,
+      playerHeight: 32,
+      railMap,
+      floorLevel: 1,
+    }),
+    null
+  );
+
+  // Standing on ground-level rail returns the matching RailSegment
+  const found = getRailSegmentAtPlayer({
+    playerX: horizontalRail.gx * TILE_SIZE + 4,
+    playerY: horizontalRail.gy * TILE_SIZE + 4,
+    playerWidth: 32,
+    playerHeight: 32,
+    railMap,
+    floorLevel: 0,
+  });
+  assert.equal(found?.gx, horizontalRail.gx);
+  assert.equal(found?.gy, horizontalRail.gy);
+
+  // Direction prefers valid facing direction and falls back cleanly on perpendicular facing
+  assert.equal(pickInitialMinecartMountDir(horizontalRail, 'left'), 'left');
+  assert.equal(pickInitialMinecartMountDir(horizontalRail, 'right'), 'right');
+  const fallbackDir = pickInitialMinecartMountDir(horizontalRail, 'up');
+  assert.ok(fallbackDir === 'left' || fallbackDir === 'right');
+
+  // Mounted cart is immediately assigned to the rider and starts rolling
+  const mounted = mountMinecartOnRail({
+    id: 'mc_mount_1',
+    playerId: 'p1',
+    rail: horizontalRail,
+    facingDir: 'left',
+  });
+  assert.equal(mounted.riderPlayerId, 'p1');
+  assert.equal(mounted.dir, 'left');
+  assert.equal(mounted.gx, horizontalRail.gx);
+  assert.equal(mounted.gy, horizontalRail.gy);
+  assert.equal(mounted.speedPxPerSec, MINECART_MOUNT_INITIAL_SPEED_PX);
+  assert.equal(mounted.floorLevel, 0);
+});
+

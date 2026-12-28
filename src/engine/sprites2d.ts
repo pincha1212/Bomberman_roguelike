@@ -88,16 +88,13 @@ import {
 const publicAsset = (path: string): string => `${import.meta.env.BASE_URL}${path}`;
 
 const OUTLINE = '#0b1020';
-export const USER_GROUND_SPRITE_SRC = publicAsset('assets/aistudio/1796315751552_debb142e.jpg');
 export const USER_WALL_SPRITE_SRC = publicAsset('assets/aistudio/1796405304578_eda2063d.jpg');
 export const USER_ICE_WALL_SPRITE_SRC = publicAsset('assets/aistudio/1796495151862_83560901.jpg');
 export const USER_VOLCANIC_WALL_SPRITE_SRC = publicAsset('assets/aistudio/1796496037907_8bdd9300.jpg');
 export const USER_MOSS_WALL_SPRITE_SRC = publicAsset('assets/aistudio/1796496355720_705c3806.jpg');
 export const USER_CORAL_WALL_SPRITE_SRC = publicAsset('assets/aistudio/1796496478761_78a2fe34.jpg');
-export const DESTRUCTIBLES_ATLAS_SRC = publicAsset('assets/sprites/destructibles-96.png');
 import {
   drawModernBlockTile2D,
-  drawModernDirtTile2D,
   drawModernFloorTile2D,
   drawModernTrampoline2D,
   drawModernWallTile2D,
@@ -109,322 +106,6 @@ export { DESTRUCTIBLE_VARIANT_COUNT };
 
 export function getTerrainSpriteVersion(): number {
   return getBoardSpriteVersion();
-}
-
-let userGrassAtlasCanvas: HTMLCanvasElement | null = null;
-const biomeGrassAtlasCache: Partial<Record<WallThemeId, HTMLCanvasElement>> = {};
-let userDirtTileCanvas: HTMLCanvasElement | null = null;
-
-function getBiomeGrassAtlas(wallTheme: WallThemeId = 'stone'): HTMLCanvasElement | null {
-  if (!userGrassAtlasCanvas) return null;
-  if (wallTheme === 'stone') return userGrassAtlasCanvas;
-  const cached = biomeGrassAtlasCache[wallTheme];
-  if (cached) return cached;
-
-  const biome = getWorldBiomeByTheme(wallTheme);
-  const w = userGrassAtlasCanvas.width;
-  const h = userGrassAtlasCanvas.height;
-  const out = document.createElement('canvas');
-  out.width = w;
-  out.height = h;
-  const ctx = out.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return userGrassAtlasCanvas;
-
-  ctx.drawImage(userGrassAtlasCanvas, 0, 0);
-  if (biome.floorTintAlpha > 0) {
-    const imgData = ctx.getImageData(0, 0, w, h);
-    const d = imgData.data;
-
-    // Parse biome tint hex (#rrggbb)
-    const hex = biome.floorTintCss.startsWith('#') ? biome.floorTintCss.slice(1) : '';
-    const tr = hex.length === 6 ? parseInt(hex.slice(0, 2), 16) : 140;
-    const tg = hex.length === 6 ? parseInt(hex.slice(2, 4), 16) : 180;
-    const tb = hex.length === 6 ? parseInt(hex.slice(4, 6), 16) : 200;
-    const mix = biome.floorTintAlpha;
-
-    for (let i = 0; i < d.length; i += 4) {
-      const r = d[i];
-      const g = d[i + 1];
-      const b = d[i + 2];
-      // Preserve micro-contrast luminance of the grass blades while shifting palette to biome
-      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-      if (wallTheme === 'ice') {
-        const targetR = tr * (0.45 + lum * 0.85);
-        const targetG = tg * (0.52 + lum * 0.82);
-        const targetB = tb * (0.62 + lum * 0.72);
-        d[i] = Math.min(255, Math.round(r * (1 - mix * 1.45) + targetR * mix * 1.45));
-        d[i + 1] = Math.min(255, Math.round(g * (1 - mix * 1.3) + targetG * mix * 1.3));
-        d[i + 2] = Math.min(255, Math.round(b * (1 - mix * 1.65) + targetB * mix * 1.65));
-      } else if (wallTheme === 'volcanic') {
-        const targetR = tr * (0.55 + lum * 0.9);
-        const targetG = tg * (0.4 + lum * 0.68);
-        const targetB = tb * (0.38 + lum * 0.62);
-        d[i] = Math.min(255, Math.round(r * (1 - mix * 1.2) + targetR * mix * 1.2));
-        d[i + 1] = Math.min(255, Math.round(g * (1 - mix * 1.55) + targetG * mix * 1.55));
-        d[i + 2] = Math.min(255, Math.round(b * (1 - mix * 1.35) + targetB * mix * 1.35));
-      } else if (wallTheme === 'moss') {
-        d[i] = Math.max(0, Math.round(r * 0.82 + tr * mix * 0.25));
-        d[i + 1] = Math.min(255, Math.round(g * 0.94 + tg * mix * 0.2));
-        d[i + 2] = Math.max(0, Math.round(b * 0.78 + tb * mix * 0.25));
-      } else if (wallTheme === 'coral') {
-        // Sun-warmed reef sand + sea-moss highlights
-        const targetR = tr * (0.58 + lum * 0.78);
-        const targetG = tg * (0.56 + lum * 0.76);
-        const targetB = tb * (0.5 + lum * 0.7);
-        d[i] = Math.min(255, Math.round(r * (1 - mix * 1.35) + targetR * mix * 1.35));
-        d[i + 1] = Math.min(255, Math.round(g * (1 - mix * 1.15) + targetG * mix * 1.15));
-        d[i + 2] = Math.min(255, Math.round(b * (1 - mix * 1.25) + targetB * mix * 1.25));
-      }
-    }
-    ctx.putImageData(imgData, 0, 0);
-  }
-
-  biomeGrassAtlasCache[wallTheme] = out;
-  return out;
-}
-
-const userGroundRawImage: HTMLImageElement | null =
-  typeof Image !== 'undefined' ? new Image() : null;
-
-function processGroundSpriteImage(): void {
-  if (!userGroundRawImage) return;
-  try {
-    const W = userGroundRawImage.naturalWidth;
-    const H = userGroundRawImage.naturalHeight;
-    if (!W || !H) return;
-    const sxScale = W / 2816;
-    const syScale = H / 1536;
-
-    // 1. Extract the solid interior of the Grass sprite (left half) into a seamless 2x2 atlas (192x192 -> 96x96 per tile)
-    const grassSrcX = Math.round(248 * sxScale);
-    const grassSrcY = Math.round(262 * syScale);
-    const grassSrcW = Math.max(1, Math.round(912 * sxScale));
-    const grassSrcH = Math.max(1, Math.round(912 * syScale));
-
-    const grassAtlasSize = 192;
-    const grassCanvas = document.createElement('canvas');
-    grassCanvas.width = grassAtlasSize;
-    grassCanvas.height = grassAtlasSize;
-    const gctx = grassCanvas.getContext('2d', { willReadFrequently: true });
-    if (gctx) {
-      gctx.imageSmoothingEnabled = true;
-      gctx.imageSmoothingQuality = 'high';
-      gctx.drawImage(
-        userGroundRawImage,
-        grassSrcX,
-        grassSrcY,
-        grassSrcW,
-        grassSrcH,
-        0,
-        0,
-        grassAtlasSize,
-        grassAtlasSize
-      );
-
-      // Blend a subtle vertical wrap margin so row 0 and row 1 tile seamlessly without horizontal seams
-      const gImg = gctx.getImageData(0, 0, grassAtlasSize, grassAtlasSize);
-      const gd = gImg.data;
-      const orig = new Uint8ClampedArray(gd);
-      const blendBand = 10;
-      for (let y = 0; y < blendBand; y++) {
-        const wBottom = 0.5 * (1 - y / blendBand);
-        const topRow = y;
-        const botRow = grassAtlasSize - 1 - y;
-        for (let x = 0; x < grassAtlasSize; x++) {
-          const topIdx = (topRow * grassAtlasSize + x) * 4;
-          const botIdx = (botRow * grassAtlasSize + x) * 4;
-          for (let c = 0; c < 3; c++) {
-            const tv = orig[topIdx + c];
-            const bv = orig[botIdx + c];
-            gd[topIdx + c] = Math.round(tv * (1 - wBottom) + bv * wBottom);
-            gd[botIdx + c] = Math.round(bv * (1 - wBottom) + tv * wBottom);
-          }
-        }
-      }
-      gctx.putImageData(gImg, 0, 0);
-      userGrassAtlasCanvas = grassCanvas;
-      for (const k of Object.keys(biomeGrassAtlasCache)) {
-        delete biomeGrassAtlasCache[k as WallThemeId];
-      }
-    }
-
-    // 2. Extract the Dirt sprite (right half) and flood-fill remove its dark-slate checkerboard background
-    const dirtCropX = Math.round(1460 * sxScale);
-    const dirtCropY = Math.round(150 * syScale);
-    const dirtCropW = Math.max(1, Math.round(1240 * sxScale));
-    const dirtCropH = Math.max(1, Math.round(1090 * syScale));
-
-    const work = document.createElement('canvas');
-    work.width = dirtCropW;
-    work.height = dirtCropH;
-    const wctx = work.getContext('2d', { willReadFrequently: true });
-    if (wctx) {
-      wctx.drawImage(
-        userGroundRawImage,
-        dirtCropX,
-        dirtCropY,
-        dirtCropW,
-        dirtCropH,
-        0,
-        0,
-        dirtCropW,
-        dirtCropH
-      );
-      const imgData = wctx.getImageData(0, 0, dirtCropW, dirtCropH);
-      const d = imgData.data;
-      const total = dirtCropW * dirtCropH;
-      const isBg = new Uint8Array(total);
-      const queue = new Int32Array(total);
-      let head = 0;
-      let tail = 0;
-
-      const isCheckerPixel = (pi: number): boolean => {
-        const r = d[pi];
-        const g = d[pi + 1];
-        const b = d[pi + 2];
-        return b - r >= 4 && b - g >= 3 && g >= r - 2 && r <= 72 && g <= 74 && b <= 90;
-      };
-
-      for (let x = 0; x < dirtCropW; x++) {
-        const topIdx = x;
-        if (!isBg[topIdx] && isCheckerPixel(topIdx << 2)) {
-          isBg[topIdx] = 1;
-          queue[tail++] = topIdx;
-        }
-        const botIdx = (dirtCropH - 1) * dirtCropW + x;
-        if (!isBg[botIdx] && isCheckerPixel(botIdx << 2)) {
-          isBg[botIdx] = 1;
-          queue[tail++] = botIdx;
-        }
-      }
-      for (let y = 0; y < dirtCropH; y++) {
-        const leftIdx = y * dirtCropW;
-        if (!isBg[leftIdx] && isCheckerPixel(leftIdx << 2)) {
-          isBg[leftIdx] = 1;
-          queue[tail++] = leftIdx;
-        }
-        const rightIdx = y * dirtCropW + (dirtCropW - 1);
-        if (!isBg[rightIdx] && isCheckerPixel(rightIdx << 2)) {
-          isBg[rightIdx] = 1;
-          queue[tail++] = rightIdx;
-        }
-      }
-
-      while (head < tail) {
-        const idx = queue[head++];
-        const x = idx % dirtCropW;
-        const y = (idx - x) / dirtCropW;
-
-        if (x > 0) {
-          const ni = idx - 1;
-          if (!isBg[ni] && isCheckerPixel(ni << 2)) {
-            isBg[ni] = 1;
-            queue[tail++] = ni;
-          }
-        }
-        if (x + 1 < dirtCropW) {
-          const ni = idx + 1;
-          if (!isBg[ni] && isCheckerPixel(ni << 2)) {
-            isBg[ni] = 1;
-            queue[tail++] = ni;
-          }
-        }
-        if (y > 0) {
-          const ni = idx - dirtCropW;
-          if (!isBg[ni] && isCheckerPixel(ni << 2)) {
-            isBg[ni] = 1;
-            queue[tail++] = ni;
-          }
-        }
-        if (y + 1 < dirtCropH) {
-          const ni = idx + dirtCropW;
-          if (!isBg[ni] && isCheckerPixel(ni << 2)) {
-            isBg[ni] = 1;
-            queue[tail++] = ni;
-          }
-        }
-      }
-
-      let minX = dirtCropW;
-      let minY = dirtCropH;
-      let maxX = -1;
-      let maxY = -1;
-      for (let i = 0; i < total; i++) {
-        if (isBg[i]) {
-          d[(i << 2) + 3] = 0;
-        }
-      }
-
-      // Soften 1px cool-slate checkerboard fringe on opaque edge pixels
-      for (let y = 1; y < dirtCropH - 1; y++) {
-        const rowOff = y * dirtCropW;
-        for (let x = 1; x < dirtCropW - 1; x++) {
-          const idx = rowOff + x;
-          const pi = idx << 2;
-          if (d[pi + 3] === 0) continue;
-          const adjBg =
-            d[((idx - 1) << 2) + 3] === 0 ||
-            d[((idx + 1) << 2) + 3] === 0 ||
-            d[((idx - dirtCropW) << 2) + 3] === 0 ||
-            d[((idx + dirtCropW) << 2) + 3] === 0;
-          if (adjBg) {
-            const r = d[pi];
-            const g = d[pi + 1];
-            const b = d[pi + 2];
-            if (b > r + 1 && r < 48 && g < 48 && b < 68) {
-              d[pi + 3] = 0;
-              continue;
-            }
-          }
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-        }
-      }
-
-      wctx.putImageData(imgData, 0, 0);
-
-      if (maxX > minX && maxY > minY) {
-        const dirtOut = document.createElement('canvas');
-        dirtOut.width = 104;
-        dirtOut.height = 96;
-        const dctx = dirtOut.getContext('2d');
-        if (dctx) {
-          dctx.imageSmoothingEnabled = true;
-          dctx.imageSmoothingQuality = 'high';
-          dctx.drawImage(
-            work,
-            minX,
-            minY,
-            maxX - minX + 1,
-            maxY - minY + 1,
-            0,
-            0,
-            dirtOut.width,
-            dirtOut.height
-          );
-          userDirtTileCanvas = dirtOut;
-        }
-      }
-    }
-  } catch {
-    // Ignored if canvas cross-origin or security restriction
-  }
-}
-
-if (userGroundRawImage) {
-  userGroundRawImage.onload = processGroundSpriteImage;
-  userGroundRawImage.src = USER_GROUND_SPRITE_SRC;
-  if (userGroundRawImage.complete && userGroundRawImage.naturalWidth > 0) {
-    processGroundSpriteImage();
-  }
-}
-
-const DESTRUCTIBLES_ATLAS: HTMLImageElement | null =
-  typeof Image !== 'undefined' ? new Image() : null;
-if (DESTRUCTIBLES_ATLAS) {
-  DESTRUCTIBLES_ATLAS.src = DESTRUCTIBLES_ATLAS_SRC;
 }
 
 export const USER_SPIDER_SPRITE_SRC = publicAsset('assets/sprites/spider_walk_v10_10.jpg');
@@ -441,123 +122,11 @@ export const USER_BOSS_SAND_SPRITE_SRC = publicAsset('assets/sprites/boss_sand_c
 export const USER_EGGS_AND_MOUNT_SHEET_SRC = publicAsset(EGGS_AND_MOUNT_SHEET_PATH);
 export const USER_TRAPS_CONVEYOR_SHEET_SRC = publicAsset(TRAPS_CONVEYOR_SHEET_PATH);
 
-export const USER_TRAMPOLINE_SPRITE_SRC = publicAsset('assets/aistudio/1796307819501_bb44f598.jpg');
-
-interface WallThemeStyle {
-  outline: string;
-  northHighlightA: string;
-  northHighlightB: string;
-  southShadow: string;
-  westHighlight: string;
-  eastShadow: string;
-  cornerHighlight: string;
-  cornerHighlightSoft: string;
-  cornerShadow: string;
-  cornerShadowDeep: string;
-  fallbackFill: string;
-}
-
-const WALL_THEME_STYLES: Record<WallThemeId, WallThemeStyle> = {
-  stone: {
-    outline: '#141011',
-    northHighlightA: 'rgba(130, 114, 102, 0.48)',
-    northHighlightB: 'rgba(178, 160, 144, 0.32)',
-    southShadow: 'rgba(16, 12, 13, 0.50)',
-    westHighlight: 'rgba(114, 100, 90, 0.32)',
-    eastShadow: 'rgba(16, 12, 13, 0.36)',
-    cornerHighlight: 'rgba(128, 112, 100, 0.42)',
-    cornerHighlightSoft: 'rgba(128, 112, 100, 0.35)',
-    cornerShadow: 'rgba(16, 12, 13, 0.42)',
-    cornerShadowDeep: 'rgba(16, 12, 13, 0.48)',
-    fallbackFill: '#3c3430',
-  },
-  ice: {
-    outline: '#0c2034',
-    northHighlightA: 'rgba(176, 218, 238, 0.56)',
-    northHighlightB: 'rgba(218, 242, 255, 0.44)',
-    southShadow: 'rgba(10, 24, 42, 0.52)',
-    westHighlight: 'rgba(140, 182, 208, 0.36)',
-    eastShadow: 'rgba(10, 24, 42, 0.38)',
-    cornerHighlight: 'rgba(176, 218, 238, 0.44)',
-    cornerHighlightSoft: 'rgba(140, 182, 208, 0.34)',
-    cornerShadow: 'rgba(10, 24, 42, 0.44)',
-    cornerShadowDeep: 'rgba(10, 24, 42, 0.50)',
-    fallbackFill: '#2f4f6b',
-  },
-  volcanic: {
-    outline: '#191220',
-    northHighlightA: 'rgba(128, 74, 68, 0.50)',
-    northHighlightB: 'rgba(176, 108, 92, 0.34)',
-    southShadow: 'rgba(18, 10, 22, 0.54)',
-    westHighlight: 'rgba(110, 68, 66, 0.34)',
-    eastShadow: 'rgba(18, 10, 22, 0.40)',
-    cornerHighlight: 'rgba(128, 74, 68, 0.44)',
-    cornerHighlightSoft: 'rgba(110, 68, 66, 0.34)',
-    cornerShadow: 'rgba(18, 10, 22, 0.44)',
-    cornerShadowDeep: 'rgba(18, 10, 22, 0.52)',
-    fallbackFill: '#3a262c',
-  },
-  moss: {
-    outline: '#191622',
-    northHighlightA: 'rgba(92, 134, 62, 0.52)',
-    northHighlightB: 'rgba(148, 184, 96, 0.36)',
-    southShadow: 'rgba(18, 16, 28, 0.52)',
-    westHighlight: 'rgba(116, 128, 92, 0.34)',
-    eastShadow: 'rgba(18, 16, 28, 0.38)',
-    cornerHighlight: 'rgba(92, 134, 62, 0.44)',
-    cornerHighlightSoft: 'rgba(116, 128, 92, 0.34)',
-    cornerShadow: 'rgba(18, 16, 28, 0.44)',
-    cornerShadowDeep: 'rgba(18, 16, 28, 0.50)',
-    fallbackFill: '#3b4534',
-  },
-  coral: {
-    outline: '#1d243f',
-    northHighlightA: 'rgba(218, 198, 122, 0.52)',
-    northHighlightB: 'rgba(242, 232, 168, 0.38)',
-    southShadow: 'rgba(22, 26, 48, 0.52)',
-    westHighlight: 'rgba(176, 168, 112, 0.34)',
-    eastShadow: 'rgba(22, 26, 48, 0.38)',
-    cornerHighlight: 'rgba(218, 198, 122, 0.44)',
-    cornerHighlightSoft: 'rgba(176, 168, 112, 0.34)',
-    cornerShadow: 'rgba(22, 26, 48, 0.44)',
-    cornerShadowDeep: 'rgba(22, 26, 48, 0.50)',
-    fallbackFill: '#5c6852',
-  },
-  obsidian: {
-    outline: '#12081c',
-    northHighlightA: 'rgba(168, 85, 247, 0.50)',
-    northHighlightB: 'rgba(216, 180, 254, 0.36)',
-    southShadow: 'rgba(12, 6, 20, 0.58)',
-    westHighlight: 'rgba(126, 34, 206, 0.36)',
-    eastShadow: 'rgba(12, 6, 20, 0.46)',
-    cornerHighlight: 'rgba(192, 132, 252, 0.44)',
-    cornerHighlightSoft: 'rgba(147, 51, 234, 0.32)',
-    cornerShadow: 'rgba(12, 6, 20, 0.48)',
-    cornerShadowDeep: 'rgba(8, 3, 14, 0.58)',
-    fallbackFill: '#2f1c45',
-  },
-  sandstone: {
-    outline: '#2b1e0a',
-    northHighlightA: 'rgba(250, 204, 21, 0.48)',
-    northHighlightB: 'rgba(254, 240, 138, 0.38)',
-    southShadow: 'rgba(42, 28, 10, 0.50)',
-    westHighlight: 'rgba(217, 155, 58, 0.36)',
-    eastShadow: 'rgba(42, 28, 10, 0.40)',
-    cornerHighlight: 'rgba(253, 224, 71, 0.42)',
-    cornerHighlightSoft: 'rgba(234, 179, 8, 0.32)',
-    cornerShadow: 'rgba(42, 28, 10, 0.44)',
-    cornerShadowDeep: 'rgba(28, 18, 6, 0.52)',
-    fallbackFill: '#8c692e',
-  },
-};
-
 interface WallSpriteAtlas {
   connectedVariants: HTMLCanvasElement[]; // Unified seamless brick base textures + crack/rock texturizer variants
   soloVariants: HTMLCanvasElement[];      // Full 1x1 stone/ice/volcanic/moss/coral brick pillar variants
   southFaceVariants: HTMLCanvasElement[]; // Exposed 2.5D south lip & bottom masonry/icicles/vines band
 }
-
-const wallAtlases: Partial<Record<WallThemeId, WallSpriteAtlas>> = {};
 const userWallRawImage: HTMLImageElement | null =
   typeof Image !== 'undefined' ? new Image() : null;
 const userIceWallRawImage: HTMLImageElement | null =
@@ -978,21 +547,18 @@ function processWallSpriteImage(theme: WallThemeId, rawImage: HTMLImageElement |
   try {
     const atlas = buildWallAtlasFromImage(rawImage);
     if (!atlas) return;
-    wallAtlases[theme] = atlas;
     registerBiomeWallAtlas(theme, atlas);
     if (theme === 'volcanic') {
       const obsidianAtlas = buildTintedWallAtlas(
         atlas,
         'hue-rotate(248deg) saturate(1.45) brightness(0.86) contrast(1.2)'
       );
-      wallAtlases.obsidian = obsidianAtlas;
       registerBiomeWallAtlas('obsidian', obsidianAtlas);
     } else if (theme === 'stone') {
       const sandstoneAtlas = buildTintedWallAtlas(
         atlas,
         'sepia(0.85) saturate(1.65) hue-rotate(-6deg) brightness(1.08)'
       );
-      wallAtlases.sandstone = sandstoneAtlas;
       registerBiomeWallAtlas('sandstone', sandstoneAtlas);
     }
   } catch {
@@ -1040,11 +606,6 @@ if (userCoralWallRawImage) {
   }
 }
 
-export function getDestructibleVariantIndex(_gx: number, _gy: number, mapSalt = 0): number {
-  const normalized = Math.trunc(mapSalt) % DESTRUCTIBLE_VARIANT_COUNT;
-  return normalized < 0 ? normalized + DESTRUCTIBLE_VARIANT_COUNT : normalized;
-}
-
 export function getDestructibleParticleColor(
   gx: number,
   gy: number,
@@ -1052,39 +613,6 @@ export function getDestructibleParticleColor(
   wallTheme: WallThemeId = 'stone'
 ): string {
   return getModernDestructibleParticleColor(gx, gy, mapSalt, wallTheme);
-}
-
-function drawDestructibleAtlasCell(
-  ctx: CanvasRenderingContext2D,
-  variantIndex: number,
-  px: number,
-  py: number,
-  destW = TILE_SIZE,
-  destH = TILE_SIZE,
-  offsetX = 0,
-  offsetY = 0
-): boolean {
-  if (DESTRUCTIBLES_ATLAS && DESTRUCTIBLES_ATLAS.complete && DESTRUCTIBLES_ATLAS.naturalWidth >= 768) {
-    const col = variantIndex % 8;
-    const row = Math.floor(variantIndex / 8);
-    ctx.save();
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(
-      DESTRUCTIBLES_ATLAS,
-      col * 96,
-      row * 96,
-      96,
-      96,
-      Math.round(px + offsetX),
-      Math.round(py + offsetY),
-      destW,
-      destH
-    );
-    ctx.restore();
-    return true;
-  }
-  return false;
 }
 
 
@@ -2274,207 +1802,6 @@ if (typeof Image !== 'undefined') {
   }
 }
 
-// Direct reference to the authored 3-phase stone vent trampoline sprite sheet:
-// [0] Normal (dormant basin), [1] Charging (glowing embers & wisps), [2] Launching (steam column eruption)
-let userTrampolineSpriteCanvas: HTMLCanvasElement | null = null;
-const userTrampolineRawImage: HTMLImageElement | null =
-  typeof Image !== 'undefined' ? new Image() : null;
-
-function processTrampolineSpriteImage(): void {
-  if (!userTrampolineRawImage) return;
-  try {
-    const W = userTrampolineRawImage.naturalWidth;
-    const H = userTrampolineRawImage.naturalHeight;
-    if (!W || !H) return;
-
-    const sxScale = W / 2816;
-    const syScale = H / 1536;
-
-    const cellW = Math.max(1, Math.round(500 * sxScale));
-    const cellH = Math.max(1, Math.round(800 * syScale));
-    const srcY = Math.round(310 * syScale);
-    const basinCenters = [486, 1412.5, 2335];
-
-    const atlas = document.createElement('canvas');
-    atlas.width = cellW * 3;
-    atlas.height = cellH;
-    const actx = atlas.getContext('2d', { willReadFrequently: true });
-    if (!actx) return;
-
-    const cellCanvas = document.createElement('canvas');
-    cellCanvas.width = cellW;
-    cellCanvas.height = cellH;
-    const cctx = cellCanvas.getContext('2d', { willReadFrequently: true });
-    if (!cctx) return;
-
-    const stoneTopLocalY = Math.round(525 * syScale);
-    const total = cellW * cellH;
-    const isBg = new Uint8Array(total);
-    const queue = new Int32Array(total);
-
-    for (let frame = 0; frame < 3; frame++) {
-      const srcX = Math.max(0, Math.round((basinCenters[frame] - 250) * sxScale));
-      cctx.clearRect(0, 0, cellW, cellH);
-      cctx.drawImage(
-        userTrampolineRawImage,
-        srcX,
-        srcY,
-        cellW,
-        cellH,
-        0,
-        0,
-        cellW,
-        cellH
-      );
-
-      const imgData = cctx.getImageData(0, 0, cellW, cellH);
-      const d = imgData.data;
-      const bgR = d[0];
-      const bgG = d[1];
-      const bgB = d[2];
-
-      const isNeutralBg = (pi: number, tol: number, chroma: number): boolean => {
-        const r = d[pi];
-        const g = d[pi + 1];
-        const b = d[pi + 2];
-        const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
-        const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
-        return (
-          Math.abs(r - bgR) <= tol &&
-          Math.abs(g - bgG) <= tol &&
-          Math.abs(b - bgB) <= tol &&
-          maxC - minC <= chroma
-        );
-      };
-
-      isBg.fill(0);
-      let head = 0;
-      let tail = 0;
-
-      // Seed flood-fill from cell edges
-      for (let x = 0; x < cellW; x++) {
-        const topIdx = x;
-        if (!isBg[topIdx] && isNeutralBg(topIdx << 2, 10, 7)) {
-          isBg[topIdx] = 1;
-          queue[tail++] = topIdx;
-        }
-        const botIdx = (cellH - 1) * cellW + x;
-        if (!isBg[botIdx] && isNeutralBg(botIdx << 2, 10, 7)) {
-          isBg[botIdx] = 1;
-          queue[tail++] = botIdx;
-        }
-      }
-      for (let y = 0; y < cellH; y++) {
-        const leftIdx = y * cellW;
-        if (!isBg[leftIdx] && isNeutralBg(leftIdx << 2, 10, 7)) {
-          isBg[leftIdx] = 1;
-          queue[tail++] = leftIdx;
-        }
-        const rightIdx = y * cellW + (cellW - 1);
-        if (!isBg[rightIdx] && isNeutralBg(rightIdx << 2, 10, 7)) {
-          isBg[rightIdx] = 1;
-          queue[tail++] = rightIdx;
-        }
-      }
-
-      // Also seed enclosed gray gaps inside smoke curls above the stone basin
-      for (let y = 0; y < stoneTopLocalY; y++) {
-        const rowOff = y * cellW;
-        for (let x = 0; x < cellW; x++) {
-          const idx = rowOff + x;
-          if (!isBg[idx] && isNeutralBg(idx << 2, 8, 5)) {
-            isBg[idx] = 1;
-            queue[tail++] = idx;
-          }
-        }
-      }
-
-      while (head < tail) {
-        const idx = queue[head++];
-        const x = idx % cellW;
-        const y = (idx - x) / cellW;
-
-        if (x > 0) {
-          const ni = idx - 1;
-          if (!isBg[ni] && isNeutralBg(ni << 2, 10, 7)) {
-            isBg[ni] = 1;
-            queue[tail++] = ni;
-          }
-        }
-        if (x + 1 < cellW) {
-          const ni = idx + 1;
-          if (!isBg[ni] && isNeutralBg(ni << 2, 10, 7)) {
-            isBg[ni] = 1;
-            queue[tail++] = ni;
-          }
-        }
-        if (y > 0) {
-          const ni = idx - cellW;
-          if (!isBg[ni] && isNeutralBg(ni << 2, 10, 7)) {
-            isBg[ni] = 1;
-            queue[tail++] = ni;
-          }
-        }
-        if (y + 1 < cellH) {
-          const ni = idx + cellW;
-          if (!isBg[ni] && isNeutralBg(ni << 2, 10, 7)) {
-            isBg[ni] = 1;
-            queue[tail++] = ni;
-          }
-        }
-      }
-
-      for (let i = 0; i < total; i++) {
-        if (isBg[i]) {
-          d[(i << 2) + 3] = 0;
-        }
-      }
-
-      // Soften 1px gray fringe touching transparent regions so smoke wisps blend cleanly
-      for (let y = 1; y < cellH - 1; y++) {
-        const rowOff = y * cellW;
-        for (let x = 1; x < cellW - 1; x++) {
-          const idx = rowOff + x;
-          const pi = idx << 2;
-          if (d[pi + 3] === 0) continue;
-          const adjBg =
-            d[((idx - 1) << 2) + 3] === 0 ||
-            d[((idx + 1) << 2) + 3] === 0 ||
-            d[((idx - cellW) << 2) + 3] === 0 ||
-            d[((idx + cellW) << 2) + 3] === 0;
-          if (!adjBg) continue;
-
-          const r = d[pi];
-          const g = d[pi + 1];
-          const b = d[pi + 2];
-          const dist = Math.max(Math.abs(r - bgR), Math.abs(g - bgG), Math.abs(b - bgB));
-          const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
-          const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
-          const chroma = maxC - minC;
-          if (dist <= 16 && chroma <= 12) {
-            d[pi + 3] = Math.round((dist / 16) * 210);
-          }
-        }
-      }
-
-      cctx.putImageData(imgData, 0, 0);
-      actx.drawImage(cellCanvas, frame * cellW, 0);
-    }
-
-    userTrampolineSpriteCanvas = atlas;
-  } catch {
-    // Ignored if canvas cross-origin or security restriction
-  }
-}
-
-if (userTrampolineRawImage) {
-  userTrampolineRawImage.onload = processTrampolineSpriteImage;
-  userTrampolineRawImage.src = USER_TRAMPOLINE_SPRITE_SRC;
-  if (userTrampolineRawImage.complete && userTrampolineRawImage.naturalWidth > 0) {
-    processTrampolineSpriteImage();
-  }
-}
-
 export const USER_BOMB_SPRITE_SRC = modernBombSpriteUrl;
 
 interface ModernBombSpriteCache {
@@ -3601,44 +2928,6 @@ export function drawFloorTile2D(
   gridH = 15
 ): void {
   drawModernFloorTile2D(ctx, gx, gy, px, py, wallTheme, gridW, gridH);
-}
-
-export function drawDirtTile2D(
-  ctx: CanvasRenderingContext2D,
-  gx: number,
-  gy: number,
-  px: number,
-  py: number,
-  wallTheme: WallThemeId = 'stone'
-): void {
-  drawModernDirtTile2D(ctx, gx, gy, px, py, wallTheme);
-}
-
-function drawWallPieceCentered(
-  ctx: CanvasRenderingContext2D,
-  piece: HTMLCanvasElement,
-  px: number,
-  py: number,
-  destW = TILE_SIZE,
-  destH = TILE_SIZE,
-  offsetX = 0,
-  offsetY = 0
-): void {
-  ctx.save();
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(
-    piece,
-    0,
-    0,
-    piece.width,
-    piece.height,
-    Math.round(px + (TILE_SIZE - destW) / 2 + offsetX),
-    Math.round(py + (TILE_SIZE - destH) / 2 + offsetY),
-    Math.round(destW),
-    Math.round(destH)
-  );
-  ctx.restore();
 }
 
 export function drawWallTile2D(
@@ -6665,30 +5954,6 @@ export function drawFloaters2D(ctx: CanvasRenderingContext2D, floaters: Floating
     ctx.fillText(fl.text, fl.x, fl.y);
   }
   ctx.restore();
-}
-
-export function drawTileAt(
-  ctx: CanvasRenderingContext2D,
-  tile: TileType,
-  gx: number,
-  gy: number,
-  pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE,
-  tiles?: TileType[][],
-  mapSalt = 0,
-  isDirt = false,
-  wallTheme: WallThemeId = 'stone'
-): void {
-  const px = gx * TILE_SIZE;
-  const py = gy * TILE_SIZE;
-  drawFloorTile2D(ctx, gx, gy, px, py, pal, wallTheme);
-  if (isDirt && tile !== TileType.WALL) {
-    drawDirtTile2D(ctx, gx, gy, px, py, wallTheme);
-  }
-  if (tile === TileType.WALL) {
-    drawWallTile2D(ctx, gx, gy, px, py, pal, tiles, wallTheme);
-  } else if (tile === TileType.BLOCK) {
-    drawBlockTile2D(ctx, px, py, pal, gx, gy, mapSalt, wallTheme);
-  }
 }
 
 export function drawTrampoline2D(

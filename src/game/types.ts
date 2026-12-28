@@ -714,6 +714,7 @@ export interface HudSnapshot {
     isBraking: boolean;
     elevation: 0 | 1;
   } | null;
+  onRailForMinecartMount?: boolean;
 }
 
 export interface MatchStanding {

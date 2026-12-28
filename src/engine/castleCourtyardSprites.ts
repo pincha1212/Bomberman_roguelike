@@ -13,12 +13,6 @@ import {
   pickCastleArchCliffKey,
 } from './castleArchitectureAtlas';
 import {
-  GroundSurfaceKind,
-  getCastleGroundSprite,
-  getCastleGroundVersion,
-  resolveCastleGroundTileLayers,
-} from './castleGroundAtlas';
-import {
   getCastleTilesetSprite,
   getCastleTilesetVersion,
   pickCastleCliffKey,
@@ -30,7 +24,6 @@ import {
   getFloorTileSprite,
   getFloorTilesetVersion,
   mapArenaSurfaceToFloorTileKey,
-  pickFloorScorchKey,
 } from './floorTilesetAtlas';
 import {
   computeOrthoMask,
@@ -171,7 +164,6 @@ export function getCastleSpriteVersion(): number {
   return (
     castleSpriteVersion +
     getCastleTilesetVersion() +
-    getCastleGroundVersion() +
     getCastleArchitectureVersion() +
     getFloorTilesetVersion() +
     getOrthoTilesetVersion()
@@ -462,57 +454,6 @@ function getSurfaceTile(kind: ArenaSurfaceId | 'dirt', variant: number): HTMLCan
   return c;
 }
 
-function bakeCastleScorch(variant: number): HTMLCanvasElement {
-  const { canvas, ctx } = makeArtCanvas();
-  ctx.fillStyle = 'rgba(28, 22, 16, 0.52)';
-  ctx.beginPath();
-  ctx.ellipse(24, 25, 16, 13, variant === 0 ? 0.1 : -0.1, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = 'rgba(18, 14, 11, 0.72)';
-  ctx.beginPath();
-  ctx.ellipse(24, 25, 9, 7, 0, 0, Math.PI * 2);
-  ctx.fill();
-  px(ctx, 7, 10, 2, 1, P.dirtDark);
-  px(ctx, 16, 9, 1, 2, P.outline);
-  px(ctx, 15, 16, 2, 1, P.dirtDark);
-  px(ctx, 8, 15, 1, 1, P.outline);
-  return canvas;
-}
-
-const castleScorchCache: HTMLCanvasElement[] = [];
-
-export function drawCastleScorchTile2D(
-  ctx: CanvasRenderingContext2D,
-  gx: number,
-  gy: number,
-  pxX: number,
-  pyY: number
-): void {
-  const x = Math.round(pxX);
-  const y = Math.round(pyY);
-  const scorchKey = pickFloorScorchKey(gx, gy);
-  const scorchSprite = getFloorTileSprite(scorchKey);
-
-  ctx.save();
-  ctx.imageSmoothingEnabled = false;
-  if (scorchSprite) {
-    ctx.globalAlpha = 0.72;
-    ctx.drawImage(scorchSprite, x, y, S, S);
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = 'rgba(20, 16, 12, 0.34)';
-    ctx.beginPath();
-    ctx.ellipse(x + S / 2, y + S / 2 + 1, 16, 12, 0, 0, Math.PI * 2);
-    ctx.fill();
-  } else {
-    if (castleScorchCache.length === 0) {
-      castleScorchCache.push(bakeCastleScorch(0), bakeCastleScorch(1));
-    }
-    const c = castleScorchCache[hash(gx, gy, 91) % 2];
-    ctx.drawImage(c, x, y);
-  }
-  ctx.restore();
-}
-
 export function drawCastleVoidApron2D(
   ctx: CanvasRenderingContext2D,
   gx: number,
@@ -541,7 +482,7 @@ function getCourtyardGroundSurface(
   layout: CastleCourtyardLayout,
   gx: number,
   gy: number
-): GroundSurfaceKind | undefined {
+): (ArenaSurfaceId | 'dirt') | undefined {
   const base = layout.surfaceTiles[gy]?.[gx];
   if (!base) return undefined;
   if (
@@ -593,7 +534,7 @@ export function drawCastleFloorTile2D(
   if (surface === 'grass') {
     drewNewSprite = drawOrthoTileSprite2D(ctx, pickOrthoGrassKey(gx, gy), x, y, 0, S);
   } else if (touchesGrass && (surface === 'dirt' || surface === 'cobble')) {
-    const isSameOrPath = (s: GroundSurfaceKind | undefined) =>
+    const isSameOrPath = (s: ArenaSurfaceId | 'dirt' | undefined) =>
       s === 'dirt' || s === 'cobble' || s === 'limestone';
     const mask = computeOrthoMask({
       north: isSameOrPath(nSurf),
@@ -656,30 +597,13 @@ export function drawCastleFloorTile2D(
 
   if (!drewNewSprite) {
     // Clean procedural fallback only while the 16x16 sheet is still loading
-    const groundLayers = resolveCastleGroundTileLayers(surface, gx, gy, {
-      north: nSurf,
-      south: sSurf,
-      west: wSurf,
-      east: eSurf,
-    });
-    const fullTransitionSprite = groundLayers.fullTransitionKey
-      ? getCastleGroundSprite(groundLayers.fullTransitionKey)
-      : null;
-    const dedicatedBaseSprite = groundLayers.baseKey
-      ? getCastleGroundSprite(groundLayers.baseKey)
-      : null;
-
-    if (fullTransitionSprite ?? dedicatedBaseSprite) {
-      ctx.drawImage((fullTransitionSprite ?? dedicatedBaseSprite)!, x, y, S, S);
-    } else {
-      let tile: HTMLCanvasElement;
-      if (surface === 'grass') tile = getSurfaceTile('grass', h % 3);
-      else if (surface === 'dirt') tile = getSurfaceTile('dirt', h % 3);
-      else if (surface === 'cobble') tile = getSurfaceTile('cobble', h % 3);
-      else if (surface === 'slate') tile = getSurfaceTile('slate', h % 3);
-      else tile = getSurfaceTile('limestone', h % 3);
-      ctx.drawImage(tile, x, y);
-    }
+    let tile: HTMLCanvasElement;
+    if (surface === 'grass') tile = getSurfaceTile('grass', h % 3);
+    else if (surface === 'dirt') tile = getSurfaceTile('dirt', h % 3);
+    else if (surface === 'cobble') tile = getSurfaceTile('cobble', h % 3);
+    else if (surface === 'slate') tile = getSurfaceTile('slate', h % 3);
+    else tile = getSurfaceTile('limestone', h % 3);
+    ctx.drawImage(tile, x, y);
   } else {
     // Crisp, restrained 2px edge shading between distinct floor zones so layouts read effortlessly
     if (nSurf && nSurf !== surface && surface !== 'grass') {
@@ -1035,12 +959,6 @@ export function drawCastleBlockTile2D(
     ctx.drawImage(sprite, x, y);
   }
   ctx.restore();
-}
-
-export function getCastleDestructibleParticleColor(gx: number, gy: number, mapSalt = 0): string {
-  const key = pickCastleDestructibleKey(gx, gy, mapSalt);
-  if (key === 'brickBlock') return '#b85b3f';
-  return P.woodLit;
 }
 
 // ---------------------------------------------------------------------------
@@ -1690,110 +1608,6 @@ export function drawCastleCourtyardDetails2D(
   }
 
   ctx.restore();
-}
-
-/**
- * Draws the carved ashlar retaining wall & masonry corner drop-face beneath an elevated
- * castle platform deck using sprites from image_b8373ac6.png.
- */
-export function drawCastlePlatformElevation2D(
-  ctx: CanvasRenderingContext2D,
-  boardX: number,
-  boardY: number,
-  boardWorldWidth: number,
-  boardWorldHeight: number,
-  elevationPx: number
-): void {
-  const ashlarWall = getCastleArchitectureSprite('ashlarWall');
-  const wallTopY = boardY + boardWorldHeight - 4;
-  const wallH = Math.max(20, elevationPx + 12);
-
-  ctx.save();
-  ctx.imageSmoothingEnabled = false;
-  ctx.fillStyle = 'rgba(10, 9, 7, 0.56)';
-  ctx.fillRect(boardX + 4, wallTopY + 4, boardWorldWidth - 4, wallH + 6);
-
-  if (ashlarWall) {
-    const tileW = S;
-    const endX = boardX + boardWorldWidth;
-    for (let x = boardX; x < endX; x += tileW) {
-      const segW = Math.min(tileW, endX - x);
-      ctx.drawImage(ashlarWall, x, wallTopY, segW, wallH);
-    }
-  } else {
-    ctx.fillStyle = 'rgba(20, 17, 13, 0.95)';
-    ctx.fillRect(boardX + 3, boardY + boardWorldHeight - 2, boardWorldWidth - 6, elevationPx);
-    ctx.fillStyle = 'rgba(71, 64, 51, 0.9)';
-    ctx.fillRect(boardX + 5, boardY + boardWorldHeight - 2, boardWorldWidth - 10, 4);
-  }
-  ctx.restore();
-}
-
-/**
- * Draws the sloped wooden ramp + oak deck bridge and stone ashlar support piers connecting
- * the castle courtyard to the elevated secondary platform.
- */
-export function drawCastlePlatformBridge2D(
-  ctx: CanvasRenderingContext2D,
-  routeX: number,
-  routeY: number,
-  routeWidth: number,
-  routeHeight: number,
-  risePx: number,
-  rampWidth: number
-): boolean {
-  const planks = getCastleArchitectureSprite('woodPlanks');
-  const pier = getCastleArchitectureSprite('ashlarWall');
-  if (!planks) return false;
-
-  const deckY = routeY - risePx;
-  ctx.save();
-  ctx.imageSmoothingEnabled = false;
-
-  // Cast shadow beneath bridge & support piers
-  ctx.fillStyle = 'rgba(10, 9, 7, 0.58)';
-  ctx.fillRect(routeX + 4, deckY + routeHeight - 2, routeWidth - 6, risePx + 14);
-  for (let support = 1; support <= 2; support++) {
-    const sx = routeX + support * TILE_SIZE - 8;
-    const sw = 16;
-    const sh = risePx + 14;
-    if (pier) {
-      ctx.drawImage(pier, sx, deckY + routeHeight - 4, sw, sh);
-    } else {
-      rawPx(ctx, sx, deckY + routeHeight - 2, sw, sh, P.wallDark);
-    }
-  }
-
-  // Draw sloped western ramp segment climbing from Arena 1 up to the raised bridge deck
-  const slices = 8;
-  const sliceW = rampWidth / slices;
-  for (let i = 0; i < slices; i++) {
-    const t = (i + 0.5) / slices;
-    const sliceY = routeY - risePx * t;
-    ctx.save();
-    ctx.translate(routeX + i * sliceW + sliceW / 2, sliceY + routeHeight / 2);
-    ctx.rotate(-Math.PI / 2);
-    ctx.drawImage(planks, -routeHeight / 2 + 3, -sliceW / 2 - 1, routeHeight - 6, sliceW + 2);
-    ctx.restore();
-  }
-
-  // Level bridge span connecting ramp to Arena 2 west gate
-  const spanX = routeX + rampWidth;
-  const spanW = routeWidth - rampWidth;
-  ctx.save();
-  ctx.translate(spanX + spanW / 2, deckY + routeHeight / 2);
-  ctx.rotate(-Math.PI / 2);
-  ctx.drawImage(planks, -routeHeight / 2 + 3, -spanW / 2, routeHeight - 6, spanW);
-  ctx.restore();
-
-  // Warm sandstone stone foot anchors at west ramp entrance matching woodRamp piece
-  rawPx(ctx, routeX, routeY + 2, 7, 8, P.outline);
-  rawPx(ctx, routeX + 1, routeY + 3, 5, 6, P.limeLit);
-  rawPx(ctx, routeX, routeY + routeHeight - 10, 7, 8, P.outline);
-  rawPx(ctx, routeX + 1, routeY + routeHeight - 9, 5, 6, P.limeLit);
-
-  ctx.restore();
-  return true;
 }
 
 // ---------------------------------------------------------------------------

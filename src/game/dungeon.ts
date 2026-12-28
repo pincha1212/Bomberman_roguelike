@@ -1,7 +1,9 @@
 import { isHazardousFloorKey } from '../engine/floorSpriteRegistry';
 import {
+  computeOrthoBoardReconnectUpdates,
   isBridgeFloorKey,
   isLavaSurfaceKey,
+  isPreservableEdgeKey,
   isWaterSurfaceKey,
 } from '../engine/orthogonalAutotileAtlas';
 import {
@@ -1229,7 +1231,8 @@ export function generateArcadeStage(params: {
     floorTiles,
     floorRotations,
     platformOverlays,
-    voidMask
+    voidMask,
+    floorResult.edgeStairs
   );
 
   // Repair pass: verify every corner spawn is truly reachable from playerSpawn under real terrainBarriers & void rules
@@ -1329,6 +1332,28 @@ export function generateArcadeStage(params: {
         break;
       }
     }
+  }
+
+  const reconnectUpdates = computeOrthoBoardReconnectUpdates(floorTiles, voidMask, {
+    floorRotations,
+    platformOverlays,
+    edgeStairs,
+    isBlockedCell: (x, y) => tiles[y]?.[x] === TileType.WALL,
+  });
+  for (const u of reconnectUpdates) {
+    if (isBridgeFloorKey(floorTiles[u.gy][u.gx]) || isPreservableEdgeKey(floorTiles[u.gy][u.gx])) {
+      continue;
+    }
+    if (floorTiles[u.gy][u.gx] === 'pathBlend_0' && u.key === 'pathBlend_0') continue;
+    if (
+      floorTiles[u.gy][u.gx] === 'pathBlend_7' &&
+      u.key === 'pathBlend_7' &&
+      floorRotations[u.gy][u.gx] % 2 === u.rotation % 2
+    ) {
+      continue;
+    }
+    floorTiles[u.gy][u.gx] = u.key;
+    floorRotations[u.gy][u.gx] = u.rotation;
   }
 
   const finalBarrierGrid = buildTerrainBarrierGrid(floorTiles, floorRotations, platformOverlays, edgeStairs);

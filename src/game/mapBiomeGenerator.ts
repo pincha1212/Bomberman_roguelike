@@ -14,12 +14,14 @@ import {
   isHazardousFloorKey,
   isPlatformFamily,
   isPreservableEdgeKey,
+  isSeparatedByTerrainEdge,
   isWoodStairsFloorKey,
   resolveOrthoBlobAutotile,
   type EdgeAutotileFamily,
   type OrthoAutotileFamily,
   type OrthoTileKey,
 } from '../engine/orthogonalAutotileAtlas';
+import { autoGenerateEdgeStairs } from './terrainBarriers';
 import type { AnyFloorTileKey } from '../engine/floorSpriteRegistry';
 
 export type MapGenerationStyle =
@@ -106,6 +108,7 @@ export interface GenerateBiomeFloorOptions {
   spawnSafePoints?: readonly GridPoint[];
   isBoss?: boolean;
   railCoords?: ReadonlySet<string>;
+  edgeStairs?: (number | null)[][];
 }
 
 export interface CampaignStageBlueprint {
@@ -128,6 +131,7 @@ export interface GeneratedFloorLayersResult {
   floorTiles: (AnyFloorTileKey | null)[][];
   floorRotations: TileRotation[][];
   platformOverlays: (OrthoTileKey | null)[][];
+  edgeStairs?: (number | null)[][];
   summary: BiomeZoneSummary;
 }
 
@@ -1458,31 +1462,42 @@ export function generateBiomeFloorLayers(
     by: number,
     allowStairConnection = false
   ): boolean => {
-    const eA = edgeFamAt(ax, ay);
-    const eB = edgeFamAt(bx, by);
-    if (!eA && !eB) return false;
-    if (allowStairConnection) {
-      const dx = bx - ax;
-      const dy = by - ay;
-      const axisBit =
-        dx !== 0 && dy === 0
-          ? ORTHO_DIR_E | ORTHO_DIR_W
-          : dy !== 0 && dx === 0
-            ? ORTHO_DIR_N | ORTHO_DIR_S
-            : 0;
-      if (axisBit !== 0) {
-        const intA = overlayIntent[ay]?.[ax];
-        const intB = overlayIntent[by]?.[bx];
-        if (
-          (intA && isPlatformFamily(intA.family) && ((intA.requiredPorts ?? 0) & axisBit) !== 0) ||
-          (intB && isPlatformFamily(intB.family) && ((intB.requiredPorts ?? 0) & axisBit) !== 0)
-        ) {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const bit =
+      dy < 0 ? ORTHO_DIR_N : dx > 0 ? ORTHO_DIR_E : dy > 0 ? ORTHO_DIR_S : ORTHO_DIR_W;
+    const opp =
+      bit === ORTHO_DIR_N
+        ? ORTHO_DIR_S
+        : bit === ORTHO_DIR_E
+          ? ORTHO_DIR_W
+          : bit === ORTHO_DIR_S
+            ? ORTHO_DIR_N
+            : ORTHO_DIR_E;
+    const ia = inBounds(ax, ay, width, height) ? overlayIntent[ay][ax] : null;
+    const ib = inBounds(bx, by, width, height) ? overlayIntent[by][bx] : null;
+
+    if (ia && isPlatformFamily(ia.family) && ia.requiredPorts !== undefined && (ia.requiredPorts & bit) === 0) {
+      return true;
+    }
+    if (ib && isPlatformFamily(ib.family) && ib.requiredPorts !== undefined && (ib.requiredPorts & opp) === 0) {
+      return true;
+    }
+
+    const fa = edgeFamAt(ax, ay);
+    const fb = edgeFamAt(bx, by);
+    if ((fa !== null) !== (fb !== null)) {
+      if (allowStairConnection) {
+        if (ia && isPlatformFamily(ia.family) && (!ia.requiredPorts || (ia.requiredPorts & bit) !== 0)) {
+          return false;
+        }
+        if (ib && isPlatformFamily(ib.family) && (!ib.requiredPorts || (ib.requiredPorts & opp) !== 0)) {
           return false;
         }
       }
+      return true;
     }
-    if (Boolean(eA) !== Boolean(eB)) return true;
-    return eA !== eB;
+    return false;
   };
 
   const smoothIsolatedLandIslands = (protectBridgeCobble: boolean): void => {
@@ -1550,7 +1565,7 @@ export function generateBiomeFloorLayers(
   smoothIsolatedLandIslands(false);
 
   // Buffer direct non-overlay dirt<->paving boundaries with a transitional cobble strip
-  // (atlas has dirt<->cobble and cobble<->paving transitions, never dirt<->paving).
+  // when generated freely so paths graduate dirt -> cobble -> paving naturally.
   const dirtPavingBuffers: Array<{ x: number; y: number }> = [];
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
@@ -1580,124 +1595,29 @@ export function generateBiomeFloorLayers(
   // Re-smooth any 1-tile dirt/cobble islands stranded by the cobble buffer pass
   smoothIsolatedLandIslands(true);
 
-  // Step 6: Resolve base floor 47-tile autotiles per cell against compatible open neighbors
-  const floorFamilyForKind = (kind: CellKind): OrthoAutotileFamily => {
-    if (kind === 'terrace') return 'paving';
-    if (kind === 'paving') return 'paving';
-    if (kind === 'cobble') return 'cobble';
-    if (kind === 'water') return 'water';
-    if (kind === 'lava') return 'lava';
-    return 'dirt';
-  };
-
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      if (isVoid(voidMask, x, y)) continue;
-      const cellFam = floorFamilyForKind(zoneGrid[y][x]);
-      usedFloorFamilies.add(cellFam);
-
-      if (tiles[y][x] === TileType.WALL) {
-        floorTiles[y][x] = baseFillForFamily(cellFam === 'water' || cellFam === 'lava' ? 'cobble' : cellFam, x, y);
-        floorRotations[y][x] = 0;
-        continue;
-      }
-
-      const cellIntent = overlayIntent[y][x];
-      const cellInEdgePlateau = Boolean(cellIntent && isEdgeAutotileFamily(cellIntent.family));
-
-      const connectsFloor = (nx: number, ny: number): boolean => {
-        if (cellInEdgePlateau && isEmbeddedWallInEdges(nx, ny)) {
-          return true;
-        }
-        if (!isCellActiveOpen(nx, ny)) return false;
-        if (crossesTerrainEdge(x, y, nx, ny, true)) {
-          return false;
-        }
-        const nFam = floorFamilyForKind(zoneGrid[ny][nx]);
-        if (nFam === cellFam) return true;
-        // Strictly symmetric neighbor agreement across adjacent land materials
-        if (
-          (cellFam === 'dirt' && nFam === 'cobble') ||
-          (cellFam === 'cobble' && nFam === 'dirt')
-        ) {
-          return true;
-        }
-        if (
-          (cellFam === 'cobble' && nFam === 'paving') ||
-          (cellFam === 'paving' && nFam === 'cobble')
-        ) {
-          return true;
-        }
-        return false;
-      };
-
-      const card = computeOrthoMask({
-        north: connectsFloor(x, y - 1),
-        east: connectsFloor(x + 1, y),
-        south: connectsFloor(x, y + 1),
-        west: connectsFloor(x - 1, y),
-      });
-      const corners = computeOrthoCornerMask(card, {
-        northEast: connectsFloor(x + 1, y - 1),
-        southEast: connectsFloor(x + 1, y + 1),
-        southWest: connectsFloor(x - 1, y + 1),
-        northWest: connectsFloor(x - 1, y - 1),
-      });
-      const res = resolveOrthoBlobAutotile(cellFam, card, corners, x, y);
-      floorTiles[y][x] = res.key;
-      floorRotations[y][x] = res.rotation;
-    }
-  }
-
-  // Step 6.5: Upgrade qualifying dirt<->cobble junction cells to real Row 4 `pathBlend_0..8` sprites
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      if (isVoid(voidMask, x, y) || tiles[y][x] === TileType.WALL) continue;
-      if (overlayIntent[y][x] !== null) continue;
-      if (zoneGrid[y][x] !== 'cobble') continue;
-
-      const cardNeighbors: Array<ReturnType<typeof floorFamilyForKind> | null> = [
-        isCellActiveOpen(x, y - 1) && !crossesTerrainEdge(x, y, x, y - 1, false) ? floorFamilyForKind(zoneGrid[y - 1][x]) : null,
-        isCellActiveOpen(x + 1, y) && !crossesTerrainEdge(x, y, x + 1, y, false) ? floorFamilyForKind(zoneGrid[y][x + 1]) : null,
-        isCellActiveOpen(x, y + 1) && !crossesTerrainEdge(x, y, x, y + 1, false) ? floorFamilyForKind(zoneGrid[y + 1][x]) : null,
-        isCellActiveOpen(x - 1, y) && !crossesTerrainEdge(x, y, x - 1, y, false) ? floorFamilyForKind(zoneGrid[y][x - 1]) : null,
-      ];
-      const touchesDirt = cardNeighbors.includes('dirt');
-      const touchesCobble = cardNeighbors.includes('cobble');
-      const touchesPaving = cardNeighbors.includes('paving');
-      if (!touchesDirt || !touchesCobble || touchesPaving) continue;
-
-      const card = computeOrthoMask({
-        north: cardNeighbors[0] === 'dirt' || cardNeighbors[0] === 'cobble',
-        east: cardNeighbors[1] === 'dirt' || cardNeighbors[1] === 'cobble',
-        south: cardNeighbors[2] === 'dirt' || cardNeighbors[2] === 'cobble',
-        west: cardNeighbors[3] === 'dirt' || cardNeighbors[3] === 'cobble',
-      });
-      // Only emit real hand-drawn Row 4 junction sprites (skip 0/1-way synthesized caps)
-      const bitCount =
-        ((card & ORTHO_DIR_N) ? 1 : 0) +
-        ((card & ORTHO_DIR_E) ? 1 : 0) +
-        ((card & ORTHO_DIR_S) ? 1 : 0) +
-        ((card & ORTHO_DIR_W) ? 1 : 0);
-      if (bitCount < 2) continue;
-
-      const blendRes = resolveOrthoBlobAutotile('blend', card, 0, x, y);
-      if (blendRes.key.startsWith('pathBlend_') && !blendRes.key.includes('_cap_') && blendRes.key !== 'pathBlend_iso') {
-        floorTiles[y][x] = blendRes.key;
-        floorRotations[y][x] = blendRes.rotation;
-        usedFloorFamilies.add('blend');
-      }
-    }
-  }
-
-  // Step 7: Resolve all 47-tile overlays (`edgeTerrace`, `edgeRim`, `edgeStone`, `edgeDirt`, `stairs`, `woodStairs`, `bridge`)
+  // Step 6: Resolve all 47-tile overlays (`edgeTerrace`, `edgeRim`, `edgeStone`, `edgeDirt`, `stairs`, `woodStairs`, `bridge`)
+  // BEFORE base floor tiles so floor paths & crossing stairs respect every curb and railing as thin walls.
   const connectsOverlay = (srcIntent: OverlaySpec, nx: number, ny: number, bit: number): boolean => {
+    const oppBit =
+      bit === ORTHO_DIR_N
+        ? ORTHO_DIR_S
+        : bit === ORTHO_DIR_E
+          ? ORTHO_DIR_W
+          : bit === ORTHO_DIR_S
+            ? ORTHO_DIR_N
+            : ORTHO_DIR_E;
     if (isEdgeAutotileFamily(srcIntent.family)) {
       if (isEmbeddedWallInEdges(nx, ny)) return true;
-      return isCellActiveOpen(nx, ny) && overlayIntent[ny][nx] !== null;
+      if (!isCellActiveOpen(nx, ny)) return false;
+      const nIntent = overlayIntent[ny][nx];
+      if (!nIntent) return false;
+      if (nIntent.requiredPorts !== undefined) {
+        return (nIntent.requiredPorts & oppBit) !== 0;
+      }
+      return true;
     }
-    if ((srcIntent.requiredPorts ?? 0) & bit) {
-      return isCellActiveOpen(nx, ny);
+    if (srcIntent.requiredPorts !== undefined) {
+      return (srcIntent.requiredPorts & bit) !== 0 && isCellActiveOpen(nx, ny);
     }
     return isCellActiveOpen(nx, ny) && overlayIntent[ny][nx] !== null;
   };
@@ -1705,8 +1625,9 @@ export function generateBiomeFloorLayers(
   const connectsDiagOverlay = (srcIntent: OverlaySpec, tx: number, ty: number): boolean => {
     if (isEdgeAutotileFamily(srcIntent.family)) {
       if (isEmbeddedWallInEdges(tx, ty)) return true;
+      return isCellActiveOpen(tx, ty) && overlayIntent[ty][tx] !== null && isEdgeAutotileFamily(overlayIntent[ty][tx]!.family);
     }
-    return isCellActiveOpen(tx, ty) && overlayIntent[ty][tx] !== null;
+    return isCellActiveOpen(tx, ty) && overlayIntent[ty][tx] !== null && isPlatformFamily(overlayIntent[ty][tx]!.family);
   };
 
   for (let y = 0; y < height; y += 1) {
@@ -1735,10 +1656,171 @@ export function generateBiomeFloorLayers(
     }
   }
 
+  // Step 7: Generate crossing stairs (`edgeStairs`) on straight raised borders before floor road autotiling
+  // so roads open naturally through crossing stairways and cap cleanly at closed curbs.
+  const tempHazardGrid: (string | null)[][] = zoneGrid.map((row) =>
+    row.map((k) => (k === 'water' ? 'pathWater_0' : k === 'lava' ? 'pathLava_0' : null))
+  );
+  const generatedEdgeStairs = autoGenerateEdgeStairs(
+    tiles,
+    tempHazardGrid,
+    floorRotations,
+    platformOverlays,
+    voidMask,
+    options.edgeStairs
+  );
+
+  // Step 8: Resolve base floor 47-tile autotiles per cell against passable compatible neighbors
+  const floorFamilyForKind = (kind: CellKind): OrthoAutotileFamily => {
+    if (kind === 'terrace') return 'paving';
+    if (kind === 'paving') return 'paving';
+    if (kind === 'cobble') return 'cobble';
+    if (kind === 'water') return 'water';
+    if (kind === 'lava') return 'lava';
+    return 'dirt';
+  };
+
+  const isRoadLandFamily = (f: OrthoAutotileFamily): boolean =>
+    f === 'dirt' || f === 'cobble' || f === 'paving' || f === 'blend';
+
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (isVoid(voidMask, x, y)) continue;
+      const cellFam = floorFamilyForKind(zoneGrid[y][x]);
+      usedFloorFamilies.add(cellFam);
+
+      if (tiles[y][x] === TileType.WALL) {
+        floorTiles[y][x] = baseFillForFamily(cellFam === 'water' || cellFam === 'lava' ? 'cobble' : cellFam, x, y);
+        floorRotations[y][x] = 0;
+        continue;
+      }
+
+      const cellIntent = overlayIntent[y][x];
+      const cellInEdgePlateau = Boolean(cellIntent && isEdgeAutotileFamily(cellIntent.family));
+      const isChannel = cellFam === 'water' || cellFam === 'lava';
+
+      const connectsFloor = (nx: number, ny: number, dirBit: number): boolean => {
+        if (cellInEdgePlateau && isEmbeddedWallInEdges(nx, ny)) {
+          return !isSeparatedByTerrainEdge(
+            tempHazardGrid,
+            floorRotations,
+            platformOverlays,
+            x,
+            y,
+            nx,
+            ny,
+            dirBit,
+            generatedEdgeStairs,
+            { ignoreRailedPlatforms: isChannel }
+          );
+        }
+        if (!isCellActiveOpen(nx, ny)) return false;
+        if (
+          isSeparatedByTerrainEdge(
+            tempHazardGrid,
+            floorRotations,
+            platformOverlays,
+            x,
+            y,
+            nx,
+            ny,
+            dirBit,
+            generatedEdgeStairs,
+            { ignoreRailedPlatforms: isChannel }
+          )
+        ) {
+          return false;
+        }
+        const nOverlay = platformOverlays[ny]?.[nx] ?? null;
+        if (!isChannel && nOverlay && isPlatformFamily(getOrthoFamilyFromKey(nOverlay))) {
+          if (dirBit === 0) return false;
+          return isRoadLandFamily(cellFam);
+        }
+        const nFam = floorFamilyForKind(zoneGrid[ny][nx]);
+        if (nFam === cellFam) return true;
+        return isRoadLandFamily(cellFam) && isRoadLandFamily(nFam);
+      };
+
+      const card = computeOrthoMask({
+        north: connectsFloor(x, y - 1, ORTHO_DIR_N),
+        east: connectsFloor(x + 1, y, ORTHO_DIR_E),
+        south: connectsFloor(x, y + 1, ORTHO_DIR_S),
+        west: connectsFloor(x - 1, y, ORTHO_DIR_W),
+      });
+      const corners = computeOrthoCornerMask(card, {
+        northEast: connectsFloor(x + 1, y - 1, 0),
+        southEast: connectsFloor(x + 1, y + 1, 0),
+        southWest: connectsFloor(x - 1, y + 1, 0),
+        northWest: connectsFloor(x - 1, y - 1, 0),
+      });
+      const res = resolveOrthoBlobAutotile(cellFam, card, corners, x, y);
+      floorTiles[y][x] = res.key;
+      floorRotations[y][x] = res.rotation;
+    }
+  }
+
+  // Step 8.5: Upgrade qualifying 2-way straight dirt<->cobble threshold cells to direction-matched `pathBlend_0`
+  // (`pathBlend_0` at rot=0 has dirt on West and cobble on East), only across crossable neighbors.
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (isVoid(voidMask, x, y) || tiles[y][x] === TileType.WALL) continue;
+      if (overlayIntent[y][x] !== null) continue;
+      if (zoneGrid[y][x] !== 'cobble') continue;
+
+      const passableRoadFamAt = (nx: number, ny: number, dirBit: number): OrthoAutotileFamily | null => {
+        if (!isCellActiveOpen(nx, ny)) return null;
+        if (
+          isSeparatedByTerrainEdge(
+            tempHazardGrid,
+            floorRotations,
+            platformOverlays,
+            x,
+            y,
+            nx,
+            ny,
+            dirBit,
+            generatedEdgeStairs
+          )
+        ) {
+          return null;
+        }
+        return floorFamilyForKind(zoneGrid[ny][nx]);
+      };
+
+      const nFam = passableRoadFamAt(x, y - 1, ORTHO_DIR_N);
+      const eFam = passableRoadFamAt(x + 1, y, ORTHO_DIR_E);
+      const sFam = passableRoadFamAt(x, y + 1, ORTHO_DIR_S);
+      const wFam = passableRoadFamAt(x - 1, y, ORTHO_DIR_W);
+      const isRoadN = nFam === 'dirt' || nFam === 'cobble' || nFam === 'paving';
+      const isRoadE = eFam === 'dirt' || eFam === 'cobble' || eFam === 'paving';
+      const isRoadS = sFam === 'dirt' || sFam === 'cobble' || sFam === 'paving';
+      const isRoadW = wFam === 'dirt' || wFam === 'cobble' || wFam === 'paving';
+
+      if (wFam === 'dirt' && eFam === 'cobble' && !isRoadN && !isRoadS) {
+        floorTiles[y][x] = 'pathBlend_0';
+        floorRotations[y][x] = 0;
+        usedFloorFamilies.add('blend');
+      } else if (eFam === 'dirt' && wFam === 'cobble' && !isRoadN && !isRoadS) {
+        floorTiles[y][x] = 'pathBlend_0';
+        floorRotations[y][x] = 2;
+        usedFloorFamilies.add('blend');
+      } else if (nFam === 'dirt' && sFam === 'cobble' && !isRoadE && !isRoadW) {
+        floorTiles[y][x] = 'pathBlend_0';
+        floorRotations[y][x] = 1;
+        usedFloorFamilies.add('blend');
+      } else if (sFam === 'dirt' && nFam === 'cobble' && !isRoadE && !isRoadW) {
+        floorTiles[y][x] = 'pathBlend_0';
+        floorRotations[y][x] = 3;
+        usedFloorFamilies.add('blend');
+      }
+    }
+  }
+
   return {
     floorTiles,
     floorRotations,
     platformOverlays,
+    ...(generatedEdgeStairs ? { edgeStairs: generatedEdgeStairs } : {}),
     summary: {
       style: styleInput,
       floorFamilies: [...usedFloorFamilies],

@@ -197,10 +197,10 @@ test('computeOrthoAutotileUpdates updates painted cell and orthogonal neighbors 
 });
 
 test('4-way intersections resolve cleanly for blend, rail, mixed road families, and full-board reconnect', () => {
-  // Blend 4-way cross must never emit pathBlend_7 (which is vertical N|S)
+  // Blend 4-way cross must always emit pathBlend_8 (pathBlend_1 is vertical N|S)
   for (let i = 0; i < 12; i++) {
     const resolved = resolveOrthoAutotile('blend', ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_S | ORTHO_DIR_W, i, i + 1);
-    assert.ok(resolved.key === 'pathBlend_1' || resolved.key === 'pathBlend_8', `Unexpected blend 4-way key: ${resolved.key}`);
+    assert.equal(resolved.key, 'pathBlend_8', `Unexpected blend 4-way key: ${resolved.key}`);
   }
 
   // Rail 4-way cross emits pathRail_7 or pathRail_8
@@ -216,7 +216,7 @@ test('4-way intersections resolve cleanly for blend, rail, mixed road families, 
   const updates = computeOrthoAutotileUpdates(grid, 1, 1, 'blend');
   const center = updates.find((u) => u.gx === 1 && u.gy === 1);
   assert.ok(center);
-  assert.ok(center.key === 'pathBlend_1' || center.key === 'pathBlend_8');
+  assert.equal(center.key, 'pathBlend_8');
 
   // Refresh after clearing center caps orthogonal neighbors cleanly
   const clearedGrid: (string | null)[][] = [
@@ -324,9 +324,9 @@ test('smart & permissive autotile rules: exact pieces, port sync, isolated orien
 });
 
 test('wide 47-tile corner merging turns adjacent 2x2 and 3x3 paths into one larger unified path', () => {
-  // Base tileset invariant covers 114 base regions (single-level, no pathCliff) while wide specs cover all 31 valid (card, corners) x 5 wide families
+  // Base tileset invariant covers 114 base regions (single-level, no pathCliff) while wide specs cover all 31 valid (card, corners) x 6 wide families
   assert.equal(ORTHO_TILESET_REGIONS.length, 114);
-  assert.equal(WIDE_ORTHO_TILE_SPECS.length, 31 * 5);
+  assert.equal(WIDE_ORTHO_TILE_SPECS.length, 31 * 6);
 
   for (const spec of WIDE_ORTHO_TILE_SPECS) {
     assert.equal(isOrthoTileKey(spec.key), true);
@@ -853,7 +853,7 @@ test('water and lava channels resolve all 16 orthogonal masks, real end caps, is
 });
 
 test('cobble, paving, and blend roads resolve dedicated closed dead-end caps, isolated nodes, and flush wall terminations', () => {
-  assert.equal(ROAD_CAP_SPECS.length, 15);
+  assert.equal(ROAD_CAP_SPECS.length, 16);
   for (const spec of ROAD_CAP_SPECS) {
     assert.equal(isOrthoTileKey(spec.key), true);
     assert.equal(getOrthoFamilyFromKey(spec.key), spec.family);
@@ -895,6 +895,48 @@ test('cobble, paving, and blend roads resolve dedicated closed dead-end caps, is
     assert.equal(wallMap.get('3,1')?.key, `${prefix}_cap_w`);
   }
 });
+
+test('all 16 cardinal masks preserve exact rotated port parity across dirt, cobble, paving, and blend (including pathDirt_iso and pathBlend_w_*)', () => {
+  for (const family of ['dirt', 'cobble', 'paving', 'blend'] as const) {
+    for (let mask = 0; mask < 16; mask++) {
+      for (let gx = 0; gx < 6; gx++) {
+        const resolved = resolveOrthoAutotile(family, mask, gx, 1);
+        assert.equal(
+          getOrthoTilePorts(resolved.key, resolved.rotation),
+          mask,
+          `Port mismatch for ${family} mask=${mask} -> ${resolved.key}@r${resolved.rotation}`
+        );
+      }
+    }
+  }
+
+  // Isolated dirt resolves to dedicated closed pathDirt_iso (ports = 0)
+  assert.deepEqual(resolveOrthoAutotile('dirt', 0, 1, 1), {
+    key: 'pathDirt_iso',
+    rotation: 0,
+    mask: 0,
+  });
+
+  // Blend 1 and 5 match real tilesheet orientations
+  assert.equal(getOrthoTilePorts('pathBlend_1', 0), ORTHO_DIR_N | ORTHO_DIR_S);
+  assert.equal(getOrthoTilePorts('pathBlend_5', 0), ORTHO_DIR_N | ORTHO_DIR_E | ORTHO_DIR_W);
+
+  // Mixed 2x2 blend plaza merges into wide corner composites without notches
+  const blend2x2: (string | null)[][] = [
+    [null, null, null, null],
+    [null, 'pathBlend_0', 'pathBlend_0', null],
+    [null, 'pathBlend_0', 'pathBlend_0', null],
+    [null, null, null, null],
+  ];
+  const blendMap = new Map(
+    computeOrthoBoardReconnectUpdates(blend2x2).map((u) => [`${u.gx},${u.gy}`, u])
+  );
+  assert.equal(blendMap.get('1,1')?.key, `pathBlend_w_${ORTHO_DIR_E | ORTHO_DIR_S}_${ORTHO_CORNER_SE}`);
+  assert.equal(blendMap.get('2,1')?.key, `pathBlend_w_${ORTHO_DIR_W | ORTHO_DIR_S}_${ORTHO_CORNER_SW}`);
+  assert.equal(blendMap.get('1,2')?.key, `pathBlend_w_${ORTHO_DIR_N | ORTHO_DIR_E}_${ORTHO_CORNER_NE}`);
+  assert.equal(blendMap.get('2,2')?.key, `pathBlend_w_${ORTHO_DIR_N | ORTHO_DIR_W}_${ORTHO_CORNER_NW}`);
+});
+
 
 
 

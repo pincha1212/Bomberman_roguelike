@@ -12,13 +12,7 @@ import {
   getFloorTileRegionsByCategory,
   isFloorTileKey,
   mapArenaSurfaceToFloorTileKey,
-  pickFloorCobbleKey,
-  pickFloorDirtKey,
-  pickFloorFortressKey,
   pickFloorGrassKey,
-  pickFloorScorchKey,
-  pickFloorSlateKey,
-  pickFloorWoodKey,
 } from './floorTilesetAtlas';
 
 test('floor tileset asset exists in public directory', () => {
@@ -58,12 +52,6 @@ test('defines 96 unique non-overlapping floor tiles across 8 categories', () => 
 test('deterministic tile pickers always return valid keys from the atlas', () => {
   for (let i = 0; i < 30; i++) {
     assert.equal(isFloorTileKey(pickFloorGrassKey(i, i * 2)), true);
-    assert.equal(isFloorTileKey(pickFloorDirtKey(i, i * 3)), true);
-    assert.equal(isFloorTileKey(pickFloorCobbleKey(i, i * 5)), true);
-    assert.equal(isFloorTileKey(pickFloorFortressKey(i, i * 7)), true);
-    assert.equal(isFloorTileKey(pickFloorSlateKey(i, i * 11)), true);
-    assert.equal(isFloorTileKey(pickFloorScorchKey(i, i * 13)), true);
-    assert.equal(isFloorTileKey(pickFloorWoodKey(i, i * 17)), true);
     assert.equal(isFloorTileKey(mapArenaSurfaceToFloorTileKey('grass', i, i)), true);
     assert.equal(isFloorTileKey(mapArenaSurfaceToFloorTileKey('cobble', i, i)), true);
     assert.equal(isFloorTileKey(mapArenaSurfaceToFloorTileKey('slate', i, i)), true);

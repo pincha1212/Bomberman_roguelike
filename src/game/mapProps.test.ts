@@ -198,7 +198,8 @@ test('reactive prop state machine rustles, reacts to blasts, and caps decals rin
     ],
     48
   );
-  assert.equal(states.get('3,3')?.damageState, 'scorched');
+  // Stealth vegetation is removed by the first direct explosion.
+  assert.equal(states.get('3,3')?.damageState, 'destroyed');
   assert.equal(states.get('4,3')?.damageState, 'destroyed');
   assert.ok((states.get('5,3')?.extinguishTimerMs ?? 0) > 0);
   assert.equal(reaction.bursts.length, 3);

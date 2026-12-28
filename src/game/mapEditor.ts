@@ -2773,6 +2773,9 @@ export function normalizeCustomMapData(value: unknown): CustomMapData | null {
           platformOverlays[y][x] = null;
         } else if (typeof cell === 'string' && cell.startsWith('pathCliff_')) {
           platformOverlays[y][x] = null;
+        } else if (cell === 'pathBridge_6' || cell === 'pathBridge_7') {
+          // Railing-free crossing planks must remain valid overlays above animated water.
+          platformOverlays[y][x] = cell;
         } else if (isPreservableOverlayKey(cell)) {
           platformOverlays[y][x] = canonicalizePlatformOverlayKey(cell, 0);
         } else {

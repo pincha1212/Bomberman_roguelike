@@ -54,7 +54,7 @@ import {
   generateRandomRailNetwork,
   type MapStorage,
 } from './mapEditor';
-import { ORTHO_DIR_E, ORTHO_DIR_N, ORTHO_DIR_S, ORTHO_DIR_W } from '../engine/orthogonalAutotileAtlas';
+import { ORTHO_DIR_E, ORTHO_DIR_N, ORTHO_DIR_S, ORTHO_DIR_W, isWalkableCrossingKey } from '../engine/orthogonalAutotileAtlas';
 
 function memoryStorage(initial: Record<string, string> = {}): MapStorage {
   const values = new Map(Object.entries(initial));
@@ -1392,7 +1392,9 @@ test('bulk editor helpers: symmetry, filled/hollow rect, flood fill, clear block
   assert.ok(loopRes.next);
   assert.ok(loopRes.count >= 24);
   assert.equal(loopRes.next.rails.some((r) => r.gx === 4 && r.gy === 3), false);
-  assert.equal(loopRes.next.rails.some((r) => r.gx === 5 && r.gy === 3), false);
+  // Water crossings are valid when the generated rail has a walkable plank overlay.
+  assert.equal(loopRes.next.rails.some((r) => r.gx === 5 && r.gy === 3), true);
+  assert.equal(isWalkableCrossingKey(loopRes.next.platformOverlays?.[3]?.[5]), true);
   assert.equal(loopRes.next.rails.filter((r) => r.kind === 'boost').length, 2);
   assert.equal(isCustomMapPlayable(loopRes.next), true);
 });

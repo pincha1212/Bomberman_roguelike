@@ -171,17 +171,22 @@ test('computeContextualWallDecorations attaches details only to valid south face
 
 test('reactive prop state machine rustles, reacts to blasts, and caps decals ring buffer', () => {
   const states = createPropRuntimeStates([
+    { gx: 2, gy: 3, kind: 'flowers', variant: 0 },
     { gx: 3, gy: 3, kind: 'bush', variant: 0 },
     { gx: 4, gy: 3, kind: 'crate_small', variant: 0 },
     { gx: 5, gy: 3, kind: 'lantern', variant: 0 },
   ]);
 
+  // Stealth bushes use a longer rustle window than ordinary vegetation.
   rustlePropsNearEntity(states, 3, 3, 'left');
+  rustlePropsNearEntity(states, 2, 3, 'right');
   assert.ok((states.get('3,3')?.rustleTimerMs ?? 0) > 0);
   assert.equal(states.get('3,3')?.rustleDir, -1);
+  assert.equal(states.get('2,3')?.rustleDir, 1);
 
   tickPropRuntimeStates(states, 200);
-  assert.equal(states.get('3,3')?.rustleTimerMs, 140);
+  assert.equal(states.get('3,3')?.rustleTimerMs, 180);
+  assert.equal(states.get('2,3')?.rustleTimerMs, 140);
 
   const reaction = reactPropsToBlast(
     states,

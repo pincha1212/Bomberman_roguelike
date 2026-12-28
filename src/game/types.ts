@@ -727,6 +727,8 @@ export interface MatchStanding {
   rank: number;
 }
 
+export type MatchSessionKind = 'adventure' | 'custom_map' | 'editor_test' | 'survival' | 'pvp';
+
 export interface GameSummary {
   score: number;
   bestScore: number;
@@ -738,6 +740,9 @@ export interface GameSummary {
   causeOfDeath: string;
   victory: boolean;
   gameMode?: GameModeId;
+  sessionKind?: MatchSessionKind;
+  isCustomMap?: boolean;
+  mapLabel?: string;
   characterId?: CharacterId;
   skinId?: CharacterSkinId;
   wave?: number;

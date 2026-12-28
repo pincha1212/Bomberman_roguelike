@@ -205,8 +205,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 {activeModeDef.description}
               </p>
 
-              {/* Map & Biome Selector across non-solo modes (Co-op, FFA, 2v2, Survival) */}
-              {selectedMode !== 'roguelike' && (
+              {/* Map & Biome Selector across arena modes (FFA, 2v2, Survival); Co-op strictly follows Adventure progression */}
+              {selectedMode !== 'roguelike' && selectedMode !== 'coop' && (
                 <div className="pt-2.5 border-t border-[#243150] flex flex-col gap-1.5" role="group" aria-label="Mapa y bioma">
                   <div className="flex items-center justify-between text-[10px]">
                     <span className="font-bold uppercase tracking-wider text-slate-300">Mapa</span>

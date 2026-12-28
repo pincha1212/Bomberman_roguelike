@@ -100,6 +100,7 @@ import {
   type AnyFloorTileKey,
   drawAnyFloorSpriteTile2D,
   drawEdgeStairsOverlay2D,
+  drawFusedTransitionOverBaseFloor2D,
   drawRailedFloorComposite2D,
   getCombinedFloorTilesetVersion,
   isTransparentFloorOverlayKey,
@@ -111,6 +112,7 @@ import {
   isWaterSurfaceKey,
   type OrthoTileKey,
 } from './orthogonalAutotileAtlas';
+import { pickOrganicTransitionForCell } from './terrainTransitionsAtlas';
 import {
   drawCombatDecals2D,
   drawContextualWallDecorations2D,
@@ -662,13 +664,40 @@ export class CanvasGameRenderer {
               drawFloorTile2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, CLASSIC_ARENA_PALETTE, cellFloorTheme, gridW, gridH);
             }
           }
+          const baseFloorRot = floorRotations?.[ty]?.[tx] ?? 0;
+          const organicPick = pickOrganicTransitionForCell({
+            floorTiles: floorSprites,
+            platformOverlays,
+            tiles,
+            voidMask,
+            x: tx,
+            y: ty,
+            mapSalt,
+          });
+          if (
+            organicPick &&
+            drawFusedTransitionOverBaseFloor2D(
+              tCtx,
+              customFloorKey,
+              baseFloorRot,
+              organicPick.key,
+              organicPick.rotation,
+              tx * TILE_SIZE,
+              ty * TILE_SIZE,
+              TILE_SIZE,
+              cellFloorTheme
+            )
+          ) {
+            maybeDrawStairs();
+            continue;
+          }
           if (
             drawAnyFloorSpriteTile2D(
               tCtx,
               customFloorKey,
               tx * TILE_SIZE,
               ty * TILE_SIZE,
-              floorRotations?.[ty]?.[tx] ?? 0,
+              baseFloorRot,
               TILE_SIZE,
               cellFloorTheme
             )
@@ -697,31 +726,13 @@ export class CanvasGameRenderer {
       }
     }
 
-    // Pass 2.5: Wall/block contact AO shadows & unbridged water/lava hazard contrast rims
+    // Pass 2.5: Wall/block contact AO shadows (skip on water/lava so real sprite banks stay clean)
     for (let ty = minY; ty <= maxY; ty++) {
       for (let tx = minX; tx <= maxX; tx++) {
         if (isVoid(tx, ty)) continue;
         const fKey = floorSprites?.[ty]?.[tx] ?? null;
         const oKey = platformOverlays?.[ty]?.[tx] ?? null;
-        if (isHazardousFloorKey(fKey, oKey)) {
-          const px = tx * TILE_SIZE;
-          const py = ty * TILE_SIZE;
-          const isLava = isLavaSurfaceKey(fKey);
-          tCtx.save();
-          tCtx.fillStyle = isLava ? 'rgba(67, 20, 7, 0.14)' : 'rgba(6, 30, 52, 0.16)';
-          tCtx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
-          // Subtle recessed shoreline rim only along edges bordering non-fluid tiles
-          const isFluidAt = (nx: number, ny: number): boolean => {
-            const nf = floorSprites?.[ny]?.[nx] ?? null;
-            return isWaterSurfaceKey(nf) || isLavaSurfaceKey(nf);
-          };
-          tCtx.fillStyle = isLava ? 'rgba(251, 146, 60, 0.34)' : 'rgba(2, 16, 32, 0.34)';
-          if (!isFluidAt(tx, ty - 1)) tCtx.fillRect(px, py, TILE_SIZE, 3);
-          if (!isFluidAt(tx, ty + 1)) tCtx.fillRect(px, py + TILE_SIZE - 2, TILE_SIZE, 2);
-          if (!isFluidAt(tx - 1, ty)) tCtx.fillRect(px, py, 2, TILE_SIZE);
-          if (!isFluidAt(tx + 1, ty)) tCtx.fillRect(px + TILE_SIZE - 2, py, 2, TILE_SIZE);
-          tCtx.restore();
-        } else {
+        if (!isHazardousFloorKey(fKey, oKey)) {
           drawFloorContactOcclusion2D(tCtx, tx, ty, tx * TILE_SIZE, ty * TILE_SIZE, tiles);
         }
       }
@@ -1269,13 +1280,40 @@ export class CanvasGameRenderer {
                 drawFloorTile2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, CLASSIC_ARENA_PALETTE, cellFloorTheme, gridW, gridH);
               }
             }
+            const baseFloorRot = floorRotations?.[gy]?.[gx] ?? 0;
+            const organicPick = pickOrganicTransitionForCell({
+              floorTiles: floorSprites,
+              platformOverlays,
+              tiles,
+              voidMask,
+              x: gx,
+              y: gy,
+              mapSalt,
+            });
+            if (
+              organicPick &&
+              drawFusedTransitionOverBaseFloor2D(
+                tCtx,
+                customFloorKey,
+                baseFloorRot,
+                organicPick.key,
+                organicPick.rotation,
+                gx * TILE_SIZE,
+                gy * TILE_SIZE,
+                TILE_SIZE,
+                cellFloorTheme
+              )
+            ) {
+              maybeDrawStairs();
+              continue;
+            }
             if (
               drawAnyFloorSpriteTile2D(
                 tCtx,
                 customFloorKey,
                 gx * TILE_SIZE,
                 gy * TILE_SIZE,
-                floorRotations?.[gy]?.[gx] ?? 0,
+                baseFloorRot,
                 TILE_SIZE,
                 cellFloorTheme
               )
@@ -1330,30 +1368,13 @@ export class CanvasGameRenderer {
       }
     }
 
-    // Pass 2.5: Directional wall/block drop shadows & unbridged water/lava hazard contrast rims
+    // Pass 2.5: Directional wall/block drop shadows (skip on water/lava so real sprite banks stay clean)
     for (let gy = 0; gy < gridH; gy++) {
       for (let gx = 0; gx < gridW; gx++) {
         if (isVoid(gx, gy)) continue;
         const fKey = floorSprites?.[gy]?.[gx] ?? null;
         const oKey = platformOverlays?.[gy]?.[gx] ?? null;
-        if (isHazardousFloorKey(fKey, oKey)) {
-          const px = gx * TILE_SIZE;
-          const py = gy * TILE_SIZE;
-          const isLava = isLavaSurfaceKey(fKey);
-          tCtx.save();
-          tCtx.fillStyle = isLava ? 'rgba(67, 20, 7, 0.14)' : 'rgba(6, 30, 52, 0.16)';
-          tCtx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
-          const isFluidAt = (nx: number, ny: number): boolean => {
-            const nf = floorSprites?.[ny]?.[nx] ?? null;
-            return isWaterSurfaceKey(nf) || isLavaSurfaceKey(nf);
-          };
-          tCtx.fillStyle = isLava ? 'rgba(251, 146, 60, 0.34)' : 'rgba(2, 16, 32, 0.34)';
-          if (!isFluidAt(gx, gy - 1)) tCtx.fillRect(px, py, TILE_SIZE, 3);
-          if (!isFluidAt(gx, gy + 1)) tCtx.fillRect(px, py + TILE_SIZE - 2, TILE_SIZE, 2);
-          if (!isFluidAt(gx - 1, gy)) tCtx.fillRect(px, py, 2, TILE_SIZE);
-          if (!isFluidAt(gx + 1, gy)) tCtx.fillRect(px + TILE_SIZE - 2, py, 2, TILE_SIZE);
-          tCtx.restore();
-        } else {
+        if (!isHazardousFloorKey(fKey, oKey)) {
           drawFloorContactOcclusion2D(tCtx, gx, gy, gx * TILE_SIZE, gy * TILE_SIZE, tiles);
         }
       }
@@ -1726,28 +1747,17 @@ export class CanvasGameRenderer {
         this.rebuildLiquidCellsCache(gridW, gridH, voidMask, floorSprites, platformOverlays);
       }
       if (this.cachedLiquidCells.length > 0) {
-        const flowShift = Math.floor((animTimeMs * 0.016) % 16);
-        const pulse = 0.24 + 0.14 * Math.sin(animTimeMs * 0.0045);
         const rippleFrames = getWaterRippleFrames();
         const lavaFrames = getLavaBubbleFrames();
         ctx.save();
         ctx.imageSmoothingEnabled = false;
         for (let i = 0; i < this.cachedLiquidCells.length; i++) {
           const cell = this.cachedLiquidCells[i];
-          const { gx, gy, px, py, isWater, hasN, hasS, hasW, hasE, cellHashVal } = cell;
+          const { gx, gy, px, py, isWater, cellHashVal } = cell;
           if (accessMask && accessMask[gy * gridW + gx] === 0) continue;
 
           if (isWater) {
-            // Crisp shoreline foam where water meets non-water edges
-            const foamAlpha = (0.36 + 0.16 * Math.sin(animTimeMs * 0.0042 + gx * 0.9 + gy * 1.1)).toFixed(3);
-            ctx.fillStyle = `rgba(224, 242, 254, ${foamAlpha})`;
-            const foamWave = Math.sin(animTimeMs * 0.003 + gx * 1.2 + gy * 0.8) > 0 ? 3 : 2;
-            if (!hasN) ctx.fillRect(px + 2, py + 1, TILE_SIZE - 4, foamWave);
-            if (!hasS) ctx.fillRect(px + 2, py + TILE_SIZE - 1 - foamWave, TILE_SIZE - 4, foamWave);
-            if (!hasW) ctx.fillRect(px + 1, py + 2, foamWave, TILE_SIZE - 4);
-            if (!hasE) ctx.fillRect(px + TILE_SIZE - 1 - foamWave, py + 2, foamWave, TILE_SIZE - 4);
-
-            // Animated pixel-art ripple ring popping periodically on water cells
+            // Animated pixel-art ripple ring sprite popping periodically on water cells
             if (rippleFrames.length > 0 && cellHashVal < 0.38) {
               const phase = (animTimeMs * 0.0022 + gx * 0.37 + gy * 0.61) % 3.2;
               if (phase < 1.2) {
@@ -1758,14 +1768,7 @@ export class CanvasGameRenderer {
               }
             }
           } else {
-            // Subtle magma glow rim & animated basalt bubble popping
-            const heatAlpha = (0.28 + 0.16 * Math.sin(animTimeMs * 0.0052 + gx * 1.1 + gy * 0.7)).toFixed(3);
-            ctx.fillStyle = `rgba(251, 146, 60, ${heatAlpha})`;
-            if (!hasN) ctx.fillRect(px + 1, py + 1, TILE_SIZE - 2, 2);
-            if (!hasS) ctx.fillRect(px + 1, py + TILE_SIZE - 3, TILE_SIZE - 2, 2);
-            if (!hasW) ctx.fillRect(px + 1, py + 1, 2, TILE_SIZE - 2);
-            if (!hasE) ctx.fillRect(px + TILE_SIZE - 3, py + 1, 2, TILE_SIZE - 2);
-
+            // Animated pixel-art lava bubble sprite popping periodically on magma cells
             if (lavaFrames.length > 0 && cellHashVal < 0.44) {
               const phase = (animTimeMs * 0.0019 + gx * 0.53 + gy * 0.29) % 2.8;
               if (phase < 1.35) {
@@ -1776,15 +1779,6 @@ export class CanvasGameRenderer {
               }
             }
           }
-
-          // Smooth directional shimmer crests
-          const off = (flowShift + gx * 7 + gy * 11) % 34;
-          const off2 = (flowShift + gx * 13 + gy * 5 + 17) % 36;
-          ctx.fillStyle = !isWater
-            ? `rgba(254, 240, 138, ${(pulse * 0.95).toFixed(3)})`
-            : `rgba(224, 242, 254, ${(pulse * 0.9).toFixed(3)})`;
-          ctx.fillRect(px + 4 + off, py + 12 + ((gx + gy) % 2) * 4, 8, 2);
-          ctx.fillRect(px + 4 + off2, py + 31 - ((gx + gy) % 2) * 3, 6, 2);
         }
         ctx.restore();
       }
@@ -1805,14 +1799,15 @@ export class CanvasGameRenderer {
 
     // 3a.2 Derived contextual wall-face, corner & shoreline attachments (zero storage cost)
     if (contextualDecorations.length > 0) {
-      drawContextualWallDecorations2D(ctx, contextualDecorations, animTimeMs, accessMask, gridW);
+      drawContextualWallDecorations2D(ctx, contextualDecorations, animTimeMs, accessMask, gridW, wallTheme);
     }
 
-    // 3a.25 Ground-level & wall-mounted biome props
+    // 3a.25 Ground-level, wall-mounted, & standing low biome props (rendered below bombs, enemies, bosses & darkness visor)
     if (mapProps.length > 0) {
-      const propOpts = { runtimeStates: propRuntimeStates, forceBlastPreview };
+      const propOpts = { runtimeStates: propRuntimeStates, forceBlastPreview, wallTheme };
       drawMapProps2D(ctx, mapProps, 'ground', animTimeMs, accessMask, gridW, propOpts);
       drawMapProps2D(ctx, mapProps, 'wall', animTimeMs, accessMask, gridW, propOpts);
+      drawMapProps2D(ctx, mapProps, 'low', animTimeMs, accessMask, gridW, propOpts);
     }
 
     // 3b. Ground rails, pass-under lanes, conveyor belts, pressure traps, and Trampolines (culled in standby zones)
@@ -2392,15 +2387,6 @@ export class CanvasGameRenderer {
     };
     const groundCarts = minecarts.filter((cart) => cart.hp > 0 && cart.elevation === 0 && !cart.isAirborne);
     for (const cart of groundCarts) drawCartOnItsBoard(cart);
-
-    // 11b. Low decorative biome props (lanterns, braziers, crystals, bushes, banners, flags)
-    if (mapProps.length > 0) {
-      drawMapProps2D(ctx, mapProps, 'low', animTimeMs, accessMask, gridW, {
-        runtimeStates: propRuntimeStates,
-        forceBlastPreview,
-        wallTheme,
-      });
-    }
 
     if (phase !== 'title') {
       const sortedPlayers = allPlayers.length > 1

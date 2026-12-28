@@ -604,7 +604,8 @@ export function buildBombermanPillarUnions(params: {
 export function selectLevelDestructibleVariant(
   seed: string,
   level: number,
-  variantCount = DESTRUCTIBLE_VARIANT_COUNT
+  variantCount = DESTRUCTIBLE_VARIANT_COUNT,
+  wallTheme?: WallThemeId
 ): number {
   const safeLevel = Math.max(1, Math.floor(level));
   if (variantCount !== DESTRUCTIBLE_VARIANT_COUNT) {
@@ -627,7 +628,10 @@ export function selectLevelDestructibleVariant(
   let chosen = 0;
 
   for (let lv = 1; lv <= safeLevel; lv++) {
-    const pool = getWorldBiomeForLevel(lv).destructiblePool;
+    const pool =
+      lv === safeLevel && wallTheme
+        ? getWorldBiomeByTheme(wallTheme).destructiblePool
+        : getWorldBiomeForLevel(lv).destructiblePool;
     const h = hashSeed(`${seed}|level:${lv}|destructibles`);
     let candidate = pool[h % pool.length];
     if (pool.length > 1 && candidate === prevVariant) {
@@ -688,8 +692,13 @@ export function generateArcadeStage(params: {
   const playerCount = Math.max(1, Math.min(4, Math.floor(params.playerCount ?? 1)));
   const rng = createRng(`${seed}|level:${level}|${isBoss ? 'boss' : 'stage'}`);
   const biome = params.wallTheme ? getWorldBiomeByTheme(params.wallTheme) : getWorldBiomeForLevel(level);
-  const destructibleVariant = selectLevelDestructibleVariant(seed, level);
   const wallTheme = biome.wallTheme;
+  const destructibleVariant = selectLevelDestructibleVariant(
+    seed,
+    level,
+    DESTRUCTIBLE_VARIANT_COUNT,
+    wallTheme
+  );
 
   if (params.connectedRooms) {
     const roomCount = isBoss ? 3 : Math.min(7, Math.max(4, 4 + (hashSeed(`${seed}|rc:${level}`) % 3)));

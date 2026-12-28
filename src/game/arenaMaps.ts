@@ -249,6 +249,7 @@ export function buildArenaCustomMap(params: {
       rails: [],
       customSpawns: layout.spawnPoints,
       wallTheme,
+      floorTheme: wallTheme,
     },
     hashSeed(`${params.seed}|props`),
     { density: 'medium', layerScope: 'all' }

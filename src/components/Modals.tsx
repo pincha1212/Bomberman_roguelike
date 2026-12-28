@@ -124,147 +124,177 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   onRetrySubmission,
   onRestart,
   onHardReset,
-}) => (
-  <div className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-[#070a14]/85 overflow-y-auto" role="dialog" aria-label="Fin de la partida">
-    <div
-      className={`w-full max-w-[500px] my-auto max-h-[94dvh] overflow-y-auto rounded-2xl bg-[#12182b] border-2 shadow-[0_24px_60px_rgba(0,0,0,0.85),0_8px_0_#070a14] p-4 sm:p-5 flex flex-col gap-3 text-slate-100 ${
-        summary.victory ? 'border-emerald-400/70' : 'border-rose-500/55'
-      }`}
-    >
-      <div className="text-center">
-        <p
-          className={`font-mono-tabular text-[10px] tracking-[0.2em] uppercase ${
-            summary.victory ? 'text-emerald-300' : 'text-rose-400'
-          }`}
-        >
-          PARTIDA FINALIZADA
-        </p>
-        <h2 className="font-display text-lg sm:text-xl text-slate-50 mt-1">
-          {summary.victory ? '¡VICTORIA!' : 'FIN DE PARTIDA'}
-        </h2>
-        {summary.winnerLabel && (
-          <p className="text-xs font-bold text-amber-300 mt-1">{summary.winnerLabel}</p>
+}) => {
+  const isCustomOrTest =
+    summary.sessionKind === 'custom_map' || summary.sessionKind === 'editor_test';
+  const headerEyebrow =
+    summary.sessionKind === 'editor_test'
+      ? 'PRUEBA DEL EDITOR'
+      : summary.sessionKind === 'custom_map'
+        ? 'MAPA PERSONALIZADO'
+        : 'PARTIDA FINALIZADA';
+  const headline = isCustomOrTest
+    ? summary.victory
+      ? summary.sessionKind === 'editor_test'
+        ? '¡PRUEBA COMPLETADA!'
+        : '¡MAPA COMPLETADO!'
+      : 'PARTIDA FINALIZADA'
+    : summary.victory
+      ? '¡VICTORIA!'
+      : 'FIN DE PARTIDA';
+
+  return (
+    <div className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-[#070a14]/85 overflow-y-auto" role="dialog" aria-label="Fin de la partida">
+      <div
+        className={`w-full max-w-[500px] my-auto max-h-[94dvh] overflow-y-auto rounded-2xl bg-[#12182b] border-2 shadow-[0_24px_60px_rgba(0,0,0,0.85),0_8px_0_#070a14] p-4 sm:p-5 flex flex-col gap-3 text-slate-100 ${
+          summary.victory ? 'border-emerald-400/70' : 'border-rose-500/55'
+        }`}
+      >
+        <div className="text-center">
+          <p
+            className={`font-mono-tabular text-[10px] tracking-[0.2em] uppercase ${
+              summary.victory ? 'text-emerald-300' : 'text-rose-400'
+            }`}
+          >
+            {headerEyebrow}
+          </p>
+          <h2 className="font-display text-lg sm:text-xl text-slate-50 mt-1">
+            {headline}
+          </h2>
+          {summary.winnerLabel && (
+            <p className="text-xs font-bold text-amber-300 mt-1">{summary.winnerLabel}</p>
+          )}
+          <p className="text-xs text-slate-300 mt-0.5">
+            {summary.gameMode === 'survival'
+              ? `Oleada alcanzada: ${summary.wave ?? 1}${(summary.bestSurvivalWave ?? 0) > 0 ? ` · Récord: O${summary.bestSurvivalWave}` : ''}`
+              : summary.winnerLabel
+                ? summary.causeOfDeath
+                : `Causa: ${summary.causeOfDeath}`}
+          </p>
+        </div>
+
+        {/* Standings / Squad Summary Table for all multi-player modes */}
+        {summary.standings && summary.standings.length > 1 && (
+          <div className="pt-3 border-t border-[#243150] flex flex-col gap-2">
+            <div className="text-[10px] font-bold tracking-wider uppercase text-slate-400">
+              {summary.gameMode === 'ffa' || summary.gameMode === 'teams2v2'
+                ? 'Clasificación de la Partida'
+                : 'Resumen del Escuadrón'}
+            </div>
+            <div className="flex flex-col gap-1.5">
+              {summary.standings.map((st) => {
+                const teamMeta = getTeamDisplayMeta(st.team);
+                return (
+                  <div key={st.id} className="flex items-center justify-between gap-2 p-1.5 rounded bg-slate-900/80 border border-slate-800 font-mono-tabular text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-bold text-amber-400 w-4">#{st.rank}</span>
+                      <CharacterAvatar characterId={st.characterId} className="w-6 h-6 shrink-0" />
+                      <span className="font-bold text-slate-100 truncate">{st.name}</span>
+                      {summary.gameMode === 'teams2v2' && st.team !== 'none' && (
+                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded" style={{ color: teamMeta.color, backgroundColor: teamMeta.bg }}>
+                          {teamMeta.label}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-3 text-slate-300 shrink-0">
+                      <span>{st.kills} bajas</span>
+                      <span className="text-amber-300 font-bold">{st.score} pts</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         )}
-        <p className="text-xs text-slate-300 mt-0.5">
-          {summary.gameMode === 'survival'
-            ? `Oleada alcanzada: ${summary.wave ?? 1}${(summary.bestSurvivalWave ?? 0) > 0 ? ` · Récord: O${summary.bestSurvivalWave}` : ''}`
-            : summary.winnerLabel
-              ? summary.causeOfDeath
-              : `Causa: ${summary.causeOfDeath}`}
-        </p>
-      </div>
 
-      {/* Standings / Squad Summary Table for all multi-player modes */}
-      {summary.standings && summary.standings.length > 1 && (
-        <div className="pt-3 border-t border-[#243150] flex flex-col gap-2">
-          <div className="text-[10px] font-bold tracking-wider uppercase text-slate-400">
-            {summary.gameMode === 'ffa' || summary.gameMode === 'teams2v2'
-              ? 'Clasificación de la Partida'
-              : 'Resumen del Escuadrón'}
+        {/* Key Metrics */}
+        <div className="grid grid-cols-3 gap-2 font-mono-tabular">
+          <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
+            <div className="text-[10px] text-slate-400">
+              {isCustomOrTest ? 'MAPA' : summary.gameMode === 'survival' ? 'OLEADA' : 'NIVEL'}
+            </div>
+            <div className="text-sm font-bold text-sky-300 truncate px-1">
+              {isCustomOrTest
+                ? summary.mapLabel || 'CUSTOM'
+                : summary.gameMode === 'survival'
+                  ? (summary.wave ?? 1)
+                  : summary.level}
+            </div>
           </div>
-          <div className="flex flex-col gap-1.5">
-            {summary.standings.map((st) => {
-              const teamMeta = getTeamDisplayMeta(st.team);
-              return (
-                <div key={st.id} className="flex items-center justify-between gap-2 p-1.5 rounded bg-slate-900/80 border border-slate-800 font-mono-tabular text-xs">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="font-bold text-amber-400 w-4">#{st.rank}</span>
-                    <CharacterAvatar characterId={st.characterId} className="w-6 h-6 shrink-0" />
-                    <span className="font-bold text-slate-100 truncate">{st.name}</span>
-                    {summary.gameMode === 'teams2v2' && st.team !== 'none' && (
-                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded" style={{ color: teamMeta.color, backgroundColor: teamMeta.bg }}>
-                        {teamMeta.label}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-3 text-slate-300 shrink-0">
-                    <span>{st.kills} bajas</span>
-                    <span className="text-amber-300 font-bold">{st.score} pts</span>
-                  </div>
-                </div>
-              );
-            })}
+          <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
+            <div className="text-[10px] text-slate-400">PUNTAJE</div>
+            <div className="text-sm font-bold text-amber-300">{summary.score.toLocaleString()}</div>
+          </div>
+          <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
+            <div className="text-[10px] text-slate-400">TIEMPO</div>
+            <div className="text-sm font-bold text-slate-100">{summary.runTimeFormatted}</div>
           </div>
         </div>
-      )}
 
-      {/* Key Metrics */}
-      <div className="grid grid-cols-3 gap-2 font-mono-tabular">
-        <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
-          <div className="text-[10px] text-slate-400">{summary.gameMode === 'survival' ? 'OLEADA' : 'NIVEL'}</div>
-          <div className="text-sm font-bold text-sky-300">{summary.gameMode === 'survival' ? (summary.wave ?? 1) : summary.level}</div>
-        </div>
-        <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
-          <div className="text-[10px] text-slate-400">PUNTAJE</div>
-          <div className="text-sm font-bold text-amber-300">{summary.score.toLocaleString()}</div>
-        </div>
-        <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
-          <div className="text-[10px] text-slate-400">TIEMPO</div>
-          <div className="text-sm font-bold text-slate-100">{summary.runTimeFormatted}</div>
-        </div>
-      </div>
-
-      {/* Global Leaderboard Sync */}
-      <div className="pt-3 border-t border-[#243150] flex flex-col gap-2">
-        <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-300 tracking-wider uppercase">
-          <TrophyIcon className="w-3.5 h-3.5" />
-          <span>Clasificación global</span>
-        </div>
-        {currentUser ? (
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="text-slate-300">
-              {submissionStatus === 'saved'
-                ? `Registrado para ${currentUser.displayName || 'vos'}.`
-                : submissionStatus === 'sending'
-                  ? 'Enviando puntuación...'
-                  : 'Pendiente de sincronización.'}
-            </span>
-            {submissionStatus !== 'saved' && (
-              <button
-                type="button"
-                onClick={onRetrySubmission}
-                disabled={submissionStatus === 'sending'}
-                className="px-2.5 py-1 rounded bg-sky-500/20 border border-sky-400/50 text-[11px] font-semibold text-sky-200 cursor-pointer"
-              >
-                REINTENTAR
-              </button>
+        {/* Global Leaderboard Sync (excluded for custom maps and editor tests) */}
+        {!isCustomOrTest && (
+          <div className="pt-3 border-t border-[#243150] flex flex-col gap-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-300 tracking-wider uppercase">
+              <TrophyIcon className="w-3.5 h-3.5" />
+              <span>Clasificación global</span>
+            </div>
+            {currentUser ? (
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-slate-300">
+                  {submissionStatus === 'saved'
+                    ? `Registrado para ${currentUser.displayName || 'vos'}.`
+                    : submissionStatus === 'sending'
+                      ? 'Enviando puntuación...'
+                      : 'Pendiente de sincronización.'}
+                </span>
+                {submissionStatus !== 'saved' && (
+                  <button
+                    type="button"
+                    onClick={onRetrySubmission}
+                    disabled={submissionStatus === 'sending'}
+                    className="px-2.5 py-1 rounded bg-sky-500/20 border border-sky-400/50 text-[11px] font-semibold text-sky-200 cursor-pointer"
+                  >
+                    REINTENTAR
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-2">
+                <p className="text-[11px] text-slate-400">Conectá Google para guardar este récord en el ranking.</p>
+                <button
+                  type="button"
+                  onClick={onLoginAndSubmit}
+                  className="px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/50 text-xs font-semibold text-sky-100 shrink-0 cursor-pointer"
+                >
+                  REGISTRAR CON GOOGLE
+                </button>
+              </div>
             )}
           </div>
-        ) : (
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-2">
-            <p className="text-[11px] text-slate-400">Conectá Google para guardar este récord en el ranking.</p>
-            <button
-              type="button"
-              onClick={onLoginAndSubmit}
-              className="px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/50 text-xs font-semibold text-sky-100 shrink-0 cursor-pointer"
-            >
-              REGISTRAR CON GOOGLE
-            </button>
-          </div>
         )}
-      </div>
 
-      <div className="flex flex-col sm:flex-row gap-2 pt-1">
-        <button
-          id="btn-restart"
-          type="button"
-          data-start="true"
-          onClick={(e) => {
-            e.currentTarget.blur();
-            onRestart();
-          }}
-          className="flex-1 py-3 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#12182b] font-display text-xs tracking-wider whitespace-nowrap shadow-[0_4px_0_#b45309] active:translate-y-0.5 transition-transform duration-150 cursor-pointer"
-        >
-          NUEVA PARTIDA
-        </button>
-        <button
-          type="button"
-          onClick={onHardReset}
-          className="py-3 px-3 rounded-xl bg-rose-950/75 hover:bg-rose-900 border border-rose-500/45 text-xs font-semibold whitespace-nowrap text-rose-200 transition-colors duration-150 cursor-pointer"
-        >
-          MENÚ PRINCIPAL
-        </button>
+        <div className="flex flex-col sm:flex-row gap-2 pt-1">
+          <button
+            id="btn-restart"
+            type="button"
+            data-start="true"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onRestart();
+            }}
+            className="flex-1 py-3 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#12182b] font-display text-xs tracking-wider whitespace-nowrap shadow-[0_4px_0_#b45309] active:translate-y-0.5 transition-transform duration-150 cursor-pointer"
+          >
+            {isCustomOrTest ? 'REINICIAR MAPA' : 'NUEVA PARTIDA'}
+          </button>
+          <button
+            type="button"
+            onClick={onHardReset}
+            className="py-3 px-3 rounded-xl bg-rose-950/75 hover:bg-rose-900 border border-rose-500/45 text-xs font-semibold whitespace-nowrap text-rose-200 transition-colors duration-150 cursor-pointer"
+          >
+            MENÚ PRINCIPAL
+          </button>
+        </div>
       </div>
     </div>
-  </div>
-);
+  );
+};

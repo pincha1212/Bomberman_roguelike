@@ -32,7 +32,19 @@ import {
   subscribeOrthoTilesetLoaded,
 } from './orthogonalAutotileAtlas';
 
-export type AnyFloorTileKey = FloorTileKey | OrthoTileKey;
+import {
+  type TransitionTileKey,
+  drawTransitionTileSprite2D,
+  getTransitionTileDataUrl,
+  getTransitionTileRegion,
+  getTransitionTilesetVersion,
+  isSelfContainedCorridorTransition,
+  isTransitionTileKey,
+  resolveRealLiquidCapOverride,
+  subscribeTransitionTilesetLoaded,
+} from './terrainTransitionsAtlas';
+
+export type AnyFloorTileKey = FloorTileKey | OrthoTileKey | TransitionTileKey;
 
 export {
   isHazardousFloorKey,
@@ -42,10 +54,13 @@ export {
 };
 
 export function isAnyFloorTileKey(value: unknown): value is AnyFloorTileKey {
-  return isFloorTileKey(value) || isOrthoTileKey(value);
+  return isFloorTileKey(value) || isOrthoTileKey(value) || isTransitionTileKey(value);
 }
 
 export function getAnyFloorTileLabel(key: AnyFloorTileKey): string {
+  if (isTransitionTileKey(key)) {
+    return getTransitionTileRegion(key)?.label ?? key;
+  }
   if (isOrthoTileKey(key)) {
     return getOrthoTileRegion(key)?.label ?? key;
   }
@@ -56,22 +71,36 @@ export function getAnyFloorTileDataUrl(
   key: AnyFloorTileKey,
   floorTheme: WallThemeId = 'stone'
 ): string | null {
+  if (isTransitionTileKey(key)) {
+    return getTransitionTileDataUrl(key, floorTheme);
+  }
   if (isOrthoTileKey(key)) {
+    const capOverride = resolveRealLiquidCapOverride(key);
+    if (capOverride) {
+      const realCapUrl = getTransitionTileDataUrl(capOverride.key, floorTheme);
+      if (realCapUrl) return realCapUrl;
+    }
     return getOrthoTileDataUrl(key, floorTheme);
   }
   return getFloorTileDataUrl(key, floorTheme);
 }
 
 export function getCombinedFloorTilesetVersion(): number {
-  return getFloorTilesetVersion() + getOrthoTilesetVersion() * 1000;
+  return (
+    getFloorTilesetVersion() +
+    getOrthoTilesetVersion() * 1000 +
+    getTransitionTilesetVersion() * 100000
+  );
 }
 
 export function subscribeAnyFloorTilesetLoaded(listener: () => void): () => void {
   const unsubFloor = subscribeFloorTilesetLoaded(listener);
   const unsubOrtho = subscribeOrthoTilesetLoaded(listener);
+  const unsubTrans = subscribeTransitionTilesetLoaded(listener);
   return () => {
     unsubFloor();
     unsubOrtho();
+    unsubTrans();
   };
 }
 
@@ -88,7 +117,25 @@ export function drawAnyFloorSpriteTile2D(
   size = TILE_SIZE,
   floorTheme: WallThemeId = 'stone'
 ): boolean {
+  if (isTransitionTileKey(key)) {
+    return drawTransitionTileSprite2D(ctx, key, pxX, pyY, rotation, size, floorTheme);
+  }
   if (isOrthoTileKey(key)) {
+    const capOverride = resolveRealLiquidCapOverride(key);
+    if (
+      capOverride &&
+      drawTransitionTileSprite2D(
+        ctx,
+        capOverride.key,
+        pxX,
+        pyY,
+        (rotation + capOverride.rotation) & 3,
+        size,
+        floorTheme
+      )
+    ) {
+      return true;
+    }
     return drawOrthoTileSprite2D(ctx, key, pxX, pyY, rotation, size, floorTheme);
   }
   return drawFloorSpriteTile2D(ctx, key, pxX, pyY, rotation, size, floorTheme);
@@ -526,6 +573,207 @@ export function getBiomeFloorSwatchDataUrl(floorTheme: WallThemeId): string | nu
   try {
     const url = swatchCanvas.toDataURL('image/png');
     biomeFloorSwatchCache.set(floorTheme, url);
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+let cachedFusedVersion = -1;
+const fusedTransitionSpriteCache = new Map<string, HTMLCanvasElement>();
+const fusedTransitionDataUrlCache = new Map<string, string>();
+let fusedBaseScratch: HTMLCanvasElement | null = null;
+let fusedBaseCtx: CanvasRenderingContext2D | null = null;
+let fusedTransScratch: HTMLCanvasElement | null = null;
+let fusedTransCtx: CanvasRenderingContext2D | null = null;
+
+function ensureFusedCachesCurrent(): void {
+  const ver = getCombinedFloorTilesetVersion();
+  if (cachedFusedVersion !== ver) {
+    fusedTransitionSpriteCache.clear();
+    fusedTransitionDataUrlCache.clear();
+    cachedFusedVersion = ver;
+  }
+}
+
+function isGrassBorderPixel(r: number, g: number, b: number): boolean {
+  return g > r + 8 && g > b + 15 && r < 145;
+}
+
+function inDirectionalDockHalf(x: number, y: number, rot: number, size: number): boolean {
+  const t = Math.round(size * 0.46);
+  const turns = ((Math.trunc(rot) % 4) + 4) % 4;
+  if (turns === 0) return y < t;
+  if (turns === 1) return x >= size - t;
+  if (turns === 2) return y >= size - t;
+  return x < t;
+}
+
+function getOrBuildFusedTransitionCanvas(
+  baseKey: AnyFloorTileKey,
+  baseRot: number,
+  transKey: AnyFloorTileKey,
+  transRot: number,
+  floorTheme: WallThemeId
+): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const ver = getCombinedFloorTilesetVersion();
+  if (ver <= 0) return null;
+  ensureFusedCachesCurrent();
+
+  const bRot = ((Math.trunc(baseRot) % 4) + 4) % 4;
+  const tRot = ((Math.trunc(transRot) % 4) + 4) % 4;
+  const cacheKey = `${floorTheme}|${baseKey}|${bRot}|${transKey}|${tRot}`;
+  const cached = fusedTransitionSpriteCache.get(cacheKey);
+  if (cached) return cached;
+
+  if (!fusedBaseScratch) {
+    fusedBaseScratch = document.createElement('canvas');
+    fusedBaseScratch.width = TILE_SIZE;
+    fusedBaseScratch.height = TILE_SIZE;
+    fusedBaseCtx = fusedBaseScratch.getContext('2d', { willReadFrequently: true });
+  }
+  if (!fusedTransScratch) {
+    fusedTransScratch = document.createElement('canvas');
+    fusedTransScratch.width = TILE_SIZE;
+    fusedTransScratch.height = TILE_SIZE;
+    fusedTransCtx = fusedTransScratch.getContext('2d', { willReadFrequently: true });
+  }
+  if (!fusedBaseCtx || !fusedTransCtx) return null;
+
+  fusedBaseCtx.clearRect(0, 0, TILE_SIZE, TILE_SIZE);
+  const drewBase = drawAnyFloorSpriteTile2D(
+    fusedBaseCtx,
+    baseKey,
+    0,
+    0,
+    bRot,
+    TILE_SIZE,
+    floorTheme
+  );
+  if (!drewBase) return null;
+
+  fusedTransCtx.clearRect(0, 0, TILE_SIZE, TILE_SIZE);
+  const drewTrans = drawAnyFloorSpriteTile2D(
+    fusedTransCtx,
+    transKey,
+    0,
+    0,
+    tRot,
+    TILE_SIZE,
+    floorTheme
+  );
+  if (!drewTrans) return null;
+
+  const out = document.createElement('canvas');
+  out.width = TILE_SIZE;
+  out.height = TILE_SIZE;
+  const outCtx = out.getContext('2d');
+  if (!outCtx) return null;
+  outCtx.imageSmoothingEnabled = false;
+  outCtx.drawImage(fusedBaseScratch, 0, 0);
+
+  if (isSelfContainedCorridorTransition(transKey)) {
+    outCtx.drawImage(fusedTransScratch, 0, 0);
+    fusedTransitionSpriteCache.set(cacheKey, out);
+    return out;
+  }
+
+  // Mask seam/interior transition strictly inside the base path's non-grass corridor silhouette
+  const baseImg = fusedBaseCtx.getImageData(0, 0, TILE_SIZE, TILE_SIZE);
+  const transImg = fusedTransCtx.getImageData(0, 0, TILE_SIZE, TILE_SIZE);
+  const bd = baseImg.data;
+  const td = transImg.data;
+  const isDockBank = transKey === 'transWaterStoneBank';
+  const isSurfaceMask = new Uint8Array(TILE_SIZE * TILE_SIZE);
+
+  for (let y = 0; y < TILE_SIZE; y += 1) {
+    for (let x = 0; x < TILE_SIZE; x += 1) {
+      const p = y * TILE_SIZE + x;
+      const idx = p * 4;
+      const a = bd[idx + 3];
+      if (a < 24) continue;
+      if (isDockBank && inDirectionalDockHalf(x, y, tRot, TILE_SIZE)) {
+        isSurfaceMask[p] = 1;
+        continue;
+      }
+      if (!isGrassBorderPixel(bd[idx], bd[idx + 1], bd[idx + 2])) {
+        isSurfaceMask[p] = 1;
+      }
+    }
+  }
+
+  for (let y = 0; y < TILE_SIZE; y += 1) {
+    for (let x = 0; x < TILE_SIZE; x += 1) {
+      const p = y * TILE_SIZE + x;
+      const idx = p * 4;
+      if (isSurfaceMask[p] === 0) {
+        td[idx + 3] = 0;
+        continue;
+      }
+      const touchesGrass =
+        (x > 0 && isSurfaceMask[p - 1] === 0) ||
+        (x < TILE_SIZE - 1 && isSurfaceMask[p + 1] === 0) ||
+        (y > 0 && isSurfaceMask[p - TILE_SIZE] === 0) ||
+        (y < TILE_SIZE - 1 && isSurfaceMask[p + TILE_SIZE] === 0);
+      if (touchesGrass && !(isDockBank && inDirectionalDockHalf(x, y, tRot, TILE_SIZE))) {
+        td[idx + 3] = Math.round(td[idx + 3] * 0.48);
+      }
+    }
+  }
+
+  fusedTransCtx.putImageData(transImg, 0, 0);
+  outCtx.drawImage(fusedTransScratch, 0, 0);
+  fusedTransitionSpriteCache.set(cacheKey, out);
+  return out;
+}
+
+/**
+ * Composites an organic transition sprite cleanly inside the base floor tile's real road/water
+ * silhouette so 1-tile corridors, L-corners, T-junctions, and wide plazas never bulge into grass.
+ */
+export function drawFusedTransitionOverBaseFloor2D(
+  ctx: CanvasRenderingContext2D,
+  baseKey: AnyFloorTileKey,
+  baseRot: number,
+  transKey: AnyFloorTileKey,
+  transRot: number,
+  pxX: number,
+  pyY: number,
+  size = TILE_SIZE,
+  floorTheme: WallThemeId = 'stone'
+): boolean {
+  const fused = getOrBuildFusedTransitionCanvas(baseKey, baseRot, transKey, transRot, floorTheme);
+  if (fused) {
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(fused, Math.round(pxX), Math.round(pyY), size, size);
+    ctx.restore();
+    return true;
+  }
+  const drewBase = drawAnyFloorSpriteTile2D(ctx, baseKey, pxX, pyY, baseRot, size, floorTheme);
+  const drewTrans = drawAnyFloorSpriteTile2D(ctx, transKey, pxX, pyY, transRot, size, floorTheme);
+  return drewBase || drewTrans;
+}
+
+export function getFusedTransitionDataUrl(
+  baseKey: AnyFloorTileKey,
+  baseRot: number,
+  transKey: AnyFloorTileKey,
+  transRot: number,
+  floorTheme: WallThemeId = 'stone'
+): string | null {
+  ensureFusedCachesCurrent();
+  const bRot = ((Math.trunc(baseRot) % 4) + 4) % 4;
+  const tRot = ((Math.trunc(transRot) % 4) + 4) % 4;
+  const cacheKey = `${floorTheme}|${baseKey}|${bRot}|${transKey}|${tRot}`;
+  const existing = fusedTransitionDataUrlCache.get(cacheKey);
+  if (existing) return existing;
+  const fused = getOrBuildFusedTransitionCanvas(baseKey, bRot, transKey, tRot, floorTheme);
+  if (!fused) return null;
+  try {
+    const url = fused.toDataURL('image/png');
+    fusedTransitionDataUrlCache.set(cacheKey, url);
     return url;
   } catch {
     return null;

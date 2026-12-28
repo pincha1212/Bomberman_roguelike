@@ -12,6 +12,7 @@ import {
   generateBiomeFloorLayers,
   generateBiomeWallThemes,
   getLandmarkCourtyardPillars,
+  resolveCampaignStageBlueprint,
 } from './mapBiomeGenerator';
 import {
   connectAllMapPaths,
@@ -227,6 +228,32 @@ test('generateBiomeFloorLayers carves compact water/lava divider pockets that ne
   );
   assert.equal(wallResult.wallTheme, 'volcanic');
   assert.ok(wallResult.wallThemes);
+  for (const row of wallResult.wallThemes) {
+    for (const cellTheme of row) {
+      if (cellTheme !== null) {
+        assert.equal(cellTheme, 'volcanic', `Expected uniform volcanic wallThemes, got ${cellTheme}`);
+      }
+    }
+  }
+});
+
+test('resolveCampaignStageBlueprint keeps hazards biome-coherent without mixing lava into stone or sandstone', () => {
+  for (let i = 0; i < 12; i++) {
+    const stoneBp = resolveCampaignStageBlueprint(`stone-${i}`, 5 + i, false, 'stone');
+    assert.equal(stoneBp.hazardKind, 'water');
+    const sandBp = resolveCampaignStageBlueprint(`sand-${i}`, 25 + (i % 4), false, 'sandstone');
+    assert.equal(sandBp.hazardKind, 'water');
+    const iceBp = resolveCampaignStageBlueprint(`ice-${i}`, 5 + (i % 4), false, 'ice');
+    assert.equal(iceBp.hazardKind, 'water');
+    const mossBp = resolveCampaignStageBlueprint(`moss-${i}`, 13 + (i % 4), false, 'moss');
+    assert.equal(mossBp.hazardKind, 'water');
+    const coralBp = resolveCampaignStageBlueprint(`coral-${i}`, 17 + (i % 4), false, 'coral');
+    assert.equal(coralBp.hazardKind, 'water');
+    const volcBp = resolveCampaignStageBlueprint(`volc-${i}`, 9 + (i % 4), false, 'volcanic');
+    assert.equal(volcBp.hazardKind, 'lava');
+    const obsBp = resolveCampaignStageBlueprint(`obs-${i}`, 21 + (i % 4), false, 'obsidian');
+    assert.equal(obsBp.hazardKind, 'lava');
+  }
 });
 
 test('generated stairs, woodStairs, and bridges never emit sealed 4-wall boxes (m_0_0) across seeds and styles', () => {
@@ -366,3 +393,126 @@ test('generateRandomMapContent keeps stair and bridge exit aprons free of destru
     }
   }
 });
+
+test('generateBiomeFloorLayers eliminates isolated edge boxes, 1-tile land islands, and abrupt non-overlay dirt-paving cuts', () => {
+  const base = createDefaultCustomMap(27, 21);
+  for (const styleId of ['mixed', 'terrace_garden', 'oasis_bridges', 'ruins'] as const) {
+    for (let s = 0; s < 6; s += 1) {
+      const layers = generateBiomeFloorLayers(base.tiles, base.voidMask, styleId, `seam-check-${styleId}-${s}`);
+      const h = base.height;
+      const w = base.width;
+      for (let y = 1; y < h - 1; y += 1) {
+        for (let x = 1; x < w - 1; x += 1) {
+          if (base.voidMask[y][x] || base.tiles[y][x] === TileType.WALL) continue;
+          const overlay = layers.platformOverlays[y][x];
+          if (overlay && overlay.startsWith('pathEdge_') && /_[a-z]_0_0$/.test(overlay)) {
+            assert.fail(`${styleId} seed=${s}: isolated closed edge box ${overlay} at (${x},${y})`);
+          }
+          if (overlay !== null) continue;
+          const fam = getOrthoFamilyFromKey(layers.floorTiles[y][x]);
+          if (fam === 'blend') {
+            assert.ok(
+              !layers.floorTiles[y][x]!.includes('_cap_') && layers.floorTiles[y][x] !== 'pathBlend_iso',
+              `${styleId} seed=${s}: unexpected synthesized blend cap ${layers.floorTiles[y][x]} at (${x},${y})`
+            );
+          }
+          if (fam !== 'dirt' && fam !== 'cobble' && fam !== 'paving' && fam !== 'blend') continue;
+
+          let sameLandNeighbors = 0;
+          let totalLandNeighbors = 0;
+          let adjDirt = 0;
+          let adjPaving = 0;
+          for (const [dx, dy] of [
+            [0, -1],
+            [1, 0],
+            [0, 1],
+            [-1, 0],
+          ] as const) {
+            const nx = x + dx;
+            const ny = y + dy;
+            if (base.voidMask[ny]?.[nx] || base.tiles[ny]?.[nx] === TileType.WALL) continue;
+            const nOverlay = layers.platformOverlays[ny]?.[nx] ?? null;
+            const nFam = getOrthoFamilyFromKey(layers.floorTiles[ny]?.[nx]);
+            if (nFam === 'dirt' || nFam === 'cobble' || nFam === 'paving' || nFam === 'blend') {
+              totalLandNeighbors += 1;
+              if (
+                nFam === fam ||
+                (fam === 'blend' && (nFam === 'dirt' || nFam === 'cobble')) ||
+                (nFam === 'blend' && (fam === 'dirt' || fam === 'cobble'))
+              ) {
+                sameLandNeighbors += 1;
+              }
+              if (nFam === 'dirt') adjDirt += 1;
+              if (nFam === 'paving') adjPaving += 1;
+              if (nOverlay === null && ((fam === 'dirt' && nFam === 'paving') || (fam === 'paving' && nFam === 'dirt'))) {
+                assert.fail(`${styleId} seed=${s}: direct unbuffered ${fam}<->${nFam} seam at (${x},${y})<->(${nx},${ny})`);
+              }
+            }
+          }
+          const isValidCobbleBridge = fam === 'cobble' && adjDirt > 0 && adjPaving > 0;
+          if (totalLandNeighbors > 0 && !isValidCobbleBridge) {
+            assert.ok(
+              sameLandNeighbors > 0,
+              `${styleId} seed=${s}: isolated 1-tile ${fam} island (${layers.floorTiles[y][x]}) at (${x},${y})`
+            );
+          }
+        }
+      }
+    }
+  }
+});
+
+test('generated roads and plazas inside raised terraces never connect directly across non-stairway terrace borders', async () => {
+  const {
+    ORTHO_DIR_E,
+    ORTHO_DIR_N,
+    ORTHO_DIR_S,
+    ORTHO_DIR_W,
+    getOrthoTilePorts,
+    isEdgeAutotileFamily,
+    isPlatformFamily,
+  } = await import('../engine/orthogonalAutotileAtlas');
+
+  const dirChecks = [
+    { dx: 0, dy: -1, bit: ORTHO_DIR_N },
+    { dx: 1, dy: 0, bit: ORTHO_DIR_E },
+    { dx: 0, dy: 1, bit: ORTHO_DIR_S },
+    { dx: -1, dy: 0, bit: ORTHO_DIR_W },
+  ] as const;
+
+  for (const { id: styleId } of MAP_GENERATION_STYLES) {
+    const base = createDefaultCustomMap(19, 15);
+    const layers = generateBiomeFloorLayers(base.tiles, base.voidMask, styleId, `terrace-iso-${styleId}`);
+    for (let y = 1; y < base.height - 1; y += 1) {
+      for (let x = 1; x < base.width - 1; x += 1) {
+        if (base.voidMask[y][x] || base.tiles[y][x] === TileType.WALL) continue;
+        const overlay = layers.platformOverlays[y][x];
+        const overlayFam = getOrthoFamilyFromKey(overlay);
+        if (!isEdgeAutotileFamily(overlayFam)) continue;
+        const floorKey = layers.floorTiles[y][x];
+        const floorRot = layers.floorRotations[y][x] ?? 0;
+        const floorFam = getOrthoFamilyFromKey(floorKey);
+        if (!floorKey || isEdgeAutotileFamily(floorFam) || isPlatformFamily(floorFam)) continue;
+        const ports = getOrthoTilePorts(floorKey, floorRot);
+
+        for (const { dx, dy, bit } of dirChecks) {
+          const nx = x + dx;
+          const ny = y + dy;
+          if (base.voidMask[ny]?.[nx] || base.tiles[ny]?.[nx] === TileType.WALL) continue;
+          const nOverlay = layers.platformOverlays[ny]?.[nx] ?? null;
+          const nOverlayFam = getOrthoFamilyFromKey(nOverlay);
+          if (nOverlayFam === overlayFam) continue;
+          // Non-same-terrace neighbor only allowed when it is a stair/bridge doorway
+          if (nOverlay && isPlatformFamily(nOverlayFam)) continue;
+          assert.equal(
+            ports & bit,
+            0,
+            `${styleId}: terrace floor ${floorKey} at (${x},${y}) connected port ${bit} across edge border to (${nx},${ny})`
+          );
+        }
+      }
+    }
+  }
+});
+
+

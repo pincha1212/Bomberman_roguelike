@@ -15,6 +15,7 @@ import {
   BombVariantId,
   CapabilityId,
   Direction,
+  MatchSessionKind,
   MountId,
   PetState,
   PowerupId,
@@ -175,6 +176,32 @@ export function getStartingLevelForBiome(worldIndex: number): number {
 
 export function getWorldBiomeByTheme(theme: WallThemeId): WorldBiomeConfig {
   return WORLD_BIOMES.find((w) => w.wallTheme === theme) ?? WORLD_BIOMES[0];
+}
+
+/**
+ * Single source of truth for a stage's biome identity across Adventure, Co-op,
+ * custom maps, editor tests, Survival, and PvP arenas.
+ */
+export function resolveStageBiomeConfig(params: {
+  sessionKind: MatchSessionKind;
+  level: number;
+  customMapWallTheme?: WallThemeId | null;
+  arenaWallTheme?: WallThemeId | null;
+}): { biome: WorldBiomeConfig; usedFallback: boolean } {
+  const { sessionKind, level, customMapWallTheme, arenaWallTheme } = params;
+  if (sessionKind === 'adventure') {
+    return { biome: getWorldBiomeForLevel(level), usedFallback: false };
+  }
+  if (sessionKind === 'custom_map' || sessionKind === 'editor_test') {
+    if (customMapWallTheme && WORLD_BIOMES.some((w) => w.wallTheme === customMapWallTheme)) {
+      return { biome: getWorldBiomeByTheme(customMapWallTheme), usedFallback: false };
+    }
+    return { biome: getWorldBiomeForLevel(level), usedFallback: true };
+  }
+  if (arenaWallTheme && WORLD_BIOMES.some((w) => w.wallTheme === arenaWallTheme)) {
+    return { biome: getWorldBiomeByTheme(arenaWallTheme), usedFallback: false };
+  }
+  return { biome: getWorldBiomeForLevel(level), usedFallback: false };
 }
 
 export interface BaseArenaPalette {

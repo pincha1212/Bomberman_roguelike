@@ -43,6 +43,7 @@ import {
   applyScoreDelta,
   computeMatchStandings,
   computeTeamLives,
+  evaluateObjectiveClearOutcome,
   getGameModeDef,
   getPlayerRosterBlueprint,
   getSharedTeamPowerupBonus,
@@ -52,10 +53,14 @@ import {
   isSquadDefeated,
   pickSurvivalWaveBuff,
   resolveFfaWinner,
+  resolveMatchSessionPolicy,
   resolveTeams2v2Winner,
+  shouldClearCampaignSaveOnFinish,
   shouldHarmTargetInMode,
   normalizeMatchRuleset,
   type MatchRulesetConfig,
+  type ModeSessionPolicy,
+  type ObjectiveClearAction,
   shouldSharePowerupWith,
 } from '../game/modes';
 import {
@@ -110,7 +115,9 @@ import {
   WORLD_BIOMES,
   applyPowerupToPlayer,
   getEffectivePlayerStats,
+  getWorldBiomeByTheme,
   getWorldBiomeForLevel,
+  resolveStageBiomeConfig,
 } from '../game/powerups';
 import { getSavedSkinForCharacter, isValidSkinId, saveSkinForCharacter } from '../game/skins';
 import {
@@ -469,6 +476,14 @@ export class GameSimulation {
 
   private deathCooldownMs = 0;
   private stageClearTimerMs = 0;
+  private pendingStageClearAction: ObjectiveClearAction = 'none';
+  private stageTransitionInFlight = false;
+  private initialObjectiveCount = 0;
+  private sessionPolicy: ModeSessionPolicy = resolveMatchSessionPolicy({
+    gameMode: 'roguelike',
+    isCustomMap: false,
+    isEditorTest: false,
+  });
   private pendingDeathCause = '';
   private pendingVictory = false;
   private activeDeathEchoSnapshot: DeathEchoSnapshot | null = loadDeathEchoSnapshot();
@@ -694,6 +709,15 @@ export class GameSimulation {
     this.level = 1;
     this.currentIsBoss = false;
     this.activeCustomMap = null;
+    this.sessionPolicy = resolveMatchSessionPolicy({
+      gameMode: this.gameMode,
+      isCustomMap: false,
+      isEditorTest: false,
+    });
+    this.stageClearTimerMs = 0;
+    this.pendingStageClearAction = 'none';
+    this.stageTransitionInFlight = false;
+    this.initialObjectiveCount = 0;
     this.activeMapProps = [];
     this.propRuntimeStates = new Map();
     this.combatDecals = [];
@@ -719,10 +743,10 @@ export class GameSimulation {
           ruleset?: MatchRulesetConfig | null;
           arenaPresetId?: ArenaMapPresetId;
           arenaBiomeChoice?: ArenaBiomeChoice;
+          isEditorTest?: boolean;
         }
   ): void {
     this.clearAllInputs();
-    this.clearSavedGame();
 
     const opts = typeof optionsOrLevel === 'number' ? { initialLevel: optionsOrLevel } : (optionsOrLevel ?? {});
     const startLv = Math.max(1, Math.floor(opts.initialLevel ?? 1));
@@ -736,6 +760,15 @@ export class GameSimulation {
     if (opts.characterId) this.selectedCharacterId = opts.characterId;
     if (typeof opts.localP2 === 'boolean') this.localP2Enabled = opts.localP2;
     if (opts.localP2CharacterId) this.localP2CharacterId = opts.localP2CharacterId;
+
+    this.sessionPolicy = resolveMatchSessionPolicy({
+      gameMode: this.gameMode,
+      isCustomMap: Boolean(this.activeCustomMap),
+      isEditorTest: Boolean(opts.isEditorTest),
+    });
+    if (this.sessionPolicy.savesCampaignProgress) {
+      this.clearSavedGame();
+    }
 
     const modeDef = getGameModeDef(this.gameMode);
     const isPvpMode = this.gameMode === 'ffa' || this.gameMode === 'teams2v2';
@@ -792,8 +825,18 @@ export class GameSimulation {
     this.loadLevel(startLv, this.seed);
     audioController.onGameStart();
     audioController.playSfx('click');
-    if (this.gameMode === 'roguelike') {
+    if (this.sessionPolicy.savesCampaignProgress) {
       this.saveGame();
+    } else if (this.sessionPolicy.sessionKind === 'custom_map' || this.sessionPolicy.sessionKind === 'editor_test') {
+      this.callbacks.onToast({
+        icon: '★',
+        name: (this.activeCustomMap?.name || 'MAPA PERSONALIZADO').toUpperCase(),
+        desc:
+          this.sessionPolicy.sessionKind === 'editor_test'
+            ? 'Prueba del editor · Sin progresión de campaña'
+            : 'Mapa personalizado · Sin progresión de campaña',
+        color: '#38bdf8',
+      });
     } else {
       this.callbacks.onToast({
         icon: '★',
@@ -825,6 +868,7 @@ export class GameSimulation {
       localP2CharacterId: options?.localP2CharacterId ?? this.localP2CharacterId,
       customMap: { ...customMap, targetLevel: null },
       ruleset: options?.ruleset ?? customMap.defaultRules ?? null,
+      isEditorTest: false,
     });
     return true;
   }
@@ -838,6 +882,7 @@ export class GameSimulation {
       gameMode: 'roguelike',
       characterId: this.selectedCharacterId,
       customMap: { ...customMap, targetLevel },
+      isEditorTest: true,
     });
     return true;
   }
@@ -860,6 +905,14 @@ export class GameSimulation {
       this.activeCustomMap = restoredCustomMap && isCustomMapPlayable(restoredCustomMap) ? restoredCustomMap : null;
 
       this.gameMode = 'roguelike';
+      this.sessionPolicy = resolveMatchSessionPolicy({
+        gameMode: 'roguelike',
+        isCustomMap: Boolean(this.activeCustomMap),
+        isEditorTest: false,
+      });
+      this.stageClearTimerMs = 0;
+      this.pendingStageClearAction = 'none';
+      this.stageTransitionInFlight = false;
       this.lastWinnerBannerLabel = undefined;
       const savedChar: CharacterId =
         saved.player.characterId === 'ignis' ||
@@ -1630,50 +1683,56 @@ export class GameSimulation {
   }
 
   private advanceToNextLevel(): void {
-    this.clearAllInputs();
-    const stageClearBonus = 200 + this.level * 50;
-    this.addScore(stageClearBonus);
-    audioController.playSfx('reward');
+    if (!this.sessionPolicy.canProgressLevels || this.stageTransitionInFlight) return;
+    this.stageTransitionInFlight = true;
+    try {
+      this.clearAllInputs();
+      const stageClearBonus = 200 + this.level * 50;
+      this.addScore(stageClearBonus);
+      audioController.playSfx('reward');
 
-    if (this.player.pet && this.player.pet.status === 'healthy') {
-      const { leveledUp, newLevel } = awardPetXp(this.player.pet, 35);
-      if (leveledUp) {
-        const def = PET_VARIANTS[this.player.pet.variant];
-        this.callbacks.onToast({
-          icon: '★',
-          name: `${def.name.toUpperCase()} NV.${newLevel}`,
-          desc: `Vínculo subido a Nivel ${newLevel}: ${def.abilityName} mejorada.`,
-          color: def.bodyColor,
-          powerupId: petVariantToPowerupId(this.player.pet.variant),
-        });
+      if (this.player.pet && this.player.pet.status === 'healthy') {
+        const { leveledUp, newLevel } = awardPetXp(this.player.pet, 35);
+        if (leveledUp) {
+          const def = PET_VARIANTS[this.player.pet.variant];
+          this.callbacks.onToast({
+            icon: '★',
+            name: `${def.name.toUpperCase()} NV.${newLevel}`,
+            desc: `Vínculo subido a Nivel ${newLevel}: ${def.abilityName} mejorada.`,
+            color: def.bodyColor,
+            powerupId: petVariantToPowerupId(this.player.pet.variant),
+          });
+        }
       }
-    }
 
-    // Revive downed allies between Coop stages
-    for (const bp of this.players) {
-      if (bp.isDowned) {
-        bp.isDowned = false;
-        bp.isDead = false;
-        bp.health = Math.max(2, bp.maxHealth);
-        bp.reviveProgressMs = 0;
+      // Revive downed allies between Coop stages
+      for (const bp of this.players) {
+        if (bp.isDowned) {
+          bp.isDowned = false;
+          bp.isDead = false;
+          bp.health = Math.max(2, bp.maxHealth);
+          bp.reviveProgressMs = 0;
+        }
       }
-    }
 
-    const clearedLevel = this.level;
-    this.level += 1;
-    this.loadLevel(this.level, this.seed);
-    this.phase = 'playing';
-    if (this.gameMode === 'roguelike') {
-      this.saveGame();
+      const clearedLevel = this.level;
+      this.level += 1;
+      this.loadLevel(this.level, this.seed);
+      this.phase = 'playing';
+      if (this.sessionPolicy.savesCampaignProgress) {
+        this.saveGame();
+      }
+      this.callbacks.onToast({
+        icon: '★',
+        name: `NIVEL ${String(clearedLevel).padStart(2, '0')} SUPERADO`,
+        desc: `+${stageClearBonus} PTS · Entrando al Nivel ${String(this.level).padStart(2, '0')}`,
+        color: '#facc15',
+      });
+      this.emitHud(true);
+      this.mountEl.focus();
+    } finally {
+      this.stageTransitionInFlight = false;
     }
-    this.callbacks.onToast({
-      icon: '★',
-      name: `NIVEL ${String(clearedLevel).padStart(2, '0')} SUPERADO`,
-      desc: `+${stageClearBonus} PTS · Entrando al Nivel ${String(this.level).padStart(2, '0')}`,
-      color: '#facc15',
-    });
-    this.emitHud(true);
-    this.mountEl.focus();
   }
 
   private getTilesForFloorLevel(_floorLevel: FloorLevel = 0): TileType[][] {
@@ -1710,18 +1769,15 @@ export class GameSimulation {
     const isPvpMode = this.gameMode === 'ffa' || this.gameMode === 'teams2v2';
     const isSurvival = this.gameMode === 'survival';
     this.currentIsBoss = !isPvpMode && !isSurvival && isBossStage(level);
-    if (isAdventureDeathEchoMode(this.gameMode) && !this.activeDeathEchoSnapshot) {
+    if (this.sessionPolicy.spawnsDeathEcho && !this.activeDeathEchoSnapshot) {
       this.activeDeathEchoSnapshot = loadDeathEchoSnapshot();
     }
-    this.currentIsMiniBoss = shouldSpawnDeathEchoOnLevel(
-      this.activeDeathEchoSnapshot,
-      this.gameMode,
-      level
-    );
+    this.currentIsMiniBoss =
+      this.sessionPolicy.spawnsDeathEcho &&
+      shouldSpawnDeathEchoOnLevel(this.activeDeathEchoSnapshot, this.gameMode, level);
     const stageRng = createRng(`${seed}|level:${level}`);
-    const biome = getWorldBiomeForLevel(level);
-
-    const usesArenaSelection = isPvpMode || isSurvival || this.gameMode === 'coop';
+    const usesArenaSelection =
+      (isPvpMode || isSurvival) && this.sessionPolicy.sessionKind !== 'adventure';
     const stageSeed = usesArenaSelection
       ? buildArenaLevelSeed(seed, this.arenaPresetId, this.arenaBiomeChoice, this.gameMode)
       : seed;
@@ -1729,10 +1785,29 @@ export class GameSimulation {
       ? resolveArenaPresetGeneration(this.arenaPresetId, `${stageSeed}|lv:${level}`)
       : null;
     const arenaWallTheme = usesArenaSelection
-      ? this.gameMode === 'coop' && this.arenaBiomeChoice === 'auto'
-        ? undefined
-        : resolveArenaBiomeTheme(this.arenaBiomeChoice, `${stageSeed}|lv:${level}`, level)
+      ? resolveArenaBiomeTheme(this.arenaBiomeChoice, `${stageSeed}|lv:${level}`, level)
       : undefined;
+
+    const matchingCustomMap =
+      this.activeCustomMap &&
+      (!this.sessionPolicy.canProgressLevels || !this.activeCustomMap.targetLevel || this.activeCustomMap.targetLevel === level)
+        ? this.activeCustomMap
+        : null;
+    const isCampaignOverrideMode = !matchingCustomMap && this.sessionPolicy.canProgressLevels;
+    const activeMap = matchingCustomMap ?? (isCampaignOverrideMode ? loadLevelOverride(level) : null);
+
+    const { biome: resolvedStageBiome, usedFallback: usedBiomeFallback } = resolveStageBiomeConfig({
+      sessionKind: this.sessionPolicy.sessionKind,
+      level,
+      customMapWallTheme: activeMap?.wallTheme ?? null,
+      arenaWallTheme: arenaWallTheme ?? null,
+    });
+    if (usedBiomeFallback && activeMap) {
+      console.warn(
+        `[Biome] Mapa personalizado "${activeMap.name}" sin wallTheme válido; usando bioma de nivel ${level} (${resolvedStageBiome.wallTheme}).`
+      );
+    }
+    const biome = resolvedStageBiome;
 
     const generated = generateArcadeStage({
       seed: stageSeed,
@@ -1743,15 +1818,8 @@ export class GameSimulation {
         ? !this.currentIsBoss && arenaGen.connectedRooms
         : !isPvpMode && !isSurvival && !this.currentIsBoss && (level % 4 === 2 || level % 4 === 3),
       roomComposition: arenaGen?.roomComposition,
-      wallTheme: arenaWallTheme,
+      wallTheme: biome.wallTheme,
     });
-
-    const matchingCustomMap =
-      this.activeCustomMap && (!this.activeCustomMap.targetLevel || this.activeCustomMap.targetLevel === level)
-        ? this.activeCustomMap
-        : null;
-    const isCampaignOverrideMode = !matchingCustomMap && !isPvpMode && !isSurvival;
-    const activeMap = matchingCustomMap ?? (isCampaignOverrideMode ? loadLevelOverride(level) : null);
 
     if (activeMap) {
       generated.width = activeMap.width;
@@ -1766,10 +1834,11 @@ export class GameSimulation {
       generated.platformOverlays = activeMap.platformOverlays
         ? activeMap.platformOverlays.map((row) => [...row])
         : [];
+      generated.wallTheme = activeMap.wallTheme ?? biome.wallTheme;
       generated.wallThemes = activeMap.wallThemes
         ? activeMap.wallThemes.map((row) => [...row])
         : undefined;
-      generated.floorTheme = activeMap.floorTheme;
+      generated.floorTheme = activeMap.floorTheme ?? generated.wallTheme;
       generated.floorThemes = activeMap.floorThemes
         ? activeMap.floorThemes.map((row) => [...row])
         : undefined;
@@ -2058,8 +2127,14 @@ export class GameSimulation {
       )
     );
 
-    // Populate Decoration Update props (custom map props or automatic biome pass),
+    // Populate contextual biome decorations (custom map props or automatic spatial pass),
     // reactive states, combat decals ring, and derived wall/corner/shoreline attachments.
+    const decoBlockedCells: GridPoint[] = [];
+    for (const t of this.trampolines) decoBlockedCells.push({ x: t.gx, y: t.gy });
+    for (const b of this.conveyors) decoBlockedCells.push({ x: b.gx, y: b.gy });
+    for (const tr of this.traps) decoBlockedCells.push({ x: tr.gx, y: tr.gy });
+    for (const it of this.items) decoBlockedCells.push({ x: it.gx, y: it.gy });
+
     if (!activeMap?.props || activeMap.props.length === 0) {
       let seedNum = level * 7919;
       for (let i = 0; i < seed.length; i++) {
@@ -2079,9 +2154,16 @@ export class GameSimulation {
           customSpawns: spawns,
           wallTheme: this.wallTheme,
           wallThemes: this.wallThemes,
+          floorTheme: this.floorTheme,
+          floorThemes: this.floorThemes,
         },
         seedNum,
-        { density: 'medium', layerScope: 'all' }
+        {
+          density: 'medium',
+          layerScope: 'all',
+          blockedCells: decoBlockedCells,
+          includeTeamFlags: isPvpMode,
+        }
       );
     }
     this.combatDecals = [];
@@ -2091,9 +2173,11 @@ export class GameSimulation {
       voidMask: this.voidMask,
       floorTiles: this.floorSprites,
       platformOverlays: this.platformOverlays,
+      edgeStairs: this.edgeStairs,
       wallTheme: this.wallTheme,
       wallThemes: this.wallThemes,
       existingProps: this.activeMapProps,
+      blockedCells: decoBlockedCells,
     });
 
     if (isPvpMode) {
@@ -2364,6 +2448,9 @@ export class GameSimulation {
       }
     }
 
+    this.initialObjectiveCount =
+      this.enemies.filter((e) => !e.dying).length + (this.boss && !this.boss.defeated ? 1 : 0);
+    this.pendingStageClearAction = 'none';
     this.stageClearTimerMs = 0;
     this.updateCamera();
   }
@@ -2604,7 +2691,23 @@ export class GameSimulation {
       this.updateEnemies(dtMs, dtSec);
       this.updateBoss(dtMs, dtSec);
       if (this.stageClearTimerMs <= 0) {
-        this.advanceToNextLevel();
+        const action = this.pendingStageClearAction;
+        this.pendingStageClearAction = 'none';
+        if (action === 'advance_level' && this.sessionPolicy.canProgressLevels) {
+          this.advanceToNextLevel();
+        } else if (action === 'finish_victory') {
+          audioController.playSfx('reward');
+          this.pendingVictory = true;
+          this.pendingDeathCause =
+            this.sessionPolicy.sessionKind === 'editor_test'
+              ? 'Objetivos de prueba completados'
+              : 'Objetivos del mapa completados';
+          this.lastWinnerBannerLabel =
+            this.sessionPolicy.sessionKind === 'editor_test'
+              ? '¡PRUEBA COMPLETADA!'
+              : '¡MAPA COMPLETADO!';
+          this.finalizeGameOver(true);
+        }
       }
       return;
     }
@@ -2691,11 +2794,20 @@ export class GameSimulation {
     this.updateEnemies(simDtMs, simDtSec);
     this.updateBoss(simDtMs, simDtSec);
     this.updateBossTelegraphs(simDtMs);
+    // Safety net for simultaneous co-op squad wipes in the same simulation tick.
+    if (this.deathCooldownMs <= 0 && this.gameMode === 'coop' && isCoopSquadDefeated(this.players)) {
+      this.pendingVictory = false;
+      this.pendingDeathCause = 'Escuadrón sin aliados activos';
+      this.deathCooldownMs = 450;
+    }
+
     // The collapse loop is disabled for all game modes; its implementation is retained below for future reuse.
-    if (this.gameMode === 'survival') {
-      this.updateSurvivalWaveState(simDtMs);
-    } else if (this.gameMode === 'roguelike' || this.gameMode === 'coop') {
-      this.checkStageClear();
+    if (this.deathCooldownMs <= 0) {
+      if (this.gameMode === 'survival') {
+        this.updateSurvivalWaveState(simDtMs);
+      } else if (this.sessionPolicy.endsOnObjectiveClear) {
+        this.checkStageClear();
+      }
     }
     this.updateCamera();
 
@@ -6378,7 +6490,7 @@ export class GameSimulation {
         enemy.isMiniBoss ? '#67e8f9' : '#fde047'
       );
       if (enemy.isMiniBoss) {
-        if (this.activeDeathEchoSnapshot && isAdventureDeathEchoMode(this.gameMode)) {
+        if (this.activeDeathEchoSnapshot && this.sessionPolicy.spawnsDeathEcho) {
           const restored = mergeRestoredPlayerStats(this.player, this.activeDeathEchoSnapshot);
           this.activeDeathEchoSnapshot = null;
           clearDeathEchoSnapshot();
@@ -7434,11 +7546,19 @@ export class GameSimulation {
    */
 
   private checkStageClear(): void {
-    if (this.stageClearTimerMs > 0) return;
+    if (this.deathCooldownMs > 0) return;
     const aliveEnemies = this.enemies.filter((e) => !e.dying).length;
     const bossAlive = Boolean(this.boss && !this.boss.defeated);
 
-    if (aliveEnemies === 0 && !bossAlive) {
+    const action = evaluateObjectiveClearOutcome({
+      policy: this.sessionPolicy,
+      initialObjectiveCount: this.initialObjectiveCount,
+      aliveEnemies,
+      bossAlive,
+      stageClearTimerMs: this.stageClearTimerMs,
+    });
+    if (action !== 'none') {
+      this.pendingStageClearAction = action;
       this.stageClearTimerMs = this.boss ? 580 : 380;
     }
   }
@@ -7633,10 +7753,16 @@ export class GameSimulation {
 
   private finalizeGameOver(victory = false): void {
     this.clearAllInputs();
+    this.stageClearTimerMs = 0;
+    this.pendingStageClearAction = 'none';
+    this.stageTransitionInFlight = false;
     this.phase = 'gameover';
     audioController.onGameOver();
 
-    if (this.score > this.bestScore) {
+    const isCustomOrTest =
+      this.sessionPolicy.sessionKind === 'custom_map' || this.sessionPolicy.sessionKind === 'editor_test';
+
+    if (!isCustomOrTest && this.score > this.bestScore) {
       this.bestScore = this.score;
       try {
         localStorage.setItem(STORAGE_BEST_SCORE, String(this.bestScore));
@@ -7644,7 +7770,7 @@ export class GameSimulation {
         // ignore
       }
     }
-    if (this.level > this.bestLevel) {
+    if (this.sessionPolicy.updatesCampaignRecords && this.level > this.bestLevel) {
       this.bestLevel = this.level;
       try {
         localStorage.setItem(STORAGE_BEST_LEVEL, String(this.bestLevel));
@@ -7652,7 +7778,7 @@ export class GameSimulation {
         // ignore
       }
     }
-    if (this.gameMode === 'survival' && this.survivalWave > this.bestSurvivalWave) {
+    if (!isCustomOrTest && this.gameMode === 'survival' && this.survivalWave > this.bestSurvivalWave) {
       this.bestSurvivalWave = this.survivalWave;
       try {
         localStorage.setItem(STORAGE_BEST_SURVIVAL_WAVE, String(this.bestSurvivalWave));
@@ -7661,7 +7787,7 @@ export class GameSimulation {
       }
     }
 
-    if (!victory && isAdventureDeathEchoMode(this.gameMode)) {
+    if (!victory && this.sessionPolicy.spawnsDeathEcho) {
       const deadGx = Math.max(
         1,
         Math.min((this.tiles[0]?.length ?? 3) - 2, Math.floor((this.player.x + this.player.width / 2) / TILE_SIZE))
@@ -7681,7 +7807,9 @@ export class GameSimulation {
       saveDeathEchoSnapshot(snapshot);
     }
 
-    this.clearSavedGame();
+    if (shouldClearCampaignSaveOnFinish(this.sessionPolicy)) {
+      this.clearSavedGame();
+    }
     this.emitHud(true);
 
     const standings = computeMatchStandings(this.players);
@@ -7698,6 +7826,9 @@ export class GameSimulation {
       causeOfDeath: this.pendingDeathCause || 'Daño recibido',
       victory,
       gameMode: this.gameMode,
+      sessionKind: this.sessionPolicy.sessionKind,
+      isCustomMap: Boolean(this.activeCustomMap),
+      mapLabel: this.activeCustomMap?.name,
       characterId: this.player.characterId ?? 'classic',
       skinId: this.selectedSkinId,
       wave: this.survivalWave,
@@ -8336,7 +8467,10 @@ export class GameSimulation {
       p1Id
     );
     const effective = getEffectivePlayerStats(this.player);
-    const biome = getWorldBiomeForLevel(this.level);
+    const biome =
+      this.sessionPolicy.sessionKind === 'adventure'
+        ? getWorldBiomeForLevel(this.level)
+        : getWorldBiomeByTheme(this.wallTheme);
     const activeMiniBoss = this.enemies.find((e) => e.isMiniBoss && !e.dying);
     const petBonuses = getPetEffectiveBonuses(this.player.pet);
     const vis = getPlayerVisionProfile(this.player.visionLevel, petBonuses.visionTilesBonus);

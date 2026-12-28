@@ -223,3 +223,150 @@ test('reactive prop state machine rustles, reacts to blasts, and caps decals rin
   }
   assert.equal(ring.length, MAX_COMBAT_DECALS);
 });
+
+test('autoDecorateMap enforces biome coherence, threshold/bottleneck protection, blockedCells, and PvP flag toggle', () => {
+  const allBiomes = ['stone', 'ice', 'volcanic', 'moss', 'coral', 'obsidian', 'sandstone'] as const;
+
+  for (const biome of allBiomes) {
+    const baseArena = makeSimpleArena(21, 15);
+    const arena = { ...baseArena, wallTheme: biome };
+    // Bridge + approach cells to verify threshold protection
+    arena.floorTiles[7][9] = 'pathFill_9';
+    const overlays = Array.from({ length: arena.height }, () =>
+      Array.from({ length: arena.width }, () => null as string | null)
+    );
+    overlays[7][9] = 'platform_straight_h';
+    // Narrow 1-tile vertical doorway bottleneck at (11, 6)
+    arena.tiles[6][10] = TileType.WALL;
+    arena.tiles[6][12] = TileType.WALL;
+    arena.tiles[6][11] = TileType.EMPTY;
+
+    const blocked = [{ x: 3, y: 5 }, { x: 9, y: 3 }];
+    const input = {
+      ...arena,
+      platformOverlays: overlays,
+    };
+
+    const nonPvpProps = autoDecorateMap(input, 2026, {
+      density: 'high',
+      layerScope: 'all',
+      blockedCells: blocked,
+      includeTeamFlags: false,
+    });
+
+    assert.equal(
+      nonPvpProps.some((p) => p.kind === 'flag_red' || p.kind === 'flag_blue'),
+      false,
+      `${biome}: team flags should not spawn when includeTeamFlags is false`
+    );
+
+    for (const p of nonPvpProps) {
+      const def = MAP_PROPS_CATALOG[p.kind];
+      assert.equal(
+        def.biomes.includes(biome),
+        true,
+        `${biome}: prop ${p.kind} does not belong to biome`
+      );
+      if (biome === 'coral') assert.notEqual(p.kind, 'wall_icicle');
+      if (biome === 'ice') assert.notEqual(p.kind, 'coral_shell');
+      if (biome === 'volcanic') assert.notEqual(p.kind, 'cactus');
+      if (biome === 'moss') assert.notEqual(p.kind, 'mine_sign');
+
+      if (!def.wallMountable) {
+        assert.equal(
+          blocked.some((b) => b.x === p.gx && b.y === p.gy),
+          false,
+          `${biome}: prop ${p.kind} overlapped blockedCell (${p.gx},${p.gy})`
+        );
+        // Must stay clear of bridge entrance tiles
+        assert.equal(
+          Math.abs(p.gx - 9) + Math.abs(p.gy - 7) === 1,
+          false,
+          `${biome}: prop ${p.kind} blocked bridge entrance at (${p.gx},${p.gy})`
+        );
+        // Must stay clear of 1-tile bottleneck (11,6)
+        assert.equal(
+          p.gx === 11 && p.gy === 6,
+          false,
+          `${biome}: prop ${p.kind} blocked 1-tile bottleneck`
+        );
+      }
+    }
+
+    const attachments = computeContextualWallDecorations({
+      tiles: arena.tiles,
+      voidMask: arena.voidMask,
+      floorTiles: arena.floorTiles,
+      platformOverlays: overlays,
+      wallTheme: biome,
+      blockedCells: blocked,
+    });
+    for (const att of attachments) {
+      if (biome === 'coral') assert.notEqual(att.kind, 'wall_icicle');
+      if (biome !== 'volcanic' && biome !== 'obsidian') {
+        assert.notEqual(att.kind, 'lava_vent', `${biome}: lava_vent must only attach in volcanic/obsidian`);
+      }
+    }
+  }
+
+  // PvP mode emits team flags
+  const pvpArena = makeSimpleArena(19, 15);
+  const pvpProps = autoDecorateMap(pvpArena, 777, { includeTeamFlags: true });
+  assert.ok(pvpProps.some((p) => p.kind === 'flag_blue'));
+  assert.ok(pvpProps.some((p) => p.kind === 'flag_red'));
+});
+
+test('autoDecorateMap respects per-cell wallThemes/floorThemes and reactPropsToBlast is deterministic', () => {
+  const arena = makeSimpleArena(19, 15);
+  const wallThemes = Array.from({ length: arena.height }, (_, y) =>
+    Array.from({ length: arena.width }, (_, x) => (x < 9 ? 'ice' as const : 'volcanic' as const))
+  );
+  const floorThemes = Array.from({ length: arena.height }, (_, y) =>
+    Array.from({ length: arena.width }, (_, x) => (x < 9 ? 'ice' as const : 'volcanic' as const))
+  );
+
+  const props = autoDecorateMap(
+    { ...arena, wallTheme: 'stone', wallThemes, floorThemes },
+    321,
+    { density: 'high', layerScope: 'all' }
+  );
+
+  for (const p of props) {
+    const expectedBiome = p.gx < 9 ? 'ice' : 'volcanic';
+    const def = MAP_PROPS_CATALOG[p.kind];
+    assert.equal(
+      def.biomes.includes(expectedBiome),
+      true,
+      `Multi-biome prop ${p.kind} at (${p.gx},${p.gy}) violated cell biome ${expectedBiome}`
+    );
+  }
+
+  // Determinism check for reactPropsToBlast
+  const makeStates = () =>
+    createPropRuntimeStates([
+      { gx: 2, gy: 3, kind: 'bush', variant: 0 },
+      { gx: 4, gy: 3, kind: 'crate_small', variant: 0 },
+    ]);
+  const r1 = reactPropsToBlast(makeStates(), [{ gx: 2, gy: 3 }, { gx: 4, gy: 3 }], 48, 'moss');
+  const r2 = reactPropsToBlast(makeStates(), [{ gx: 2, gy: 3 }, { gx: 4, gy: 3 }], 48, 'moss');
+  assert.deepEqual(r1, r2);
+});
+
+test('autoDecorateMap avoids wedging moss_rocks into tight wall-water-road pinch tiles', () => {
+  const arena = makeSimpleArena(15, 11);
+  arena.wallTheme = 'moss';
+  // Water channel bordering row 5; wall immediately above at (6, 3); dirt road at (6, 4)
+  arena.tiles[3][6] = TileType.WALL;
+  arena.floorTiles[4][6] = 'pathDirt_0';
+  arena.floorTiles[5][6] = 'pathWater_0';
+  arena.floorTiles[5][7] = 'pathWater_0';
+  arena.floorTiles[5][8] = 'pathWater_0';
+
+  for (let seed = 1; seed <= 12; seed += 1) {
+    const props = autoDecorateMap(arena, seed, { density: 'dense', layerScope: 'ground' });
+    const pinchedRock = props.find((p) => p.gx === 6 && p.gy === 4 && p.kind === 'moss_rocks');
+    assert.equal(pinchedRock, undefined, `seed=${seed}: moss_rocks wedged into water+wall+dirt pinch at (6,4)`);
+  }
+});
+
+

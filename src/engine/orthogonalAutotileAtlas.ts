@@ -1,6 +1,7 @@
 import { TILE_SIZE, type WallThemeId } from '../game/types';
 import { type FloorPixelRemapOptions } from '../game/floorBiomePalette';
 import { bakeRemappedFloorCanvas } from './biomeFloorCanvas';
+import { getTransitionConnectMaskForFamily } from './terrainTransitionsAtlas';
 
 export const ORTHO_TILESET_ASSET_PATH = 'assets/aistudio/1798037623314_c490dd8b.jpg';
 export const ORTHO_TILESET_SHEET_WIDTH = 2048;
@@ -176,59 +177,59 @@ const PATH_FILL_SPECS: readonly {
   {
     col: 0,
     label: 'Pasto (tierra)',
-    x: 53,
-    y: 307,
-    w: 140,
-    h: 36,
+    x: 55,
+    y: 309,
+    w: 136,
+    h: 34,
     compositeStrips: [
-      { sx: 53, sy: 307, sw: 140, sh: 36, dx: 0, dy: 0, dw: 140, dh: 36 },
-      { sx: 53, sy: 412, sw: 140, sh: 34, dx: 0, dy: 36, dw: 140, dh: 34 },
-      { sx: 53, sy: 307, sw: 140, sh: 36, dx: 0, dy: 70, dw: 140, dh: 36 },
-      { sx: 53, sy: 412, sw: 140, sh: 34, dx: 0, dy: 106, dw: 140, dh: 34 },
+      { sx: 55, sy: 309, sw: 136, sh: 34, dx: 0, dy: 0, dw: 140, dh: 35 },
+      { sx: 55, sy: 412, sw: 136, sh: 32, dx: 0, dy: 35, dw: 140, dh: 35 },
+      { sx: 55, sy: 309, sw: 136, sh: 34, dx: 0, dy: 70, dw: 140, dh: 35 },
+      { sx: 55, sy: 412, sw: 136, sh: 32, dx: 0, dy: 105, dw: 140, dh: 35 },
     ],
   },
   {
     col: 1,
     label: 'Pasto (adoquín)',
-    x: 53,
-    y: 528,
-    w: 140,
-    h: 35,
+    x: 55,
+    y: 530,
+    w: 136,
+    h: 33,
     compositeStrips: [
-      { sx: 53, sy: 528, sw: 140, sh: 35, dx: 0, dy: 0, dw: 140, dh: 35 },
-      { sx: 53, sy: 633, sw: 140, sh: 35, dx: 0, dy: 35, dw: 140, dh: 35 },
-      { sx: 53, sy: 528, sw: 140, sh: 35, dx: 0, dy: 70, dw: 140, dh: 35 },
-      { sx: 53, sy: 633, sw: 140, sh: 35, dx: 0, dy: 105, dw: 140, dh: 35 },
+      { sx: 55, sy: 530, sw: 136, sh: 33, dx: 0, dy: 0, dw: 140, dh: 35 },
+      { sx: 55, sy: 633, sw: 136, sh: 33, dx: 0, dy: 35, dw: 140, dh: 35 },
+      { sx: 55, sy: 530, sw: 136, sh: 33, dx: 0, dy: 70, dw: 140, dh: 35 },
+      { sx: 55, sy: 633, sw: 136, sh: 33, dx: 0, dy: 105, dw: 140, dh: 35 },
     ],
   },
   {
     col: 2,
     label: 'Pasto (ribera)',
-    x: 53,
-    y: 1634,
-    w: 140,
-    h: 24,
+    x: 55,
+    y: 1636,
+    w: 136,
+    h: 22,
     compositeStrips: [
-      { sx: 53, sy: 1634, sw: 140, sh: 24, dx: 0, dy: 0, dw: 140, dh: 24 },
-      { sx: 53, sy: 1749, sw: 140, sh: 24, dx: 0, dy: 24, dw: 140, dh: 24 },
-      { sx: 53, sy: 1634, sw: 140, sh: 24, dx: 0, dy: 48, dw: 140, dh: 24 },
-      { sx: 53, sy: 1749, sw: 140, sh: 24, dx: 0, dy: 72, dw: 140, dh: 24 },
-      { sx: 53, sy: 1634, sw: 140, sh: 24, dx: 0, dy: 96, dw: 140, dh: 24 },
-      { sx: 53, sy: 1749, sw: 140, sh: 20, dx: 0, dy: 120, dw: 140, dh: 20 },
+      { sx: 55, sy: 1636, sw: 136, sh: 22, dx: 0, dy: 0, dw: 140, dh: 24 },
+      { sx: 55, sy: 1749, sw: 136, sh: 22, dx: 0, dy: 24, dw: 140, dh: 24 },
+      { sx: 55, sy: 1636, sw: 136, sh: 22, dx: 0, dy: 48, dw: 140, dh: 24 },
+      { sx: 55, sy: 1749, sw: 136, sh: 22, dx: 0, dy: 72, dw: 140, dh: 24 },
+      { sx: 55, sy: 1636, sw: 136, sh: 22, dx: 0, dy: 96, dw: 140, dh: 24 },
+      { sx: 55, sy: 1749, sw: 136, sh: 20, dx: 0, dy: 120, dw: 140, dh: 20 },
     ],
   },
   {
     col: 3,
     label: 'Pasto (denso)',
     x: 1962,
-    y: 307,
-    w: 33,
-    h: 140,
+    y: 309,
+    w: 31,
+    h: 135,
     compositeStrips: [
-      { sx: 1962, sy: 307, sw: 33, sh: 140, dx: 0, dy: 0, dw: 35, dh: 140 },
-      { sx: 1962, sy: 307, sw: 33, sh: 140, dx: 35, dy: 0, dw: 35, dh: 140, flipX: true },
-      { sx: 1962, sy: 307, sw: 33, sh: 140, dx: 70, dy: 0, dw: 35, dh: 140 },
-      { sx: 1962, sy: 307, sw: 33, sh: 140, dx: 105, dy: 0, dw: 35, dh: 140, flipX: true },
+      { sx: 1962, sy: 309, sw: 31, sh: 135, dx: 0, dy: 0, dw: 35, dh: 140 },
+      { sx: 1962, sy: 309, sw: 31, sh: 135, dx: 35, dy: 0, dw: 35, dh: 140, flipX: true },
+      { sx: 1962, sy: 309, sw: 31, sh: 135, dx: 70, dy: 0, dw: 35, dh: 140 },
+      { sx: 1962, sy: 309, sw: 31, sh: 135, dx: 105, dy: 0, dw: 35, dh: 140, flipX: true },
     ],
   },
   { col: 4, label: 'Tierra sólida', x: 1407, y: 350, w: 54, h: 54 },
@@ -1332,12 +1333,22 @@ export function isWalkableCrossingKey(value: string | null | undefined): boolean
 
 export function isWaterSurfaceKey(key: string | null | undefined): boolean {
   if (!key) return false;
-  return SOLID_WATER_FILL_KEYS.has(key) || key.startsWith('pathWater_') || key.startsWith('water_');
+  return (
+    SOLID_WATER_FILL_KEYS.has(key) ||
+    key.startsWith('pathWater_') ||
+    key.startsWith('water_') ||
+    key.startsWith('transWater')
+  );
 }
 
 export function isLavaSurfaceKey(key: string | null | undefined): boolean {
   if (!key) return false;
-  return SOLID_LAVA_FILL_KEYS.has(key) || key.startsWith('pathLava_') || key.startsWith('lava_');
+  return (
+    SOLID_LAVA_FILL_KEYS.has(key) ||
+    key.startsWith('pathLava_') ||
+    key.startsWith('lava_') ||
+    key.startsWith('transLava')
+  );
 }
 
 /**
@@ -1432,12 +1443,28 @@ export function isWalkableSurfaceConnectableForFamily(
   }
   if (ROAD_AUTOTILE_FAMILIES.has(family) || isPlatformFamily(family) || family === 'rail') {
     if (family === 'rail' && !neighborKey.startsWith('pathBridge_') && !neighborKey.startsWith('pathStairs_')) return false;
+    if (ROAD_AUTOTILE_FAMILIES.has(family) && neighborKey.startsWith('trans')) {
+      const ports = getTransitionConnectMaskForFamily(
+        family as 'dirt' | 'cobble' | 'paving' | 'blend',
+        neighborKey,
+        neighborRotation
+      );
+      return dirFromNeighborToCell === 0 ? ports !== 0 : (ports & dirFromNeighborToCell) !== 0;
+    }
     return SOLID_ROAD_FILL_KEYS.has(neighborKey) || isPavedBaseFloorKey(neighborKey);
   }
   if (family === 'water') {
+    if (neighborKey.startsWith('transWater')) {
+      const ports = getTransitionConnectMaskForFamily('water', neighborKey, neighborRotation);
+      return dirFromNeighborToCell === 0 ? ports !== 0 : (ports & dirFromNeighborToCell) !== 0;
+    }
     return SOLID_WATER_FILL_KEYS.has(neighborKey) || neighborKey.startsWith('water_');
   }
   if (family === 'lava') {
+    if (neighborKey.startsWith('transLava')) {
+      const ports = getTransitionConnectMaskForFamily('lava', neighborKey, neighborRotation);
+      return dirFromNeighborToCell === 0 ? ports !== 0 : (ports & dirFromNeighborToCell) !== 0;
+    }
     return SOLID_LAVA_FILL_KEYS.has(neighborKey) || neighborKey.startsWith('lava_');
   }
   return false;
@@ -1889,11 +1916,118 @@ export interface OrthoTileUpdate {
 export interface ComputeOrthoUpdatesOptions {
   floorRotations?: readonly (readonly number[])[];
   platformOverlays?: readonly (readonly (string | null)[])[];
+  edgeStairs?: readonly (readonly (number | null)[])[];
   isBlockedCell?: (x: number, y: number) => boolean;
   preferredKey?: string | null;
   preferredRotation?: 0 | 1 | 2 | 3;
   /** When true, (gx, gy) keeps preferredKey + preferredRotation and neighbors adapt to its ports. */
   forceExactPiece?: boolean;
+}
+
+function getTerrainEdgeOverlayAt(
+  floorTiles: readonly (readonly (string | null)[])[],
+  platformOverlays: readonly (readonly (string | null)[])[] | undefined,
+  x: number,
+  y: number
+): string | null {
+  const ov = platformOverlays?.[y]?.[x];
+  if (isPreservableEdgeKey(ov)) return ov!;
+  const fl = floorTiles[y]?.[x];
+  if (isPreservableEdgeKey(fl)) return fl!;
+  return null;
+}
+
+function hasConnectingPlatformAcrossEdge(
+  floorTiles: readonly (readonly (string | null)[])[],
+  rotations: readonly (readonly number[])[] | undefined,
+  platformOverlays: readonly (readonly (string | null)[])[] | undefined,
+  edgeStairs: readonly (readonly (number | null)[])[] | undefined,
+  cx: number,
+  cy: number,
+  nx: number,
+  ny: number,
+  dirFromCtoN: number
+): boolean {
+  if (dirFromCtoN !== 0 && ((edgeStairs?.[cy]?.[cx] ?? 0) & dirFromCtoN) !== 0) {
+    return true;
+  }
+  const oppDir = dirFromCtoN === 0 ? 0 : oppositeOrthoDir(dirFromCtoN);
+  if (oppDir !== 0 && ((edgeStairs?.[ny]?.[nx] ?? 0) & oppDir) !== 0) {
+    return true;
+  }
+  const checkPlatformCell = (px: number, py: number, reqPort: number): boolean => {
+    const ov = platformOverlays?.[py]?.[px];
+    const fl = floorTiles[py]?.[px];
+    const key =
+      ov && isPlatformFamily(getOrthoFamilyFromKey(ov))
+        ? ov
+        : fl && isPlatformFamily(getOrthoFamilyFromKey(fl))
+          ? fl
+          : null;
+    if (!key) return false;
+    if (reqPort === 0) return true;
+    const rot = ov && ov === key ? 0 : normalizeTileRotation(rotations?.[py]?.[px]);
+    return (getOrthoTilePorts(key, rot) & reqPort) !== 0;
+  };
+  return checkPlatformCell(cx, cy, dirFromCtoN) || checkPlatformCell(nx, ny, oppDir);
+}
+
+/**
+ * Returns true when cells `(cx, cy)` and `(nx, ny)` are separated by a raised terrace or
+ * terrain border (`edgeTerrace`, `edgeStone`, `edgeRim`, `edgeDirt`) with no bridge or
+ * stair doorway linking across that boundary.
+ */
+export function isSeparatedByTerrainEdge(
+  floorTiles: readonly (readonly (string | null)[])[],
+  rotations: readonly (readonly number[])[] | undefined,
+  platformOverlays: readonly (readonly (string | null)[])[] | undefined,
+  cx: number,
+  cy: number,
+  nx: number,
+  ny: number,
+  dirFromCtoN: number,
+  edgeStairs?: readonly (readonly (number | null)[])[]
+): boolean {
+  const edgeA = getTerrainEdgeOverlayAt(floorTiles, platformOverlays, cx, cy);
+  const edgeB = getTerrainEdgeOverlayAt(floorTiles, platformOverlays, nx, ny);
+  if (!edgeA && !edgeB) return false;
+
+  if (
+    hasConnectingPlatformAcrossEdge(
+      floorTiles,
+      rotations,
+      platformOverlays,
+      edgeStairs,
+      cx,
+      cy,
+      nx,
+      ny,
+      dirFromCtoN
+    )
+  ) {
+    return false;
+  }
+
+  // Different elevation layers (inside/on terrace vs outside terrace) must never connect directly.
+  if (Boolean(edgeA) !== Boolean(edgeB)) {
+    return true;
+  }
+
+  const famA = getOrthoFamilyFromKey(edgeA);
+  const famB = getOrthoFamilyFromKey(edgeB);
+  if (famA !== famB) return true;
+
+  if (dirFromCtoN !== 0 && edgeA && edgeB) {
+    const rotA = platformOverlays?.[cy]?.[cx] ? 0 : normalizeTileRotation(rotations?.[cy]?.[cx]);
+    const rotB = platformOverlays?.[ny]?.[nx] ? 0 : normalizeTileRotation(rotations?.[ny]?.[nx]);
+    const portsA = getOrthoTilePorts(edgeA, rotA) & 15;
+    const portsB = getOrthoTilePorts(edgeB, rotB) & 15;
+    const oppDir = oppositeOrthoDir(dirFromCtoN);
+    if ((portsA & dirFromCtoN) === 0 || (portsB & oppDir) === 0) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -2309,6 +2443,24 @@ export function computeOrthoAutotileUpdates(
       return Boolean(nFamily && areOrthoFamiliesCompatible(srcFamily, nFamily));
     }
     if (!isValidActive(nx, ny)) return false;
+    if (isPlatformFamily(srcFamily)) {
+      return doesBridgeNeighborConnect(workingTiles, workingRotations, voidMask, isBlockedCell, cx, cy, nx, ny);
+    }
+    if (
+      isSeparatedByTerrainEdge(
+        workingTiles,
+        workingRotations,
+        platformOverlays,
+        cx,
+        cy,
+        nx,
+        ny,
+        dirFromSrcToNeighbor,
+        options?.edgeStairs
+      )
+    ) {
+      return false;
+    }
     if (nx === gx && ny === gy) {
       if (forcedCenterKey) {
         const portOnCenterFacingNeighbor = oppositeOrthoDir(dirFromSrcToNeighbor);
@@ -2318,10 +2470,6 @@ export function computeOrthoAutotileUpdates(
         const bridgePorts = getOrthoTilePorts(resolvedCenterKey, resolvedCenterRot);
         return (bridgePorts & oppositeOrthoDir(dirFromSrcToNeighbor)) !== 0;
       }
-    }
-
-    if (isPlatformFamily(srcFamily)) {
-      return doesBridgeNeighborConnect(workingTiles, workingRotations, voidMask, isBlockedCell, cx, cy, nx, ny);
     }
 
     const nFamily = getCellFamily(nx, ny);
@@ -2372,6 +2520,21 @@ export function computeOrthoAutotileUpdates(
     const tx = cx + dx;
     const ty = cy + dy;
     if (!isValidActive(tx, ty)) return false;
+    if (
+      isSeparatedByTerrainEdge(
+        workingTiles,
+        workingRotations,
+        platformOverlays,
+        cx,
+        cy,
+        tx,
+        ty,
+        0,
+        options?.edgeStairs
+      )
+    ) {
+      return false;
+    }
 
     const reqPortX = dx > 0 ? ORTHO_DIR_W : ORTHO_DIR_E;
     const reqPortY = dy > 0 ? ORTHO_DIR_N : ORTHO_DIR_S;
@@ -2495,6 +2658,7 @@ export function computeOrthoAutotileUpdates(
 export interface ComputeOrthoNeighborsOptions {
   floorRotations?: readonly (readonly number[])[];
   platformOverlays?: readonly (readonly (string | null)[])[];
+  edgeStairs?: readonly (readonly (number | null)[])[];
   isBlockedCell?: (x: number, y: number) => boolean;
   /** Treat (gx, gy) as cleared/empty even before floorTiles is mutated. */
   treatCenterAsCleared?: boolean;
@@ -2573,6 +2737,21 @@ export function computeOrthoNeighborsRefresh(
         ny
       );
     }
+    if (
+      isSeparatedByTerrainEdge(
+        effectiveFloorView,
+        floorRotations,
+        platformOverlays,
+        cx,
+        cy,
+        nx,
+        ny,
+        dirFromSrcToNeighbor,
+        options?.edgeStairs
+      )
+    ) {
+      return false;
+    }
     const nFamily = getCellFamily(nx, ny);
     if (nFamily) {
       if (isPlatformFamily(nFamily)) {
@@ -2630,6 +2809,21 @@ export function computeOrthoNeighborsRefresh(
     const tx = cx + dx;
     const ty = cy + dy;
     if (!isValidActive(tx, ty)) return false;
+    if (
+      isSeparatedByTerrainEdge(
+        effectiveFloorView,
+        floorRotations,
+        platformOverlays,
+        cx,
+        cy,
+        tx,
+        ty,
+        0,
+        options?.edgeStairs
+      )
+    ) {
+      return false;
+    }
     const dFamily = getCellFamily(tx, ty);
     if (dFamily) {
       return isWideOrthoFamily(dFamily) && areOrthoFamiliesCompatible(srcFamily, dFamily);
@@ -2708,6 +2902,7 @@ export function computeOrthoNeighborRefreshAfterClear(
 export interface ComputeOrthoReconnectOptions {
   floorRotations?: readonly (readonly number[])[];
   platformOverlays?: readonly (readonly (string | null)[])[];
+  edgeStairs?: readonly (readonly (number | null)[])[];
   isBlockedCell?: (x: number, y: number) => boolean;
 }
 
@@ -2731,6 +2926,8 @@ export function computeOrthoBoardReconnectUpdates(
     typeof isBlockedOrOptions === 'function' ? undefined : isBlockedOrOptions?.floorRotations;
   const platformOverlays =
     typeof isBlockedOrOptions === 'function' ? undefined : isBlockedOrOptions?.platformOverlays;
+  const edgeStairs =
+    typeof isBlockedOrOptions === 'function' ? undefined : isBlockedOrOptions?.edgeStairs;
 
   const workingTiles = floorTiles.map((row) => [...row]);
   const workingRotations = Array.from({ length: height }, (_, y) =>
@@ -2790,6 +2987,21 @@ export function computeOrthoBoardReconnectUpdates(
         nx,
         ny
       );
+    }
+    if (
+      isSeparatedByTerrainEdge(
+        workingTiles,
+        workingRotations,
+        platformOverlays,
+        cx,
+        cy,
+        nx,
+        ny,
+        dirFromSrcToNeighbor,
+        edgeStairs
+      )
+    ) {
+      return false;
     }
     const nFamily = getCellFamily(nx, ny);
     if (nFamily) {
@@ -2854,6 +3066,21 @@ export function computeOrthoBoardReconnectUpdates(
       return true;
     }
     if (!isValidActive(tx, ty)) return false;
+    if (
+      isSeparatedByTerrainEdge(
+        workingTiles,
+        workingRotations,
+        platformOverlays,
+        cx,
+        cy,
+        tx,
+        ty,
+        0,
+        edgeStairs
+      )
+    ) {
+      return false;
+    }
     const dFamily = getCellFamily(tx, ty);
     if (dFamily) {
       return isWideOrthoFamily(dFamily) && areOrthoFamiliesCompatible(srcFamily, dFamily);
@@ -3247,7 +3474,7 @@ const RAIL_CORNER_ALIGNMENT_OFFSET: Partial<Record<OrthoTileKey, { dx: number; d
   pathRail_4: { dx: -15, dy: -23 },
 };
 
-function remapWaterCanvasToLava(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+export function remapWaterCanvasToLava(ctx: CanvasRenderingContext2D, w: number, h: number): void {
   const imgData = ctx.getImageData(0, 0, w, h);
   const d = imgData.data;
   for (let i = 0; i < d.length; i += 4) {
@@ -3323,10 +3550,11 @@ function bakeOrthoAtlasFromImage(img: HTMLImageElement): void {
       ctx.imageSmoothingQuality = 'medium';
       ctx.drawImage(work.canvas, 0, 0, TILE_INNER_SIZE, TILE_INNER_SIZE, 0, 0, TILE_SIZE, TILE_SIZE);
     } else if (region.alphaKeyBg) {
-      const sx = Math.round(region.x * scaleX);
-      const sy = Math.round(region.y * scaleY);
-      const sw = Math.max(1, Math.round(region.w * scaleX));
-      const sh = Math.max(1, Math.round(region.h * scaleY));
+      const sheetTrim = region.category === 'pathPaving' ? 2 : 0;
+      const sx = Math.round((region.x + sheetTrim) * scaleX);
+      const sy = Math.round((region.y + sheetTrim) * scaleY);
+      const sw = Math.max(1, Math.round((region.w - sheetTrim * 2) * scaleX));
+      const sh = Math.max(1, Math.round((region.h - sheetTrim * 2) * scaleY));
       const cleanSrc = makeCanvas(sw, sh, true);
       cleanSrc.ctx.imageSmoothingEnabled = false;
       cleanSrc.ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
@@ -3408,10 +3636,20 @@ function bakeOrthoAtlasFromImage(img: HTMLImageElement): void {
       }
       ctx.putImageData(scaledData, 0, 0);
     } else {
-      const sx = Math.round(region.x * scaleX);
-      const sy = Math.round(region.y * scaleY);
-      const sw = Math.max(1, Math.round(region.w * scaleX));
-      const sh = Math.max(1, Math.round(region.h * scaleY));
+      // Measured directly on 1798037623314_c490dd8b.jpg: full-bleed terrain rows carry a 1-2px
+      // dark/ringing JPEG border fringe inside FRAME_INSET=3; trim 2 real px symmetrically per side.
+      const sheetTrim =
+        region.category === 'pathDirt' ||
+        region.category === 'pathCobble' ||
+        region.category === 'pathBlend' ||
+        region.category === 'pathWater' ||
+        region.category === 'pathLava'
+          ? 2
+          : 0;
+      const sx = Math.round((region.x + sheetTrim) * scaleX);
+      const sy = Math.round((region.y + sheetTrim) * scaleY);
+      const sw = Math.max(1, Math.round((region.w - sheetTrim * 2) * scaleX));
+      const sh = Math.max(1, Math.round((region.h - sheetTrim * 2) * scaleY));
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'medium';
       ctx.drawImage(img, sx, sy, sw, sh, 0, 0, TILE_SIZE, TILE_SIZE);

@@ -107,7 +107,7 @@ export const MapThumbnailCanvas: React.FC<MapThumbnailCanvasProps> = ({
     // Props overlay
     if (map.props && map.props.length > 0 && cellSize >= 5) {
       for (const p of map.props) {
-        const sprite = getPropSprite(p.kind);
+        const sprite = getPropSprite(p.kind, map.wallTheme);
         ctx.drawImage(sprite, ox + p.gx * cellSize, oy + p.gy * cellSize, cellSize, cellSize);
       }
     }

@@ -1206,6 +1206,7 @@ export function connectAllMapPaths(map: CustomMapData): CustomMapData {
     const roadUpdates = computeOrthoBoardReconnectUpdates(floorTiles, map.voidMask, {
       floorRotations,
       platformOverlays,
+      edgeStairs: map.edgeStairs,
       isBlockedCell,
     });
     for (const u of roadUpdates) {
@@ -1236,6 +1237,7 @@ export function connectAllMapPaths(map: CustomMapData): CustomMapData {
 
   const updates = computeOrthoBoardReconnectUpdates(floorTiles, map.voidMask, {
     floorRotations,
+    edgeStairs: map.edgeStairs,
     isBlockedCell,
   });
 
@@ -3158,13 +3160,26 @@ export interface MapEditorCellActionOptions {
 export function autoDecorateCustomMap(
   map: CustomMapData,
   seed?: number,
-  options?: { density?: PropDensityLevel; layerScope?: AutoDecorateLayerScope; blockedCells?: readonly GridPoint[] }
+  options?: {
+    density?: PropDensityLevel;
+    layerScope?: AutoDecorateLayerScope;
+    blockedCells?: readonly GridPoint[];
+    includeTeamFlags?: boolean;
+  }
 ): CustomMapData {
+  const blockedCells: GridPoint[] = [...(options?.blockedCells ?? [])];
+  if (map.conveyors) {
+    for (const c of map.conveyors) blockedCells.push({ x: c.gx, y: c.gy });
+  }
+  if (map.traps) {
+    for (const t of map.traps) blockedCells.push({ x: t.gx, y: t.gy });
+  }
   const props = autoDecorateMap(map, seed, {
     density: options?.density,
     layerScope: options?.layerScope,
     existingProps: map.props,
-    blockedCells: options?.blockedCells,
+    blockedCells,
+    includeTeamFlags: options?.includeTeamFlags,
   });
   return {
     ...map,
@@ -3184,12 +3199,14 @@ function applyPlatformAndRoadNeighborRefresh(
   voidMask: boolean[][],
   isBlocked: (cx: number, cy: number) => boolean,
   cx: number,
-  cy: number
+  cy: number,
+  edgeStairs?: (number | null)[][]
 ): boolean {
   let updated = false;
   const effectivePlatforms = buildEffectivePlatformGrid(floorTiles, platformOverlays);
   const platformUpdates = computeOrthoNeighborsRefresh(effectivePlatforms, cx, cy, voidMask, {
     floorRotations,
+    edgeStairs,
     isBlockedCell: isBlocked,
   });
   for (const u of platformUpdates) {
@@ -3212,6 +3229,7 @@ function applyPlatformAndRoadNeighborRefresh(
   const roadUpdates = computeOrthoNeighborsRefresh(floorTiles, cx, cy, voidMask, {
     floorRotations,
     platformOverlays,
+    edgeStairs,
     isBlockedCell: isBlocked,
   });
   for (const u of roadUpdates) {
@@ -3221,6 +3239,49 @@ function applyPlatformAndRoadNeighborRefresh(
       floorTiles[u.gy][u.gx] = u.key;
       floorRotations[u.gy][u.gx] = u.rotation;
       updated = true;
+    }
+  }
+  return updated;
+}
+
+function refreshRoadsAcrossEdgeBoundary(
+  floorTiles: (AnyFloorTileKey | null)[][],
+  floorRotations: TileRotation[][],
+  platformOverlays: (OrthoTileKey | null)[][],
+  voidMask: boolean[][],
+  isBlocked: (cx: number, cy: number) => boolean,
+  cx: number,
+  cy: number,
+  edgeStairs?: (number | null)[][]
+): boolean {
+  let updated = applyPlatformAndRoadNeighborRefresh(
+    floorTiles,
+    floorRotations,
+    platformOverlays,
+    voidMask,
+    isBlocked,
+    cx,
+    cy,
+    edgeStairs
+  );
+  const centerFloor = floorTiles[cy]?.[cx];
+  const centerFam = getOrthoFamilyFromKey(centerFloor);
+  if (centerFam && !isEdgeAutotileFamily(centerFam) && !isPlatformFamily(centerFam)) {
+    const centerUpdates = computeOrthoAutotileUpdates(floorTiles, cx, cy, centerFam, voidMask, {
+      floorRotations,
+      platformOverlays,
+      edgeStairs,
+      isBlockedCell: isBlocked,
+      preferredKey: centerFloor,
+      preferredRotation: floorRotations[cy][cx],
+    });
+    for (const u of centerUpdates) {
+      if (isBridgeFloorKey(floorTiles[u.gy][u.gx]) || isPreservableEdgeKey(floorTiles[u.gy][u.gx])) continue;
+      if (floorTiles[u.gy][u.gx] !== u.key || floorRotations[u.gy][u.gx] !== u.rotation) {
+        floorTiles[u.gy][u.gx] = u.key;
+        floorRotations[u.gy][u.gx] = u.rotation;
+        updated = true;
+      }
     }
   }
   return updated;
@@ -3639,9 +3700,25 @@ export function applyMapEditorCellAction(
     const sideLabel =
       targetBit === 1 ? 'Norte' : targetBit === 2 ? 'Este' : targetBit === 4 ? 'Sur' : 'Oeste';
     const added = (toggledMask & targetBit) !== 0;
+    const floorTiles = current.floorTiles.map((row) => [...row]);
+    const floorRotations = current.floorRotations.map((row) => [...row]);
+    const platformOverlays = clonePlatformOverlayGrid(current);
+    refreshRoadsAcrossEdgeBoundary(
+      floorTiles,
+      floorRotations,
+      platformOverlays,
+      current.voidMask,
+      isBlockedWall,
+      x,
+      y,
+      sanitized
+    );
+
     return {
       next: {
         ...current,
+        floorTiles,
+        floorRotations,
         edgeStairs: sanitized,
       },
       notice: added
@@ -3743,6 +3820,7 @@ export function applyMapEditorCellAction(
           {
             floorRotations: current.floorRotations,
             platformOverlays,
+            edgeStairs: current.edgeStairs,
             isBlockedCell: isBlockedForFloor,
             preferredKey: selectedFloorKey,
             preferredRotation: rotation,
@@ -3775,6 +3853,7 @@ export function applyMapEditorCellAction(
             {
               floorRotations: current.floorRotations,
               platformOverlays,
+              edgeStairs: current.edgeStairs,
               isBlockedCell: isBlockedForFloor,
               preferredKey: selectedFloorKey,
               preferredRotation: rotation,
@@ -3803,7 +3882,7 @@ export function applyMapEditorCellAction(
             x,
             y,
             current.voidMask,
-            { floorRotations, platformOverlays, isBlockedCell: isBlockedForFloor }
+            { floorRotations, platformOverlays, edgeStairs: current.edgeStairs, isBlockedCell: isBlockedForFloor }
           );
           for (const u of roadUpdates) {
             if (isBridgeFloorKey(floorTiles[u.gy][u.gx])) continue;
@@ -3958,6 +4037,7 @@ export function applyMapEditorCellAction(
           {
             floorRotations,
             platformOverlays,
+            edgeStairs: current.edgeStairs,
             isBlockedCell: isBlockedForFloor,
             preferredKey: selectedFloorKey,
             preferredRotation: rotation,
@@ -3992,6 +4072,21 @@ export function applyMapEditorCellAction(
           platformOverlays[y][x] = canonical;
           changed = true;
         }
+      }
+
+      if (
+        refreshRoadsAcrossEdgeBoundary(
+          floorTiles,
+          floorRotations,
+          platformOverlays,
+          current.voidMask,
+          isBlockedForFloor,
+          x,
+          y,
+          current.edgeStairs
+        )
+      ) {
+        changed = true;
       }
 
       if (!changed) return { next: null };
@@ -4031,6 +4126,8 @@ export function applyMapEditorCellAction(
             current.voidMask,
             {
               floorRotations,
+              platformOverlays,
+              edgeStairs: current.edgeStairs,
               isBlockedCell: isBlockedForFloor,
               preferredKey: selectedFloorKey,
               preferredRotation: rotation,
@@ -4055,6 +4152,21 @@ export function applyMapEditorCellAction(
               floorRotations[u.gy][u.gx] = u.rotation;
               changed = true;
             }
+          }
+          if (
+            isEdgeTarget &&
+            refreshRoadsAcrossEdgeBoundary(
+              floorTiles,
+              floorRotations,
+              platformOverlays,
+              current.voidMask,
+              isBlockedForFloor,
+              x,
+              y,
+              current.edgeStairs
+            )
+          ) {
+            changed = true;
           }
         } else {
           const canonical = canonicalizePlatformOverlayKey(selectedFloorKey, rotation);
@@ -4103,6 +4215,7 @@ export function applyMapEditorCellAction(
         {
           floorRotations: current.floorRotations,
           platformOverlays: isPlatformTarget ? undefined : platformOverlaysBase,
+          edgeStairs: current.edgeStairs,
           isBlockedCell: isBlockedForFloor,
           preferredKey: selectedFloorKey,
           preferredRotation: rotation,
@@ -4148,6 +4261,7 @@ export function applyMapEditorCellAction(
           {
             floorRotations: current.floorRotations,
             platformOverlays: isPlatformTarget ? undefined : platformOverlaysBase,
+            edgeStairs: current.edgeStairs,
             isBlockedCell: isBlockedForFloor,
             preferredKey: selectedFloorKey,
             preferredRotation: rotation,
@@ -4183,7 +4297,19 @@ export function applyMapEditorCellAction(
           current.voidMask,
           isBlockedForFloor,
           x,
-          y
+          y,
+          current.edgeStairs
+        );
+      } else if (isEdgeTarget) {
+        refreshRoadsAcrossEdgeBoundary(
+          floorTiles,
+          floorRotations,
+          platformOverlaysBase,
+          current.voidMask,
+          isBlockedForFloor,
+          x,
+          y,
+          current.edgeStairs
         );
       }
 

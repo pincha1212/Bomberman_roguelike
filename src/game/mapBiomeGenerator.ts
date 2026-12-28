@@ -12,6 +12,7 @@ import {
   isBridgeFloorKey,
   isEdgeAutotileFamily,
   isHazardousFloorKey,
+  isPlatformFamily,
   isPreservableEdgeKey,
   isWoodStairsFloorKey,
   resolveOrthoBlobAutotile,
@@ -461,10 +462,6 @@ export function resolveCampaignStageBlueprint(
   let hazardKind: Exclude<HazardPocketKind, 'auto' | 'none'> = 'water';
   if (wallTheme === 'volcanic' || wallTheme === 'obsidian') {
     hazardKind = 'lava';
-  } else if (wallTheme === 'sandstone') {
-    hazardKind = (h & 2) === 0 ? 'water' : 'mixed';
-  } else if (wallTheme === 'stone' && safeLevel >= 5) {
-    hazardKind = (h & 4) === 0 ? 'lava' : 'water';
   }
 
   return {
@@ -1396,17 +1393,34 @@ export function generateBiomeFloorLayers(
     (inBounds(x, y + 1, width, height) && overlayIntent[y + 1][x] !== null) ||
     (inBounds(x - 1, y, width, height) && overlayIntent[y][x - 1] !== null);
 
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const intent = overlayIntent[y][x];
-      if (!intent) continue;
-      if (
-        !hasOverlayNeighbor(x, y) &&
-        !intent.requiredPorts &&
-        zoneGrid[y][x] !== 'water' &&
-        zoneGrid[y][x] !== 'lava'
-      ) {
-        overlayIntent[y][x] = null;
+  const hasSameEdgeFamilyNeighbor = (x: number, y: number, fam: EdgeAutotileFamily): boolean =>
+    (inBounds(x, y - 1, width, height) && overlayIntent[y - 1][x]?.family === fam) ||
+    (inBounds(x + 1, y, width, height) && overlayIntent[y][x + 1]?.family === fam) ||
+    (inBounds(x, y + 1, width, height) && overlayIntent[y + 1][x]?.family === fam) ||
+    (inBounds(x - 1, y, width, height) && overlayIntent[y][x - 1]?.family === fam);
+
+  let prunedOrphan = true;
+  while (prunedOrphan) {
+    prunedOrphan = false;
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const intent = overlayIntent[y][x];
+        if (!intent) continue;
+        if (isEdgeAutotileFamily(intent.family) && !hasSameEdgeFamilyNeighbor(x, y, intent.family)) {
+          overlayIntent[y][x] = null;
+          landmarkSet.delete(`${x},${y}`);
+          prunedOrphan = true;
+          continue;
+        }
+        if (
+          !hasOverlayNeighbor(x, y) &&
+          !intent.requiredPorts &&
+          zoneGrid[y][x] !== 'water' &&
+          zoneGrid[y][x] !== 'lava'
+        ) {
+          overlayIntent[y][x] = null;
+          prunedOrphan = true;
+        }
       }
     }
   }
@@ -1426,6 +1440,145 @@ export function generateBiomeFloorLayers(
     const adjEdge = (hasN ? 1 : 0) + (hasE ? 1 : 0) + (hasS ? 1 : 0) + (hasW ? 1 : 0);
     return adjEdge >= 3 || (hasN && hasS) || (hasE && hasW);
   };
+
+  // Step 5.8: Smooth isolated 1-tile land islands and buffer direct non-overlay dirt<->paving cuts with cobble
+  const isLandKind = (k: CellKind): k is 'dirt' | 'cobble' | 'paving' =>
+    k === 'dirt' || k === 'cobble' || k === 'paving';
+
+  const edgeFamAt = (tx: number, ty: number): EdgeAutotileFamily | null => {
+    if (!inBounds(tx, ty, width, height)) return null;
+    const it = overlayIntent[ty]?.[tx];
+    return it && isEdgeAutotileFamily(it.family) ? it.family : null;
+  };
+
+  const crossesTerrainEdge = (
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+    allowStairConnection = false
+  ): boolean => {
+    const eA = edgeFamAt(ax, ay);
+    const eB = edgeFamAt(bx, by);
+    if (!eA && !eB) return false;
+    if (allowStairConnection) {
+      const dx = bx - ax;
+      const dy = by - ay;
+      const axisBit =
+        dx !== 0 && dy === 0
+          ? ORTHO_DIR_E | ORTHO_DIR_W
+          : dy !== 0 && dx === 0
+            ? ORTHO_DIR_N | ORTHO_DIR_S
+            : 0;
+      if (axisBit !== 0) {
+        const intA = overlayIntent[ay]?.[ax];
+        const intB = overlayIntent[by]?.[bx];
+        if (
+          (intA && isPlatformFamily(intA.family) && ((intA.requiredPorts ?? 0) & axisBit) !== 0) ||
+          (intB && isPlatformFamily(intB.family) && ((intB.requiredPorts ?? 0) & axisBit) !== 0)
+        ) {
+          return false;
+        }
+      }
+    }
+    if (Boolean(eA) !== Boolean(eB)) return true;
+    return eA !== eB;
+  };
+
+  const smoothIsolatedLandIslands = (protectBridgeCobble: boolean): void => {
+    for (let pass = 0; pass < 3; pass += 1) {
+      const nextChanges: Array<{ x: number; y: number; kind: CellKind }> = [];
+      for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+          if (!isCellActiveOpen(x, y)) continue;
+          if (overlayIntent[y][x] !== null || landmarkSet.has(`${x},${y}`)) continue;
+          const cur = zoneGrid[y][x];
+          if (!isLandKind(cur)) continue;
+
+          const counts: Record<'dirt' | 'cobble' | 'paving', number> = { dirt: 0, cobble: 0, paving: 0 };
+          let adjOpenDirt = 0;
+          let adjOpenPaving = 0;
+          for (const [dx, dy] of cardinalDirs) {
+            const nx = x + dx;
+            const ny = y + dy;
+            if (!isCellActiveOpen(nx, ny)) continue;
+            if (crossesTerrainEdge(x, y, nx, ny, false)) continue;
+            const nk = zoneGrid[ny][nx];
+            if (isLandKind(nk)) counts[nk] += 1;
+            if (overlayIntent[ny][nx] === null && !landmarkSet.has(`${nx},${ny}`)) {
+              if (nk === 'dirt') adjOpenDirt += 1;
+              if (nk === 'paving') adjOpenPaving += 1;
+            }
+          }
+          const totalLand = counts.dirt + counts.cobble + counts.paving;
+          if (totalLand === 0 || counts[cur] > 0) continue;
+
+          // Keep a single cobble threshold tile when it actively buffers non-overlay dirt and paving
+          if (protectBridgeCobble && cur === 'cobble' && adjOpenDirt > 0 && adjOpenPaving > 0) {
+            continue;
+          }
+
+          // Snap lone 1-tile land island to the majority adjacent land surface
+          let replacement: 'dirt' | 'cobble' | 'paving' = cur;
+          let bestCount = -1;
+          for (const cand of ['cobble', 'dirt', 'paving'] as const) {
+            if (counts[cand] > bestCount) {
+              bestCount = counts[cand];
+              replacement = cand;
+            }
+          }
+          // Avoid creating a fresh direct non-overlay dirt<->paving seam during smoothing
+          if (
+            protectBridgeCobble &&
+            ((replacement === 'dirt' && adjOpenPaving > 0) ||
+              (replacement === 'paving' && adjOpenDirt > 0))
+          ) {
+            replacement = 'cobble';
+          }
+          if (replacement !== cur) {
+            nextChanges.push({ x, y, kind: replacement });
+          }
+        }
+      }
+      if (nextChanges.length === 0) break;
+      for (const ch of nextChanges) {
+        zoneGrid[ch.y][ch.x] = ch.kind;
+      }
+    }
+  };
+
+  smoothIsolatedLandIslands(false);
+
+  // Buffer direct non-overlay dirt<->paving boundaries with a transitional cobble strip
+  // (atlas has dirt<->cobble and cobble<->paving transitions, never dirt<->paving).
+  const dirtPavingBuffers: Array<{ x: number; y: number }> = [];
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (!isCellActiveOpen(x, y)) continue;
+      if (overlayIntent[y][x] !== null || landmarkSet.has(`${x},${y}`)) continue;
+      if (zoneGrid[y][x] !== 'dirt') continue;
+      const touchesOpenPaving = cardinalDirs.some(([dx, dy]) => {
+        const nx = x + dx;
+        const ny = y + dy;
+        return (
+          isCellActiveOpen(nx, ny) &&
+          !crossesTerrainEdge(x, y, nx, ny, false) &&
+          overlayIntent[ny][nx] === null &&
+          !landmarkSet.has(`${nx},${ny}`) &&
+          zoneGrid[ny][nx] === 'paving'
+        );
+      });
+      if (touchesOpenPaving) {
+        dirtPavingBuffers.push({ x, y });
+      }
+    }
+  }
+  for (const pt of dirtPavingBuffers) {
+    zoneGrid[pt.y][pt.x] = 'cobble';
+  }
+
+  // Re-smooth any 1-tile dirt/cobble islands stranded by the cobble buffer pass
+  smoothIsolatedLandIslands(true);
 
   // Step 6: Resolve base floor 47-tile autotiles per cell against compatible open neighbors
   const floorFamilyForKind = (kind: CellKind): OrthoAutotileFamily => {
@@ -1457,12 +1610,24 @@ export function generateBiomeFloorLayers(
           return true;
         }
         if (!isCellActiveOpen(nx, ny)) return false;
+        if (crossesTerrainEdge(x, y, nx, ny, true)) {
+          return false;
+        }
         const nFam = floorFamilyForKind(zoneGrid[ny][nx]);
         if (nFam === cellFam) return true;
-        if (cellFam === 'dirt' && nFam === 'cobble') {
-          return smoothNoise2D(nx, ny, seed + 71, 2.4) > 0.35;
+        // Strictly symmetric neighbor agreement across adjacent land materials
+        if (
+          (cellFam === 'dirt' && nFam === 'cobble') ||
+          (cellFam === 'cobble' && nFam === 'dirt')
+        ) {
+          return true;
         }
-        if (cellFam === 'cobble' && nFam === 'paving') return true;
+        if (
+          (cellFam === 'cobble' && nFam === 'paving') ||
+          (cellFam === 'paving' && nFam === 'cobble')
+        ) {
+          return true;
+        }
         return false;
       };
 
@@ -1481,6 +1646,47 @@ export function generateBiomeFloorLayers(
       const res = resolveOrthoBlobAutotile(cellFam, card, corners, x, y);
       floorTiles[y][x] = res.key;
       floorRotations[y][x] = res.rotation;
+    }
+  }
+
+  // Step 6.5: Upgrade qualifying dirt<->cobble junction cells to real Row 4 `pathBlend_0..8` sprites
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (isVoid(voidMask, x, y) || tiles[y][x] === TileType.WALL) continue;
+      if (overlayIntent[y][x] !== null) continue;
+      if (zoneGrid[y][x] !== 'cobble') continue;
+
+      const cardNeighbors: Array<ReturnType<typeof floorFamilyForKind> | null> = [
+        isCellActiveOpen(x, y - 1) && !crossesTerrainEdge(x, y, x, y - 1, false) ? floorFamilyForKind(zoneGrid[y - 1][x]) : null,
+        isCellActiveOpen(x + 1, y) && !crossesTerrainEdge(x, y, x + 1, y, false) ? floorFamilyForKind(zoneGrid[y][x + 1]) : null,
+        isCellActiveOpen(x, y + 1) && !crossesTerrainEdge(x, y, x, y + 1, false) ? floorFamilyForKind(zoneGrid[y + 1][x]) : null,
+        isCellActiveOpen(x - 1, y) && !crossesTerrainEdge(x, y, x - 1, y, false) ? floorFamilyForKind(zoneGrid[y][x - 1]) : null,
+      ];
+      const touchesDirt = cardNeighbors.includes('dirt');
+      const touchesCobble = cardNeighbors.includes('cobble');
+      const touchesPaving = cardNeighbors.includes('paving');
+      if (!touchesDirt || !touchesCobble || touchesPaving) continue;
+
+      const card = computeOrthoMask({
+        north: cardNeighbors[0] === 'dirt' || cardNeighbors[0] === 'cobble',
+        east: cardNeighbors[1] === 'dirt' || cardNeighbors[1] === 'cobble',
+        south: cardNeighbors[2] === 'dirt' || cardNeighbors[2] === 'cobble',
+        west: cardNeighbors[3] === 'dirt' || cardNeighbors[3] === 'cobble',
+      });
+      // Only emit real hand-drawn Row 4 junction sprites (skip 0/1-way synthesized caps)
+      const bitCount =
+        ((card & ORTHO_DIR_N) ? 1 : 0) +
+        ((card & ORTHO_DIR_E) ? 1 : 0) +
+        ((card & ORTHO_DIR_S) ? 1 : 0) +
+        ((card & ORTHO_DIR_W) ? 1 : 0);
+      if (bitCount < 2) continue;
+
+      const blendRes = resolveOrthoBlobAutotile('blend', card, 0, x, y);
+      if (blendRes.key.startsWith('pathBlend_') && !blendRes.key.includes('_cap_') && blendRes.key !== 'pathBlend_iso') {
+        floorTiles[y][x] = blendRes.key;
+        floorRotations[y][x] = blendRes.rotation;
+        usedFloorFamilies.add('blend');
+      }
     }
   }
 
@@ -1515,7 +1721,7 @@ export function generateBiomeFloorLayers(
         south: connectsOverlay(intent, x, y + 1, ORTHO_DIR_S),
         west: connectsOverlay(intent, x - 1, y, ORTHO_DIR_W),
       });
-      if (card === 0 && !isEdgeAutotileFamily(intent.family) && intent.family !== 'bridge') {
+      if (card === 0 && intent.family !== 'bridge') {
         continue;
       }
       const corners = computeOrthoCornerMask(card, {
@@ -1712,20 +1918,15 @@ export function resolveZoneWallThemeForCell(
 
   const variation = smoothNoise2D(x, y, seed + 313, 3.1);
 
-  // When a cell sits near water or lava, honor elemental walls first so pockets read cohesively
-  if (dominant === 'lava') return variation > 0.55 ? 'obsidian' : 'volcanic';
-  if (dominant === 'water' && preferredBiomeTheme !== 'ice') return 'coral';
-
-  // If campaign world gives a primary theme, anchor the main stonework to it while accenting secondary rooms
+  // When a level/mode explicitly sets a primary biome theme, enforce a single cohesive
+  // environmental identity across all walls and blocks instead of mixing foreign biomes.
   if (preferredBiomeTheme) {
-    if (dominant === 'terrace' || dominant === 'paving') {
-      return variation > 0.62 ? preferredBiomeTheme : preferredBiomeTheme === 'obsidian' ? 'stone' : 'sandstone';
-    }
-    if (dominant === 'dirt') {
-      return variation > 0.55 ? preferredBiomeTheme : 'moss';
-    }
     return preferredBiomeTheme;
   }
+
+  // Free-form editor generation (no preferredBiomeTheme) keeps elemental zone blending.
+  if (dominant === 'lava') return variation > 0.55 ? 'obsidian' : 'volcanic';
+  if (dominant === 'water') return 'coral';
 
   if (style === 'oasis_bridges') {
     if (dominant === 'water' || dominant === 'rim') return 'coral';

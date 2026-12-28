@@ -3,6 +3,7 @@ import {
   CharacterId,
   GameModeId,
   GridPoint,
+  MatchSessionKind,
   MatchStanding,
   PlayerState,
   PowerupId,
@@ -154,6 +155,124 @@ export function getGameModeDef(mode?: GameModeId | null): GameModeDef {
     return GAME_MODE_DEFS[mode];
   }
   return GAME_MODE_DEFS.roguelike;
+}
+
+export interface ModeSessionPolicy {
+  sessionKind: MatchSessionKind;
+  canProgressLevels: boolean;
+  savesCampaignProgress: boolean;
+  updatesCampaignRecords: boolean;
+  spawnsDeathEcho: boolean;
+  endsOnObjectiveClear: boolean;
+  endsOnTimer: boolean;
+  endsOnElimination: boolean;
+  submitsToGlobalLeaderboard: boolean;
+}
+
+export function resolveMatchSessionPolicy(params: {
+  gameMode: GameModeId;
+  isCustomMap: boolean;
+  isEditorTest: boolean;
+}): ModeSessionPolicy {
+  const { gameMode, isCustomMap, isEditorTest } = params;
+  const isPvp = gameMode === 'ffa' || gameMode === 'teams2v2';
+  const isSurvival = gameMode === 'survival';
+  const isAdventureMode = gameMode === 'roguelike' || gameMode === 'coop';
+
+  if (isEditorTest) {
+    return {
+      sessionKind: 'editor_test',
+      canProgressLevels: false,
+      savesCampaignProgress: false,
+      updatesCampaignRecords: false,
+      spawnsDeathEcho: false,
+      endsOnObjectiveClear: isAdventureMode,
+      endsOnTimer: isPvp,
+      endsOnElimination: true,
+      submitsToGlobalLeaderboard: false,
+    };
+  }
+
+  if (isCustomMap) {
+    return {
+      sessionKind: 'custom_map',
+      canProgressLevels: false,
+      savesCampaignProgress: false,
+      updatesCampaignRecords: false,
+      spawnsDeathEcho: false,
+      endsOnObjectiveClear: isAdventureMode,
+      endsOnTimer: isPvp,
+      endsOnElimination: true,
+      submitsToGlobalLeaderboard: false,
+    };
+  }
+
+  if (isSurvival) {
+    return {
+      sessionKind: 'survival',
+      canProgressLevels: false,
+      savesCampaignProgress: false,
+      updatesCampaignRecords: false,
+      spawnsDeathEcho: false,
+      endsOnObjectiveClear: false,
+      endsOnTimer: false,
+      endsOnElimination: true,
+      submitsToGlobalLeaderboard: true,
+    };
+  }
+
+  if (isPvp) {
+    return {
+      sessionKind: 'pvp',
+      canProgressLevels: false,
+      savesCampaignProgress: false,
+      updatesCampaignRecords: false,
+      spawnsDeathEcho: false,
+      endsOnObjectiveClear: false,
+      endsOnTimer: true,
+      endsOnElimination: true,
+      submitsToGlobalLeaderboard: true,
+    };
+  }
+
+  return {
+    sessionKind: 'adventure',
+    canProgressLevels: true,
+    savesCampaignProgress: gameMode === 'roguelike',
+    updatesCampaignRecords: true,
+    spawnsDeathEcho: gameMode === 'roguelike',
+    endsOnObjectiveClear: true,
+    endsOnTimer: false,
+    endsOnElimination: true,
+    submitsToGlobalLeaderboard: true,
+  };
+}
+
+export type ObjectiveClearAction = 'none' | 'advance_level' | 'finish_victory';
+
+export function evaluateObjectiveClearOutcome(params: {
+  policy: ModeSessionPolicy;
+  initialObjectiveCount: number;
+  aliveEnemies: number;
+  bossAlive: boolean;
+  stageClearTimerMs: number;
+}): ObjectiveClearAction {
+  if (!params.policy.endsOnObjectiveClear || params.stageClearTimerMs > 0) {
+    return 'none';
+  }
+  if (params.aliveEnemies > 0 || params.bossAlive) {
+    return 'none';
+  }
+  if (params.policy.canProgressLevels) {
+    return 'advance_level';
+  }
+  // Standalone custom maps or editor tests with no spawned enemies stay playable
+  // until the player leaves or restarts instead of ending immediately on frame 1.
+  return params.initialObjectiveCount > 0 ? 'finish_victory' : 'none';
+}
+
+export function shouldClearCampaignSaveOnFinish(policy: ModeSessionPolicy): boolean {
+  return policy.savesCampaignProgress;
 }
 
 export type MatchRulesetPresetId = 'standard' | 'blitz' | 'chaos' | 'tank' | 'duel' | 'custom';

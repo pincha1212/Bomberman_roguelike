@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   applyScoreDelta,
   computeTeamLives,
+  evaluateObjectiveClearOutcome,
   getCornerSpawnPoints,
   getGameModeDef,
   getPlayerRosterBlueprint,
@@ -15,7 +16,9 @@ import {
   getDefaultRulesetForMode,
   normalizeMatchRuleset,
   resolveFfaWinner,
+  resolveMatchSessionPolicy,
   resolveTeams2v2Winner,
+  shouldClearCampaignSaveOnFinish,
   shouldHarmTargetInMode,
   shouldSharePowerupWith,
   shouldShareVisionWith,
@@ -252,3 +255,146 @@ test('shouldHarmTargetInMode and sudden death honor custom ruleset overrides', (
     45
   );
 });
+
+test('resolveMatchSessionPolicy separates adventure progression from custom maps, editor tests, survival, and PvP', () => {
+  const soloAdv = resolveMatchSessionPolicy({ gameMode: 'roguelike', isCustomMap: false, isEditorTest: false });
+  assert.equal(soloAdv.sessionKind, 'adventure');
+  assert.equal(soloAdv.canProgressLevels, true);
+  assert.equal(soloAdv.savesCampaignProgress, true);
+  assert.equal(soloAdv.updatesCampaignRecords, true);
+  assert.equal(soloAdv.spawnsDeathEcho, true);
+  assert.equal(soloAdv.endsOnObjectiveClear, true);
+  assert.equal(soloAdv.submitsToGlobalLeaderboard, true);
+
+  const coopAdv = resolveMatchSessionPolicy({ gameMode: 'coop', isCustomMap: false, isEditorTest: false });
+  assert.equal(coopAdv.sessionKind, 'adventure');
+  assert.equal(coopAdv.canProgressLevels, true);
+  assert.equal(coopAdv.savesCampaignProgress, false);
+  assert.equal(coopAdv.updatesCampaignRecords, true);
+  assert.equal(coopAdv.spawnsDeathEcho, false);
+  assert.equal(coopAdv.endsOnObjectiveClear, true);
+
+  const soloCustom = resolveMatchSessionPolicy({ gameMode: 'roguelike', isCustomMap: true, isEditorTest: false });
+  assert.equal(soloCustom.sessionKind, 'custom_map');
+  assert.equal(soloCustom.canProgressLevels, false);
+  assert.equal(soloCustom.savesCampaignProgress, false);
+  assert.equal(soloCustom.updatesCampaignRecords, false);
+  assert.equal(soloCustom.spawnsDeathEcho, false);
+  assert.equal(soloCustom.endsOnObjectiveClear, true);
+  assert.equal(soloCustom.submitsToGlobalLeaderboard, false);
+
+  const coopCustom = resolveMatchSessionPolicy({ gameMode: 'coop', isCustomMap: true, isEditorTest: false });
+  assert.equal(coopCustom.sessionKind, 'custom_map');
+  assert.equal(coopCustom.canProgressLevels, false);
+  assert.equal(coopCustom.endsOnObjectiveClear, true);
+  assert.equal(coopCustom.submitsToGlobalLeaderboard, false);
+
+  const editorTest = resolveMatchSessionPolicy({ gameMode: 'roguelike', isCustomMap: true, isEditorTest: true });
+  assert.equal(editorTest.sessionKind, 'editor_test');
+  assert.equal(editorTest.canProgressLevels, false);
+  assert.equal(editorTest.savesCampaignProgress, false);
+  assert.equal(editorTest.updatesCampaignRecords, false);
+  assert.equal(editorTest.spawnsDeathEcho, false);
+  assert.equal(editorTest.endsOnObjectiveClear, true);
+  assert.equal(editorTest.submitsToGlobalLeaderboard, false);
+
+  const survival = resolveMatchSessionPolicy({ gameMode: 'survival', isCustomMap: false, isEditorTest: false });
+  assert.equal(survival.sessionKind, 'survival');
+  assert.equal(survival.canProgressLevels, false);
+  assert.equal(survival.endsOnObjectiveClear, false);
+  assert.equal(survival.updatesCampaignRecords, false);
+
+  for (const pvpMode of ['ffa', 'teams2v2'] as const) {
+    const pvp = resolveMatchSessionPolicy({ gameMode: pvpMode, isCustomMap: false, isEditorTest: false });
+    assert.equal(pvp.sessionKind, 'pvp');
+    assert.equal(pvp.canProgressLevels, false);
+    assert.equal(pvp.endsOnObjectiveClear, false);
+    assert.equal(pvp.endsOnTimer, true);
+    assert.equal(pvp.endsOnElimination, true);
+    assert.equal(pvp.updatesCampaignRecords, false);
+  }
+});
+
+test('evaluateObjectiveClearOutcome handles progression, custom victory, empty maps, and active timers', () => {
+  const adv = resolveMatchSessionPolicy({ gameMode: 'roguelike', isCustomMap: false, isEditorTest: false });
+  const coopAdv = resolveMatchSessionPolicy({ gameMode: 'coop', isCustomMap: false, isEditorTest: false });
+  const custom = resolveMatchSessionPolicy({ gameMode: 'roguelike', isCustomMap: true, isEditorTest: false });
+  const editorTest = resolveMatchSessionPolicy({ gameMode: 'roguelike', isCustomMap: true, isEditorTest: true });
+  const survival = resolveMatchSessionPolicy({ gameMode: 'survival', isCustomMap: false, isEditorTest: false });
+
+  // Adventure advances when cleared, never while enemies/boss remain or timer is running
+  assert.equal(
+    evaluateObjectiveClearOutcome({ policy: adv, initialObjectiveCount: 4, aliveEnemies: 0, bossAlive: false, stageClearTimerMs: 0 }),
+    'advance_level'
+  );
+  assert.equal(
+    evaluateObjectiveClearOutcome({ policy: coopAdv, initialObjectiveCount: 6, aliveEnemies: 0, bossAlive: false, stageClearTimerMs: 0 }),
+    'advance_level'
+  );
+  assert.equal(
+    evaluateObjectiveClearOutcome({ policy: coopAdv, initialObjectiveCount: 6, aliveEnemies: 0, bossAlive: false, stageClearTimerMs: 250 }),
+    'none'
+  );
+  assert.equal(
+    evaluateObjectiveClearOutcome({ policy: adv, initialObjectiveCount: 4, aliveEnemies: 1, bossAlive: false, stageClearTimerMs: 0 }),
+    'none'
+  );
+  assert.equal(
+    evaluateObjectiveClearOutcome({ policy: adv, initialObjectiveCount: 1, aliveEnemies: 0, bossAlive: true, stageClearTimerMs: 0 }),
+    'none'
+  );
+
+  // Custom map & editor test finish with victory instead of advancing
+  assert.equal(
+    evaluateObjectiveClearOutcome({ policy: custom, initialObjectiveCount: 3, aliveEnemies: 0, bossAlive: false, stageClearTimerMs: 0 }),
+    'finish_victory'
+  );
+  assert.equal(
+    evaluateObjectiveClearOutcome({ policy: editorTest, initialObjectiveCount: 2, aliveEnemies: 0, bossAlive: false, stageClearTimerMs: 0 }),
+    'finish_victory'
+  );
+
+  // Empty custom/editor maps must not auto-end on frame 1
+  assert.equal(
+    evaluateObjectiveClearOutcome({ policy: custom, initialObjectiveCount: 0, aliveEnemies: 0, bossAlive: false, stageClearTimerMs: 0 }),
+    'none'
+  );
+  assert.equal(
+    evaluateObjectiveClearOutcome({ policy: editorTest, initialObjectiveCount: 0, aliveEnemies: 0, bossAlive: false, stageClearTimerMs: 0 }),
+    'none'
+  );
+
+  // Survival never uses Adventure stage-clear completion
+  assert.equal(
+    evaluateObjectiveClearOutcome({ policy: survival, initialObjectiveCount: 5, aliveEnemies: 0, bossAlive: false, stageClearTimerMs: 0 }),
+    'none'
+  );
+});
+
+test('shouldClearCampaignSaveOnFinish protects saved Adventure runs from other modes and custom maps', () => {
+  assert.equal(
+    shouldClearCampaignSaveOnFinish(resolveMatchSessionPolicy({ gameMode: 'roguelike', isCustomMap: false, isEditorTest: false })),
+    true
+  );
+  assert.equal(
+    shouldClearCampaignSaveOnFinish(resolveMatchSessionPolicy({ gameMode: 'roguelike', isCustomMap: true, isEditorTest: false })),
+    false
+  );
+  assert.equal(
+    shouldClearCampaignSaveOnFinish(resolveMatchSessionPolicy({ gameMode: 'roguelike', isCustomMap: true, isEditorTest: true })),
+    false
+  );
+  assert.equal(
+    shouldClearCampaignSaveOnFinish(resolveMatchSessionPolicy({ gameMode: 'coop', isCustomMap: false, isEditorTest: false })),
+    false
+  );
+  assert.equal(
+    shouldClearCampaignSaveOnFinish(resolveMatchSessionPolicy({ gameMode: 'survival', isCustomMap: false, isEditorTest: false })),
+    false
+  );
+  assert.equal(
+    shouldClearCampaignSaveOnFinish(resolveMatchSessionPolicy({ gameMode: 'ffa', isCustomMap: false, isEditorTest: false })),
+    false
+  );
+});
+

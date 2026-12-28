@@ -20,6 +20,7 @@ import {
   getBiomeFloorSwatchDataUrl,
   getCombinedFloorTilesetVersion,
   getEdgeStairsOverlayDataUrl,
+  getFusedTransitionDataUrl,
   getRailedFloorDataUrl,
   isTransparentFloorOverlayKey,
   subscribeAnyFloorTilesetLoaded,
@@ -46,6 +47,14 @@ import {
   type OrthoTileCategory,
   type OrthoTileKey,
 } from '../engine/orthogonalAutotileAtlas';
+import {
+  TERRAIN_TRANSITION_REGIONS,
+  TRANSITION_TILE_CATEGORIES,
+  getTransitionTileRegionsByCategory,
+  pickOrganicTransitionForCell,
+  type OrganicTransitionPick,
+  type TransitionTileCategory,
+} from '../engine/terrainTransitionsAtlas';
 import { APP_VERSION } from '../game/appVersion';
 import {
   MAP_SHAPE_PRESETS,
@@ -263,9 +272,10 @@ export const MapEditor: React.FC<MapEditorProps> = ({
   const [linkFloorAndWallBiome, setLinkFloorAndWallBiome] = useState<boolean>(true);
   const [selectedTile, setSelectedTile] = useState<TileType>(TileType.BLOCK);
   const [selectedRail, setSelectedRail] = useState<EditorRailKind>('straight');
-  const [selectedAtlas, setSelectedAtlas] = useState<'base' | 'ortho'>('ortho');
+  const [selectedAtlas, setSelectedAtlas] = useState<'base' | 'ortho' | 'transitions'>('ortho');
   const [selectedCategory, setSelectedCategory] = useState<FloorTileCategory>('grass');
   const [selectedOrthoCategory, setSelectedOrthoCategory] = useState<OrthoTileCategory>('pathDirt');
+  const [selectedTransitionCategory, setSelectedTransitionCategory] = useState<TransitionTileCategory | 'all'>('all');
   const [selectedFloorKey, setSelectedFloorKey] = useState<AnyFloorTileKey>('pathDirt_0');
   const [selectedPropKind, setSelectedPropKind] = useState<MapPropKind>('lantern');
   const [selectedConveyorDir, setSelectedConveyorDir] = useState<Direction>('right');
@@ -512,8 +522,12 @@ export const MapEditor: React.FC<MapEditorProps> = ({
     () =>
       selectedAtlas === 'ortho'
         ? getOrthoTileRegionsByCategory(selectedOrthoCategory)
-        : getFloorTileRegionsByCategory(selectedCategory),
-    [selectedAtlas, selectedCategory, selectedOrthoCategory]
+        : selectedAtlas === 'transitions'
+          ? selectedTransitionCategory === 'all'
+            ? TERRAIN_TRANSITION_REGIONS
+            : getTransitionTileRegionsByCategory(selectedTransitionCategory)
+          : getFloorTileRegionsByCategory(selectedCategory),
+    [selectedAtlas, selectedCategory, selectedOrthoCategory, selectedTransitionCategory]
   );
 
   const quickFillRegions = useMemo(() => {
@@ -523,6 +537,26 @@ export const MapEditor: React.FC<MapEditorProps> = ({
       .map((k) => getOrthoTileRegion(k))
       .filter((r): r is NonNullable<typeof r> => Boolean(r));
   }, [selectedAtlas, selectedOrthoCategory]);
+
+  const organicTransitionsMap = useMemo(() => {
+    const out = new Map<string, OrganicTransitionPick>();
+    for (let y = 0; y < map.height; y++) {
+      for (let x = 0; x < map.width; x++) {
+        if (map.voidMask?.[y]?.[x] || map.tiles[y]?.[x] === TileType.WALL) continue;
+        if (map.platformOverlays?.[y]?.[x]) continue;
+        const pick = pickOrganicTransitionForCell({
+          floorTiles: map.floorTiles,
+          platformOverlays: map.platformOverlays,
+          tiles: map.tiles,
+          voidMask: map.voidMask,
+          x,
+          y,
+        });
+        if (pick) out.set(`${x},${y}`, pick);
+      }
+    }
+    return out;
+  }, [map.floorTiles, map.height, map.platformOverlays, map.tiles, map.voidMask, map.width]);
 
   // Build biome-themed data URL lookup whenever either real sprite sheet finishes loading
   const spriteUrls = useMemo(() => {
@@ -551,6 +585,26 @@ export const MapEditor: React.FC<MapEditorProps> = ({
           if (!urls.has(mapKey)) {
             const url = getAnyFloorTileDataUrl(key, cellTheme);
             if (url) urls.set(mapKey, url);
+          }
+        }
+        const organic = organicTransitionsMap.get(`${x},${y}`);
+        if (organic && key) {
+          const rot = map.floorRotations[y]?.[x] ?? 0;
+          const fusedMapKey = `${cellTheme}|fused|${key}|${rot}|${organic.key}|${organic.rotation}`;
+          if (!urls.has(fusedMapKey)) {
+            const fusedUrl = getFusedTransitionDataUrl(
+              key,
+              rot,
+              organic.key,
+              organic.rotation,
+              cellTheme
+            );
+            if (fusedUrl) urls.set(fusedMapKey, fusedUrl);
+          }
+          const orgKey = `${cellTheme}|${organic.key}`;
+          if (!urls.has(orgKey)) {
+            const url = getAnyFloorTileDataUrl(organic.key, cellTheme);
+            if (url) urls.set(orgKey, url);
           }
         }
       }
@@ -587,7 +641,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({
       }
     }
     return urls;
-  }, [atlasVersion, categoryRegions, map.floorTheme, map.floorThemes, map.floorTiles, map.height, map.wallTheme, map.width, quickFillRegions, selectedFloorTheme]);
+  }, [atlasVersion, categoryRegions, map.floorRotations, map.floorTheme, map.floorThemes, map.floorTiles, map.height, map.wallTheme, map.width, organicTransitionsMap, quickFillRegions, selectedFloorTheme]);
 
   const floorBiomeSwatches = useMemo(() => {
     const swatches = new Map<WallThemeId, string>();
@@ -2167,6 +2221,67 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                 })}
               </div>
 
+              <p className="mb-1 text-[9px] font-bold uppercase tracking-wider text-sky-200/90">
+                Transiciones orgánicas (22)
+              </p>
+              <div
+                className="mb-2 grid grid-cols-2 gap-1"
+                role="tablist"
+                aria-label="Categorías de sprites de transición"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedAtlas === 'transitions' && selectedTransitionCategory === 'all'}
+                  onClick={() => {
+                    setSelectedAtlas('transitions');
+                    setSelectedTransitionCategory('all');
+                    const first = TERRAIN_TRANSITION_REGIONS[0];
+                    if (first) {
+                      setSelectedFloorKey(first.key);
+                      setMode('floor');
+                    }
+                  }}
+                  className={
+                    'col-span-2 rounded-md border px-1.5 py-1 text-left text-[10px] font-bold transition ' +
+                    (selectedAtlas === 'transitions' && selectedTransitionCategory === 'all'
+                      ? 'border-sky-300 bg-sky-500/20 text-sky-100'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800')
+                  }
+                >
+                  Todas las transiciones
+                </button>
+                {TRANSITION_TILE_CATEGORIES.map((cat) => {
+                  const active =
+                    selectedAtlas === 'transitions' && selectedTransitionCategory === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => {
+                        setSelectedAtlas('transitions');
+                        setSelectedTransitionCategory(cat.id);
+                        const first = getTransitionTileRegionsByCategory(cat.id)[0];
+                        if (first) {
+                          setSelectedFloorKey(first.key);
+                          setMode('floor');
+                        }
+                      }}
+                      className={
+                        'rounded-md border px-1.5 py-1 text-left text-[10px] font-bold transition ' +
+                        (active
+                          ? 'border-sky-300 bg-sky-500/20 text-sky-100'
+                          : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800')
+                      }
+                    >
+                      {cat.label}
+                    </button>
+                  );
+                })}
+              </div>
+
               <div className="grid grid-cols-4 gap-1.5">
                 {categoryRegions.map((region) => {
                   const url = spriteUrls.get(`${selectedFloorTheme}|${region.key}`) ?? null;
@@ -3231,10 +3346,30 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                       ? `${cellFloorTheme}|${floorKey ?? ''}|${floorRot}|${railingKey}`
                       : null;
                     const compositeUrl = compositeKey ? (compositeUrls.get(compositeKey) ?? null) : null;
+                    const organicTransition =
+                      !railingKey && !cellVoid && floorKey
+                        ? (organicTransitionsMap.get(`${x},${y}`) ?? null)
+                        : null;
+                    const fusedUrl =
+                      !railingKey && !cellVoid && floorKey && organicTransition
+                        ? (spriteUrls.get(
+                            `${cellFloorTheme}|fused|${floorKey}|${floorRot}|${organicTransition.key}|${organicTransition.rotation}`
+                          ) ?? null)
+                        : null;
                     const floorUrl = railingKey
                       ? (compositeUrl ?? getOrthoTileDataUrl(railingKey, cellFloorTheme))
-                      : (floorKey ? (spriteUrls.get(`${cellFloorTheme}|${floorKey}`) ?? null) : null);
-                    const renderFloorRot = railingKey ? 0 : floorRot;
+                      : organicTransition
+                        ? (fusedUrl ??
+                          spriteUrls.get(`${cellFloorTheme}|${organicTransition.key}`) ??
+                          (floorKey ? (spriteUrls.get(`${cellFloorTheme}|${floorKey}`) ?? null) : null))
+                        : (floorKey ? (spriteUrls.get(`${cellFloorTheme}|${floorKey}`) ?? null) : null);
+                    const renderFloorRot = railingKey
+                      ? 0
+                      : organicTransition
+                        ? fusedUrl
+                          ? 0
+                          : organicTransition.rotation
+                        : floorRot;
                     const rail = cellVoid && !cellBridgedVoid ? undefined : railMap.get(`${x},${y}`);
                     const railVisual = rail
                       ? resolveOrthoAutotile('rail', getCustomRailVisualMask(rail, railMap), x, y)

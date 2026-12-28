@@ -36,6 +36,12 @@ export const App: React.FC = () => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const simRef = useRef<GameSimulation | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const lastLaunchRef = useRef<
+    | { kind: 'adventure'; gameMode: GameModeId; startLevel: number }
+    | { kind: 'custom_map'; customMap: CustomMapData; gameMode: GameModeId; ruleset: MatchRulesetConfig | null }
+    | { kind: 'editor_test'; customMap: CustomMapData; targetLevel: number }
+    | null
+  >(null);
 
   const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(null);
   const [hud, setHud] = useState<HudSnapshot | null>(null);
@@ -122,6 +128,13 @@ export const App: React.FC = () => {
       },
       onGameFinished: (summary) => {
         setGameSummary(summary);
+        const skipsLeaderboard =
+          summary.sessionKind === 'custom_map' || summary.sessionKind === 'editor_test';
+        if (skipsLeaderboard) {
+          setLastFinishedPayload(null);
+          setSubmissionStatus('idle');
+          return;
+        }
         const payload: RunSubmissionPayload = {
           score: summary.score,
           depth: summary.level,
@@ -308,7 +321,7 @@ export const App: React.FC = () => {
             saveArenaSelection(next);
           }}
           onStartGame={() => {
-            if (selectedMode === 'roguelike' || (selectedMode === 'coop' && arenaSelection.presetId !== 'saved_custom')) {
+            if (selectedMode === 'roguelike' || selectedMode === 'coop') {
               setShowBiomeSelector(true);
               return;
             }
@@ -318,6 +331,14 @@ export const App: React.FC = () => {
               arenaSelection.presetId === 'saved_custom'
                 ? getSavedArenaCustomMap() ?? undefined
                 : undefined;
+            lastLaunchRef.current = savedCustom
+              ? {
+                  kind: 'custom_map',
+                  customMap: savedCustom,
+                  gameMode: selectedMode,
+                  ruleset: savedCustom.defaultRules ?? matchRuleset,
+                }
+              : { kind: 'adventure', gameMode: selectedMode, startLevel: 1 };
             simRef.current?.startNewGame({
               initialLevel: 1,
               gameMode: selectedMode,
@@ -359,11 +380,18 @@ export const App: React.FC = () => {
             setGameSummary(null);
             const targetMode = recommendedMode ?? (selectedMode === 'roguelike' ? 'ffa' : selectedMode);
             setSelectedMode(targetMode);
+            const appliedRuleset = customMap.defaultRules ?? matchRuleset;
+            lastLaunchRef.current = {
+              kind: 'custom_map',
+              customMap,
+              gameMode: targetMode,
+              ruleset: appliedRuleset,
+            };
             simRef.current?.startCustomMap(customMap, {
               gameMode: targetMode,
               localP2: localP2Enabled,
               localP2CharacterId: localP2Character,
-              ruleset: customMap.defaultRules ?? matchRuleset,
+              ruleset: appliedRuleset,
             });
           }}
           onRemixMap={(customMap) => {
@@ -389,11 +417,23 @@ export const App: React.FC = () => {
             setGameSummary(null);
             if (typeof customMap.targetLevel === 'number') {
               setSelectedStartLevel(customMap.targetLevel);
+              lastLaunchRef.current = {
+                kind: 'editor_test',
+                customMap,
+                targetLevel: customMap.targetLevel,
+              };
               simRef.current?.startLevelEditorMap(customMap, customMap.targetLevel);
             } else {
+              const appliedRuleset = customMap.defaultRules ?? matchRuleset;
+              lastLaunchRef.current = {
+                kind: 'custom_map',
+                customMap,
+                gameMode: selectedMode,
+                ruleset: appliedRuleset,
+              };
               simRef.current?.startCustomMap(customMap, {
                 gameMode: selectedMode,
-                ruleset: customMap.defaultRules ?? matchRuleset,
+                ruleset: appliedRuleset,
               });
             }
           }}
@@ -410,14 +450,15 @@ export const App: React.FC = () => {
             setShowBiomeSelector(false);
             setGameSummary(null);
             setSelectedStartLevel(startLv);
+            lastLaunchRef.current = { kind: 'adventure', gameMode: selectedMode, startLevel: startLv };
             simRef.current?.startNewGame({
               initialLevel: startLv,
               gameMode: selectedMode,
               characterId: selectedCharacter,
               localP2: localP2Enabled,
               localP2CharacterId: localP2Character,
-              arenaPresetId: selectedMode === 'coop' ? arenaSelection.presetId : 'auto',
-              arenaBiomeChoice: selectedMode === 'coop' ? arenaSelection.biomeChoice : 'auto',
+              arenaPresetId: 'auto',
+              arenaBiomeChoice: 'auto',
             });
           }}
         />
@@ -443,6 +484,20 @@ export const App: React.FC = () => {
           }}
           onHardReset={() => {
             setGameSummary(null);
+            const last = lastLaunchRef.current;
+            if (last?.kind === 'editor_test') {
+              simRef.current?.startLevelEditorMap(last.customMap, last.targetLevel);
+              return;
+            }
+            if (last?.kind === 'custom_map') {
+              simRef.current?.startCustomMap(last.customMap, {
+                gameMode: last.gameMode,
+                localP2: localP2Enabled,
+                localP2CharacterId: localP2Character,
+                ruleset: last.ruleset,
+              });
+              return;
+            }
             simRef.current?.hardResetAll();
           }}
         />
@@ -457,8 +512,23 @@ export const App: React.FC = () => {
           onRetrySubmission={handleRetrySubmission}
           onRestart={() => {
             setGameSummary(null);
+            const last = lastLaunchRef.current;
+            if (last?.kind === 'editor_test') {
+              simRef.current?.startLevelEditorMap(last.customMap, last.targetLevel);
+              return;
+            }
+            if (last?.kind === 'custom_map') {
+              simRef.current?.startCustomMap(last.customMap, {
+                gameMode: last.gameMode,
+                localP2: localP2Enabled,
+                localP2CharacterId: localP2Character,
+                ruleset: last.ruleset,
+              });
+              return;
+            }
+            const isArenaMode = selectedMode !== 'roguelike' && selectedMode !== 'coop';
             const savedCustom =
-              selectedMode !== 'roguelike' && arenaSelection.presetId === 'saved_custom'
+              isArenaMode && arenaSelection.presetId === 'saved_custom'
                 ? getSavedArenaCustomMap() ?? undefined
                 : undefined;
             simRef.current?.startNewGame({
@@ -468,8 +538,8 @@ export const App: React.FC = () => {
               localP2: localP2Enabled,
               localP2CharacterId: localP2Character,
               ruleset: matchRuleset,
-              arenaPresetId: selectedMode !== 'roguelike' ? arenaSelection.presetId : 'auto',
-              arenaBiomeChoice: selectedMode !== 'roguelike' ? arenaSelection.biomeChoice : 'auto',
+              arenaPresetId: isArenaMode ? arenaSelection.presetId : 'auto',
+              arenaBiomeChoice: isArenaMode ? arenaSelection.biomeChoice : 'auto',
               customMap: savedCustom,
             });
           }}

@@ -647,34 +647,30 @@ export function getPropDataUrl(kind: MapPropKind): string {
   }
 }
 
-function drawDestroyedRemnant(
-  ctx: CanvasRenderingContext2D,
-  wx: number,
-  wy: number,
-  kind: MapPropKind
-): void {
-  const def = MAP_PROPS_CATALOG[kind];
-  if (!def) return;
-  const cx = wx + TILE_SIZE * 0.5;
-  const cy = wy + TILE_SIZE * 0.56;
+const propGlowCache = new Map<string, HTMLCanvasElement>();
 
-  if (def.blastReaction === 'shatter') {
-    const col = kind === 'ice_shard' || kind === 'wall_icicle' || kind === 'crystal' ? '#bae6fd' : '#cbd5e1';
-    ctx.fillStyle = col;
-    ctx.fillRect(cx - 8, cy + 1, 4, 3);
-    ctx.fillRect(cx + 3, cy - 2, 5, 3);
-    ctx.fillRect(cx - 2, cy + 5, 3, 2);
-  } else if (def.blastReaction === 'splinter') {
-    ctx.fillStyle = '#78350f';
-    ctx.fillRect(cx - 9, cy + 2, 8, 2);
-    ctx.fillRect(cx + 1, cy - 1, 7, 2);
-    ctx.fillStyle = '#92400e';
-    ctx.fillRect(cx - 4, cy + 5, 6, 2);
-  } else {
-    ctx.fillStyle = 'rgba(28, 25, 23, 0.72)';
-    ctx.fillRect(cx - 8, cy + 2, 16, 4);
-    ctx.fillStyle = 'rgba(87, 83, 78, 0.6)';
-    ctx.fillRect(cx - 5, cy, 9, 3);
+function getCachedPropGlowSprite(glowColor: string): HTMLCanvasElement | null {
+  const cached = propGlowCache.get(glowColor);
+  if (cached) return cached;
+  if (typeof document === 'undefined') return null;
+  try {
+    const size = 128;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const gCtx = canvas.getContext('2d');
+    if (!gCtx) return null;
+    const half = size / 2;
+    const grad = gCtx.createRadialGradient(half, half, 4, half, half, half);
+    grad.addColorStop(0, `${glowColor}40`);
+    grad.addColorStop(0.55, `${glowColor}16`);
+    grad.addColorStop(1, `${glowColor}00`);
+    gCtx.fillStyle = grad;
+    gCtx.fillRect(0, 0, size, size);
+    propGlowCache.set(glowColor, canvas);
+    return canvas;
+  } catch {
+    return null;
   }
 }
 
@@ -720,13 +716,13 @@ export function drawMapProps2D(
           : 'scorched')
       : (st?.damageState ?? 'intact');
 
-    const wx = p.gx * TILE_SIZE;
-    const wy = p.gy * TILE_SIZE;
-
     if (damageState === 'destroyed') {
-      drawDestroyedRemnant(ctx, wx, wy, p.kind);
+      // Leave bare real floor sprite visible instead of drawing boxy Canvas remnants
       continue;
     }
+
+    const wx = p.gx * TILE_SIZE;
+    const wy = p.gy * TILE_SIZE;
 
     const animFrames = animFramesCache.get(p.kind);
     const frameMs = ANIM_FRAME_MS[p.kind];
@@ -737,37 +733,22 @@ export function drawMapProps2D(
         : spriteCache.get(p.kind);
     if (!sprite) continue;
 
-    // Subtle warm/cool atmospheric glow for light props (dimmed when temporarily blown out)
+    // Cached atmospheric glow sprite (zero per-frame createRadialGradient allocations)
     if (def.glowColor && def.glowRadiusPx && !isExtinguished) {
-      const pulse = 0.86 + 0.14 * Math.sin(animTimeMs * 0.005 + p.gx * 1.7 + p.gy * 2.3);
-      const r = def.glowRadiusPx * pulse * (damageState === 'scorched' ? 0.65 : 1);
-      const cx = wx + TILE_SIZE * 0.5;
-      const cy = wy + (layer === 'wall' ? TILE_SIZE * 0.52 : TILE_SIZE * 0.48);
-      const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, r);
-      grad.addColorStop(0, `${def.glowColor}40`);
-      grad.addColorStop(0.55, `${def.glowColor}16`);
-      grad.addColorStop(1, `${def.glowColor}00`);
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      const glowCanvas = getCachedPropGlowSprite(def.glowColor);
+      if (glowCanvas) {
+        const pulse = 0.86 + 0.14 * Math.sin(animTimeMs * 0.005 + p.gx * 1.7 + p.gy * 2.3);
+        const r = def.glowRadiusPx * pulse * (damageState === 'scorched' ? 0.65 : 1);
+        const cx = wx + TILE_SIZE * 0.5;
+        const cy = wy + (layer === 'wall' ? TILE_SIZE * 0.52 : TILE_SIZE * 0.48);
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.drawImage(glowCanvas, cx - r, cy - r, r * 2, r * 2);
+        ctx.restore();
+      }
     }
 
-    // Grounded contact shadow beneath standing props (subtle composition pass)
-    if (layer === 'low') {
-      ctx.fillStyle = 'rgba(2, 6, 23, 0.28)';
-      ctx.beginPath();
-      ctx.ellipse(wx + TILE_SIZE * 0.5, wy + TILE_SIZE - 5, 14, 5, 0, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (layer === 'wall' && p.kind !== 'wall_rune_crack' && p.kind !== 'corner_cobweb') {
-      ctx.fillStyle = 'rgba(2, 6, 23, 0.22)';
-      ctx.fillRect(wx + 8, wy + 8, TILE_SIZE - 16, TILE_SIZE - 12);
-    }
-
-    const pad = layer === 'ground' ? 2 : layer === 'wall' ? 3 : -1;
+    const pad = p.kind === 'lily_pad' ? 12 : layer === 'ground' ? 2 : layer === 'wall' ? 3 : -1;
     const drawSize = TILE_SIZE - pad * 2;
     const flipX =
       (p.variant ?? 0) % 2 === 1 &&
@@ -814,25 +795,13 @@ export function drawMapProps2D(
     }
     ctx.restore();
 
-    // Brief warm white blast flash when hit
+    // Subtle additive sprite flash on blast impact (uses the real sprite, not a rectangle)
     if (st && st.flashTimerMs > 0) {
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      ctx.globalAlpha = Math.min(0.65, st.flashTimerMs / 190);
-      ctx.fillStyle = '#fef3c7';
-      ctx.fillRect(wx + 8, wy + 8, TILE_SIZE - 16, TILE_SIZE - 16);
+      ctx.globalAlpha = Math.min(0.55, st.flashTimerMs / 210);
+      ctx.drawImage(activeSprite, wx + pad, wy + pad + yOffset, drawSize, drawSize);
       ctx.restore();
-    }
-
-    // Subtle glowing ember speck on freshly scorched burnable props
-    if (damageState === 'scorched' && (def.blastReaction === 'burn' || def.blastReaction === 'extinguish')) {
-      const emberPulse = 0.45 + 0.55 * Math.sin(animTimeMs * 0.012 + p.gx * 3.1 + p.gy * 1.7);
-      ctx.fillStyle = `rgba(251, 146, 60, ${(emberPulse * 0.78).toFixed(3)})`;
-      ctx.fillRect(wx + TILE_SIZE * 0.48, wy + TILE_SIZE * 0.52, 2, 2);
-      if (emberPulse > 0.6) {
-        ctx.fillStyle = 'rgba(254, 240, 138, 0.7)';
-        ctx.fillRect(wx + TILE_SIZE * 0.55, wy + TILE_SIZE * 0.46, 2, 2);
-      }
     }
   }
 
@@ -926,7 +895,8 @@ export function drawContextualWallDecorations2D(
   attachments: readonly ContextualWallAttachment[] | undefined,
   animTimeMs: number,
   accessibleMask?: Uint8Array | null,
-  accessibleGridW = 0
+  accessibleGridW = 0,
+  wallTheme?: WallThemeId
 ): void {
   if (!attachments || attachments.length === 0) return;
   ensurePropSheetsLoaded();
@@ -943,18 +913,19 @@ export function drawContextualWallDecorations2D(
 
     const animFrames = animFramesCache.get(att.kind);
     const frameMs = ANIM_FRAME_MS[att.kind];
-    const sprite =
+    const baseSprite =
       animFrames && animFrames.length > 1 && frameMs
         ? animFrames[Math.floor((animTimeMs / frameMs + att.gx * 1.7 + att.gy * 2.9) % animFrames.length)]
         : spriteCache.get(att.kind);
-    if (!sprite) continue;
+    if (!baseSprite) continue;
+    const sprite = getBiomeFoliageSprite(att.kind, baseSprite, wallTheme);
 
     const wx = att.gx * TILE_SIZE;
     const wy = att.gy * TILE_SIZE;
 
     if (att.slot === 'shore_water') {
-      const bob = Math.sin(animTimeMs * 0.0028 + att.gx * 1.4 + att.gy * 2.1) * 1.6;
-      const sz = 26;
+      const bob = Math.sin(animTimeMs * 0.0028 + att.gx * 1.4 + att.gy * 2.1) * 1.2;
+      const sz = 22;
       ctx.globalAlpha = 0.88;
       ctx.drawImage(sprite, wx + (TILE_SIZE - sz) / 2, wy + (TILE_SIZE - sz) / 2 + bob, sz, sz);
       ctx.globalAlpha = 1;
@@ -991,87 +962,16 @@ export function drawContextualWallDecorations2D(
 }
 
 /**
- * Renders persistent combat decals (scorch marks, ash, wood splinters, crystal shards,
- * frost puddles, slag cracks, water splashes) in crisp pixel-art style on the arena floor.
+ * Combat decals API preserved for compatibility. Avoids raw rectangular Canvas
+ * primitives over real pixel-art terrain until dedicated decal sprites are added.
  */
 export function drawCombatDecals2D(
-  ctx: CanvasRenderingContext2D,
-  decals: readonly CombatDecal[] | undefined,
-  accessibleMask?: Uint8Array | null,
-  accessibleGridW = 0
+  _ctx: CanvasRenderingContext2D,
+  _decals: readonly CombatDecal[] | undefined,
+  _accessibleMask?: Uint8Array | null,
+  _accessibleGridW = 0
 ): void {
-  if (!decals || decals.length === 0) return;
-
-  ctx.save();
-  for (let i = 0; i < decals.length; i++) {
-    const d = decals[i];
-    if (accessibleMask && accessibleGridW > 0) {
-      const idx = d.gy * accessibleGridW + d.gx;
-      if (idx < 0 || idx >= accessibleMask.length || accessibleMask[idx] === 0) continue;
-    }
-
-    ctx.save();
-    ctx.translate(d.x, d.y);
-    ctx.rotate(d.angle);
-    ctx.scale(d.scale, d.scale);
-    ctx.globalAlpha = d.alpha;
-
-    switch (d.kind) {
-      case 'scorch':
-      case 'slag_crack': {
-        // Explosions no longer leave dark crater holes on the arena floor
-        break;
-      }
-      case 'ash': {
-        ctx.fillStyle = 'rgba(120, 113, 108, 0.55)';
-        ctx.fillRect(-7, -4, 14, 8);
-        ctx.fillStyle = 'rgba(168, 162, 158, 0.45)';
-        ctx.fillRect(-4, -2, 8, 4);
-        ctx.fillRect(5, 3, 2, 2);
-        break;
-      }
-      case 'splinters': {
-        ctx.fillStyle = '#78350f';
-        ctx.fillRect(-10, -4, 9, 2);
-        ctx.fillRect(2, -7, 8, 2);
-        ctx.fillRect(-4, 5, 10, 2);
-        ctx.fillStyle = '#b45309';
-        ctx.fillRect(-2, -1, 7, 2);
-        ctx.fillRect(4, 3, 5, 2);
-        break;
-      }
-      case 'shards': {
-        ctx.fillStyle = '#38bdf8';
-        ctx.fillRect(-8, -5, 4, 3);
-        ctx.fillRect(4, -3, 4, 3);
-        ctx.fillRect(-2, 6, 3, 3);
-        ctx.fillStyle = '#e0f2fe';
-        ctx.fillRect(-6, -4, 2, 2);
-        ctx.fillRect(5, 4, 3, 2);
-        break;
-      }
-      case 'frost_puddle': {
-        ctx.fillStyle = 'rgba(125, 211, 252, 0.55)';
-        ctx.fillRect(-11, -7, 22, 14);
-        ctx.fillRect(-7, -10, 14, 20);
-        ctx.fillStyle = 'rgba(224, 242, 254, 0.72)';
-        ctx.fillRect(-6, -4, 5, 3);
-        ctx.fillRect(2, 2, 4, 2);
-        break;
-      }
-      case 'splash': {
-        ctx.fillStyle = 'rgba(186, 230, 253, 0.65)';
-        ctx.fillRect(-10, -1, 20, 2);
-        ctx.fillRect(-1, -10, 2, 20);
-        ctx.fillRect(-7, -7, 3, 3);
-        ctx.fillRect(5, 4, 3, 3);
-        break;
-      }
-    }
-
-    ctx.restore();
-  }
-  ctx.restore();
+  // Intentionally no-op: only real sprite assets are rendered on the arena floor.
 }
 
 // Kick off eager preload in browser environments

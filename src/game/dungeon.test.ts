@@ -12,7 +12,7 @@ import {
   selectLevelDestructibleVariant,
   selectLevelWallTheme,
 } from './dungeon';
-import { getWorldBiomeForLevel } from './powerups';
+import { getWorldBiomeByTheme, getWorldBiomeForLevel, resolveStageBiomeConfig } from './powerups';
 import { isMiniBossStage } from './rules';
 import { TileType } from './types';
 
@@ -398,3 +398,83 @@ test('each level selects its progressive world biome theme in fixed 4-stage orde
     assert.equal(seenThemes.has(theme), true, `Expected ${theme} wall theme across progressive worlds`);
   }
 });
+
+test('adventure and co-op share identical biome identity and never mix foreign wallThemes across levels 1-28', () => {
+  for (let level = 1; level <= 28; level++) {
+    const seed = `coop-parity-${level}`;
+    const connectedRooms = level % 4 === 2 || level % 4 === 3;
+    const solo = generateArcadeStage({ seed, level, playerCount: 1, connectedRooms });
+    const coop = generateArcadeStage({ seed, level, playerCount: 4, connectedRooms });
+    const expectedBiome = getWorldBiomeForLevel(level);
+
+    assert.equal(solo.wallTheme, expectedBiome.wallTheme);
+    assert.equal(coop.wallTheme, solo.wallTheme);
+    assert.equal(coop.worldIndex, solo.worldIndex);
+    assert.equal(coop.bossType, solo.bossType);
+    assert.equal(coop.destructibleVariant, solo.destructibleVariant);
+    assert.equal(solo.floorTheme, expectedBiome.wallTheme);
+    assert.equal(coop.floorTheme, expectedBiome.wallTheme);
+
+    for (const stage of [solo, coop]) {
+      if (!stage.wallThemes) continue;
+      for (let y = 0; y < stage.height; y++) {
+        for (let x = 0; x < stage.width; x++) {
+          const cellTheme = stage.wallThemes[y]?.[x];
+          if (cellTheme !== null && cellTheme !== undefined) {
+            assert.equal(
+              cellTheme,
+              stage.wallTheme,
+              `Foreign biome "${cellTheme}" leaked into level ${level} (${stage.wallTheme}) at (${x},${y})`
+            );
+          }
+        }
+      }
+    }
+  }
+});
+
+test('resolveStageBiomeConfig and selectLevelDestructibleVariant respect session kind and explicit themes', () => {
+  // Adventure ignores arena and custom overrides
+  const adv = resolveStageBiomeConfig({
+    sessionKind: 'adventure',
+    level: 9,
+    arenaWallTheme: 'ice',
+    customMapWallTheme: 'coral',
+  });
+  assert.equal(adv.biome.wallTheme, 'volcanic');
+  assert.equal(adv.usedFallback, false);
+
+  // Custom map keeps its own biome even when level would be stone (Lv 1)
+  const custom = resolveStageBiomeConfig({
+    sessionKind: 'custom_map',
+    level: 1,
+    customMapWallTheme: 'obsidian',
+    arenaWallTheme: 'moss',
+  });
+  assert.equal(custom.biome.wallTheme, 'obsidian');
+  assert.equal(custom.usedFallback, false);
+
+  // Missing custom map biome flags fallback transparently
+  const customMissing = resolveStageBiomeConfig({
+    sessionKind: 'editor_test',
+    level: 5,
+    customMapWallTheme: null,
+  });
+  assert.equal(customMissing.biome.wallTheme, 'ice');
+  assert.equal(customMissing.usedFallback, true);
+
+  // PvP / Survival honor arena choice
+  const pvp = resolveStageBiomeConfig({
+    sessionKind: 'pvp',
+    level: 1,
+    arenaWallTheme: 'sandstone',
+  });
+  assert.equal(pvp.biome.wallTheme, 'sandstone');
+  assert.equal(pvp.usedFallback, false);
+
+  // Explicit destructible variant stays inside the requested biome pool
+  const explicitTheme = 'coral';
+  const variant = selectLevelDestructibleVariant('override-seed', 1, DESTRUCTIBLE_VARIANT_COUNT, explicitTheme);
+  assert.equal(getWorldBiomeByTheme(explicitTheme).destructiblePool.includes(variant), true);
+});
+

@@ -811,6 +811,26 @@ export function canOccupyRect(
   return true;
 }
 
+/**
+ * Returns true if any corner of the inset entity rectangle still overlaps tile (gx, gy),
+ * matching the exact corner-grid bounds used by canOccupyRect.
+ */
+export function doesRectOverlapTile(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  gx: number,
+  gy: number,
+  insetPx = 2
+): boolean {
+  const minGx = Math.floor((x + insetPx) / TILE_SIZE);
+  const maxGx = Math.floor((x + width - insetPx) / TILE_SIZE);
+  const minGy = Math.floor((y + insetPx) / TILE_SIZE);
+  const maxGy = Math.floor((y + height - insetPx) / TILE_SIZE);
+  return gx >= minGx && gx <= maxGx && gy >= minGy && gy <= maxGy;
+}
+
 export interface EntitySpawnOptions {
   canFly?: boolean;
   bombs?: BombEntity[];

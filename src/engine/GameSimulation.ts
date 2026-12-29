@@ -17,9 +17,12 @@ import {
   type CustomMapData,
 } from '../game/mapEditor';
 import {
+  MAP_PROPS_CATALOG,
   autoDecorateMap,
   computeContextualWallDecorations,
   createPropRuntimeStates,
+  generateStealthVegetationPatchProps,
+  getStealthVegetationStateAt,
   pushCombatDecal,
   reactPropsToBlast,
   rustlePropsNearEntity,
@@ -37,7 +40,7 @@ import {
   type OrthoTileKey,
 } from './orthogonalAutotileAtlas';
 import { resolveEffectiveFloorTheme } from '../game/floorBiomePalette';
-import { getBotRosterExcluding, getCharacterDef } from '../game/characters';
+import { CHARACTER_ORDER, getBotRosterExcluding, getCharacterDef } from '../game/characters';
 import { ExplosionAfterglow } from '../game/lighting';
 import {
   applyScoreDelta,
@@ -49,11 +52,14 @@ import {
   getSharedTeamPowerupBonus,
   getSurvivalWaveConfig,
   isCoopSquadDefeated,
+  isDecoyTrapFriendlyToObserver,
   isPlayerStillInMatch,
   isSquadDefeated,
+  loadSavedMatchRuleset,
   pickSurvivalWaveBuff,
   resolveFfaWinner,
   resolveMatchSessionPolicy,
+  resolveModeVitality,
   resolveTeams2v2Winner,
   shouldClearCampaignSaveOnFinish,
   shouldHarmTargetInMode,
@@ -119,7 +125,7 @@ import {
   getWorldBiomeForLevel,
   resolveStageBiomeConfig,
 } from '../game/powerups';
-import { getSavedSkinForCharacter, isValidSkinId, saveSkinForCharacter } from '../game/skins';
+import { CHARACTER_SKIN_ORDER, getSavedSkinForCharacter, isValidSkinId, saveSkinForCharacter } from '../game/skins';
 import {
   BOSS_CONFIG,
   ENEMY_BASE_STATS,
@@ -127,6 +133,7 @@ import {
   canBossWalkDirect,
   canOccupyRect,
   canOccupyTile,
+  doesRectOverlapTile,
   chooseEnemyDirection,
   computeExplosionCells,
   findBossPathNextStep,
@@ -161,7 +168,91 @@ import {
   movePlayerWithCornerAssist,
   pickEnemyBehavior,
   resolvePlayablePlayerSpawns,
+  buildCollapseRingTiles,
+  findSafeCenterTile,
+  initMapCollapse,
 } from '../game/rules';
+import {
+  BR_AIRDROP_FALL_MS,
+  BR_AIRDROP_INTERVAL_MS,
+  BR_BLOCK_DROP_CHANCE,
+  BR_BOT_DEFAULT_VISION_TILES,
+  BR_BOT_FOG_VISION_TILES,
+  BR_BOT_MINECART_COOLDOWN_MS,
+  BR_EVENT_INTERVAL_MS,
+  BR_EVENT_ROTATION,
+  BR_FRENZY_DURATION_MS,
+  BR_METEOR_INTERVAL_MS,
+  BR_METEOR_WARNING_MS,
+  BR_MOUNT_FLEE_LIFE_MS,
+  BR_MOUNT_MAX_HP,
+  BR_MOUNT_MAX_RIDE_MS,
+  BR_STORM_PHASES,
+  buildEliminationLoot,
+  buildSupplyDropRewards,
+  carveBattleRoyaleSpawns,
+  computeBattleRoyaleStandings,
+  computeSafeZoneCompass,
+  createBattleRoyaleState,
+  getBattleRoyaleSpawnPoints,
+  getBrEventMeta,
+  getNextSpectatorTargetId,
+  getStormEscapeDirection,
+  isBotSpottedInStealthBush,
+  isPointOutsideSafeCircle,
+  isTileInBotStormRisk,
+  isTileOutsideSafeCircle,
+  pickBotFlankTiles,
+  pickNearbyAmbushBushTile,
+  pickRandomSafeZoneCenter,
+  pickSafeArenaTile,
+  pushKillFeedEntry,
+  resolveBattleRoyaleSpawnPoints,
+  resolveBattleRoyaleWinner,
+  stepBattleRoyaleStorm,
+  stepKillFeed,
+  toKillFeedSnapshot,
+  type BrRuntimeState,
+} from '../game/battleRoyale';
+import {
+  CTF_DEFAULT_TARGET_CAPTURES,
+  CTF_RESPAWN_DELAY_MS,
+  CTF_RESPAWN_INVINCIBLE_MS,
+  applyCtfClassLoadout,
+  createInitialCtfState,
+  dropPlayerCarriedFlag,
+  generateCtfMap,
+  getCtfClassDef,
+  getPlayerCarriedFlagTeam,
+  pickSquadBotCtfClasses,
+  resolveCtfBotDirective,
+  resolveCtfWinner,
+  stepCtfMatchState,
+  type CtfBaseLayout,
+  type CtfMapLayoutDef,
+  type CtfMatchState,
+} from '../game/ctf';
+import {
+  findPairedSwapPortal,
+  getPeriodicTrapStartTimerMs,
+  getTrapDangerSet,
+  getTrapMetaSafe,
+  getTrapProjectileDangerSet,
+  getTrapRadiusPx,
+  isInsideLocalFogTrap,
+  isInsideSilenceField,
+  isValidPressureTrapKind,
+  pickDecoyDisguise,
+  pickRiftDestinationTile,
+  resolveCardinalBombAttractionStep,
+  resolveGravityWellForce,
+  resolveIceSlideBombDir,
+  resolveTurntableBombDir,
+  resolveTurntableDir,
+  shouldBotDeployEquippedTrap,
+  stepDecoyCloneMotion,
+  stepTrapProjectile,
+} from '../game/trapCatalog';
 import {
   buildDeathEchoSnapshotFromPlayer,
   clearDeathEchoSnapshot,
@@ -213,6 +304,8 @@ import {
   CharacterSkinId,
   CastleCourtyardLayout,
   ConveyorBelt,
+  CtfClassId,
+  CtfMapLayoutId,
   Direction,
   EnemyEntity,
   ExplosionEntity,
@@ -224,8 +317,10 @@ import {
   GridPoint,
   HudSnapshot,
   ItemPickup,
+  MapCollapseState,
   MinecartEntity,
   MountId,
+  PetState,
   PetStatus,
   PetVariantId,
   PlayerControlSlot,
@@ -240,6 +335,7 @@ import {
   TempBuffId,
   TileType,
   TrampolineEntity,
+  TrapProjectileEntity,
   WallThemeId,
 } from '../game/types';
 import { areOnSameFloor } from '../game/platforms';
@@ -247,15 +343,15 @@ import {
   applyDamageToMinecart,
   buildRailMap,
   buildCustomMinecartTrackNetwork,
+  findNearestCallableRail,
   generateMinecartTrackNetwork,
   getBotMinecartInput,
   getMinecartObstacleTileKeys,
   getMinecartRamComboBonus,
-  getRailSegmentAtPlayer,
   mountMinecartOnRail,
   railKey,
   resolveMinecartEnemyImpact,
-  resolveMinecartVsMinecartBounce,
+  resolveMinecartVsMinecartCrash,
   stepMinecartMovement,
 } from '../game/minecart';
 import { audioController } from './audioController';
@@ -294,6 +390,8 @@ interface SavedArcadePayload {
     speed: number;
     health: number;
     maxHealth: number;
+    livesLeft?: number;
+    maxLives?: number;
     hasShield: boolean;
     mount: MountId | null;
     pet?: {
@@ -396,6 +494,7 @@ export class GameSimulation {
   private combatDecals: CombatDecal[] = [];
   private contextualDecorations: ContextualWallAttachment[] = [];
   private activeRuleset: MatchRulesetConfig | null = null;
+  private lastConfiguredRuleset: MatchRulesetConfig | null = null;
   private castleLayout: CastleCourtyardLayout | null = null;
   private dirtTiles: boolean[][] = [];
   private gridRevision = 0;
@@ -411,8 +510,16 @@ export class GameSimulation {
    * To adapt it for a future mode, restore the state and level reset below,
    * then call the retained updateCollapse routine only from that mode.
    *
-   * private collapse: MapCollapseState = initMapCollapse(false);
    */
+  private brState: BrRuntimeState | null = null;
+  private brCollapse: MapCollapseState = initMapCollapse(false);
+  private brLooseMounts: PetState[] = [];
+  private ctfClassId: CtfClassId = 'tactician';
+  private ctfMapId: CtfMapLayoutId = 'auto';
+  private ctfTargetCaptures: number = CTF_DEFAULT_TARGET_CAPTURES;
+  private ctfBases: CtfBaseLayout | null = null;
+  private ctfState: CtfMatchState | null = null;
+  private activeCtfLayout: CtfMapLayoutDef | null = null;
 
   private player: PlayerState;
   private players: PlayerState[] = [];
@@ -429,6 +536,9 @@ export class GameSimulation {
   private trampolines: TrampolineEntity[] = [];
   private conveyors: ConveyorBelt[] = [];
   private traps: PressureTrap[] = [];
+  private trapProjectiles: TrapProjectileEntity[] = [];
+  private roomDoors = new Set<string>();
+  private bushRustleAlertCooldownMs = new Map<string, number>();
   private mechanicToggles = {
     skullsEnabled: true,
     itemBurnEnabled: true,
@@ -511,13 +621,18 @@ export class GameSimulation {
     controlSlot: PlayerControlSlot = 'local1',
     team: TeamId = 'none',
     displayName?: string,
-    startingLives = 1
+    startingLives = 1,
+    skinOverride?: CharacterSkinId
   ): PlayerState {
     const charDef = getCharacterDef(characterId);
     const st = charDef.stats;
+    const isBr = this.gameMode === 'battleroyale';
+    const isCtf = this.gameMode === 'ctf4v4';
+    const vitality = resolveModeVitality(this.gameMode, startingLives);
+    const isSingleHitMode = vitality.maxHealth === 1;
     const stock = createInitialBombStock();
     let activeBombVariant: BombVariantId = 'classic';
-    if (st.startingSpecialBomb) {
+    if (!isBr && !isCtf && st.startingSpecialBomb) {
       stock[st.startingSpecialBomb.variant] = st.startingSpecialBomb.bonusAmmo;
       activeBombVariant = st.startingSpecialBomb.variant;
     }
@@ -526,7 +641,7 @@ export class GameSimulation {
       id,
       name: displayName ?? charDef.name,
       characterId,
-      skinId: controlSlot === 'local1' ? this.selectedSkinId : 'original',
+      skinId: controlSlot === 'local1' ? this.selectedSkinId : (skinOverride ?? 'original'),
       controlSlot,
       team,
       x: TILE_SIZE + 9,
@@ -537,18 +652,24 @@ export class GameSimulation {
       dir: 'down',
       isMoving: false,
       walkCycle: 0,
-      speed: this.activeRuleset
-        ? Math.round(st.speed * this.activeRuleset.startingSpeedMult)
-        : st.speed,
-      maxBombs: this.activeRuleset
-        ? Math.max(st.maxBombs, this.activeRuleset.startingBombs)
-        : st.maxBombs,
-      bombRange: this.activeRuleset
-        ? Math.max(st.bombRange, this.activeRuleset.startingRange)
-        : st.bombRange,
-      health: st.maxHealth,
-      maxHealth: st.maxHealth,
-      hasShield: st.startsWithShield,
+      speed: isBr
+        ? 2.85
+        : this.activeRuleset
+          ? Math.round(st.speed * this.activeRuleset.startingSpeedMult)
+          : st.speed,
+      maxBombs: isBr
+        ? 1
+        : this.activeRuleset
+          ? Math.max(st.maxBombs, this.activeRuleset.startingBombs)
+          : st.maxBombs,
+      bombRange: isBr
+        ? 1
+        : this.activeRuleset
+          ? Math.max(st.bombRange, this.activeRuleset.startingRange)
+          : st.bombRange,
+      health: vitality.health,
+      maxHealth: vitality.maxHealth,
+      hasShield: isSingleHitMode ? false : st.startsWithShield,
       mount: null,
       pet: null,
       capabilities: [],
@@ -572,7 +693,7 @@ export class GameSimulation {
       carryingBombId: null,
       actionAnim: null,
       godMode: false,
-      visionLevel: st.visionLevel,
+      visionLevel: isBr ? 0 : st.visionLevel,
       visionAngle: directionToAngle('down'),
       activeBombVariant,
       bombStock: stock,
@@ -580,12 +701,20 @@ export class GameSimulation {
       score: 0,
       kills: 0,
       deaths: 0,
-      livesLeft: startingLives,
+      livesLeft: vitality.startingLives,
+      maxLives: vitality.maxLives,
       isDead: false,
       isDowned: false,
       reviveProgressMs: 0,
+      respawnTimerMs: 0,
+      ctfCaptures: 0,
+      ctfReturns: 0,
       botCooldownMs: 320,
+      botMinecartCooldownMs: 0,
       tempBuffs: [],
+      equippedTrapKind: isCtf ? charDef.signatureTrap : undefined,
+      equippedTrapCharges: isCtf ? 1 : 0,
+      equippedTrapMaxCharges: isCtf ? 1 : 0,
     };
   }
 
@@ -648,6 +777,8 @@ export class GameSimulation {
     skinId: CharacterSkinId;
     localP2: boolean;
     localP2CharacterId: CharacterId;
+    ctfClassId: CtfClassId;
+    ctfTargetCaptures: number;
   } {
     return {
       gameMode: this.gameMode,
@@ -655,6 +786,8 @@ export class GameSimulation {
       skinId: this.selectedSkinId,
       localP2: this.localP2Enabled,
       localP2CharacterId: this.localP2CharacterId,
+      ctfClassId: this.ctfClassId,
+      ctfTargetCaptures: this.ctfTargetCaptures,
     };
   }
 
@@ -664,6 +797,9 @@ export class GameSimulation {
     skinId?: CharacterSkinId;
     localP2?: boolean;
     localP2CharacterId?: CharacterId;
+    ctfClassId?: CtfClassId;
+    ctfMapId?: CtfMapLayoutId;
+    ctfTargetCaptures?: number;
   }): void {
     let characterChanged = false;
     let skinChanged = false;
@@ -686,6 +822,15 @@ export class GameSimulation {
     }
     if (cfg.localP2CharacterId) {
       this.localP2CharacterId = cfg.localP2CharacterId;
+    }
+    if (cfg.ctfClassId) {
+      this.ctfClassId = cfg.ctfClassId;
+    }
+    if (cfg.ctfMapId) {
+      this.ctfMapId = cfg.ctfMapId;
+    }
+    if (typeof cfg.ctfTargetCaptures === 'number' && Number.isFinite(cfg.ctfTargetCaptures)) {
+      this.ctfTargetCaptures = Math.max(1, Math.min(9, Math.round(cfg.ctfTargetCaptures)));
     }
     if (this.phase === 'title' && (characterChanged || skinChanged)) {
       this.player.characterId = this.selectedCharacterId;
@@ -723,6 +868,9 @@ export class GameSimulation {
     this.combatDecals = [];
     this.contextualDecorations = [];
     this.activeRuleset = null;
+    this.ctfBases = null;
+    this.ctfState = null;
+    this.activeCtfLayout = null;
     this.player = this.createInitialPlayer(this.selectedCharacterId, 'p1', 'local1', 'none');
     this.players = [this.player];
     this.afterglows = [];
@@ -744,6 +892,9 @@ export class GameSimulation {
           arenaPresetId?: ArenaMapPresetId;
           arenaBiomeChoice?: ArenaBiomeChoice;
           isEditorTest?: boolean;
+          ctfClassId?: CtfClassId;
+          ctfMapId?: CtfMapLayoutId;
+          ctfTargetCaptures?: number;
         }
   ): void {
     this.clearAllInputs();
@@ -752,11 +903,19 @@ export class GameSimulation {
     const startLv = Math.max(1, Math.floor(opts.initialLevel ?? 1));
     if (opts.arenaPresetId) this.arenaPresetId = opts.arenaPresetId;
     if (opts.arenaBiomeChoice) this.arenaBiomeChoice = opts.arenaBiomeChoice;
-    const requestedCustom =
-      opts.customMap ??
-      (this.arenaPresetId === 'saved_custom' ? getSavedArenaCustomMap() ?? undefined : undefined);
-    this.activeCustomMap = requestedCustom ? normalizeCustomMapData(requestedCustom) : null;
+    if (opts.ctfClassId) this.ctfClassId = opts.ctfClassId;
+    if (opts.ctfMapId) this.ctfMapId = opts.ctfMapId;
+    if (typeof opts.ctfTargetCaptures === 'number' && Number.isFinite(opts.ctfTargetCaptures)) {
+      this.ctfTargetCaptures = Math.max(1, Math.min(9, Math.round(opts.ctfTargetCaptures)));
+    }
     if (opts.gameMode) this.gameMode = opts.gameMode;
+    const isCtfMode = this.gameMode === 'ctf4v4';
+    const requestedCustom =
+      isCtfMode
+        ? undefined
+        : opts.customMap ??
+          (this.arenaPresetId === 'saved_custom' ? getSavedArenaCustomMap() ?? undefined : undefined);
+    this.activeCustomMap = requestedCustom ? normalizeCustomMapData(requestedCustom) : null;
     if (opts.characterId) this.selectedCharacterId = opts.characterId;
     if (typeof opts.localP2 === 'boolean') this.localP2Enabled = opts.localP2;
     if (opts.localP2CharacterId) this.localP2CharacterId = opts.localP2CharacterId;
@@ -771,21 +930,50 @@ export class GameSimulation {
     }
 
     const modeDef = getGameModeDef(this.gameMode);
-    const isPvpMode = this.gameMode === 'ffa' || this.gameMode === 'teams2v2';
-    const rawRuleset = opts.ruleset ?? this.activeCustomMap?.defaultRules ?? null;
+    const isPvpMode =
+      this.gameMode === 'ffa' ||
+      this.gameMode === 'teams2v2' ||
+      this.gameMode === 'battleroyale';
+    const rawRuleset =
+      isCtfMode
+        ? null
+        : opts.ruleset ??
+          this.activeCustomMap?.defaultRules ??
+          this.lastConfiguredRuleset ??
+          loadSavedMatchRuleset(this.gameMode);
     const normalizedRules = rawRuleset ? normalizeMatchRuleset(rawRuleset) : null;
+    if (!isCtfMode && opts.ruleset && normalizedRules) {
+      this.lastConfiguredRuleset = normalizedRules;
+    }
     this.activeRuleset = isPvpMode && normalizedRules ? normalizedRules : null;
-    this.mechanicToggles = {
-      skullsEnabled: normalizedRules ? normalizedRules.skullsEnabled !== false : true,
-      itemBurnEnabled: normalizedRules ? normalizedRules.itemBurnEnabled !== false : true,
-      rubberBombsEnabled: normalizedRules ? normalizedRules.rubberBombsEnabled !== false : true,
-      lineBombEnabled: normalizedRules ? normalizedRules.lineBombEnabled !== false : true,
-    };
+    this.mechanicToggles = isCtfMode
+      ? {
+          skullsEnabled: false,
+          itemBurnEnabled: false,
+          rubberBombsEnabled: false,
+          lineBombEnabled: false,
+        }
+      : {
+          skullsEnabled: normalizedRules ? normalizedRules.skullsEnabled !== false : true,
+          itemBurnEnabled: normalizedRules ? normalizedRules.itemBurnEnabled !== false : true,
+          rubberBombsEnabled: normalizedRules ? normalizedRules.rubberBombsEnabled !== false : true,
+          lineBombEnabled: normalizedRules ? normalizedRules.lineBombEnabled !== false : true,
+        };
 
-    const effectiveLives = this.activeRuleset ? this.activeRuleset.startingLives : modeDef.startingLives;
-    const effectiveDurationMs = this.activeRuleset
-      ? this.activeRuleset.matchDurationSec * 1000
-      : modeDef.matchDurationMs;
+    const effectiveLives =
+      isCtfMode
+        ? 99
+        : this.gameMode === 'battleroyale'
+          ? 1
+          : this.activeRuleset
+            ? this.activeRuleset.startingLives
+            : modeDef.startingLives;
+    const effectiveDurationMs =
+      isCtfMode || this.gameMode === 'battleroyale'
+        ? 0
+        : this.activeRuleset
+          ? this.activeRuleset.matchDurationSec * 1000
+          : modeDef.matchDurationMs;
 
     this.seed = `${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
     this.level = startLv;
@@ -804,6 +992,12 @@ export class GameSimulation {
     this.pendingVictory = false;
     this.lastWinnerBannerLabel = undefined;
     this.afterglows = [];
+    this.brState = null;
+    this.brCollapse = initMapCollapse(false);
+    this.brLooseMounts = [];
+    this.ctfBases = null;
+    this.ctfState = null;
+    this.activeCtfLayout = null;
 
     const otherChars = getBotRosterExcluding(this.selectedCharacterId);
     const roster = getPlayerRosterBlueprint({
@@ -815,8 +1009,37 @@ export class GameSimulation {
       characterName: (cid) => getCharacterDef(cid).name,
     });
     this.players = roster.map((slot) =>
-      this.createInitialPlayer(slot.characterId, slot.id, slot.controlSlot, slot.team, slot.name, effectiveLives)
+      this.createInitialPlayer(
+        slot.characterId,
+        slot.id,
+        slot.controlSlot,
+        slot.team,
+        slot.name,
+        effectiveLives,
+        slot.skinId
+      )
     );
+    if (isCtfMode) {
+      const { alphaBotClasses, betaBotClasses } = pickSquadBotCtfClasses(this.ctfClassId);
+      let alphaBotIdx = 0;
+      let betaBotIdx = 0;
+      for (const bp of this.players) {
+        if (bp.id === 'p1') {
+          applyCtfClassLoadout(bp, this.ctfClassId);
+          bp.name = `J1 · ${getCtfClassDef(this.ctfClassId).shortLabel}`;
+        } else if (bp.team === 'alpha') {
+          const cls = alphaBotClasses[alphaBotIdx % alphaBotClasses.length] ?? 'sentinel';
+          alphaBotIdx += 1;
+          applyCtfClassLoadout(bp, cls);
+          bp.name = `${bp.name} · ${getCtfClassDef(cls).shortLabel.slice(0, 4)}`;
+        } else if (bp.team === 'beta') {
+          const cls = betaBotClasses[betaBotIdx % betaBotClasses.length] ?? 'tactician';
+          betaBotIdx += 1;
+          applyCtfClassLoadout(bp, cls);
+          bp.name = `${bp.name} · ${getCtfClassDef(cls).shortLabel.slice(0, 4)}`;
+        }
+      }
+    }
     this.player = this.players[0];
     this.teamLives = computeTeamLives(this.players);
 
@@ -836,6 +1059,13 @@ export class GameSimulation {
             ? 'Prueba del editor · Sin progresión de campaña'
             : 'Mapa personalizado · Sin progresión de campaña',
         color: '#38bdf8',
+      });
+    } else if (isCtfMode && this.activeCtfLayout) {
+      this.callbacks.onToast({
+        icon: '⚑',
+        name: `${modeDef.name.toUpperCase()} · ${this.activeCtfLayout.label.toUpperCase()}`,
+        desc: `${this.activeCtfLayout.sizeLabel} · ${this.activeCtfLayout.strategyHint}`,
+        color: modeDef.accentColor,
       });
     } else {
       this.callbacks.onToast({
@@ -930,16 +1160,25 @@ export class GameSimulation {
         otherCharacters: getBotRosterExcluding(savedChar),
         characterName: (cid) => getCharacterDef(cid).name,
       });
+      const soloVitality = resolveModeVitality('roguelike');
       this.players = roster.map((slot) =>
-        this.createInitialPlayer(slot.characterId, slot.id, slot.controlSlot, slot.team, slot.name, getGameModeDef('roguelike').startingLives)
+        this.createInitialPlayer(slot.characterId, slot.id, slot.controlSlot, slot.team, slot.name, soloVitality.startingLives)
       );
       this.player = this.players[0];
-      this.teamLives = computeTeamLives(this.players);
       this.player.maxBombs = saved.player.maxBombs;
       this.player.bombRange = saved.player.bombRange;
       this.player.speed = saved.player.speed;
-      this.player.health = Math.max(1, saved.player.health);
-      this.player.maxHealth = saved.player.maxHealth;
+      this.player.health = soloVitality.health;
+      this.player.maxHealth = soloVitality.maxHealth;
+      this.player.maxLives = soloVitality.maxLives;
+      const savedLives =
+        typeof saved.player.livesLeft === 'number' && Number.isFinite(saved.player.livesLeft)
+          ? saved.player.livesLeft
+          : saved.player.maxHealth > 1 && saved.player.health <= soloVitality.maxLives
+            ? saved.player.health
+            : soloVitality.startingLives;
+      this.player.livesLeft = Math.max(1, Math.min(soloVitality.maxLives, Math.round(savedLives)));
+      this.teamLives = computeTeamLives(this.players);
       this.player.hasShield = saved.player.hasShield;
       const savedMount = saved.player.mount as string | null;
       if (saved.player.pet) {
@@ -1029,6 +1268,16 @@ export class GameSimulation {
     return this.cameraMode;
   }
 
+  public cycleSpectatorTarget(step: 1 | -1): void {
+    if (!this.brState || !this.brState.spectator.active) return;
+    const nextId = getNextSpectatorTargetId(this.players, this.brState.spectator.targetId, step);
+    if (nextId && nextId !== this.brState.spectator.targetId) {
+      this.brState.spectator.targetId = nextId;
+      audioController.playSfx('click');
+      this.emitHud(true);
+    }
+  }
+
   public setTopHudInsetPx(px: number): void {
     this.renderer.setTopHudInsetPx(px);
   }
@@ -1053,14 +1302,24 @@ export class GameSimulation {
     if (this.phase !== 'playing' || p.isDead || p.isDowned || p.isJumping || p.ridingMinecartId) {
       return null;
     }
-    return getRailSegmentAtPlayer({
+    const rail = findNearestCallableRail({
       playerX: p.x,
       playerY: p.y,
       playerWidth: p.width,
       playerHeight: p.height,
       railMap: this.railMap,
       floorLevel: p.floorLevel,
+      maxTileDist: 1,
     });
+    if (!rail) return null;
+    if (
+      this.tiles[rail.gy]?.[rail.gx] !== TileType.EMPTY ||
+      this.voidMask[rail.gy]?.[rail.gx] ||
+      this.hazardBlockedKeys.has(railKey(rail.gx, rail.gy))
+    ) {
+      return null;
+    }
+    return rail;
   }
 
   private mountMinecartForPlayer(p: PlayerState, emitFx = true): boolean {
@@ -1195,19 +1454,22 @@ export class GameSimulation {
       }
     }
 
-    // 1. Throw carried bomb if carrying one
+    // 1. Throw carried bomb if carrying one (disabled in Battle Royale for fairness)
+    const bombAbilitiesDisabled = this.gameMode === 'battleroyale';
     if (p.carryingBombId) {
       const carried = this.bombs.find((b) => b.id === p.carryingBombId);
       if (carried) {
         p.carryingBombId = null;
         const vec = DIR_VECTOR[p.dir];
-        const canThrow = p.capabilities.includes('THROW');
+        const canThrow = !bombAbilitiesDisabled && p.capabilities.includes('THROW');
         if (canThrow) {
+          const throwOriginGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
+          const throwOriginGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
           const dest = findThrowLandingTile(
             floorTiles,
             floorBombs,
-            carried.gx,
-            carried.gy,
+            throwOriginGx,
+            throwOriginGy,
             vec.dx,
             vec.dy,
             3,
@@ -1232,7 +1494,7 @@ export class GameSimulation {
           carried.px = (pgx + 0.5) * TILE_SIZE;
           carried.py = (pgy + 0.5) * TILE_SIZE;
           carried.state = 'IDLE';
-          carried.passThroughOwners = [ownerTag];
+          carried.passThroughOwners = this.collectOverlappingBombPassThroughIds(pgx, pgy, floorLevel, ownerTag);
           audioController.playBombPlaceSfx(carried.variant ?? 'classic');
           const geyser = this.trampolines.find(
             (t) => areOnSameFloor(t.floorLevel, floorLevel) && t.gx === pgx && t.gy === pgy
@@ -1247,12 +1509,12 @@ export class GameSimulation {
       p.carryingBombId = null;
     }
 
-    // 2. Grab bomb in current or facing tile if GRAB capability is active
+    // 2. Grab bomb in current or facing tile if GRAB capability is active (disabled in Battle Royale)
     const pgx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
     const pgy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
     const facing = DIR_VECTOR[p.dir];
 
-    if (p.capabilities.includes('GRAB')) {
+    if (!bombAbilitiesDisabled && p.capabilities.includes('GRAB')) {
       const targetBomb = this.bombs.find(
         (b) =>
           b.state === 'IDLE' &&
@@ -1262,6 +1524,11 @@ export class GameSimulation {
       if (targetBomb) {
         targetBomb.state = 'CARRIED';
         targetBomb.conveyorCarryDir = null;
+        targetBomb.floorLevel = floorLevel;
+        targetBomb.px = p.x + p.width / 2;
+        targetBomb.py = p.y + p.height / 2;
+        targetBomb.gx = Math.floor(targetBomb.px / TILE_SIZE);
+        targetBomb.gy = Math.floor(targetBomb.py / TILE_SIZE);
         p.carryingBombId = targetBomb.id;
         p.actionAnim = createPlayerActionAnim('grab', p.dir);
         audioController.playSfx('pickup');
@@ -1325,8 +1592,144 @@ export class GameSimulation {
     return next;
   }
 
+  private clearDeployedTrapsForPlayer(playerId?: string): void {
+    if (!playerId) return;
+    this.traps = this.traps.filter(
+      (t) => !(t.isPlayerDeployed && t.ownerPlayerId === playerId)
+    );
+  }
+
+  private assignDecoyDisguise(trap: PressureTrap): void {
+    if (trap.kind !== 'decoy_clone') return;
+    const enemyPlayers = this.players.filter((cand) => {
+      if (!trap.ownerPlayerId) return true;
+      return !isDecoyTrapFriendlyToObserver(this.gameMode, cand, trap);
+    });
+    const disguise = pickDecoyDisguise({
+      enemies: enemyPlayers,
+      fallbackCharacters: CHARACTER_ORDER,
+      fallbackSkins: CHARACTER_SKIN_ORDER,
+    });
+    trap.decoyCharacterId = disguise.characterId;
+    trap.decoySkinId = disguise.skinId;
+    trap.decoyTeam = disguise.team;
+    trap.decoyName = disguise.name;
+    trap.decoyControlSlot = disguise.controlSlot;
+    trap.decoyWalkCycle = trap.decoyWalkCycle ?? 0;
+    trap.decoyTurnMs = trap.decoyTurnMs ?? 450 + Math.floor(Math.random() * 550);
+    trap.decoyPauseMs = 0;
+    trap.decoyIsMoving = false;
+    if (typeof trap.x !== 'number') trap.x = (trap.gx + 0.5) * TILE_SIZE;
+    if (typeof trap.y !== 'number') trap.y = (trap.gy + 0.5) * TILE_SIZE;
+    trap.phase = 'triggered';
+  }
+
+  public deployEquippedTrap(p: PlayerState = this.player, overrideDir?: Direction): boolean {
+    if (this.gameMode !== 'ctf4v4') return false;
+    if (this.phase !== 'playing' || this.deathCooldownMs > 0) return false;
+    if (p.isDead || p.isDowned || p.isJumping || p.ridingMinecartId) return false;
+    if ((p.silencedTimerMs ?? 0) > 0) {
+      if (p.controlSlot !== 'ai') {
+        this.spawnFloater(
+          '¡SILENCIADO!',
+          p.x + p.width / 2,
+          p.y - 10,
+          '#e879f9',
+          (p.floorLevel ?? 0) as FloorLevel
+        );
+      }
+      return false;
+    }
+    const charges = p.equippedTrapCharges ?? 0;
+    const kind = p.equippedTrapKind;
+    if (charges <= 0 || !kind || !isValidPressureTrapKind(kind)) return false;
+
+    const floorLevel = (p.floorLevel ?? 0) as FloorLevel;
+    const floorTiles = this.getTilesForFloorLevel(floorLevel);
+    const gx = Math.floor((p.x + p.width * 0.5) / TILE_SIZE);
+    const gy = Math.floor((p.y + p.height * 0.5) / TILE_SIZE);
+    if (floorTiles[gy]?.[gx] !== TileType.EMPTY) return false;
+    if (floorLevel === 0 && this.voidMask[gy]?.[gx]) return false;
+    if (this.hazardBlockedKeys.has(`${gx},${gy}`)) return false;
+    if (
+      this.traps.some(
+        (t) => !t.destroyed && (t.floorLevel ?? 0) === floorLevel && t.gx === gx && t.gy === gy
+      )
+    ) {
+      if (p.controlSlot !== 'ai') {
+        this.spawnFloater('¡OCUPADO!', (gx + 0.5) * TILE_SIZE, gy * TILE_SIZE - 4, '#fbbf24', floorLevel);
+      }
+      return false;
+    }
+    if (
+      this.trampolines.some(
+        (t) => (t.floorLevel ?? 0) === floorLevel && t.gx === gx && t.gy === gy
+      )
+    ) {
+      return false;
+    }
+
+    const meta = getTrapMetaSafe(kind);
+    if (!meta) return false;
+    const ownerId = p.id || 'p1';
+    const trap: PressureTrap = {
+      id: `ptrap_${this.nextIdCounter++}`,
+      floorLevel,
+      gx,
+      gy,
+      kind,
+      phase: kind === 'decoy_clone' ? 'triggered' : meta.periodic ? 'warning' : 'armed',
+      timerMs: meta.periodic ? meta.telegraphMs : 0,
+      hitEntityIds: new Set<string>(),
+      ...(meta.directional ? { dir: overrideDir ?? p.dir } : {}),
+      ...(kind === 'gravity_well' ? { activeState: false } : {}),
+      ...(kind === 'decoy_clone'
+        ? {
+            dir: overrideDir ?? p.dir,
+            x: (gx + 0.5) * TILE_SIZE,
+            y: (gy + 0.5) * TILE_SIZE,
+          }
+        : {}),
+      ownerPlayerId: ownerId,
+      ownerTeam: p.team ?? 'none',
+      isPlayerDeployed: true,
+    };
+    if (kind === 'decoy_clone') {
+      this.assignDecoyDisguise(trap);
+    }
+    this.traps.push(trap);
+    p.equippedTrapCharges = Math.max(0, charges - 1);
+    const cx = (gx + 0.5) * TILE_SIZE;
+    const cy = (gy + 0.5) * TILE_SIZE;
+    audioController.playSfx('click');
+    if (kind !== 'decoy_clone') {
+      this.renderer.spawnRingPx(cx, cy, meta.color, 36, 0.28, floorLevel);
+      this.renderer.spawnBurstPx(cx, cy, meta.color, 10, 0.85, floorLevel);
+      this.spawnFloater(meta.shortLabel.toUpperCase(), cx, cy - 16, meta.color, floorLevel);
+    } else if (p.controlSlot !== 'ai') {
+      // Subtle owner-only feedback so enemies don't see a loud "CLON" reveal
+      this.renderer.spawnBurstPx(cx, cy, '#c084fc', 6, 0.65, floorLevel);
+    }
+    if (p === this.player) {
+      this.emitHud(true);
+    }
+    return true;
+  }
+
   public detonateRemoteBombs(): number {
     if (this.phase !== 'playing' || this.deathCooldownMs > 0) return 0;
+    if ((this.player.silencedTimerMs ?? 0) > 0) {
+      if (this.player.controlSlot !== 'ai') {
+        this.spawnFloater(
+          '¡SILENCIADO!',
+          this.player.x + this.player.width / 2,
+          this.player.y - 10,
+          '#e879f9',
+          (this.player.floorLevel ?? 0) as FloorLevel
+        );
+      }
+      return 0;
+    }
     const pId = this.player.id || 'p1';
     const playerFloor = (this.player.floorLevel ?? 0) as FloorLevel;
     const remotes = this.bombs.filter(
@@ -1372,6 +1775,18 @@ export class GameSimulation {
     if (this.phase !== 'playing' || this.deathCooldownMs > 0) return 0;
     if (!this.mechanicToggles.lineBombEnabled) return 0;
     if (p.isDead || p.isDowned || p.isJumping || p.carryingBombId) return 0;
+    if ((p.silencedTimerMs ?? 0) > 0) {
+      if (p.controlSlot !== 'ai') {
+        this.spawnFloater(
+          '¡SILENCIADO!',
+          p.x + p.width / 2,
+          p.y - 10,
+          '#e879f9',
+          (p.floorLevel ?? 0) as FloorLevel
+        );
+      }
+      return 0;
+    }
 
     const pId = p.id || 'p1';
     const floorLevel = (p.floorLevel ?? 0) as FloorLevel;
@@ -1415,6 +1830,16 @@ export class GameSimulation {
     if (this.phase !== 'playing' || this.deathCooldownMs > 0 || this.player.isJumping) return;
     const pet = this.player.pet;
     if (!pet) return;
+    if (pet.brTransportOnly && pet.fleeing) {
+      this.spawnFloater(
+        '¡SE ESCAPÓ!',
+        this.player.x + this.player.width / 2,
+        this.player.y - 6,
+        '#fbbf24',
+        (this.player.floorLevel ?? 0) as FloorLevel
+      );
+      return;
+    }
     if (pet.status === 'injured') {
       this.spawnFloater(
         'MASCOTA HERIDA',
@@ -1465,9 +1890,29 @@ export class GameSimulation {
 
   private triggerDashForPlayer(p: PlayerState): void {
     if (this.phase !== 'playing' || this.deathCooldownMs > 0 || p.isDead || p.isDowned) return;
+    if ((p.silencedTimerMs ?? 0) > 0) {
+      if (p.controlSlot !== 'ai') {
+        this.spawnFloater('¡SILENCIADO!', p.x + p.width / 2, p.y - 10, '#e879f9', (p.floorLevel ?? 0) as FloorLevel);
+      }
+      return;
+    }
     if (p.dashEnergy < p.maxDashEnergy || p.isDashing || p.isJumping) return;
 
+    // Counterplay: dashing breaks snare_vines/root effects immediately
+    if ((p.snaredTimerMs ?? 0) > 0) {
+      p.snaredTimerMs = 0;
+      p.dashEnergy = 0;
+      const fxFloor = (p.floorLevel ?? 0) as FloorLevel;
+      if (p.controlSlot !== 'ai') audioController.playSfx('dash');
+      this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, '#4ade80', 12, 0.9, fxFloor as 0 | 1);
+      this.spawnFloater('¡LIBERADO!', p.x + p.width / 2, p.y - 10, '#86efac', fxFloor);
+      this.emitHud(true);
+      return;
+    }
+
     if (p.ridingMinecartId) {
+      // Minecart turbo boost disabled in Battle Royale for fairness
+      if (this.gameMode === 'battleroyale') return;
       const cart = this.minecarts.find((c) => c.id === p.ridingMinecartId && c.hp > 0);
       if (cart) {
         p.dashEnergy = 0;
@@ -1503,8 +1948,8 @@ export class GameSimulation {
     const floorBombs = this.bombs.filter((bomb) => (bomb.floorLevel ?? 0) === floorLevel);
     const vec = DIR_VECTOR[p.dir];
 
-    // Healthy Pet triggers its Exclusive Variant Ability!
-    if (pet && pet.status === 'healthy') {
+    // Healthy Pet triggers its Exclusive Variant Ability (disabled in Battle Royale: transport-only mounts)
+    if (pet && pet.status === 'healthy' && !pet.brTransportOnly && this.gameMode !== 'battleroyale') {
       const def = PET_VARIANTS[pet.variant];
       const bonuses = getPetEffectiveBonuses(pet);
       p.dashEnergy = 0;
@@ -1768,12 +2213,12 @@ export class GameSimulation {
         }
       }
 
-      // Revive downed allies between Coop stages
+      // Revive downed allies between Coop stages (permanent 0-life eliminations remain out)
       for (const bp of this.players) {
-        if (bp.isDowned) {
+        if (bp.isDowned && !bp.isDead && (bp.livesLeft ?? 1) > 0) {
           bp.isDowned = false;
           bp.isDead = false;
-          bp.health = Math.max(2, bp.maxHealth);
+          bp.health = bp.maxHealth;
           bp.reviveProgressMs = 0;
         }
       }
@@ -1829,7 +2274,13 @@ export class GameSimulation {
 
   private loadLevel(level: number, seed: string): void {
     const modeDef = getGameModeDef(this.gameMode);
-    const isPvpMode = this.gameMode === 'ffa' || this.gameMode === 'teams2v2';
+    const isPvpMode =
+      this.gameMode === 'ffa' ||
+      this.gameMode === 'teams2v2' ||
+      this.gameMode === 'battleroyale' ||
+      this.gameMode === 'ctf4v4';
+    const isBattleRoyale = this.gameMode === 'battleroyale';
+    const isCtfMode = this.gameMode === 'ctf4v4';
     const isSurvival = this.gameMode === 'survival';
     this.currentIsBoss = !isPvpMode && !isSurvival && isBossStage(level);
     if (this.sessionPolicy.spawnsDeathEcho && !this.activeDeathEchoSnapshot) {
@@ -1844,14 +2295,15 @@ export class GameSimulation {
     const stageSeed = usesArenaSelection
       ? buildArenaLevelSeed(seed, this.arenaPresetId, this.arenaBiomeChoice, this.gameMode)
       : seed;
-    const arenaGen = usesArenaSelection
-      ? resolveArenaPresetGeneration(this.arenaPresetId, `${stageSeed}|lv:${level}`)
+    const arenaGen = usesArenaSelection && !isCtfMode
+      ? resolveArenaPresetGeneration(this.arenaPresetId, `${stageSeed}|lv:${level}`, this.gameMode)
       : null;
     const arenaWallTheme = usesArenaSelection
       ? resolveArenaBiomeTheme(this.arenaBiomeChoice, `${stageSeed}|lv:${level}`, level)
       : undefined;
 
     const matchingCustomMap =
+      !isCtfMode &&
       this.activeCustomMap &&
       (!this.sessionPolicy.canProgressLevels || !this.activeCustomMap.targetLevel || this.activeCustomMap.targetLevel === level)
         ? this.activeCustomMap
@@ -1872,17 +2324,32 @@ export class GameSimulation {
     }
     const biome = resolvedStageBiome;
 
-    const generated = generateArcadeStage({
-      seed: stageSeed,
-      level,
-      isBoss: this.currentIsBoss,
-      playerCount: modeDef.maxPlayers,
-      connectedRooms: arenaGen
-        ? !this.currentIsBoss && arenaGen.connectedRooms
-        : !isPvpMode && !isSurvival && !this.currentIsBoss && (level % 4 === 2 || level % 4 === 3),
-      roomComposition: arenaGen?.roomComposition,
-      wallTheme: biome.wallTheme,
-    });
+    let generatedCtfBases: CtfBaseLayout | null = null;
+    let generatedCtfLayout: CtfMapLayoutDef | null = null;
+    const generated = isCtfMode
+      ? (() => {
+          const ctfGen = generateCtfMap({
+            seed: `${stageSeed}|lv:${level}`,
+            wallTheme: biome.wallTheme,
+            layoutId: this.ctfMapId,
+          });
+          generatedCtfBases = ctfGen.ctfBases;
+          generatedCtfLayout = ctfGen.ctfLayout;
+          return ctfGen;
+        })()
+      : generateArcadeStage({
+          seed: stageSeed,
+          level,
+          isBoss: this.currentIsBoss,
+          playerCount: modeDef.maxPlayers,
+          connectedRooms: isBattleRoyale
+            ? true
+            : arenaGen
+              ? !this.currentIsBoss && arenaGen.connectedRooms
+              : !isPvpMode && !isSurvival && !this.currentIsBoss && (level % 4 === 2 || level % 4 === 3),
+          roomComposition: arenaGen?.roomComposition,
+          wallTheme: biome.wallTheme,
+        });
 
     if (activeMap) {
       generated.width = activeMap.width;
@@ -2014,29 +2481,83 @@ export class GameSimulation {
     audioController.setBiomeTheme(this.wallTheme, this.currentIsBoss);
     this.renderer.invalidateTerrain();
 
+    const isBr = this.gameMode === 'battleroyale';
     const preferredSpawns = activeMap
       ? getMapSpawnPoints(this.tiles, this.voidMask, activeMap.customSpawns, this.hazardBlockedKeys)
-      : generated.spawnPoints && generated.spawnPoints.length > 0
-        ? generated.spawnPoints
-        : getMapSpawnPoints(this.tiles, this.voidMask, undefined, this.hazardBlockedKeys);
+      : isBr
+        ? (generated.spawnPoints && generated.spawnPoints.length >= 8
+            ? generated.spawnPoints
+            : getBattleRoyaleSpawnPoints(generated.width, generated.height))
+        : generated.spawnPoints && generated.spawnPoints.length > 0
+          ? generated.spawnPoints
+          : getMapSpawnPoints(this.tiles, this.voidMask, undefined, this.hazardBlockedKeys);
 
     if (this.players.length === 0) {
       this.players = [this.player];
     }
 
-    const spawns = resolvePlayablePlayerSpawns({
-      tiles: this.tiles,
-      voidMask: this.voidMask,
-      preferredSpawns,
-      playerCount: Math.max(this.players.length, 4),
-      blockedKeys: this.hazardBlockedKeys,
-      canCrossEdge: (fx, fy, dir) =>
-        this.terrainBarriers.canCrossEdge(fx, fy, dir),
-    });
+    const spawns = isCtfMode && generatedCtfBases
+      ? [...generatedCtfBases.alphaSpawns, ...generatedCtfBases.betaSpawns]
+      : isBr
+        ? resolveBattleRoyaleSpawnPoints({
+            tiles: this.tiles,
+            voidMask: this.voidMask,
+            blockedKeys: this.hazardBlockedKeys,
+            existingSpawns: preferredSpawns,
+            count: Math.max(this.players.length, 8),
+            canCrossEdge: (fx, fy, dir) =>
+              this.terrainBarriers.canCrossEdge(fx, fy, dir),
+          })
+        : resolvePlayablePlayerSpawns({
+            tiles: this.tiles,
+            voidMask: this.voidMask,
+            preferredSpawns,
+            playerCount: Math.max(this.players.length, 4),
+            blockedKeys: this.hazardBlockedKeys,
+            canCrossEdge: (fx, fy, dir) =>
+              this.terrainBarriers.canCrossEdge(fx, fy, dir),
+          });
 
+    if (isBr) {
+      carveBattleRoyaleSpawns(this.tiles, spawns, this.voidMask, this.hazardBlockedKeys);
+    }
+
+    if (isBr) {
+      const randomCenter = pickRandomSafeZoneCenter(this.tiles, Math.random);
+      this.brState = createBattleRoyaleState(generated.width, generated.height, randomCenter);
+      this.brCollapse = initMapCollapse(false);
+      this.brCollapse.timeToCollapseMs = 0;
+      this.brCollapse.ringIntervalMs = 8500;
+      this.brLooseMounts = [];
+    } else {
+      this.brState = null;
+      this.brLooseMounts = [];
+    }
+
+    if (isCtfMode && generatedCtfBases) {
+      this.ctfBases = generatedCtfBases;
+      this.activeCtfLayout = generatedCtfLayout;
+      this.ctfState = createInitialCtfState(generatedCtfBases, this.ctfTargetCaptures);
+    } else {
+      this.ctfBases = null;
+      this.activeCtfLayout = null;
+      this.ctfState = null;
+    }
+
+    let ctfAlphaIdx = 0;
+    let ctfBetaIdx = 0;
     for (let idx = 0; idx < this.players.length; idx++) {
       const bp = this.players[idx];
-      const sp = spawns[idx] ?? spawns[0] ?? generated.playerSpawn;
+      let sp = spawns[idx] ?? spawns[0] ?? generated.playerSpawn;
+      if (isCtfMode && generatedCtfBases) {
+        if (bp.team === 'beta') {
+          sp = generatedCtfBases.betaSpawns[ctfBetaIdx % generatedCtfBases.betaSpawns.length] ?? sp;
+          ctfBetaIdx += 1;
+        } else {
+          sp = generatedCtfBases.alphaSpawns[ctfAlphaIdx % generatedCtfBases.alphaSpawns.length] ?? sp;
+          ctfAlphaIdx += 1;
+        }
+      }
       if (this.tiles[sp.y]?.[sp.x] === TileType.BLOCK && !this.voidMask[sp.y]?.[sp.x]) {
         this.tiles[sp.y][sp.x] = TileType.EMPTY;
       }
@@ -2050,11 +2571,20 @@ export class GameSimulation {
       bp.botLoopRecoveryMs = 0;
       bp.botTurnCommitMs = 0;
       bp.botObjective = undefined;
+      bp.respawnTimerMs = 0;
+      bp.ctfCaptures = 0;
+      bp.ctfReturns = 0;
       bp.floorLevel = 0;
       bp.accessVisualOffsetPx = 0;
       bp.x = sp.x * TILE_SIZE + (TILE_SIZE - bp.width) / 2;
       bp.y = sp.y * TILE_SIZE + (TILE_SIZE - bp.height) / 2;
-      bp.dir = sp.y > generated.height / 2 ? 'up' : 'down';
+      bp.dir = isCtfMode
+        ? bp.team === 'beta'
+          ? 'left'
+          : 'right'
+        : sp.y > generated.height / 2
+          ? 'up'
+          : 'down';
       bp.visionAngle = directionToAngle(bp.dir);
       bp.isMoving = false;
       bp.isDashing = false;
@@ -2099,24 +2629,28 @@ export class GameSimulation {
     this.boss = null;
     this.survivalWaveSpawnPending = false;
 
-    this.items = generated.itemSpawns.map((sp) => ({
-      id: `item_${this.nextIdCounter++}`,
-      gx: sp.gx,
-      gy: sp.gy,
-      powerupId: sp.powerupId,
-      bobPhase: Math.random() * Math.PI * 2,
-    }));
+    this.items = isBr || isCtfMode
+      ? []
+      : generated.itemSpawns.map((sp) => ({
+          id: `item_${this.nextIdCounter++}`,
+          gx: sp.gx,
+          gy: sp.gy,
+          powerupId: sp.powerupId,
+          bobPhase: Math.random() * Math.PI * 2,
+        }));
 
-    this.trampolines = (generated.trampolines || [])
-      .filter((t) => !this.hazardBlockedKeys.has(`${t.gx},${t.gy}`) && !this.voidMask[t.gy]?.[t.gx])
-      .map((t, idx) => ({
-        id: `trampoline_${level}_${idx}_${this.nextIdCounter++}`,
-        floorLevel: 0,
-        gx: t.gx,
-        gy: t.gy,
-        phase: 'normal',
-        phaseTimerMs: 0,
-      }));
+    this.trampolines = isCtfMode
+      ? []
+      : (generated.trampolines || [])
+          .filter((t) => !this.hazardBlockedKeys.has(`${t.gx},${t.gy}`) && !this.voidMask[t.gy]?.[t.gx])
+          .map((t, idx) => ({
+            id: `trampoline_${level}_${idx}_${this.nextIdCounter++}`,
+            floorLevel: 0,
+            gx: t.gx,
+            gy: t.gy,
+            phase: 'normal',
+            phaseTimerMs: 0,
+          }));
 
     const mechanicBlockedTiles: GridPoint[] = [];
     for (let gy = 0; gy < generated.height; gy++) {
@@ -2128,7 +2662,10 @@ export class GameSimulation {
     }
     const hasCustomConveyors = Boolean(activeMap && Array.isArray(activeMap.conveyors) && activeMap.conveyors.length > 0);
     const hasCustomTraps = Boolean(activeMap && Array.isArray(activeMap.traps) && activeMap.traps.length > 0);
-    if (hasCustomConveyors || hasCustomTraps) {
+    if (isCtfMode) {
+      this.conveyors = [];
+      this.traps = [];
+    } else if (hasCustomConveyors || hasCustomTraps) {
       this.conveyors = (activeMap?.conveyors ?? []).map((b, idx) => ({
         id: `custom_belt_${level}_${idx}`,
         floorLevel: 0,
@@ -2137,16 +2674,29 @@ export class GameSimulation {
         dir: b.dir,
         speedPxPerSec: b.speedPxPerSec ?? 112,
       }));
-      this.traps = (activeMap?.traps ?? []).map((t, idx) => ({
-        id: `custom_trap_${level}_${idx}`,
-        floorLevel: 0,
-        gx: t.gx,
-        gy: t.gy,
-        kind: t.kind,
-        phase: 'armed' as const,
-        timerMs: 0,
-        hitEntityIds: new Set<string>(),
-      }));
+      this.traps = (activeMap?.traps ?? [])
+        .filter((t) => isValidPressureTrapKind(t.kind))
+        .map((t, idx) => {
+          const meta = getTrapMetaSafe(t.kind);
+          return {
+            id: `custom_trap_${level}_${idx}`,
+            floorLevel: 0,
+            gx: t.gx,
+            gy: t.gy,
+            kind: t.kind,
+            phase: 'armed' as const,
+            timerMs: getPeriodicTrapStartTimerMs(meta, idx),
+            hitEntityIds: new Set<string>(),
+            ...(t.dir ? { dir: t.dir } : {}),
+            ...(t.kind === 'gravity_well' ? { activeState: idx % 2 === 0 } : {}),
+          };
+        });
+      // Link custom swap_portal pairs in order
+      const customPortals = this.traps.filter((tr) => tr.kind === 'swap_portal');
+      for (let i = 0; i + 1 < customPortals.length; i += 2) {
+        customPortals[i].linkedId = customPortals[i + 1].id;
+        customPortals[i + 1].linkedId = customPortals[i].id;
+      }
     } else {
       const mechanics = generateArenaMechanics({
         seed,
@@ -2162,6 +2712,24 @@ export class GameSimulation {
       this.conveyors = mechanics.conveyors;
       this.traps = mechanics.traps;
     }
+    this.trapProjectiles = [];
+    this.bushRustleAlertCooldownMs.clear();
+    // Detect doorway choke-point blocks between walls for breakable wooden room doors
+    this.roomDoors.clear();
+    if (!isCtfMode && (isBr || generated.width >= 21)) {
+      for (let gy = 2; gy < generated.height - 2; gy++) {
+        for (let gx = 2; gx < generated.width - 2; gx++) {
+          if (this.tiles[gy]?.[gx] !== TileType.BLOCK) continue;
+          const wallLR = this.tiles[gy]?.[gx - 1] === TileType.WALL && this.tiles[gy]?.[gx + 1] === TileType.WALL;
+          const wallUD = this.tiles[gy - 1]?.[gx] === TileType.WALL && this.tiles[gy + 1]?.[gx] === TileType.WALL;
+          const openUD = this.tiles[gy - 1]?.[gx] === TileType.EMPTY && this.tiles[gy + 1]?.[gx] === TileType.EMPTY;
+          const openLR = this.tiles[gy]?.[gx - 1] === TileType.EMPTY && this.tiles[gy]?.[gx + 1] === TileType.EMPTY;
+          if ((wallLR && openUD) || (wallUD && openLR)) {
+            this.roomDoors.add(`${gx},${gy}`);
+          }
+        }
+      }
+    }
     this.bossTelegraphs = [];
     this.conveyorCarryStates.clear();
     this.conveyorSparkCooldownMs.clear();
@@ -2170,16 +2738,18 @@ export class GameSimulation {
     this.playerMinecartDesiredDir.clear();
     this.cartRamCooldownMs.clear();
     const hasVoidCutouts = this.voidMask.some((row) => row.some(Boolean));
-    const trackNet = activeMap
-      ? buildCustomMinecartTrackNetwork(activeMap.rails, activeMap.tiles)
-      : (generated.shape && generated.shape !== 'rect') || hasVoidCutouts
-        ? { rails: [], spawnRails: [] }
-        : generateMinecartTrackNetwork({
-            width: generated.width,
-            height: generated.height,
-            isBoss: this.currentIsBoss,
-            level,
-          });
+    const trackNet = isCtfMode
+      ? { rails: [], spawnRails: [] }
+      : activeMap
+        ? buildCustomMinecartTrackNetwork(activeMap.rails, activeMap.tiles)
+        : (generated.shape && generated.shape !== 'rect') || hasVoidCutouts
+          ? { rails: [], spawnRails: [] }
+          : generateMinecartTrackNetwork({
+              width: generated.width,
+              height: generated.height,
+              isBoss: this.currentIsBoss,
+              level,
+            });
     this.rails = trackNet.rails;
     this.railMap = buildRailMap(this.rails);
     // Minecarts now appear strictly as mounts summoned with [E] while standing on rails.
@@ -2198,31 +2768,46 @@ export class GameSimulation {
       for (let i = 0; i < seed.length; i++) {
         seedNum = Math.imul(seedNum ^ seed.charCodeAt(i), 16777619) >>> 0;
       }
-      this.activeMapProps = autoDecorateMap(
-        {
-          name: activeMap?.name ?? `stage-${level}`,
-          width: generated.width,
-          height: generated.height,
-          tiles: this.tiles,
-          floorTiles: this.floorSprites,
-          platformOverlays: this.platformOverlays,
-          edgeStairs: this.edgeStairs,
-          voidMask: this.voidMask,
-          rails: this.rails.map((r) => ({ gx: r.gx, gy: r.gy, kind: 'straight', rotation: 0 })),
-          customSpawns: spawns,
-          wallTheme: this.wallTheme,
-          wallThemes: this.wallThemes,
-          floorTheme: this.floorTheme,
-          floorThemes: this.floorThemes,
-        },
-        seedNum,
-        {
-          density: 'medium',
-          layerScope: 'all',
+      const mapDecoInput = {
+        name: activeMap?.name ?? `stage-${level}`,
+        width: generated.width,
+        height: generated.height,
+        tiles: this.tiles,
+        floorTiles: this.floorSprites,
+        platformOverlays: this.platformOverlays,
+        edgeStairs: this.edgeStairs,
+        voidMask: this.voidMask,
+        rails: this.rails.map((r) => ({ gx: r.gx, gy: r.gy, kind: 'straight' as const, rotation: 0 as const })),
+        customSpawns: spawns,
+        wallTheme: this.wallTheme,
+        wallThemes: this.wallThemes,
+        floorTheme: this.floorTheme,
+        floorThemes: this.floorThemes,
+      };
+      const baseProps = autoDecorateMap(mapDecoInput, seedNum, {
+        density: isBattleRoyale || isCtfMode ? 'low' : 'medium',
+        layerScope: 'all',
+        blockedCells: decoBlockedCells,
+        includeTeamFlags: isPvpMode && !isBattleRoyale && !isCtfMode,
+      });
+      if (isBattleRoyale) {
+        // Keep atmospheric wall ornaments while freeing walkable tiles for ~90% tactical bush cover
+        const wallProps = baseProps.filter((p) => MAP_PROPS_CATALOG[p.kind]?.layer === 'wall');
+        const usedKeys = new Set<string>(wallProps.map((p) => `${p.gx},${p.gy}`));
+        const brBushes = generateStealthVegetationPatchProps(mapDecoInput, seedNum + 1337, {
+          existingUsed: usedKeys,
           blockedCells: decoBlockedCells,
-          includeTeamFlags: isPvpMode,
-        }
-      );
+          targetRatio: 0.9,
+          maxCount: generated.width * generated.height,
+          denseFill: true,
+          allowCorridorsAndAllSurfaces: true,
+          preferBushChance: 0.86,
+          spawnClearRadius: 0,
+        });
+        this.activeMapProps = [...wallProps, ...brBushes];
+      } else {
+        this.activeMapProps = baseProps;
+      }
     }
     this.combatDecals = [];
     this.propRuntimeStates = createPropRuntimeStates(this.activeMapProps);
@@ -2241,7 +2826,7 @@ export class GameSimulation {
     if (isPvpMode) {
       this.enemies = [];
       this.boss = null;
-      if (this.mechanicToggles.skullsEnabled) {
+      if (!isCtfMode && this.mechanicToggles.skullsEnabled) {
         const midX = Math.floor(generated.width / 2);
         const midY = Math.floor(generated.height / 2);
         const skullCandidates: GridPoint[] = [
@@ -2653,6 +3238,17 @@ export class GameSimulation {
       this.p2DirOrder.push(mappedP2);
     }
 
+    if (this.brState?.spectator.active && !wasDown) {
+      if (code === 'ArrowLeft' || code === 'KeyA') {
+        this.cycleSpectatorTarget(-1);
+        return;
+      }
+      if (code === 'ArrowRight' || code === 'KeyD') {
+        this.cycleSpectatorTarget(1);
+        return;
+      }
+    }
+
     if (!wasDown) {
       if (code === 'Space' || code === 'KeyZ') {
         this.triggerPrimaryAction();
@@ -2671,6 +3267,11 @@ export class GameSimulation {
         this.detonateRemoteBombs();
       } else if ((code === 'KeyV' || code === 'KeyL') && !isInputTarget) {
         this.deployLineBombForPlayer(this.player);
+      } else if (code === 'KeyG' && !isInputTarget) {
+        this.deployEquippedTrap(this.player);
+      } else if (code === 'Comma' && !isInputTarget && this.isLocalP2Active()) {
+        const p2 = this.players.find((p) => p.controlSlot === 'local2' && !p.isDead && !p.isDowned);
+        if (p2) this.deployEquippedTrap(p2);
       } else if (code === 'Digit1' && !isInputTarget) {
         this.selectBombVariant('classic');
       } else if (code === 'Digit2' && !isInputTarget) {
@@ -2799,12 +3400,12 @@ export class GameSimulation {
     tickPropRuntimeStates(this.propRuntimeStates, dtMs);
     this.shakeTrauma = Math.max(0, this.shakeTrauma - dtSec * 2.2);
 
-    // Timed competitive matches (FFA & 2v2, respects custom ruleset duration)
+    // Timed competitive matches (FFA & 2v2 only; Battle Royale ends by storm/elimination)
     const modeDef = getGameModeDef(this.gameMode);
     const activeDurationMs = this.activeRuleset
       ? this.activeRuleset.matchDurationSec * 1000
       : modeDef.matchDurationMs;
-    if (activeDurationMs > 0) {
+    if (this.sessionPolicy.endsOnTimer && this.gameMode !== 'battleroyale' && activeDurationMs > 0) {
       this.matchTimeLeftMs = Math.max(0, this.matchTimeLeftMs - dtMs);
       if (this.matchTimeLeftMs <= 0) {
         this.finishTimedMatch();
@@ -2839,6 +3440,27 @@ export class GameSimulation {
       }
     }
 
+    // Battle Royale pre-match 3-2-1 drop countdown
+    if (this.gameMode === 'battleroyale' && this.brState && this.brState.startCountdownMs > 0) {
+      this.brState.startCountdownMs = Math.max(0, this.brState.startCountdownMs - dtMs);
+      this.updateFloaters(dtMs);
+      this.hudThrottleMs += dtMs;
+      if (this.hudThrottleMs >= 100 || this.brState.startCountdownMs <= 0) {
+        this.hudThrottleMs = 0;
+        this.emitHud(this.brState.startCountdownMs <= 0);
+      }
+      if (this.brState.startCountdownMs <= 0) {
+        audioController.playSfx('exit');
+        this.callbacks.onToast({
+          icon: '★',
+          name: '¡BATTLE ROYALE INICIADO!',
+          desc: '8 Bombers · ¡Sobreviví a la tormenta!',
+          color: '#e879f9',
+        });
+      }
+      return;
+    }
+
     this.updateAllPlayers(simDtMs, simDtSec);
     this.updateMinecarts(simDtMs);
     this.updateAllPets(simDtMs, simDtSec);
@@ -2861,7 +3483,15 @@ export class GameSimulation {
       this.deathCooldownMs = 450;
     }
 
-    // The collapse loop is disabled for all game modes; its implementation is retained below for future reuse.
+    if (this.gameMode === 'battleroyale' && this.brState && this.deathCooldownMs <= 0) {
+      this.updateBattleRoyale(simDtMs);
+      this.updateBrLooseMounts(simDtMs, simDtSec);
+    }
+
+    if (this.gameMode === 'ctf4v4' && this.ctfState && this.deathCooldownMs <= 0) {
+      this.updateCtfMatch(simDtMs);
+    }
+
     if (this.deathCooldownMs <= 0) {
       if (this.gameMode === 'survival') {
         this.updateSurvivalWaveState(simDtMs);
@@ -2895,7 +3525,92 @@ export class GameSimulation {
     }
   }
 
+  private updateCtfMatch(dtMs: number): void {
+    const ctf = this.ctfState;
+    if (!ctf) return;
+    const step = stepCtfMatchState(ctf, this.players, dtMs, TILE_SIZE);
+    this.teamScores = { ...ctf.captures };
+
+    for (const ev of step.events) {
+      if (ev.kind === 'pickup') {
+        const flagColor = ev.flagTeam === 'alpha' ? '#38bdf8' : '#fb7185';
+        const px = (ev.gx + 0.5) * TILE_SIZE;
+        const py = (ev.gy + 0.5) * TILE_SIZE;
+        audioController.playSfx('pickup');
+        this.renderer.spawnRingPx(px, py, flagColor, 46, 0.35);
+        this.renderer.spawnBurstPx(px, py, flagColor, 14, 1.0);
+        this.spawnFloater('¡BANDERA ROBADA!', px, py - 14, flagColor);
+        const carrier = this.players.find((p) => p.id === ev.playerId);
+        if (carrier) this.addScoreForPlayer(carrier, 40);
+        this.callbacks.onToast({
+          icon: '⚑',
+          name: `${ev.team === 'alpha' ? 'AZUL' : 'ROJO'} ROBÓ LA BANDERA`,
+          desc: `${ev.playerName} lleva la bandera ${ev.flagTeam === 'alpha' ? 'Azul' : 'Roja'}`,
+          color: ev.team === 'alpha' ? '#38bdf8' : '#fb7185',
+        });
+      } else if (ev.kind === 'return') {
+        const flagColor = ev.flagTeam === 'alpha' ? '#38bdf8' : '#fb7185';
+        const px = (ev.gx + 0.5) * TILE_SIZE;
+        const py = (ev.gy + 0.5) * TILE_SIZE;
+        audioController.playSfx('reward');
+        this.renderer.spawnRingPx(px, py, flagColor, 44, 0.32);
+        this.spawnFloater('¡RECUPERADA!', px, py - 14, flagColor);
+        const rescuer = this.players.find((p) => p.id === ev.playerId);
+        if (rescuer) {
+          rescuer.ctfReturns = (rescuer.ctfReturns ?? 0) + 1;
+          this.addScoreForPlayer(rescuer, 75);
+        }
+        this.callbacks.onToast({
+          icon: '↩',
+          name: `BANDERA ${ev.flagTeam === 'alpha' ? 'AZUL' : 'ROJA'} RECUPERADA`,
+          desc: `${ev.playerName} devolvió la bandera a su base`,
+          color: flagColor,
+        });
+      } else if (ev.kind === 'auto_return') {
+        const flagColor = ev.flagTeam === 'alpha' ? '#38bdf8' : '#fb7185';
+        const px = (ev.gx + 0.5) * TILE_SIZE;
+        const py = (ev.gy + 0.5) * TILE_SIZE;
+        this.renderer.spawnRingPx(px, py, flagColor, 38, 0.3);
+        this.spawnFloater('BANDERA EN BASE', px, py - 12, flagColor);
+      } else if (ev.kind === 'capture') {
+        const scoreColor = ev.scoringTeam === 'alpha' ? '#38bdf8' : '#fb7185';
+        const basePt = ev.scoringTeam === 'alpha' ? this.ctfBases?.alphaBase : this.ctfBases?.betaBase;
+        const px = ((basePt?.x ?? 14) + 0.5) * TILE_SIZE;
+        const py = ((basePt?.y ?? 7) + 0.5) * TILE_SIZE;
+        audioController.playSfx('reward');
+        this.renderer.spawnRingPx(px, py, scoreColor, 68, 0.42);
+        this.renderer.spawnBurstPx(px, py, '#fbbf24', 24, 1.25);
+        this.spawnFloater('¡CAPTURA!', px, py - 16, '#fbbf24');
+        const scorer = this.players.find((p) => p.id === ev.playerId);
+        if (scorer) {
+          scorer.ctfCaptures = (scorer.ctfCaptures ?? 0) + 1;
+          this.addScoreForPlayer(scorer, 250);
+        }
+        this.callbacks.onToast({
+          icon: '★',
+          name: `¡CAPTURA ${ev.scoringTeam === 'alpha' ? 'AZUL' : 'ROJO'}!`,
+          desc: `${ev.playerName} anotó · Azul ${ev.capturesAlpha} - ${ev.capturesBeta} Rojo`,
+          color: scoreColor,
+        });
+      }
+    }
+
+    if (step.events.length > 0) {
+      this.emitHud(true);
+    }
+
+    if (step.winnerTeam) {
+      const outcome = resolveCtfWinner(ctf, this.players, false);
+      this.pendingVictory = outcome.victory;
+      this.pendingDeathCause = outcome.causeLabel;
+      this.lastWinnerBannerLabel = outcome.bannerLabel;
+      this.deathCooldownMs = 850;
+      this.emitHud(true);
+    }
+  }
+
   private finishTimedMatch(): void {
+    if (this.gameMode === 'battleroyale' || this.gameMode === 'ctf4v4') return;
     if (this.gameMode === 'teams2v2') {
       const outcome = resolveTeams2v2Winner(this.players, this.teamScores, true);
       this.pendingVictory = outcome.victory;
@@ -3281,8 +3996,66 @@ export class GameSimulation {
       return (dx === 0 && dy <= b.range) || (dy === 0 && dx <= b.range);
     });
 
-    // Emerald passive magnet (collects revealed items within radius when healthy)
-    if (pet.status === 'healthy' && bonuses.magnetRadiusTiles > 0) {
+    // Battle Royale transport-only mounts: ride stamina drains while mounted; bucks off & flees with own HP!
+    if (pet.brTransportOnly) {
+      pet.dangerAlert = this.bombs.some((b) => {
+        if (b.state === 'CARRIED' || b.timerMs > 1050) return false;
+        const refGx = Math.floor(((pet.mounted ? p.x : pet.x) + 16) / TILE_SIZE);
+        const refGy = Math.floor(((pet.mounted ? p.y : pet.y) + 16) / TILE_SIZE);
+        const dx = Math.abs(b.gx - refGx);
+        const dy = Math.abs(b.gy - refGy);
+        return (dx === 0 && dy <= b.range) || (dy === 0 && dx <= b.range);
+      });
+      const maxStamina = pet.maxStaminaMs ?? BR_MOUNT_MAX_RIDE_MS;
+      if (pet.mounted && pet.status === 'healthy' && !pet.fleeing) {
+        pet.staminaMs = Math.max(0, (pet.staminaMs ?? maxStamina) - dtMs);
+        pet.x = p.x;
+        pet.y = p.y;
+        pet.dir = p.dir;
+        pet.isMoving = p.isMoving;
+        pet.walkCycle = p.walkCycle;
+        p.mount = 'beast';
+        if (pet.staminaMs <= 0) {
+          pet.mounted = false;
+          pet.fleeing = true;
+          pet.fleeTimerMs = BR_MOUNT_FLEE_LIFE_MS;
+          pet.maxFleeTimerMs = BR_MOUNT_FLEE_LIFE_MS;
+          pet.hp = pet.hp ?? BR_MOUNT_MAX_HP;
+          pet.maxHp = pet.maxHp ?? BR_MOUNT_MAX_HP;
+          pet.invincibleTimerMs = 500;
+          pet.dir = OPPOSITE_DIR[p.dir];
+          pet.x = p.x;
+          pet.y = p.y;
+          p.mount = null;
+          p.mountTransition = createMountTransitionState('dismount', p.dir);
+          this.brLooseMounts.push(pet);
+          p.pet = null;
+          this.petOwnerTiles.delete(ownerKey);
+          this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, def.accentColor, 14, 1.0);
+          this.spawnFloater('¡SE CANSÓ Y HUYE!', p.x + p.width / 2, p.y - 10, '#fbbf24');
+          if (isHuman) {
+            audioController.playSfx('dash');
+            this.callbacks.onToast({
+              icon: '🐾',
+              name: `${def.name.toUpperCase()} SE ESCAPÓ`,
+              desc: 'Pasaste demasiado tiempo montado. Ahora corre libre con vida propia.',
+              color: '#fbbf24',
+            });
+          }
+          if (p === this.player) {
+            this.emitHud(true);
+          }
+        }
+        return;
+      }
+      // Recover stamina gently while walking on foot alongside owner
+      if (!pet.mounted && !pet.fleeing && pet.status === 'healthy') {
+        pet.staminaMs = Math.min(maxStamina, (pet.staminaMs ?? maxStamina) + dtMs * 0.65);
+      }
+    }
+
+    // Emerald passive magnet (collects revealed items within radius when healthy; disabled for BR transport mounts)
+    if (!pet.brTransportOnly && pet.status === 'healthy' && bonuses.magnetRadiusTiles > 0) {
       const magPx = bonuses.magnetRadiusTiles * TILE_SIZE;
       for (let i = this.items.length - 1; i >= 0; i--) {
         const item = this.items[i];
@@ -3389,11 +4162,15 @@ export class GameSimulation {
         bombRange = 1;
       }
     }
+    if ((p.crumbleSlowTimerMs ?? 0) > 0) {
+      speed = Math.max(1.2, +(speed * 0.5).toFixed(2));
+    }
     return {
       ...base,
       maxBombs,
       bombRange,
       speed,
+      canKick: this.gameMode === 'battleroyale' ? false : base.canKick,
       hasTempShield,
     };
   }
@@ -3435,6 +4212,50 @@ export class GameSimulation {
         if (bp.defeatTimerMs && bp.defeatTimerMs > 0) {
           bp.defeatTimerMs = Math.max(0, bp.defeatTimerMs - dtMs);
         }
+        if (this.gameMode === 'ctf4v4' && this.ctfBases && this.deathCooldownMs <= 0) {
+          bp.respawnTimerMs = Math.max(0, (bp.respawnTimerMs ?? 0) - dtMs);
+          if (bp.respawnTimerMs <= 0) {
+            const baseSpawns =
+              bp.team === 'beta' ? this.ctfBases.betaSpawns : this.ctfBases.alphaSpawns;
+            const slotIdx = Math.max(0, (bp.spawnCornerIndex ?? 0) % Math.max(1, baseSpawns.length));
+            const sp = baseSpawns[slotIdx] ?? baseSpawns[0];
+            if (sp) {
+              if (this.tiles[sp.y]?.[sp.x] === TileType.BLOCK && !this.voidMask[sp.y]?.[sp.x]) {
+                this.tiles[sp.y][sp.x] = TileType.EMPTY;
+              }
+              bp.isDead = false;
+              bp.defeatTimerMs = 0;
+              bp.respawnTimerMs = 0;
+              bp.livesLeft = 99;
+              applyCtfClassLoadout(bp, bp.ctfClassId ?? 'tactician');
+              bp.x = sp.x * TILE_SIZE + (TILE_SIZE - bp.width) / 2;
+              bp.y = sp.y * TILE_SIZE + (TILE_SIZE - bp.height) / 2;
+              bp.dir = bp.team === 'beta' ? 'left' : 'right';
+              bp.visionAngle = directionToAngle(bp.dir);
+              bp.isMoving = false;
+              bp.isDashing = false;
+              bp.isJumping = false;
+              bp.jumpProgress = 0;
+              bp.dashEnergy = bp.maxDashEnergy;
+              bp.carryingBombId = null;
+              bp.actionAnim = null;
+              bp.isInvincible = true;
+              bp.invincibleTimerMs = CTF_RESPAWN_INVINCIBLE_MS;
+              bp.hitFlashMs = 0;
+              bp.botObjective = undefined;
+              const rx = bp.x + bp.width / 2;
+              const ry = bp.y + bp.height / 2;
+              const teamColor = bp.team === 'beta' ? '#fb7185' : '#38bdf8';
+              this.renderer.spawnRingPx(rx, ry, teamColor, 40, 0.3);
+              this.renderer.spawnBurstPx(rx, ry, teamColor, 12, 0.9);
+              this.spawnFloater('¡REAPARICIÓN!', rx, bp.y - 10, teamColor);
+              if (bp === this.player) {
+                audioController.playSfx('dash');
+              }
+              this.emitHud(true);
+            }
+          }
+        }
         continue;
       }
 
@@ -3467,7 +4288,7 @@ export class GameSimulation {
           if (bp.reviveProgressMs >= 1500) {
             bp.isDowned = false;
             bp.reviveProgressMs = 0;
-            bp.health = Math.max(2, Math.ceil(bp.maxHealth * 0.65));
+            bp.health = Math.max(1, bp.maxHealth);
             bp.isInvincible = true;
             bp.invincibleTimerMs = 1800;
             audioController.playSfx('reward');
@@ -3552,6 +4373,18 @@ export class GameSimulation {
     p.hitFlashMs = Math.max(0, p.hitFlashMs - dtMs);
     p.actionAnim = stepPlayerActionAnim(p.actionAnim, dtMs);
     p.mountTransition = stepMountTransitionState(p.mountTransition, dtMs);
+    if (p.snaredTimerMs && p.snaredTimerMs > 0) p.snaredTimerMs = Math.max(0, p.snaredTimerMs - dtMs);
+    if (p.crumbleSlowTimerMs && p.crumbleSlowTimerMs > 0) {
+      p.crumbleSlowTimerMs = Math.max(0, p.crumbleSlowTimerMs - dtMs);
+    }
+    if (p.silencedTimerMs && p.silencedTimerMs > 0) p.silencedTimerMs = Math.max(0, p.silencedTimerMs - dtMs);
+    if (p.fogDebuffMs && p.fogDebuffMs > 0) p.fogDebuffMs = Math.max(0, p.fogDebuffMs - dtMs);
+    if (p.trapPortalCooldownMs && p.trapPortalCooldownMs > 0) {
+      p.trapPortalCooldownMs = Math.max(0, p.trapPortalCooldownMs - dtMs);
+    }
+    if (p.trapImmunityMs && p.trapImmunityMs > 0) {
+      p.trapImmunityMs = Math.max(0, p.trapImmunityMs - dtMs);
+    }
 
     if (p.invincibleTimerMs > 0) {
       p.invincibleTimerMs -= dtMs;
@@ -3629,7 +4462,15 @@ export class GameSimulation {
       }
     }
 
-    if (primaryDir) p.dir = primaryDir;
+    if ((p.snaredTimerMs ?? 0) > 0) {
+      p.isMoving = false;
+      if (primaryDir) p.dir = primaryDir;
+      p.visionAngle = stepAngleToward(p.visionAngle, directionToAngle(p.dir), dtSec * 20);
+      return;
+    }
+
+    const effectiveMoveDir: Direction | null = p.iceSlideDir ?? primaryDir;
+    if (effectiveMoveDir) p.dir = effectiveMoveDir;
     p.visionAngle = stepAngleToward(p.visionAngle, directionToAngle(p.dir), dtSec * 20);
 
     const effective = this.getPlayerEffectiveMoveStats(p);
@@ -3639,17 +4480,17 @@ export class GameSimulation {
     const currentFloorLevel = (p.floorLevel ?? 0) as FloorLevel;
     const movementBombs = this.bombs.filter((bomb) => (bomb.floorLevel ?? 0) === currentFloorLevel);
     const ignoreBombIds = new Set<string>();
+    const bombOverlapInset = 2;
     for (const bomb of movementBombs) {
-      if (bomb.passThroughOwners.includes(ownerTag) || bomb.passThroughOwners.includes('player')) {
-        const bx = bomb.gx * TILE_SIZE;
-        const by = bomb.gy * TILE_SIZE;
-        const overlaps =
-          p.x < bx + TILE_SIZE - 4 && p.x + p.width > bx + 4 && p.y < by + TILE_SIZE - 4 && p.y + p.height > by + 4;
-        if (overlaps) {
-          ignoreBombIds.add(bomb.id);
-        } else {
-          bomb.passThroughOwners = bomb.passThroughOwners.filter((o) => o !== ownerTag && o !== 'player');
+      if (bomb.state === 'CARRIED' || bomb.state === 'THROWN') continue;
+      if (doesRectOverlapTile(p.x, p.y, p.width, p.height, bomb.gx, bomb.gy, bombOverlapInset)) {
+        // Any Bomberman currently overlapping a bomb tile may exit or turn freely to flee.
+        ignoreBombIds.add(bomb.id);
+        if (!bomb.passThroughOwners.includes(ownerTag)) {
+          bomb.passThroughOwners.push(ownerTag);
         }
+      } else if (bomb.passThroughOwners.includes(ownerTag) || bomb.passThroughOwners.includes('player')) {
+        bomb.passThroughOwners = bomb.passThroughOwners.filter((o) => o !== ownerTag && o !== 'player');
       }
     }
 
@@ -3677,7 +4518,7 @@ export class GameSimulation {
         : barrierRects.length > 0
           ? barrierRects
           : botEnemyBlockers;
-    const moveVec = primaryDir ? DIR_VECTOR[primaryDir] : { dx: 0, dy: 0 };
+    const moveVec = effectiveMoveDir ? DIR_VECTOR[effectiveMoveDir] : { dx: 0, dy: 0 };
     let res = movePlayerWithCornerAssist({
       tiles: movementTiles,
       x: p.x,
@@ -3724,6 +4565,16 @@ export class GameSimulation {
 
     p.x = res.x;
     p.y = res.y;
+    for (const bomb of movementBombs) {
+      if (bomb.state === 'CARRIED' || bomb.state === 'THROWN') continue;
+      if (doesRectOverlapTile(p.x, p.y, p.width, p.height, bomb.gx, bomb.gy, bombOverlapInset)) {
+        if (!bomb.passThroughOwners.includes(ownerTag)) {
+          bomb.passThroughOwners.push(ownerTag);
+        }
+      } else if (bomb.passThroughOwners.includes(ownerTag) || bomb.passThroughOwners.includes('player')) {
+        bomb.passThroughOwners = bomb.passThroughOwners.filter((o) => o !== ownerTag && o !== 'player');
+      }
+    }
     const targetLiftPx =
       activeFloorLevel === 0
         ? this.terrainBarriers.getElevationLiftPxAtPixel(p.x + p.width / 2, p.y + p.height / 2)
@@ -3766,7 +4617,31 @@ export class GameSimulation {
         if (fxFloor === 0 && this.propRuntimeStates.size > 0) {
           const stepGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
           const stepGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
-          rustlePropsNearEntity(this.propRuntimeStates, stepGx, stepGy, p.dir);
+          const rustled = rustlePropsNearEntity(this.propRuntimeStates, stepGx, stepGy, p.dir);
+          // Subtle tactical leaf-ripple alert when a rival moves nearby foliage
+          if (rustled && p !== this.player && !this.player.isDead) {
+            const pCx = p.x + p.width * 0.5;
+            const pCy = p.y + p.height * 0.5;
+            const distToLocal = Math.hypot(
+              pCx - (this.player.x + this.player.width * 0.5),
+              pCy - (this.player.y + this.player.height * 0.5)
+            );
+            const cd = this.bushRustleAlertCooldownMs.get(ownerTag) ?? 0;
+            if (distToLocal <= TILE_SIZE * 7.5 && distToLocal >= TILE_SIZE * 0.8 && cd <= 0) {
+              this.bushRustleAlertCooldownMs.set(ownerTag, 900);
+              this.renderer.spawnRingPx(pCx, pCy, 'rgba(163,230,53,0.85)', 36, 0.42, fxFloor);
+            }
+          }
+        }
+      }
+      if (p.iceSlideDir) {
+        const curGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
+        const curGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+        const stillOnIce = this.traps.some(
+          (tr) => !tr.destroyed && tr.kind === 'ice_slide' && areOnSameFloor(tr.floorLevel, fxFloor) && tr.gx === curGx && tr.gy === curGy
+        );
+        if (!res.moved || !stillOnIce) {
+          p.iceSlideDir = null;
         }
       }
       if (res.slidCorner && cornerSparkCd <= 0) {
@@ -3783,7 +4658,13 @@ export class GameSimulation {
       }
     }
 
-    if (res.hitBomb && res.hitBombDir && effective.canKick) {
+    if (
+      res.hitBomb &&
+      res.hitBombDir &&
+      this.gameMode !== 'battleroyale' &&
+      effective.canKick &&
+      (p.silencedTimerMs ?? 0) <= 0
+    ) {
       const b = res.hitBomb;
       const vec = DIR_VECTOR[res.hitBombDir];
       const nextGx = b.gx + vec.dx;
@@ -3829,13 +4710,124 @@ export class GameSimulation {
       if (!areOnSameFloor(exp.floorLevel, floorLevel)) continue;
       for (const c of exp.cells) danger.add(`${c.gx},${c.gy}`);
     }
+    if (this.brState && floorLevel === 0) {
+      for (const m of this.brState.meteors) {
+        danger.add(`${m.gx},${m.gy}`);
+        for (let r = 1; r <= m.blastRange; r++) {
+          danger.add(`${m.gx + r},${m.gy}`);
+          danger.add(`${m.gx - r},${m.gy}`);
+          danger.add(`${m.gx},${m.gy + r}`);
+          danger.add(`${m.gx},${m.gy - r}`);
+        }
+      }
+      for (const fb of this.brCollapse.fallingBlocks) {
+        danger.add(`${fb.gx},${fb.gy}`);
+      }
+    }
+    const trapDangers = getTrapDangerSet(this.traps, floorLevel, floorTiles);
+    trapDangers.forEach((k) => danger.add(k));
+    const projDangers = getTrapProjectileDangerSet(this.trapProjectiles, floorLevel, floorTiles);
+    projDangers.forEach((k) => danger.add(k));
+    return danger;
+  }
+
+  private getBotPerceivedDangerSet(floorLevel: FloorLevel, bot: PlayerState): Set<string> {
+    const danger = new Set<string>();
+    const floorTiles = this.getTilesForFloorLevel(floorLevel);
+    const botOwnerTag = bot.id || 'bot';
+    for (const b of this.bombs) {
+      if (!areOnSameFloor(b.floorLevel, floorLevel) || b.state === 'CARRIED') continue;
+      const isOwnBomb = b.owner === 'player' && (b.ownerPlayerId ?? 'p1') === botOwnerTag;
+      if (b.owner === 'player') {
+        const harmsBot = shouldHarmTargetInMode({
+          mode: this.gameMode,
+          attackerPlayerId: b.ownerPlayerId,
+          attackerTeam: b.ownerTeam,
+          targetPlayer: bot,
+          friendlyFireOverride: this.activeRuleset?.friendlyFire,
+        });
+        if (!harmsBot) continue;
+      }
+      const isImmediateThreat =
+        isOwnBomb ||
+        b.manualTrigger ||
+        b.state === 'THROWN' ||
+        Math.abs(b.vx) > 1 ||
+        Math.abs(b.vy) > 1 ||
+        b.timerMs <= 1350;
+      if (!isImmediateThreat) continue;
+      const cells = computeBombExplosionCells(
+        floorTiles,
+        b.gx,
+        b.gy,
+        b.range,
+        b.variant ?? 'classic'
+      );
+      for (const c of cells) danger.add(`${c.gx},${c.gy}`);
+    }
+    for (const exp of this.explosions) {
+      if (!areOnSameFloor(exp.floorLevel, floorLevel)) continue;
+      if (
+        exp.owner === 'player' &&
+        !shouldHarmTargetInMode({
+          mode: this.gameMode,
+          attackerPlayerId: exp.ownerPlayerId,
+          attackerTeam: exp.ownerTeam,
+          targetPlayer: bot,
+          friendlyFireOverride: this.activeRuleset?.friendlyFire,
+        })
+      ) {
+        continue;
+      }
+      for (const c of exp.cells) danger.add(`${c.gx},${c.gy}`);
+    }
+    if (this.brState && floorLevel === 0) {
+      for (const m of this.brState.meteors) {
+        danger.add(`${m.gx},${m.gy}`);
+        for (let r = 1; r <= m.blastRange; r++) {
+          danger.add(`${m.gx + r},${m.gy}`);
+          danger.add(`${m.gx - r},${m.gy}`);
+          danger.add(`${m.gx},${m.gy + r}`);
+          danger.add(`${m.gx},${m.gy - r}`);
+        }
+      }
+      for (const fb of this.brCollapse.fallingBlocks) {
+        danger.add(`${fb.gx},${fb.gy}`);
+      }
+    }
+    const canTrapHarmBot = (trap: PressureTrap): boolean => {
+      if (!trap.ownerPlayerId) return true;
+      return shouldHarmTargetInMode({
+        mode: this.gameMode,
+        attackerPlayerId: trap.ownerPlayerId,
+        attackerTeam: trap.ownerTeam,
+        targetPlayer: bot,
+        friendlyFireOverride: this.activeRuleset?.friendlyFire,
+      });
+    };
+    const trapDangers = getTrapDangerSet(this.traps, floorLevel, floorTiles, canTrapHarmBot);
+    trapDangers.forEach((k) => danger.add(k));
+    const projDangers = getTrapProjectileDangerSet(
+      this.trapProjectiles,
+      floorLevel,
+      floorTiles,
+      (proj) => {
+        const ownerTrap = this.traps.find((t) => t.id === proj.ownerTrapId);
+        return ownerTrap ? canTrapHarmBot(ownerTrap) : true;
+      }
+    );
+    projDangers.forEach((k) => danger.add(k));
     return danger;
   }
 
   private updateBotPlayer(bot: PlayerState, dtMs: number, dtSec: number): void {
     bot.botCooldownMs = Math.max(0, (bot.botCooldownMs ?? 0) - dtMs);
+    bot.botMinecartCooldownMs = Math.max(0, (bot.botMinecartCooldownMs ?? 0) - dtMs);
+    bot.botAmbushHoldMs = Math.max(0, (bot.botAmbushHoldMs ?? 0) - dtMs);
+    bot.botAmbushCooldownMs = Math.max(0, (bot.botAmbushCooldownMs ?? 0) - dtMs);
     bot.botTurnCommitMs = Math.max(0, (bot.botTurnCommitMs ?? 0) - dtMs);
     bot.botLoopRecoveryMs = Math.max(0, (bot.botLoopRecoveryMs ?? 0) - dtMs);
+    bot.botDangerDelayMs = Math.max(0, (bot.botDangerDelayMs ?? 0) - dtMs);
 
     const botFloorLevel = (bot.floorLevel ?? 0) as FloorLevel;
     const botTiles = this.getTilesForFloorLevel(botFloorLevel);
@@ -3850,11 +4842,37 @@ export class GameSimulation {
     const currentKey = `${gx},${gy}`;
     const ownerTag = bot.id || 'bot';
     const personality = bot.botPersonality ?? getBotPersonalityForPlayerIndex(bot.spawnCornerIndex ?? 0);
-    const dangerSet = this.getDangerousTileSet(botFloorLevel);
-    const inDanger = dangerSet.has(currentKey);
+    const dangerSet = this.getBotPerceivedDangerSet(botFloorLevel, bot);
+    const rawInDanger = dangerSet.has(currentKey);
+    const hasFreshOwnBomb = botBombs.some(
+      (b) =>
+        b.owner === 'player' &&
+        (b.ownerPlayerId ?? 'p1') === ownerTag &&
+        b.fuseTotalMs - b.timerMs <= 160
+    );
+    const wasInDanger = Boolean(bot.botWasInDanger);
+    if (rawInDanger && !wasInDanger && !hasFreshOwnBomb) {
+      bot.botDangerDelayMs =
+        personality === 'hunter' ? 210 :
+        personality === 'tactician' ? 240 : 280;
+    } else if (!rawInDanger || hasFreshOwnBomb) {
+      bot.botDangerDelayMs = 0;
+    }
+    bot.botWasInDanger = rawInDanger;
+    const isReactionDelayed = rawInDanger && (bot.botDangerDelayMs ?? 0) > 0;
+    const inDanger = rawInDanger && !isReactionDelayed;
     if (inDanger) {
       bot.botObjective = undefined;
       bot.botState = 'retreating';
+      if (
+        (bot.snaredTimerMs ?? 0) > 0 &&
+        (bot.silencedTimerMs ?? 0) <= 0 &&
+        bot.dashEnergy >= bot.maxDashEnergy &&
+        !bot.isDashing &&
+        !bot.isJumping
+      ) {
+        this.triggerDashForPlayer(bot);
+      }
     }
 
     const usesDownedRevive = getGameModeDef(this.gameMode).usesDownedRevive;
@@ -3880,9 +4898,15 @@ export class GameSimulation {
           bot.botObjective = undefined;
           bot.botTurnCommitMs = 0;
         } else {
-          let minecartTarget: GridPoint | null = bot.botObjective
-            ? { x: bot.botObjective.objectiveGx, y: bot.botObjective.objectiveGy }
-            : null;
+          const brStorm = this.gameMode === 'battleroyale' && this.brState ? this.brState.storm : null;
+          const isStormPressuredOnCart = Boolean(
+            brStorm && isTileInBotStormRisk(brStorm, gx, gy, 0.4)
+          );
+          let minecartTarget: GridPoint | null = isStormPressuredOnCart && brStorm
+            ? { x: Math.round(brStorm.centerGx), y: Math.round(brStorm.centerGy) }
+            : bot.botObjective
+              ? { x: bot.botObjective.objectiveGx, y: bot.botObjective.objectiveGy }
+              : null;
           if (!minecartTarget) {
             for (const enemy of botEnemies) {
               if (!enemy.dying && enemy.hp > 0) {
@@ -3918,6 +4942,7 @@ export class GameSimulation {
             dangerTiles: dangerSet,
           });
           if (mcDecision.shouldDismount && this.dismountMinecart(bot, false)) {
+            bot.botMinecartCooldownMs = BR_BOT_MINECART_COOLDOWN_MS;
             this.updateBomberMovement(bot, mcDecision.desiredDir, null, dtMs, dtSec);
             return;
           }
@@ -3985,13 +5010,74 @@ export class GameSimulation {
           bomb.state !== 'THROWN' &&
           bomb.gx === tx &&
           bomb.gy === ty &&
-          !bomb.passThroughOwners.includes(ownerTag)
+          !doesRectOverlapTile(bot.x, bot.y, bot.width, bot.height, bomb.gx, bomb.gy, 2)
       );
       return !blockingBomb;
     };
 
     const canCrossBotEdge = (fx: number, fy: number, direction: Direction): boolean =>
       botFloorLevel !== 0 || this.terrainBarriers.canCrossEdge(fx, fy, direction);
+
+    // Battle Royale storm awareness: treat tiles outside the safe/shrinking ring as risky,
+    // and use BFS pathfinding (+ breach bomb / minecart calling) to evacuate before dying.
+    const brStormActive = this.gameMode === 'battleroyale' && this.brState ? this.brState.storm : null;
+    const isStormRiskTile = (tx: number, ty: number): boolean =>
+      Boolean(brStormActive && isTileInBotStormRisk(brStormActive, tx, ty, 0.7));
+    const botInStormRisk = Boolean(brStormActive && isStormRiskTile(gx, gy));
+    const botOutsideStorm = Boolean(brStormActive && isTileOutsideSafeCircle(brStormActive, gx, gy));
+
+    if (brStormActive && !inDanger && (botOutsideStorm || botInStormRisk)) {
+      const safeCx = Math.max(1, Math.min(gridWidth - 2, Math.round(brStormActive.centerGx)));
+      const safeCy = Math.max(1, Math.min(gridHeight - 2, Math.round(brStormActive.centerGy)));
+
+      // If on or adjacent to a rail and needing fast escape from storm, call a minecart!
+      if (
+        this.rails.length > 0 &&
+        botFloorLevel === 0 &&
+        !bot.ridingMinecartId &&
+        (bot.botMinecartCooldownMs ?? 0) <= 0
+      ) {
+        const callableRail = this.getRailForMinecartMount(bot);
+        if (callableRail && this.mountMinecartForPlayer(bot, false)) {
+          return;
+        }
+      }
+
+      const escapeTarget: GridPoint = { x: safeCx, y: safeCy };
+      const bfsDir = findBotPathDirection(
+        { x: gx, y: gy },
+        escapeTarget,
+        gridWidth,
+        gridHeight,
+        canStep,
+        {
+          personality,
+          dangerTiles: dangerSet,
+          recentTiles: bot.botRecentTiles ?? [],
+          currentDirection: bot.dir,
+          canCrossEdge: canCrossBotEdge,
+        }
+      );
+      if (bfsDir) {
+        this.updateBomberMovement(bot, bfsDir, null, dtMs, dtSec);
+        return;
+      }
+
+      // If blocked by a destructible block while fleeing storm, breach inward with a safe bomb!
+      const greedyDir = getStormEscapeDirection(brStormActive, gx, gy, (nx, ny) => canStep(nx, ny) && !dangerSet.has(`${nx},${ny}`));
+      if (greedyDir) {
+        this.updateBomberMovement(bot, greedyDir, null, dtMs, dtSec);
+        return;
+      }
+      if ((bot.botCooldownMs ?? 0) <= 0 && botTiles[gy]?.[gx] === TileType.EMPTY) {
+        const inwardDir = getStormEscapeDirection(brStormActive, gx, gy, (nx, ny) => botTiles[ny]?.[nx] === TileType.BLOCK);
+        if (inwardDir) {
+          this.triggerActionForPlayer(bot);
+          bot.botCooldownMs = 1800;
+          return;
+        }
+      }
+    }
 
     const forward = DIR_VECTOR[bot.dir];
     const forwardSafe =
@@ -4007,10 +5093,16 @@ export class GameSimulation {
       });
     const shouldPreemptForDownedAlly =
       downedAllies.length > 0 && bot.botObjective?.kind !== 'rescue';
+    const ctfCarryingTeam =
+      this.gameMode === 'ctf4v4' && this.ctfState
+        ? getPlayerCarriedFlagTeam(this.ctfState, bot.id)
+        : null;
+    const tileChangedThisTick = Boolean(bot.botLastTileKey && bot.botLastTileKey !== currentKey);
     const mustReplan =
       inDanger ||
       hasStaleRescueObjective ||
       shouldPreemptForDownedAlly ||
+      Boolean(ctfCarryingTeam && tileChangedThisTick) ||
       (bot.botTurnCommitMs ?? 0) <= 0 ||
       !forwardSafe ||
       (bot.botNoProgressMs ?? 0) >= 750;
@@ -4072,6 +5164,8 @@ export class GameSimulation {
       if (hasReachableRescue && kind !== 'rescue') return;
 
       // Objective selection uses real walkable distance when replanning.
+      // In Battle Royale, never pick items/enemies/blocks outside the safe storm circle.
+      if (brStormActive && isStormRiskTile(tx, ty)) return;
       const distance = routeDistance(tx, ty);
       if (!Number.isFinite(distance)) {
         if (kind === 'rescue' || kind === 'hostile' || kind === 'item') {
@@ -4111,9 +5205,20 @@ export class GameSimulation {
         });
 
         // One bot claims an objective; teammates choose another task when possible.
-        if (allyHasObjectiveLead) coordinationPenalty += 14;
-        if (nearestAllyDistance <= 2) coordinationPenalty += 5;
-        coordinationPenalty += Math.min(6, Math.max(0, nearbyAllyCount - 1) * 3);
+        // In team modes (CTF/2v2/Co-op), allow teammates to push and focus-fire together instead of scattering.
+        const isTeamSupportMode =
+          this.gameMode === 'ctf4v4' ||
+          this.gameMode === 'teams2v2' ||
+          this.gameMode === 'coop';
+        if (allyHasObjectiveLead && !(isTeamSupportMode && kind === 'hostile')) {
+          coordinationPenalty += isTeamSupportMode ? 6 : 14;
+        }
+        if (isTeamSupportMode) {
+          if (nearestAllyDistance === 0) coordinationPenalty += 4;
+        } else {
+          if (nearestAllyDistance <= 2) coordinationPenalty += 5;
+          coordinationPenalty += Math.min(6, Math.max(0, nearbyAllyCount - 1) * 3);
+        }
       }
 
       const score =
@@ -4231,6 +5336,25 @@ export class GameSimulation {
       addTarget(item.gx, item.gy, 'item', healingBonus + proximityBonus);
     }
 
+    // Bots call a minecart when standing on or near rails if traveling to a distant objective
+    if (
+      shouldPlanObjectives &&
+      !bot.ridingMinecartId &&
+      botFloorLevel === 0 &&
+      this.rails.length > 0 &&
+      !inDanger &&
+      (bot.botMinecartCooldownMs ?? 0) <= 0 &&
+      target
+    ) {
+      const distToTarget = Math.abs(target.gx - gx) + Math.abs(target.gy - gy);
+      if (distToTarget >= 6) {
+        const callableRail = this.getRailForMinecartMount(bot);
+        if (callableRail && this.mountMinecartForPlayer(bot, false)) {
+          return;
+        }
+      }
+    }
+
     // Bots also seek nearby parked Minecarts when distant targets exist to traverse fast & ram enemies
     if (shouldPlanObjectives && !bot.ridingMinecartId && botMinecarts.length > 0) {
       for (const cart of botMinecarts) {
@@ -4245,6 +5369,23 @@ export class GameSimulation {
         }
       }
     }
+
+    const ctfDirective =
+      this.gameMode === 'ctf4v4' && this.ctfState
+        ? resolveCtfBotDirective({
+            bot,
+            allPlayers: this.players,
+            ctfState: this.ctfState,
+            tileSize: TILE_SIZE,
+            mapWidth: gridWidth,
+            mapHeight: gridHeight,
+          })
+        : null;
+    const isCtfCarrier = ctfDirective?.role === 'carrier';
+    const isCtfFlagUrgent =
+      ctfDirective?.role === 'carrier' ||
+      ctfDirective?.role === 'return_own_flag' ||
+      ctfDirective?.role === 'grab_dropped_enemy';
 
     for (const other of this.players) {
       if (
@@ -4266,7 +5407,78 @@ export class GameSimulation {
       }
       const ox = Math.floor((other.x + other.width / 2) / TILE_SIZE);
       const oy = Math.floor((other.y + other.height / 2) / TILE_SIZE);
+      const distManhattan = Math.abs(ox - gx) + Math.abs(oy - gy);
+      if (ctfDirective) {
+        if (isCtfCarrier) continue;
+        const isTargetCarrier =
+          this.ctfState &&
+          (bot.team === 'alpha' || bot.team === 'beta') &&
+          this.ctfState.flags[bot.team].carrierPlayerId === other.id;
+        if (isCtfFlagUrgent && distManhattan > 3) continue;
+        if (!isTargetCarrier && distManhattan > 5) {
+          hostiles.push({ x: ox, y: oy });
+          continue;
+        }
+      }
+      if (this.gameMode === 'battleroyale') {
+        const bushState =
+          botFloorLevel === 0 ? getStealthVegetationStateAt(this.propRuntimeStates, ox, oy) : null;
+        const denseFogOn = this.brState?.activeEvent?.kind === 'dense_fog';
+        const spotted = isBotSpottedInStealthBush({
+          observerGx: gx,
+          observerGy: gy,
+          targetGx: ox,
+          targetGy: oy,
+          targetInBush: Boolean(bushState),
+          targetRustling: Boolean(bushState && bushState.rustleTimerMs > 0),
+          botVisionRadiusTiles: denseFogOn ? BR_BOT_FOG_VISION_TILES : BR_BOT_DEFAULT_VISION_TILES,
+        });
+        if (!spotted) continue;
+
+        // Tactical flanking: when aligned cardinally at medium+ range, also evaluate side flank tiles
+        if (shouldPlanObjectives && (ox === gx || oy === gy) && Math.abs(ox - gx) + Math.abs(oy - gy) >= 3) {
+          const flankPts = pickBotFlankTiles({
+            botGx: gx,
+            botGy: gy,
+            hostileGx: ox,
+            hostileGy: oy,
+            isWalkable: (tx, ty) => canStep(tx, ty) && !dangerSet.has(`${tx},${ty}`) && !isStormRiskTile(tx, ty),
+            isBushAt: (tx, ty) => Boolean(getStealthVegetationStateAt(this.propRuntimeStates, tx, ty)),
+          });
+          for (const fp of flankPts) {
+            if (Number.isFinite(routeDistance(fp.x, fp.y))) {
+              addTarget(fp.x, fp.y, 'hostile', 7, { x: ox, y: oy });
+            }
+          }
+        }
+      }
       addHostileObjective(ox, oy);
+    }
+
+    // Bots treat active enemy decoy_clone traps as real hostile bombermen,
+    // and ignore their own / allied team's ragdoll clones (even if friendlyFire is on).
+    for (const trap of this.traps) {
+      if (trap.destroyed || trap.kind !== 'decoy_clone') continue;
+      if ((trap.floorLevel ?? 0) !== botFloorLevel) continue;
+      if (isDecoyTrapFriendlyToObserver(this.gameMode, bot, trap)) {
+        continue;
+      }
+      if (this.gameMode === 'battleroyale') {
+        const bushState =
+          botFloorLevel === 0 ? getStealthVegetationStateAt(this.propRuntimeStates, trap.gx, trap.gy) : null;
+        const denseFogOn = this.brState?.activeEvent?.kind === 'dense_fog';
+        const spotted = isBotSpottedInStealthBush({
+          observerGx: gx,
+          observerGy: gy,
+          targetGx: trap.gx,
+          targetGy: trap.gy,
+          targetInBush: Boolean(bushState),
+          targetRustling: Boolean(bushState && bushState.rustleTimerMs > 0),
+          botVisionRadiusTiles: denseFogOn ? BR_BOT_FOG_VISION_TILES : BR_BOT_DEFAULT_VISION_TILES,
+        });
+        if (!spotted) continue;
+      }
+      addHostileObjective(trap.gx, trap.gy);
     }
 
     for (const enemy of botEnemies) {
@@ -4282,23 +5494,75 @@ export class GameSimulation {
       addHostileObjective(bx, by);
     }
 
-    // Approach destructible blocks from a reachable, safe neighboring tile.
+    // Approach destructible blocks from a reachable, safe neighboring tile (or follow CTF strategic objective first).
     if (shouldPlanObjectives) {
-      for (let ty = Math.max(1, gy - 5); ty <= Math.min(gridHeight - 2, gy + 5); ty++) {
-        for (let tx = Math.max(1, gx - 5); tx <= Math.min(gridWidth - 2, gx + 5); tx++) {
-          if (botTiles[ty]?.[tx] !== TileType.BLOCK) continue;
-          for (const direction of dirs) {
-            const vector = DIR_VECTOR[direction];
-            const approachX = tx + vector.dx;
-            const approachY = ty + vector.dy;
-            if (!canStep(approachX, approachY) || dangerSet.has(`${approachX},${approachY}`)) continue;
-            addTarget(approachX, approachY, 'block', 0, { x: tx, y: ty });
+      if (ctfDirective) {
+        const ctfGoal = ctfDirective.targetTile;
+        const ctfDist = routeDistance(ctfGoal.x, ctfGoal.y);
+        const nearbyHostileLocked =
+          !isCtfFlagUrgent &&
+          target?.kind === 'hostile' &&
+          Math.abs(target.objectiveGx - gx) + Math.abs(target.objectiveGy - gy) <= 4;
+        const shouldUseCtfGoal =
+          isCtfFlagUrgent ||
+          !target ||
+          (!nearbyHostileLocked && (ctfDirective.role === 'attack' || ctfDirective.role === 'escort'));
+        if (Number.isFinite(ctfDist)) {
+          if (shouldUseCtfGoal) {
+            target = {
+              gx: ctfGoal.x,
+              gy: ctfGoal.y,
+              kind: ctfDirective.role === 'defend' ? 'support' : 'item',
+              objectiveGx: ctfGoal.x,
+              objectiveGy: ctfGoal.y,
+            };
+          }
+        } else {
+          // Check if ctfGoal is only temporarily behind dangerSet vs physically blocked by BLOCKs
+          const openDistances = getBotReachableDistanceMap(
+            { x: gx, y: gy },
+            gridWidth,
+            gridHeight,
+            canStep,
+            new Set<string>(),
+            canCrossBotEdge
+          );
+          if (Number.isFinite(openDistances.get(`${ctfGoal.x},${ctfGoal.y}`) ?? Infinity)) {
+            if (shouldUseCtfGoal) {
+              target = {
+                gx: ctfGoal.x,
+                gy: ctfGoal.y,
+                kind: ctfDirective.role === 'defend' ? 'support' : 'item',
+                objectiveGx: ctfGoal.x,
+                objectiveGy: ctfGoal.y,
+              };
+            }
+          } else {
+            unreachableObjectives.push({ x: ctfGoal.x, y: ctfGoal.y });
+            if (isCtfFlagUrgent) {
+              target = null;
+            }
+          }
+        }
+      }
+
+      if (!ctfDirective) {
+        for (let ty = Math.max(1, gy - 5); ty <= Math.min(gridHeight - 2, gy + 5); ty++) {
+          for (let tx = Math.max(1, gx - 5); tx <= Math.min(gridWidth - 2, gx + 5); tx++) {
+            if (botTiles[ty]?.[tx] !== TileType.BLOCK) continue;
+            for (const direction of dirs) {
+              const vector = DIR_VECTOR[direction];
+              const approachX = tx + vector.dx;
+              const approachY = ty + vector.dy;
+              if (!canStep(approachX, approachY) || dangerSet.has(`${approachX},${approachY}`)) continue;
+              addTarget(approachX, approachY, 'block', 0, { x: tx, y: ty });
+            }
           }
         }
       }
 
       const humanAllyForBreach = alliedTeammates.find((ally) => ally.controlSlot !== 'ai');
-      if (humanAllyForBreach) {
+      if (humanAllyForBreach && !ctfDirective) {
         const humanGx = Math.floor((humanAllyForBreach.x + humanAllyForBreach.width / 2) / TILE_SIZE);
         const humanGy = Math.floor((humanAllyForBreach.y + humanAllyForBreach.height / 2) / TILE_SIZE);
         if (!Number.isFinite(routeDistance(humanGx, humanGy))) {
@@ -4510,8 +5774,8 @@ export class GameSimulation {
       target = bot.botObjective ? { ...bot.botObjective } : null;
     }
 
-    const targetGx = target?.gx ?? gx;
-    const targetGy = target?.gy ?? gy;
+    let targetGx = target?.gx ?? gx;
+    let targetGy = target?.gy ?? gy;
     const recentTiles = bot.botRecentTiles ?? [];
     const pathHistory = (bot.botLoopRecoveryMs ?? 0) > 0
       ? [...recentTiles, ...recentTiles.slice(0, 6)]
@@ -4585,6 +5849,7 @@ export class GameSimulation {
       const isRescueMission = target?.kind === 'rescue' || breachingForRescue || holdForRescue;
       const shouldRetreat =
         !(isRescueMission && canCommitToRescue) &&
+        !isCtfFlagUrgent &&
         shouldBotRetreat({
           healthRatio,
           nearestThreatDistance,
@@ -4603,12 +5868,64 @@ export class GameSimulation {
               ? 'engaging'
               : 'searching';
 
+      const botBushNow =
+        this.gameMode === 'battleroyale' && botFloorLevel === 0
+          ? getStealthVegetationStateAt(this.propRuntimeStates, gx, gy)
+          : null;
+      const rivalCloseForAmbush =
+        this.gameMode === 'battleroyale' &&
+        hostiles.some((h) => Math.abs(h.x - gx) + Math.abs(h.y - gy) <= 2);
+
       if (holdForRescue && !shouldRetreat) {
         // Stay parked smoothly inside the revive circle until the teammate stands up.
         chosenDir = null;
         bot.botNoProgressMs = 0;
         bot.botTurnCommitMs = 150;
+      } else if (
+        this.gameMode === 'battleroyale' &&
+        botBushNow &&
+        !inDanger &&
+        !botInStormRisk &&
+        !shouldRetreat &&
+        !rivalCloseForAmbush &&
+        (bot.botAmbushHoldMs ?? 0) > 0
+      ) {
+        // Hold silently inside the bush to ambush passing bombers
+        chosenDir = null;
+        bot.botNoProgressMs = 0;
+        bot.botTurnCommitMs = 180;
+        bot.botState = 'searching';
       } else if (mustReplan) {
+        // Tactical BR ambush entry: when safe with no urgent target, occasionally duck into nearby foliage
+        if (
+          this.gameMode === 'battleroyale' &&
+          !inDanger &&
+          !botInStormRisk &&
+          !shouldRetreat &&
+          (!target || target.kind === 'search') &&
+          (bot.botAmbushCooldownMs ?? 0) <= 0
+        ) {
+          if (botBushNow) {
+            bot.botAmbushHoldMs = 2000 + Math.floor(Math.random() * 1400);
+            bot.botAmbushCooldownMs = 9500;
+            chosenDir = null;
+          } else {
+            const ambushPt = pickNearbyAmbushBushTile({
+              botGx: gx,
+              botGy: gy,
+              radius: 4,
+              isWalkable: (tx, ty) => canStep(tx, ty) && !dangerSet.has(`${tx},${ty}`) && !isStormRiskTile(tx, ty),
+              isBushAt: (tx, ty) => Boolean(getStealthVegetationStateAt(this.propRuntimeStates, tx, ty)),
+              preferNear: hostiles[0] ?? null,
+            });
+            if (ambushPt && Number.isFinite(routeDistance(ambushPt.x, ambushPt.y))) {
+              target = { gx: ambushPt.x, gy: ambushPt.y, kind: 'search', objectiveGx: ambushPt.x, objectiveGy: ambushPt.y };
+              targetGx = ambushPt.x;
+              targetGy = ambushPt.y;
+              bot.botAmbushCooldownMs = 7000;
+            }
+          }
+        }
         if (shouldRetreat) {
           const retreatOptions = dirs.filter((direction) => {
             const vector = DIR_VECTOR[direction];
@@ -4679,6 +5996,7 @@ export class GameSimulation {
 
         const decisionInterval =
           target?.kind === 'rescue' ? 140 :
+          isCtfFlagUrgent ? 100 :
           personality === 'hunter' ? 180 :
           personality === 'guardian' ? 300 :
           personality === 'tactician' ? 230 : 270;
@@ -4702,6 +6020,26 @@ export class GameSimulation {
           const vector = DIR_VECTOR[direction];
           return botTiles[gy + vector.dy]?.[gx + vector.dx] === TileType.BLOCK;
         });
+        const nearDestructibleHostileTrap = this.traps.some((trap) => {
+          if (trap.destroyed || (trap.floorLevel ?? 0) !== botFloorLevel) return false;
+          const trapMeta = getTrapMetaSafe(trap.kind);
+          if (!trapMeta?.destructibleByBomb) return false;
+          if (trap.kind === 'decoy_clone') {
+            if (isDecoyTrapFriendlyToObserver(this.gameMode, bot, trap)) return false;
+          } else if (
+            trap.ownerPlayerId &&
+            !shouldHarmTargetInMode({
+              mode: this.gameMode,
+              attackerPlayerId: trap.ownerPlayerId,
+              attackerTeam: trap.ownerTeam,
+              targetPlayer: bot,
+              friendlyFireOverride: this.activeRuleset?.friendlyFire,
+            })
+          ) {
+            return false;
+          }
+          return Math.abs(trap.gx - gx) + Math.abs(trap.gy - gy) <= 1;
+        });
         const activeVariant = bot.activeBombVariant ?? 'classic';
         const predictedBlast = computeBombExplosionCells(botTiles, gx, gy, effective.bombRange, activeVariant);
         const wouldThreatenDownedAlly = downedAllies.some((ally) => {
@@ -4714,13 +6052,21 @@ export class GameSimulation {
           predictedBlast.some(
             (cell) => cell.gx === activeTarget.objectiveGx && cell.gy === activeTarget.objectiveGy
           );
+        const closePressureHostile = hostiles.some(
+          (h) => Math.abs(h.x - gx) + Math.abs(h.y - gy) <= 2
+        );
         const shouldPlaceBomb =
+          !isReactionDelayed &&
           activeTarget?.kind !== 'rescue' &&
           !wouldThreatenDownedAlly &&
-          (
-            targetInBlast ||
-            (nearBlock && (activeTarget?.kind === 'block' || activeTarget?.kind === 'hostile'))
-          );
+          (isCtfCarrier
+            ? activeTarget?.kind === 'block'
+            : (
+                targetInBlast ||
+                closePressureHostile ||
+                nearDestructibleHostileTrap ||
+                (nearBlock && (activeTarget?.kind === 'block' || activeTarget?.kind === 'hostile'))
+              ));
 
         if (shouldPlaceBomb) {
           const bombDanger = new Set(dangerSet);
@@ -4776,17 +6122,67 @@ export class GameSimulation {
               )
             : null;
 
-          if (escapeDirection) {
+          const isBrStormSafeEscape = (dir: Direction): boolean => {
+            if (!brStormActive || botOutsideStorm) return true;
+            const v = DIR_VECTOR[dir];
+            return !isTileInBotStormRisk(brStormActive, gx + v.dx, gy + v.dy, 0.25);
+          };
+          if (escapeDirection && isBrStormSafeEscape(escapeDirection)) {
             this.triggerActionForPlayer(bot);
             bot.botCooldownMs =
-              personality === 'hunter' ? 1250 :
-              personality === 'guardian' ? 2100 :
-              personality === 'tactician' ? 1750 : 1550;
+              personality === 'hunter' ? 950 :
+              personality === 'guardian' ? 1550 :
+              personality === 'tactician' ? 1250 : 1200;
             chosenDir = escapeDirection;
             bot.botTurnCommitMs = 420;
           }
         }
       }
+    }
+
+    if (
+      this.gameMode === 'ctf4v4' &&
+      (bot.equippedTrapCharges ?? 0) > 0 &&
+      bot.equippedTrapKind &&
+      !bot.ridingMinecartId &&
+      !bot.isJumping
+    ) {
+      const tileOccupiedByTrapOrPad =
+        this.traps.some(
+          (t) => !t.destroyed && (t.floorLevel ?? 0) === botFloorLevel && t.gx === gx && t.gy === gy
+        ) ||
+        this.trampolines.some(
+          (t) => (t.floorLevel ?? 0) === botFloorLevel && t.gx === gx && t.gy === gy
+        ) ||
+        (botFloorLevel === 0 && Boolean(this.voidMask[gy]?.[gx])) ||
+        this.hazardBlockedKeys.has(currentKey);
+      const deployPlan = shouldBotDeployEquippedTrap({
+        trapKind: bot.equippedTrapKind,
+        charges: bot.equippedTrapCharges ?? 0,
+        silenced: (bot.silencedTimerMs ?? 0) > 0,
+        inDanger,
+        spawnGraceActive: this.elapsedMs < 3500,
+        tileEmpty: botTiles[gy]?.[gx] === TileType.EMPTY,
+        tileOccupied: tileOccupiedByTrapOrPad,
+        botGx: gx,
+        botGy: gy,
+        hostiles,
+        isRetreating: bot.botState === 'retreating',
+        isCtfCarrier,
+        currentDir: chosenDir ?? bot.dir,
+        tiles: botTiles,
+      });
+      if (deployPlan.deploy) {
+        this.deployEquippedTrap(bot, deployPlan.dir);
+      }
+    }
+
+    if (isReactionDelayed) {
+      // Preserve brief human-like forward commit while reaction delay elapses
+      const canContinueForward =
+        canCrossBotEdge(gx, gy, bot.dir) &&
+        canStep(gx + forward.dx, gy + forward.dy);
+      chosenDir = canContinueForward ? bot.dir : null;
     }
 
     this.updateBomberMovement(bot, chosenDir, null, dtMs, dtSec);
@@ -5058,26 +6454,48 @@ export class GameSimulation {
       }
     }
 
-    // 3. Head-on metallic bounce between pairs of moving minecarts
+    // 3. Head-on or overtaking crash between two minecarts: break BOTH carts & dismount riders
     for (let i = 0; i < this.minecarts.length; i++) {
       const a = this.minecarts[i];
-      if (this.cartRamCooldownMs.has(a.id)) continue;
+      if (a.hp <= 0) continue;
       for (let j = i + 1; j < this.minecarts.length; j++) {
         const b = this.minecarts[j];
-        if (this.cartRamCooldownMs.has(b.id)) continue;
-        if (resolveMinecartVsMinecartBounce(a, b)) {
-          this.cartRamCooldownMs.set(a.id, 260);
-          this.cartRamCooldownMs.set(b.id, 260);
-          this.minecartRamCombo.delete(a.id);
-          this.minecartRamCombo.delete(b.id);
-          const mx = (a.x + a.width / 2 + b.x + b.width / 2) / 2;
-          const my = (a.y + a.height / 2 + b.y + b.height / 2) / 2;
-          audioController.playSfx('minecartClang');
-          this.renderer.spawnBurstPx(mx, my, '#e2e8f0', 14, 1.0, (a.floorLevel ?? 0) as 0 | 1);
-          this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.24);
-          this.hitstopMs = Math.max(this.hitstopMs, 28);
-          this.spawnFloater('¡CLANG!', mx, my - 14, '#e2e8f0', (a.floorLevel ?? 0) as FloorLevel);
-        }
+        if (b.hp <= 0) continue;
+        const crash = resolveMinecartVsMinecartCrash(a, b);
+        if (!crash) continue;
+        this.cartRamCooldownMs.delete(a.id);
+        this.cartRamCooldownMs.delete(b.id);
+        this.minecartRamCombo.delete(a.id);
+        this.minecartRamCombo.delete(b.id);
+
+        let localAffected = false;
+        const dismountCrashedRider = (riderId: string | null, cart: MinecartEntity): void => {
+          if (!riderId) return;
+          const rider = this.players.find((p) => p.id === riderId);
+          if (!rider) return;
+          rider.ridingMinecartId = null;
+          this.playerMinecartDesiredDir.delete(rider.id || 'p1');
+          rider.x = cart.gx * TILE_SIZE + (TILE_SIZE - rider.width) / 2;
+          rider.y = cart.gy * TILE_SIZE + (TILE_SIZE - rider.height) / 2;
+          rider.isInvincible = true;
+          rider.invincibleTimerMs = Math.max(rider.invincibleTimerMs, 750);
+          if (rider.controlSlot === 'ai') {
+            rider.botMinecartCooldownMs = Math.max(rider.botMinecartCooldownMs ?? 0, 2600);
+          } else {
+            localAffected = true;
+          }
+        };
+        dismountCrashedRider(crash.prevRiderAId, a);
+        dismountCrashedRider(crash.prevRiderBId, b);
+
+        audioController.playSfx('minecartClang');
+        this.renderer.spawnBurstPx(crash.mx, crash.my, '#fb923c', 22, 1.2, (a.floorLevel ?? 0) as 0 | 1);
+        this.renderer.spawnBurstPx(crash.mx, crash.my, '#94a3b8', 16, 1.0, (a.floorLevel ?? 0) as 0 | 1);
+        this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.36);
+        this.hitstopMs = Math.max(this.hitstopMs, 42);
+        this.spawnFloater('¡VAGONES ROTOS!', crash.mx, crash.my - 14, '#fb7185', (a.floorLevel ?? 0) as FloorLevel);
+        if (localAffected) this.emitHud(true);
+        break;
       }
     }
 
@@ -5111,10 +6529,12 @@ export class GameSimulation {
     if (p === this.player || this.gameMode === 'coop') {
       this.score = applyScoreDelta(this.score, appliedDelta);
     }
-    if (p.team === 'alpha') {
-      this.teamScores.alpha = applyScoreDelta(this.teamScores.alpha, appliedDelta);
-    } else if (p.team === 'beta') {
-      this.teamScores.beta = applyScoreDelta(this.teamScores.beta, appliedDelta);
+    if (this.gameMode !== 'ctf4v4') {
+      if (p.team === 'alpha') {
+        this.teamScores.alpha = applyScoreDelta(this.teamScores.alpha, appliedDelta);
+      } else if (p.team === 'beta') {
+        this.teamScores.beta = applyScoreDelta(this.teamScores.beta, appliedDelta);
+      }
     }
   }
 
@@ -5156,9 +6576,35 @@ export class GameSimulation {
       this.spawnFloater('¡CURADO!', p.x + p.width / 2, p.y - 12, '#34d399', (p.floorLevel ?? 0) as FloorLevel);
     }
 
+    // Disable grab, kick, and throw pickups completely in Battle Royale for fairness
+    if (
+      this.gameMode === 'battleroyale' &&
+      (item.powerupId === 'KICK' || item.powerupId === 'GRAB' || item.powerupId === 'THROW')
+    ) {
+      return;
+    }
+
     const meta = POWERUP_META[item.powerupId];
     const appliedDesc = applyPowerupToPlayer(p, item.powerupId);
     const isEgg = item.powerupId.startsWith('MOUNT_') || item.powerupId.startsWith('PET_EGG_');
+
+    if (this.gameMode === 'battleroyale' && isEgg && p.pet) {
+      p.pet.brTransportOnly = true;
+      p.pet.level = 1;
+      p.pet.xp = 0;
+      p.pet.staminaMs = BR_MOUNT_MAX_RIDE_MS;
+      p.pet.maxStaminaMs = BR_MOUNT_MAX_RIDE_MS;
+      p.pet.fleeing = false;
+      p.pet.hp = BR_MOUNT_MAX_HP;
+      p.pet.maxHp = BR_MOUNT_MAX_HP;
+      p.pet.mounted = true;
+      p.mount = 'beast';
+    }
+
+    const finalDesc =
+      this.gameMode === 'battleroyale' && isEgg
+        ? 'Solo transporte (+velocidad temporal). Si montás mucho se cansará y huirá.'
+        : appliedDesc;
 
     this.addScoreForPlayer(p, isEgg ? 120 : 60);
 
@@ -5183,7 +6629,7 @@ export class GameSimulation {
       this.callbacks.onToast({
         icon: meta.shortTag,
         name: meta.label,
-        desc: modeDef.sharedPowerups ? `${appliedDesc} (Compartido con equipo)` : appliedDesc,
+        desc: modeDef.sharedPowerups ? `${finalDesc} (Compartido con equipo)` : finalDesc,
         color: meta.color,
         powerupId: item.powerupId,
       });
@@ -5263,6 +6709,13 @@ export class GameSimulation {
     const fuseMult = owner === 'player' ? getCharacterDef(bomber.characterId).stats.fuseMultiplier : 1;
     const fuseTotalMs = Math.round((fuseOverrideMs ?? spec.fuseMs) * fuseMult);
 
+    const passThroughOwners = this.collectOverlappingBombPassThroughIds(
+      gx,
+      gy,
+      floorLevel,
+      owner === 'player' ? ownerTag : passThroughOwnerId
+    );
+
     const bomb: BombEntity = {
       id: `bomb_${this.nextIdCounter++}`,
       owner,
@@ -5280,12 +6733,7 @@ export class GameSimulation {
       state: 'IDLE',
       vx: 0,
       vy: 0,
-      passThroughOwners:
-        owner === 'player' && ownerTag
-          ? [ownerTag]
-          : passThroughOwnerId
-            ? [passThroughOwnerId]
-            : [],
+      passThroughOwners,
       manualTrigger: owner === 'player' && spec.manualTrigger && fuseOverrideMs === undefined,
       chainDepth: 0,
       conveyorCarryDir: null,
@@ -5327,18 +6775,54 @@ export class GameSimulation {
     return bomb;
   }
 
+  private collectOverlappingBombPassThroughIds(
+    gx: number,
+    gy: number,
+    floorLevel: FloorLevel,
+    extraOwnerId?: string
+  ): string[] {
+    const ids = new Set<string>();
+    if (extraOwnerId) ids.add(extraOwnerId);
+    const inset = 2;
+    for (const bp of this.players) {
+      if (bp.isDead || !bp.id) continue;
+      if ((bp.floorLevel ?? 0) !== floorLevel) continue;
+      if (doesRectOverlapTile(bp.x, bp.y, bp.width, bp.height, gx, gy, inset)) {
+        ids.add(bp.id);
+      }
+    }
+    return Array.from(ids);
+  }
+
   private updateBombs(dtMs: number, dtSec: number): void {
     for (let i = this.bombs.length - 1; i >= 0; i--) {
       const b = this.bombs[i];
       if (!b) continue;
 
       if (b.state === 'CARRIED') {
-        const carrierNow = this.players.find((p) => p.carryingBombId === b.id);
-        if (carrierNow) b.floorLevel = (carrierNow.floorLevel ?? 0) as FloorLevel;
+        const carrierNow = this.players.find((p) => p.carryingBombId === b.id && !p.isDead && !p.isDowned);
+        if (carrierNow) {
+          b.floorLevel = (carrierNow.floorLevel ?? 0) as FloorLevel;
+          b.px = carrierNow.x + carrierNow.width / 2;
+          b.py = carrierNow.y + carrierNow.height / 2;
+          b.gx = Math.floor(b.px / TILE_SIZE);
+          b.gy = Math.floor(b.py / TILE_SIZE);
+        } else {
+          b.state = 'IDLE';
+          b.gx = Math.floor(b.px / TILE_SIZE);
+          b.gy = Math.floor(b.py / TILE_SIZE);
+          b.px = (b.gx + 0.5) * TILE_SIZE;
+          b.py = (b.gy + 0.5) * TILE_SIZE;
+          b.passThroughOwners = this.collectOverlappingBombPassThroughIds(
+            b.gx,
+            b.gy,
+            (b.floorLevel ?? 0) as FloorLevel
+          );
+        }
         if (!b.manualTrigger) {
           b.timerMs -= dtMs * 0.45;
           if (b.timerMs <= 0) {
-            const carrier = this.players.find((p) => p.carryingBombId === b.id) ?? this.player;
+            const carrier = carrierNow ?? this.players.find((p) => p.carryingBombId === b.id) ?? this.player;
             b.floorLevel = (carrier.floorLevel ?? 0) as FloorLevel;
             carrier.carryingBombId = null;
             b.gx = Math.floor((carrier.x + carrier.width / 2) / TILE_SIZE);
@@ -5369,16 +6853,11 @@ export class GameSimulation {
           b.py = (b.gy + 0.5) * TILE_SIZE;
           b.state = 'IDLE';
           b.conveyorCarryDir = null;
-          const overlappingOwners: string[] = [];
-          for (const bp of this.players) {
-            if (bp.isDead) continue;
-            const pgxNow = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
-            const pgyNow = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
-            if ((bp.floorLevel ?? 0) === (b.floorLevel ?? 0) && b.gx === pgxNow && b.gy === pgyNow && bp.id) {
-              overlappingOwners.push(bp.id);
-            }
-          }
-          b.passThroughOwners = overlappingOwners;
+          b.passThroughOwners = this.collectOverlappingBombPassThroughIds(
+            b.gx,
+            b.gy,
+            (b.floorLevel ?? 0) as FloorLevel
+          );
 
           const landingGeyser = this.trampolines.find(
             (t) => areOnSameFloor(t.floorLevel, b.floorLevel) && t.gx === b.gx && t.gy === b.gy
@@ -5473,6 +6952,7 @@ export class GameSimulation {
           b.gy = Math.floor(b.py / TILE_SIZE);
           b.px = (b.gx + 0.5) * TILE_SIZE;
           b.py = (b.gy + 0.5) * TILE_SIZE;
+          b.passThroughOwners = this.collectOverlappingBombPassThroughIds(b.gx, b.gy, bombFloorLevel);
         } else {
           b.px = nextPx;
           b.py = nextPy;
@@ -5492,11 +6972,15 @@ export class GameSimulation {
           blockedTileKeys: this.hazardBlockedKeys,
         });
         if (pushRes.moved || pushRes.carryDir !== b.conveyorCarryDir) {
+          const tileChanged = pushRes.gx !== b.gx || pushRes.gy !== b.gy;
           b.px = pushRes.px;
           b.py = pushRes.py;
           b.gx = pushRes.gx;
           b.gy = pushRes.gy;
           b.conveyorCarryDir = pushRes.carryDir;
+          if (tileChanged) {
+            b.passThroughOwners = this.collectOverlappingBombPassThroughIds(b.gx, b.gy, bombFloorLevel);
+          }
           if (pushRes.moved && pushRes.belt) {
             const sparkKey = `b:${b.id}`;
             const cd = (this.conveyorSparkCooldownMs.get(sparkKey) ?? 0) - dtMs;
@@ -5834,6 +7318,92 @@ export class GameSimulation {
         trap.timerMs = TRAP_COOLDOWN_MS;
         this.renderer.spawnRingPx(tcx, tcy, '#34d399', 50, 0.28, floorLevel);
         this.renderer.spawnBurstPx(tcx, tcy, '#6ee7b7', 10, 1.0, floorLevel);
+      } else if (synergy === 'cryo_vines') {
+        trap.destroyed = true;
+        trap.phase = 'cooldown';
+        trap.timerMs = 0;
+        this.renderer.spawnRingPx(tcx, tcy, '#7dd3fc', 64, 0.34, floorLevel);
+        this.renderer.spawnBurstPx(tcx, tcy, '#4ade80', 12, 1.0, floorLevel);
+        this.spawnFloater('¡RAÍCES HELADAS!', tcx, tcy - 18, '#7dd3fc', floorLevel);
+        for (const e of this.enemies) {
+          if (e.dying || !areOnSameFloor(e.floorLevel, floorLevel)) continue;
+          if (Math.hypot(e.x + e.width / 2 - tcx, e.y + e.height / 2 - tcy) <= TILE_SIZE * 1.65) {
+            e.snaredTimerMs = Math.max(e.snaredTimerMs ?? 0, 1800);
+          }
+        }
+      } else if (synergy === 'glacial_slide') {
+        this.renderer.spawnRingPx(tcx, tcy, '#67e8f9', 62, 0.32, floorLevel);
+        this.spawnFloater('¡GLACIAR!', tcx, tcy - 18, '#67e8f9', floorLevel);
+        for (const e of this.enemies) {
+          if (e.dying || !areOnSameFloor(e.floorLevel, floorLevel)) continue;
+          if (Math.hypot(e.x + e.width / 2 - tcx, e.y + e.height / 2 - tcy) <= TILE_SIZE * 1.6) {
+            e.stunTimerMs = Math.max(e.stunTimerMs, 1200);
+          }
+        }
+      } else if (synergy === 'magnetic_overload') {
+        trap.phase = 'cooldown';
+        trap.timerMs = Math.max(trap.timerMs, 2600);
+        this.renderer.spawnRingPx(tcx, tcy, '#818cf8', 72, 0.35, floorLevel);
+        this.renderer.spawnBurstPx(tcx, tcy, '#a5b4fc', 14, 1.1, floorLevel);
+        this.spawnFloater('¡PULSO IMÁN!', tcx, tcy - 18, '#a5b4fc', floorLevel);
+        for (const e of this.enemies) {
+          if (e.dying || !areOnSameFloor(e.floorLevel, floorLevel)) continue;
+          if (Math.hypot(e.x + e.width / 2 - tcx, e.y + e.height / 2 - tcy) <= TILE_SIZE * 1.8) {
+            e.stunTimerMs = Math.max(e.stunTimerMs, 1000);
+          }
+        }
+      } else if (synergy === 'fog_disperse') {
+        trap.phase = 'cooldown';
+        trap.timerMs = Math.max(trap.timerMs, 3000);
+        this.renderer.spawnRingPx(tcx, tcy, '#cbd5e1', 74, 0.32, floorLevel);
+        this.spawnFloater('¡DISPERSADA!', tcx, tcy - 18, '#e2e8f0', floorLevel);
+        for (const p of this.players) {
+          if (areOnSameFloor(p.floorLevel, floorLevel) && Math.hypot(p.x + p.width / 2 - tcx, p.y + p.height / 2 - tcy) <= TILE_SIZE * 3.5) {
+            p.fogDebuffMs = 0;
+          }
+        }
+      } else if (synergy === 'turret_override') {
+        trap.dir = resolveTurntableDir(trap.dir ?? 'right', 1);
+        trap.phase = 'cooldown';
+        trap.timerMs = Math.max(trap.timerMs, 3000);
+        this.renderer.spawnRingPx(tcx, tcy, '#fb923c', 52, 0.28, floorLevel);
+        this.spawnFloater('¡DESVIADA!', tcx, tcy - 18, '#fdba74', floorLevel);
+      }
+    }
+
+    // Counterplay: blasts disrupt vulnerable tactical traps & free snared entities
+    for (const trap of this.traps) {
+      if (trap.destroyed || (trap.floorLevel ?? 0) !== floorLevel) continue;
+      if (!cellKeys.has(`${trap.gx},${trap.gy}`)) continue;
+      const meta = getTrapMetaSafe(trap.kind);
+      if (!meta?.destructibleByBomb) continue;
+      const tcx = (trap.gx + 0.5) * TILE_SIZE;
+      const tcy = (trap.gy + 0.5) * TILE_SIZE;
+      if (trap.kind === 'snare_vines') {
+        trap.destroyed = true;
+        trap.phase = 'cooldown';
+        trap.timerMs = 0;
+        this.renderer.spawnBurstPx(tcx, tcy, '#4ade80', 12, 0.9, floorLevel);
+        this.spawnFloater('¡LIBERADO!', tcx, tcy - 16, '#86efac', floorLevel);
+        for (const p of this.players) {
+          if (areOnSameFloor(p.floorLevel, floorLevel) && cellKeys.has(`${Math.floor((p.x + p.width / 2) / TILE_SIZE)},${Math.floor((p.y + p.height / 2) / TILE_SIZE)}`)) {
+            p.snaredTimerMs = 0;
+          }
+        }
+        for (const e of this.enemies) {
+          if (areOnSameFloor(e.floorLevel, floorLevel) && cellKeys.has(`${Math.floor((e.x + e.width / 2) / TILE_SIZE)},${Math.floor((e.y + e.height / 2) / TILE_SIZE)}`)) {
+            e.snaredTimerMs = 0;
+          }
+        }
+      } else if (trap.kind === 'decoy_clone') {
+        trap.destroyed = true;
+        trap.phase = 'cooldown';
+        trap.timerMs = 0;
+        const dcx = typeof trap.x === 'number' ? trap.x : tcx;
+        const dcy = typeof trap.y === 'number' ? trap.y : tcy;
+        this.renderer.spawnBurstPx(dcx, dcy, meta.color, 18, 1.15, floorLevel);
+        this.renderer.spawnRingPx(dcx, dcy, '#e879f9', 54, 0.32, floorLevel);
+        this.spawnFloater('¡ERA UN CLON!', dcx, dcy - 18, '#e879f9', floorLevel);
       }
     }
 
@@ -5842,34 +7412,48 @@ export class GameSimulation {
   }
 
   private maybeSpawnDropFromBlock(gx: number, gy: number, floorLevel: FloorLevel = 0): void {
+    if (this.gameMode === 'ctf4v4') return;
     if (this.hazardBlockedKeys.has(`${gx},${gy}`) || this.voidMask[gy]?.[gx]) return;
     if (this.items.some((it) => (it.floorLevel ?? 0) === floorLevel && it.gx === gx && it.gy === gy)) return;
 
-    const dropChance = this.activeRuleset
-      ? this.activeRuleset.powerupDropRate
-      : this.currentIsBoss
-        ? 0.45
-        : 0.36;
+    const isBr = this.gameMode === 'battleroyale';
+    const dropChance = isBr
+      ? BR_BLOCK_DROP_CHANCE
+      : this.activeRuleset
+        ? this.activeRuleset.powerupDropRate
+        : this.currentIsBoss
+          ? 0.45
+          : 0.36;
     if (Math.random() > dropChance) return;
 
-    const commonPool: PowerupId[] = ['BOMB_UP', 'FIRE_UP', 'SPEED_UP', 'HEALTH_UP', 'SHIELD_UP', 'VISION_UP'];
-    const tacticalPool: PowerupId[] = ['BOMB_PACK_PIERCE', 'BOMB_PACK_CRYO', 'BOMB_PACK_CLUSTER', 'BOMB_PACK_REMOTE'];
-    const capPool: PowerupId[] = ['KICK', 'GRAB'];
-    if (this.player.capabilities.includes('GRAB')) {
-      capPool.push('THROW');
-    }
     const mountPool: PowerupId[] = ['PET_EGG_AMBER', 'PET_EGG_CRIMSON', 'PET_EGG_CYAN', 'PET_EGG_EMERALD'];
-
-    const roll = Math.random();
     let powerupId: PowerupId;
-    if (roll < 0.46) {
-      powerupId = commonPool[Math.floor(Math.random() * commonPool.length)];
-    } else if (roll < 0.68) {
-      powerupId = tacticalPool[Math.floor(Math.random() * tacticalPool.length)];
-    } else if (roll < 0.85) {
-      powerupId = mountPool[Math.floor(Math.random() * mountPool.length)];
+    if (isBr) {
+      // Leave major advantages (shields, special bombs, vision) to airdrops & golden chests!
+      const brBasicPool: PowerupId[] = ['BOMB_UP', 'FIRE_UP', 'SPEED_UP'];
+      if (Math.random() < 0.16) {
+        powerupId = mountPool[Math.floor(Math.random() * mountPool.length)];
+      } else {
+        powerupId = brBasicPool[Math.floor(Math.random() * brBasicPool.length)];
+      }
     } else {
-      powerupId = capPool[Math.floor(Math.random() * capPool.length)];
+      const commonPool: PowerupId[] = ['BOMB_UP', 'FIRE_UP', 'SPEED_UP', 'HEALTH_UP', 'SHIELD_UP', 'VISION_UP'];
+      const tacticalPool: PowerupId[] = ['BOMB_PACK_PIERCE', 'BOMB_PACK_CRYO', 'BOMB_PACK_CLUSTER', 'BOMB_PACK_REMOTE'];
+      const capPool: PowerupId[] = ['KICK', 'GRAB'];
+      if (this.player.capabilities.includes('GRAB')) {
+        capPool.push('THROW');
+      }
+
+      const roll = Math.random();
+      if (roll < 0.46) {
+        powerupId = commonPool[Math.floor(Math.random() * commonPool.length)];
+      } else if (roll < 0.68) {
+        powerupId = tacticalPool[Math.floor(Math.random() * tacticalPool.length)];
+      } else if (roll < 0.85) {
+        powerupId = mountPool[Math.floor(Math.random() * mountPool.length)];
+      } else {
+        powerupId = capPool[Math.floor(Math.random() * capPool.length)];
+      }
     }
 
     if (this.mechanicToggles.skullsEnabled && Math.random() < 0.16) {
@@ -6189,6 +7773,13 @@ export class GameSimulation {
         continue;
       }
 
+      if (e.trapPortalCooldownMs && e.trapPortalCooldownMs > 0) {
+        e.trapPortalCooldownMs = Math.max(0, e.trapPortalCooldownMs - dtMs);
+      }
+      if (e.snaredTimerMs && e.snaredTimerMs > 0) {
+        e.snaredTimerMs = Math.max(0, e.snaredTimerMs - dtMs);
+        continue;
+      }
       if (e.stunTimerMs > 0) {
         e.stunTimerMs = Math.max(0, e.stunTimerMs - dtMs);
         continue;
@@ -6529,6 +8120,11 @@ export class GameSimulation {
       if (enemy.isMiniBoss) {
         if (this.activeDeathEchoSnapshot && this.sessionPolicy.spawnsDeathEcho) {
           const restored = mergeRestoredPlayerStats(this.player, this.activeDeathEchoSnapshot);
+          const curVitality = resolveModeVitality(this.gameMode, this.player.maxLives);
+          if (this.player.maxHealth > curVitality.maxHealth) {
+            this.player.maxHealth = curVitality.maxHealth;
+            this.player.health = curVitality.health;
+          }
           this.activeDeathEchoSnapshot = null;
           clearDeathEchoSnapshot();
           this.currentIsMiniBoss = false;
@@ -7628,7 +9224,7 @@ export class GameSimulation {
       return;
     }
 
-    if (p.pet && p.pet.status === 'healthy') {
+    if (p.pet && p.pet.status === 'healthy' && !p.pet.brTransportOnly && this.gameMode !== 'battleroyale') {
       const def = PET_VARIANTS[p.pet.variant];
       const wasMounted = p.pet.mounted;
       const absRes = handlePetDamageAbsorption(p.pet);
@@ -7709,10 +9305,40 @@ export class GameSimulation {
       const attacker = attackerPlayerId ? this.players.find((x) => x.id === attackerPlayerId) : undefined;
 
       const modeDef = getGameModeDef(this.gameMode);
+      if (this.gameMode === 'ctf4v4') {
+        p.deaths = (p.deaths ?? 0) + 1;
+        if (attacker && attacker !== p && attacker.team !== p.team) {
+          attacker.kills = (attacker.kills ?? 0) + 1;
+          this.addScoreForPlayer(attacker, 100);
+        } else if (attacker && attacker === p) {
+          this.addScoreForPlayer(p, -25);
+        }
+        if (this.ctfState) {
+          const dropped = dropPlayerCarriedFlag(this.ctfState, p, TILE_SIZE);
+          if (dropped) {
+            const flagColor = dropped.team === 'alpha' ? '#38bdf8' : '#fb7185';
+            this.renderer.spawnRingPx(p.x + p.width / 2, p.y + p.height / 2, flagColor, 46, 0.34);
+            this.spawnFloater('¡BANDERA CAÍDA!', p.x + p.width / 2, p.y - 16, flagColor);
+          }
+        }
+        p.isDead = true;
+        p.livesLeft = 99;
+        p.respawnTimerMs = CTF_RESPAWN_DELAY_MS;
+        p.defeatDurationMs = PLAYER_DEFEAT_DURATION_MS;
+        p.defeatTimerMs = PLAYER_DEFEAT_DURATION_MS;
+        this.clearDeployedTrapsForPlayer(p.id);
+        this.spawnFloater('REAPARECIENDO...', p.x + p.width / 2, p.y, '#fbbf24');
+        this.emitHud(true);
+        return;
+      }
+
       if (!modeDef.usesDownedRevive) {
         p.deaths = (p.deaths ?? 0) + 1;
         p.livesLeft = Math.max(0, (p.livesLeft ?? modeDef.startingLives) - 1);
-        const isCompetitiveMode = this.gameMode === 'ffa' || this.gameMode === 'teams2v2';
+        const isCompetitiveMode =
+          this.gameMode === 'ffa' ||
+          this.gameMode === 'teams2v2' ||
+          this.gameMode === 'battleroyale';
         if (isCompetitiveMode && attacker && attacker !== p) {
           attacker.kills = (attacker.kills ?? 0) + 1;
           this.addScoreForPlayer(attacker, 100);
@@ -7722,14 +9348,30 @@ export class GameSimulation {
 
         p.isDead = (p.livesLeft ?? 0) <= 0;
         if (p.isDead) {
+          this.clearDeployedTrapsForPlayer(p.id);
           p.defeatDurationMs = PLAYER_DEFEAT_DURATION_MS;
           p.defeatTimerMs = PLAYER_DEFEAT_DURATION_MS;
+          if (this.gameMode === 'battleroyale' && p.pet) {
+            const released = p.pet;
+            released.mounted = false;
+            released.fleeing = true;
+            released.brTransportOnly = true;
+            released.fleeTimerMs = released.fleeTimerMs ?? BR_MOUNT_FLEE_LIFE_MS;
+            released.maxFleeTimerMs = released.maxFleeTimerMs ?? BR_MOUNT_FLEE_LIFE_MS;
+            released.hp = released.hp ?? BR_MOUNT_MAX_HP;
+            released.maxHp = released.maxHp ?? BR_MOUNT_MAX_HP;
+            released.invincibleTimerMs = 500;
+            released.x = p.x;
+            released.y = p.y;
+            this.brLooseMounts.push(released);
+          }
           p.pet = null;
           p.mount = null;
           p.mountTransition = null;
           this.petOwnerTiles.delete(p.id ?? 'p1');
         } else {
-          // A lost life does not remove or relocate the bomber: restore health in place.
+          // A lost life in non-CTF modes restores health only (equipped class traps are CTF-exclusive).
+          this.clearDeployedTrapsForPlayer(p.id);
           p.health = p.maxHealth;
         }
         this.teamLives = computeTeamLives(this.players);
@@ -7740,7 +9382,105 @@ export class GameSimulation {
           '#f87171'
         );
 
-        if (this.gameMode === 'teams2v2') {
+        if (this.gameMode === 'battleroyale' && this.brState && p.isDead) {
+          this.brState.eliminationCounter += 1;
+          p.eliminationOrder = this.brState.eliminationCounter;
+          p.eliminatedAtMs = this.elapsedMs;
+
+          const aliveAfter = this.players.filter(isPlayerStillInMatch);
+          const victimRank = aliveAfter.length + 1;
+          const lowerCause = cause.toLowerCase();
+          const kfCause = lowerCause.includes('tormenta')
+            ? 'storm'
+            : lowerCause.includes('meteorito')
+              ? 'meteor'
+              : lowerCause.includes('colapso')
+                ? 'collapse'
+                : attacker
+                  ? 'bomb'
+                  : 'other';
+          const attackerLabel =
+            attacker && attacker !== p
+              ? attacker.name ?? 'Bomber'
+              : kfCause === 'storm'
+                ? 'Tormenta'
+                : kfCause === 'meteor'
+                  ? 'Meteorito'
+                  : kfCause === 'collapse'
+                    ? 'Colapso'
+                    : attacker === p
+                      ? p.name ?? 'Autobomba'
+                      : 'Arena';
+          this.brState.nextKillFeedId = pushKillFeedEntry(
+            this.brState.killFeed,
+            this.brState.nextKillFeedId,
+            {
+              attacker: attackerLabel,
+              victim: p.name ?? 'Bomber',
+              cause: kfCause,
+              isLocalVictim: p === this.player,
+              isLocalAttacker: Boolean(attacker && attacker === this.player && attacker !== p),
+            }
+          );
+
+          // Spawn loot drop ring on victim elimination
+          const victimGx = Math.max(1, Math.min((this.tiles[0]?.length ?? 3) - 2, Math.floor((p.x + p.width / 2) / TILE_SIZE)));
+          const victimGy = Math.max(1, Math.min(this.tiles.length - 2, Math.floor((p.y + p.height / 2) / TILE_SIZE)));
+          const lootList = buildEliminationLoot(p);
+          const lootSpots: GridPoint[] = [
+            { x: victimGx, y: victimGy },
+            { x: victimGx + 1, y: victimGy },
+            { x: victimGx - 1, y: victimGy },
+            { x: victimGx, y: victimGy + 1 },
+            { x: victimGx, y: victimGy - 1 },
+          ];
+          let spotIdx = 0;
+          for (const pid of lootList) {
+            while (
+              spotIdx < lootSpots.length &&
+              this.tiles[lootSpots[spotIdx].y]?.[lootSpots[spotIdx].x] !== TileType.EMPTY
+            ) {
+              spotIdx++;
+            }
+            const spot = lootSpots[spotIdx] ?? { x: victimGx, y: victimGy };
+            spotIdx++;
+            this.items.push({
+              id: `br_loot_${this.nextIdCounter++}`,
+              floorLevel: 0,
+              gx: spot.x,
+              gy: spot.y,
+              powerupId: pid,
+              bobPhase: Math.random() * Math.PI * 2,
+              burnImmuneMs: ITEM_BURN_IMMUNE_MS + 900,
+            });
+          }
+
+          if (p === this.player && aliveAfter.length >= 2) {
+            this.brState.spectator = {
+              active: true,
+              targetId: aliveAfter[0].id ?? null,
+              localRank: victimRank,
+              eliminatedBy: attackerLabel,
+            };
+            this.callbacks.onToast({
+              icon: '👁',
+              name: `ELIMINADO · #${victimRank}/${this.players.length}`,
+              desc: 'Modo espectador activo · [←/→] cambiar cámara',
+              color: '#c084fc',
+            });
+          } else if (this.brState.spectator.active && this.brState.spectator.targetId === p.id) {
+            this.brState.spectator.targetId = getNextSpectatorTargetId(this.players, p.id ?? null, 1);
+          }
+
+          if (aliveAfter.length <= 1) {
+            const outcome = resolveBattleRoyaleWinner(this.players, this.player.id || 'p1', this.elapsedMs);
+            this.pendingVictory = outcome.victory;
+            this.pendingDeathCause = outcome.causeLabel;
+            this.lastWinnerBannerLabel = outcome.bannerLabel;
+            this.deathCooldownMs = PLAYER_DEFEAT_DURATION_MS + 220;
+            this.brState.spectator.active = false;
+          }
+        } else if (this.gameMode === 'teams2v2') {
           const alphaAlive = this.players.filter(
             (candidate) => candidate.team === 'alpha' && isPlayerStillInMatch(candidate)
           ).length;
@@ -7770,14 +9510,32 @@ export class GameSimulation {
           this.deathCooldownMs = PLAYER_DEFEAT_DURATION_MS + 60;
         }
       } else {
-        p.isDowned = true;
-        p.reviveProgressMs = 0;
         p.deaths = (p.deaths ?? 0) + 1;
-        this.spawnFloater('¡CAÍDO!', p.x + p.width / 2, p.y, '#34d399');
+        p.livesLeft = Math.max(0, (p.livesLeft ?? modeDef.startingLives) - 1);
+        if ((p.livesLeft ?? 0) <= 0) {
+          p.isDowned = false;
+          p.reviveProgressMs = 0;
+          p.isDead = true;
+          p.defeatDurationMs = PLAYER_DEFEAT_DURATION_MS;
+          p.defeatTimerMs = PLAYER_DEFEAT_DURATION_MS;
+          this.clearDeployedTrapsForPlayer(p.id);
+          p.pet = null;
+          p.mount = null;
+          p.mountTransition = null;
+          this.petOwnerTiles.delete(p.id ?? 'p1');
+          this.spawnFloater('¡SIN VIDAS!', p.x + p.width / 2, p.y, '#f87171');
+        } else {
+          p.isDowned = true;
+          p.reviveProgressMs = 0;
+          this.spawnFloater(`¡CAÍDO! ♥${p.livesLeft}`, p.x + p.width / 2, p.y, '#34d399');
+        }
+        this.teamLives = computeTeamLives(this.players);
         if (isCoopSquadDefeated(this.players)) {
           this.pendingVictory = false;
           this.pendingDeathCause = `Escuadrón sin aliados activos · ${cause}`;
-          this.deathCooldownMs = 450;
+          this.deathCooldownMs = this.players.every((pl) => pl.isDead)
+            ? PLAYER_DEFEAT_DURATION_MS + 60
+            : 450;
         }
       }
       this.emitHud(true);
@@ -7849,12 +9607,16 @@ export class GameSimulation {
     }
     this.emitHud(true);
 
-    const standings = computeMatchStandings(this.players);
+    const isBr = this.gameMode === 'battleroyale';
+    const standings = isBr
+      ? computeBattleRoyaleStandings(this.players, this.elapsedMs)
+      : computeMatchStandings(this.players);
+    const localStanding = standings.find((s) => s.id === (this.player.id ?? 'p1'));
     const winnerLabel = this.lastWinnerBannerLabel;
 
     this.callbacks.onGameFinished({
       score: Math.round(this.player.score ?? this.score),
-      bestScore: Math.round(this.bestScore),
+      bestScore: Math.round(Math.max(this.bestScore, this.score)),
       level: this.level,
       bestLevel: this.bestLevel,
       elapsedMs: this.elapsedMs,
@@ -7872,7 +9634,492 @@ export class GameSimulation {
       bestSurvivalWave: this.bestSurvivalWave,
       winnerLabel,
       standings: this.players.length > 1 ? standings : undefined,
+      placement: isBr ? (localStanding?.rank ?? this.players.length) : undefined,
+      totalPlayers: isBr ? this.players.length : undefined,
+      supplyDropsOpened: isBr ? (this.brState?.supplyDropsOpened ?? 0) : undefined,
+      eventsSurvived: isBr ? (this.brState?.eventsSurvived ?? 0) : undefined,
+      ctfCaptures: this.ctfState ? { ...this.ctfState.captures } : undefined,
+      ctfTargetCaptures: this.ctfState?.targetCaptures,
     });
+  }
+
+  private updateBattleRoyale(dtMs: number): void {
+    const br = this.brState;
+    if (!br || !br.active) return;
+
+    stepKillFeed(br.killFeed, dtMs);
+
+    const alivePlayers = this.players.filter(isPlayerStillInMatch);
+    if (alivePlayers.length <= 1) {
+      const outcome = resolveBattleRoyaleWinner(this.players, this.player.id || 'p1', this.elapsedMs);
+      this.pendingVictory = outcome.victory;
+      this.pendingDeathCause = outcome.causeLabel;
+      this.lastWinnerBannerLabel = outcome.bannerLabel;
+      this.deathCooldownMs = 450;
+      br.spectator.active = false;
+      return;
+    }
+
+    // 1. Storm progression & damage ticks
+    const stormStep = stepBattleRoyaleStorm(br.storm, dtMs, alivePlayers.length);
+    if (stormStep.startedShrinking && stormStep.enteredPhase !== null) {
+      audioController.playSfx('bossRoar');
+      this.callbacks.onToast({
+        icon: '🌀',
+        name: `TORMENTA FASE ${stormStep.enteredPhase}`,
+        desc: '¡El círculo seguro se está cerrando!',
+        color: '#c084fc',
+      });
+    }
+    if (stormStep.triggeredCollapse) {
+      const collapseEnabled = this.activeRuleset ? this.activeRuleset.suddenDeathEnabled !== false : true;
+      if (collapseEnabled) {
+        this.brCollapse.active = true;
+        this.brCollapse.pendingQueue = buildCollapseRingTiles(this.tiles, this.brCollapse.ringIndex);
+        this.brCollapse.ringTimerMs = this.brCollapse.ringIntervalMs;
+        this.brCollapse.stepTimerMs = 0;
+        audioController.playSfx('bossRoar');
+        this.callbacks.onToast({
+          icon: '☄',
+          name: 'COLAPSO FINAL',
+          desc: '¡Los bloques caen en espiral hacia el centro!',
+          color: '#fb7185',
+        });
+      }
+    }
+    if (stormStep.damageTick) {
+      for (const bp of alivePlayers) {
+        const cx = bp.x + bp.width / 2;
+        const cy = bp.y + bp.height / 2;
+        if (isPointOutsideSafeCircle(br.storm, cx, cy)) {
+          this.spawnFloater('¡TORMENTA!', cx, bp.y - 6, '#e879f9');
+          this.damageBomber(bp, 'Eliminado por la Tormenta');
+        }
+      }
+    }
+
+    // 2. Hybrid spiral block collapse when storm reaches final phase
+    if (this.brCollapse.active) {
+      this.brCollapse.ringTimerMs -= dtMs;
+      if (this.brCollapse.ringTimerMs <= 0) {
+        this.brCollapse.ringTimerMs = this.brCollapse.ringIntervalMs;
+        this.brCollapse.ringIndex += 1;
+        const nextRing = buildCollapseRingTiles(this.tiles, this.brCollapse.ringIndex);
+        this.brCollapse.pendingQueue.push(...nextRing);
+      }
+      if (this.brCollapse.pendingQueue.length > 0) {
+        this.brCollapse.stepTimerMs -= dtMs;
+        if (this.brCollapse.stepTimerMs <= 0) {
+          this.brCollapse.stepTimerMs = 190;
+          const pt = this.brCollapse.pendingQueue.shift()!;
+          if (this.tiles[pt.y]?.[pt.x] !== undefined && this.tiles[pt.y][pt.x] !== TileType.WALL) {
+            this.brCollapse.fallingBlocks.push({ gx: pt.x, gy: pt.y, progress: 0 });
+          }
+        }
+      }
+      for (let i = this.brCollapse.fallingBlocks.length - 1; i >= 0; i--) {
+        const fb = this.brCollapse.fallingBlocks[i];
+        fb.progress += dtMs / 460;
+        if (fb.progress >= 1) {
+          this.brCollapse.fallingBlocks.splice(i, 1);
+          if (this.tiles[fb.gy]?.[fb.gx] !== undefined) {
+            this.tiles[fb.gy][fb.gx] = TileType.WALL;
+            this.gridRevision += 1;
+            this.renderer.updateTerrainTile(fb.gx, fb.gy, this.tiles, this.mapVisualSalt, this.dirtTiles, this.wallTheme);
+            this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.12);
+            for (const bp of this.players) {
+              if (bp.isDead || bp.isDowned || bp.isJumping) continue;
+              const pgx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
+              const pgy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
+              if (pgx !== fb.gx || pgy !== fb.gy) continue;
+              const safe = findSafeCenterTile(this.tiles, this.brCollapse.fallingBlocks);
+              bp.x = safe.x * TILE_SIZE + (TILE_SIZE - bp.width) / 2;
+              bp.y = safe.y * TILE_SIZE + (TILE_SIZE - bp.height) / 2;
+              this.damageBomber(bp, 'Aplastado por el Colapso');
+            }
+            this.bombs = this.bombs.filter((b) => !(b.gx === fb.gx && b.gy === fb.gy));
+            this.items = this.items.filter((it) => !(it.gx === fb.gx && it.gy === fb.gy));
+          }
+        }
+      }
+    }
+
+    // 3. Periodic Airdrops (mixes standard Airdrop & Tactical Crate)
+    br.nextAirdropMs -= dtMs;
+    if (br.nextAirdropMs <= 0 && br.supplyDrops.filter((d) => d.kind !== 'golden_chest' && d.state !== 'opened').length < 3) {
+      const avoid = new Set<string>(br.supplyDrops.map((d) => `${d.gx},${d.gy}`));
+      const spot = pickSafeArenaTile({ tiles: this.tiles, storm: br.storm, avoidKeys: avoid, preferCenterBias: 0.72 });
+      if (spot) {
+        const isTactical = Math.random() < 0.35;
+        br.supplyDrops.push({
+          id: `airdrop_${br.nextDropId++}`,
+          gx: spot.x,
+          gy: spot.y,
+          kind: isTactical ? 'tactical_crate' : 'airdrop',
+          state: 'falling',
+          fallProgress: 0,
+          fallDurationMs: BR_AIRDROP_FALL_MS,
+          lifeMs: 28_000,
+          pulsePhase: 0,
+        });
+        audioController.playSfx('pickup');
+        this.callbacks.onToast({
+          icon: isTactical ? '🧭' : '📦',
+          name: isTactical ? 'CAJA TÁCTICA EN CAMINO' : 'AIRDROP EN CAMINO',
+          desc: isTactical ? 'Visión, velocidad y munición especial en zona segura.' : 'Cae un suministro en la zona segura.',
+          color: isTactical ? '#2dd4bf' : '#34d399',
+        });
+      }
+      br.nextAirdropMs = BR_AIRDROP_INTERVAL_MS;
+    }
+
+    // 4. Dynamic Events rotation (Meteor Shower, Golden Chest, Bomb Frenzy)
+    if (br.activeEvent) {
+      br.activeEvent.remainingMs -= dtMs;
+      if (br.activeEvent.kind === 'meteor_shower') {
+        br.activeEvent.meteorCooldownMs -= dtMs;
+        if (br.activeEvent.meteorCooldownMs <= 0) {
+          br.activeEvent.meteorCooldownMs = BR_METEOR_INTERVAL_MS;
+          const spot = pickSafeArenaTile({ tiles: this.tiles, storm: br.storm, preferCenterBias: 0.9 });
+          if (spot) {
+            br.meteors.push({
+              id: `meteor_${br.nextMeteorId++}`,
+              gx: spot.x,
+              gy: spot.y,
+              timerMs: BR_METEOR_WARNING_MS,
+              durationMs: BR_METEOR_WARNING_MS,
+              blastRange: 2,
+            });
+          }
+        }
+      }
+      if (br.activeEvent.remainingMs <= 0) {
+        br.eventsSurvived += 1;
+        br.activeEvent = null;
+        br.pendingFrenzyApplied = false;
+      }
+    } else {
+      br.nextEventMs -= dtMs;
+      if (br.nextEventMs <= 0) {
+        const nextKind = BR_EVENT_ROTATION[br.eventCursor % BR_EVENT_ROTATION.length];
+        br.eventCursor += 1;
+        const meta = getBrEventMeta(nextKind);
+        br.activeEvent = {
+          kind: nextKind,
+          label: meta.label,
+          detail: meta.detail,
+          remainingMs: meta.durationMs,
+          durationMs: meta.durationMs,
+          color: meta.color,
+          meteorCooldownMs: 650,
+        };
+        br.nextEventMs = BR_EVENT_INTERVAL_MS;
+        audioController.playSfx('reward');
+        this.callbacks.onToast({
+          icon:
+            nextKind === 'golden_chest'
+              ? '👑'
+              : nextKind === 'meteor_shower'
+                ? '☄'
+                : nextKind === 'dense_fog'
+                  ? '🌫'
+                  : nextKind === 'supply_rain'
+                    ? '📦'
+                    : '🔥',
+          name: meta.label,
+          desc: meta.detail,
+          color: meta.color,
+        });
+
+        if (nextKind === 'golden_chest') {
+          const avoid = new Set<string>(br.supplyDrops.map((d) => `${d.gx},${d.gy}`));
+          const spot = pickSafeArenaTile({ tiles: this.tiles, storm: br.storm, avoidKeys: avoid, preferCenterBias: 0.55 });
+          if (spot) {
+            br.supplyDrops.push({
+              id: `chest_${br.nextDropId++}`,
+              gx: spot.x,
+              gy: spot.y,
+              kind: 'golden_chest',
+              state: 'falling',
+              fallProgress: 0,
+              fallDurationMs: 1800,
+              lifeMs: 22_000,
+              pulsePhase: 0,
+            });
+          }
+        } else if (nextKind === 'supply_rain') {
+          const avoid = new Set<string>(br.supplyDrops.map((d) => `${d.gx},${d.gy}`));
+          for (let k = 0; k < 3; k++) {
+            const spot = pickSafeArenaTile({ tiles: this.tiles, storm: br.storm, avoidKeys: avoid, preferCenterBias: 0.8 });
+            if (!spot) break;
+            avoid.add(`${spot.x},${spot.y}`);
+            br.supplyDrops.push({
+              id: `rain_${br.nextDropId++}`,
+              gx: spot.x,
+              gy: spot.y,
+              kind: k === 1 ? 'tactical_crate' : 'airdrop',
+              state: 'falling',
+              fallProgress: 0,
+              fallDurationMs: BR_AIRDROP_FALL_MS + k * 450,
+              lifeMs: 28_000,
+              pulsePhase: k * 1.1,
+            });
+          }
+        } else if (nextKind === 'bomb_frenzy') {
+          for (const bp of alivePlayers) {
+            this.applyTempBuffToPlayer(bp, {
+              id: 'overdrive',
+              label: 'FURIA',
+              color: '#e879f9',
+              remainingMs: BR_FRENZY_DURATION_MS,
+              durationMs: BR_FRENZY_DURATION_MS,
+            });
+            this.applyTempBuffToPlayer(bp, {
+              id: 'mega_fire',
+              label: 'MEGA LLAMA',
+              color: '#fb923c',
+              remainingMs: BR_FRENZY_DURATION_MS,
+              durationMs: BR_FRENZY_DURATION_MS,
+            });
+          }
+        }
+      }
+    }
+
+    // 5. Update Falling / Landed Supply Drops & Golden Chests
+    for (let i = br.supplyDrops.length - 1; i >= 0; i--) {
+      const drop = br.supplyDrops[i];
+      drop.pulsePhase += dtMs * 0.006;
+      if (drop.state === 'falling') {
+        drop.fallProgress += dtMs / Math.max(1, drop.fallDurationMs);
+        if (drop.fallProgress >= 1) {
+          drop.fallProgress = 1;
+          drop.state = 'landed';
+          const cx = drop.gx * TILE_SIZE + TILE_SIZE / 2;
+          const cy = drop.gy * TILE_SIZE + TILE_SIZE / 2;
+          this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.18);
+          this.renderer.spawnBurstPx(cx, cy, drop.kind === 'golden_chest' ? '#fbbf24' : '#34d399', 18, 1.15);
+          this.renderer.spawnRingPx(cx, cy, drop.kind === 'golden_chest' ? '#fbbf24' : '#34d399', 56, 0.36);
+          audioController.playSfx('minecartLand');
+        }
+      } else if (drop.state === 'landed') {
+        drop.lifeMs -= dtMs;
+        if (drop.lifeMs <= 0) {
+          br.supplyDrops.splice(i, 1);
+          continue;
+        }
+        // Check if any alive Bomber touches the landed crate/chest
+        const opener = alivePlayers.find((bp) => {
+          const pgx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
+          const pgy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
+          return Math.abs(pgx - drop.gx) === 0 && Math.abs(pgy - drop.gy) === 0;
+        });
+        if (opener) {
+          drop.state = 'opened';
+          const rewards = buildSupplyDropRewards(drop.kind);
+          const stock = normalizeBombStock(opener.bombStock);
+          stock[rewards.bonusBombVariant] = (stock[rewards.bonusBombVariant] ?? 0) + rewards.bonusAmmo;
+          opener.bombStock = stock;
+          if (rewards.grantsShield) opener.hasShield = true;
+          this.addScoreForPlayer(opener, drop.kind === 'golden_chest' ? 150 : drop.kind === 'tactical_crate' ? 100 : 75);
+          if (opener === this.player) {
+            br.supplyDropsOpened += 1;
+            this.callbacks.onToast({
+              icon: drop.kind === 'golden_chest' ? '👑' : drop.kind === 'tactical_crate' ? '🧭' : '📦',
+              name:
+                drop.kind === 'golden_chest'
+                  ? 'COFRE DORADO ABIERTO'
+                  : drop.kind === 'tactical_crate'
+                    ? 'CAJA TÁCTICA ABIERTA'
+                    : 'AIRDROP RECOGIDO',
+              desc: `+${rewards.bonusAmmo} ${BOMB_VARIANTS[rewards.bonusBombVariant].shortName}${rewards.grantsShield ? ' · Escudo' : ''}`,
+              color: drop.kind === 'golden_chest' ? '#fbbf24' : drop.kind === 'tactical_crate' ? '#2dd4bf' : '#34d399',
+            });
+          }
+          const lootSpots: GridPoint[] = [
+            { x: drop.gx + 1, y: drop.gy },
+            { x: drop.gx - 1, y: drop.gy },
+            { x: drop.gx, y: drop.gy + 1 },
+            { x: drop.gx, y: drop.gy - 1 },
+          ];
+          let placed = 0;
+          for (const pid of rewards.powerups) {
+            const spot = lootSpots.find((s, idx) => idx >= placed && this.tiles[s.y]?.[s.x] === TileType.EMPTY) ?? { x: drop.gx, y: drop.gy };
+            placed++;
+            this.items.push({
+              id: `br_drop_item_${this.nextIdCounter++}`,
+              floorLevel: 0,
+              gx: spot.x,
+              gy: spot.y,
+              powerupId: pid,
+              bobPhase: Math.random() * Math.PI * 2,
+              burnImmuneMs: ITEM_BURN_IMMUNE_MS + 1000,
+            });
+          }
+          const cx = drop.gx * TILE_SIZE + TILE_SIZE / 2;
+          const cy = drop.gy * TILE_SIZE + TILE_SIZE / 2;
+          const dropColor = drop.kind === 'golden_chest' ? '#fde047' : drop.kind === 'tactical_crate' ? '#2dd4bf' : '#34d399';
+          this.renderer.spawnBurstPx(cx, cy, dropColor, 24, 1.3);
+          this.spawnFloater(
+            drop.kind === 'golden_chest' ? '¡COFRE ÉPICO!' : drop.kind === 'tactical_crate' ? '+TÁCTICO' : '+SUMINISTRO',
+            cx,
+            drop.gy * TILE_SIZE,
+            dropColor
+          );
+          audioController.playSfx('reward');
+          br.supplyDrops.splice(i, 1);
+        }
+      }
+    }
+
+    // 6. Update Incoming Meteors
+    for (let i = br.meteors.length - 1; i >= 0; i--) {
+      const m = br.meteors[i];
+      m.timerMs -= dtMs;
+      if (m.timerMs <= 0) {
+        br.meteors.splice(i, 1);
+        const cells = computeBombExplosionCells(this.tiles, m.gx, m.gy, m.blastRange, 'classic');
+        this.explosions.push({
+          id: `exp_meteor_${this.nextIdCounter++}`,
+          owner: 'enemy',
+          variant: 'pierce',
+          floorLevel: 0,
+          originPx: m.gx * TILE_SIZE + TILE_SIZE / 2,
+          originPy: m.gy * TILE_SIZE + TILE_SIZE / 2,
+          damage: 1,
+          cells,
+          timerMs: 360,
+          durationMs: 360,
+          hitTargetIds: new Set<string>(),
+        });
+        this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.35);
+        audioController.playBombExplosionSfx('pierce', 0, false);
+        const mx = m.gx * TILE_SIZE + TILE_SIZE / 2;
+        const my = m.gy * TILE_SIZE + TILE_SIZE / 2;
+        this.renderer.spawnBurstPx(mx, my, '#fb923c', 22, 1.35);
+        this.renderer.spawnRingPx(mx, my, '#fb923c', 72, 0.32);
+
+        // Apply direct meteor blast damage with clear cause label
+        for (const c of cells) {
+          if (this.tiles[c.gy]?.[c.gx] === TileType.BLOCK) {
+            this.tiles[c.gy][c.gx] = TileType.EMPTY;
+            this.gridRevision += 1;
+            this.renderer.updateTerrainTile(c.gx, c.gy, this.tiles, this.mapVisualSalt, this.dirtTiles, this.wallTheme);
+          }
+          for (const bp of alivePlayers) {
+            if (bp.isDead || bp.isJumping) continue;
+            const pgx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
+            const pgy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
+            if (pgx === c.gx && pgy === c.gy) {
+              this.damageBomber(bp, 'Impacto de Meteorito');
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private updateBrLooseMounts(dtMs: number, dtSec: number): void {
+    if (this.brLooseMounts.length === 0) return;
+    const storm = this.brState?.storm ?? null;
+    const dirs: Direction[] = ['up', 'down', 'left', 'right'];
+
+    for (let i = this.brLooseMounts.length - 1; i >= 0; i--) {
+      const m = this.brLooseMounts[i];
+      const def = PET_VARIANTS[m.variant];
+      m.invincibleTimerMs = Math.max(0, m.invincibleTimerMs - dtMs);
+      m.hitFlashMs = Math.max(0, m.hitFlashMs - dtMs);
+      m.fleeTimerMs = Math.max(0, (m.fleeTimerMs ?? BR_MOUNT_FLEE_LIFE_MS) - dtMs);
+
+      const gx = Math.floor((m.x + 16) / TILE_SIZE);
+      const gy = Math.floor((m.y + 16) / TILE_SIZE);
+
+      // Damage from active explosions (mount has its own life/HP!)
+      if (m.invincibleTimerMs <= 0) {
+        const hitByFlame = this.explosions.some((exp) =>
+          exp.cells.some((c) => c.gx === gx && c.gy === gy)
+        );
+        if (hitByFlame) {
+          m.hp = Math.max(0, (m.hp ?? BR_MOUNT_MAX_HP) - 1);
+          m.hitFlashMs = 260;
+          m.invincibleTimerMs = 650;
+          this.renderer.spawnBurstPx(m.x + 16, m.y + 16, def.bodyColor, 10, 0.9);
+          this.spawnFloater(
+            m.hp > 0 ? '-1 VIDA MONTURA' : '¡MONTURA CAÍDA!',
+            m.x + 16,
+            m.y - 8,
+            '#fb7185'
+          );
+        }
+      }
+
+      if ((m.hp ?? 1) <= 0 || m.fleeTimerMs <= 0) {
+        this.renderer.spawnBurstPx(m.x + 16, m.y + 16, def.accentColor, 14, 1.0);
+        this.brLooseMounts.splice(i, 1);
+        continue;
+      }
+
+      // Autonomous fleeing movement: run away from nearest bomber while avoiding storm & walls
+      const speedPx = 3.25 * TILE_SIZE;
+      const canMoveTo = (dir: Direction): boolean => {
+        const v = DIR_VECTOR[dir];
+        const nx = gx + v.dx;
+        const ny = gy + v.dy;
+        return this.tiles[ny]?.[nx] === TileType.EMPTY && !this.voidMask[ny]?.[nx];
+      };
+
+      const vCur = DIR_VECTOR[m.dir];
+      const nextX = m.x + vCur.dx * speedPx * dtSec;
+      const nextY = m.y + vCur.dy * speedPx * dtSec;
+      const aheadGx = Math.floor((nextX + 16 + vCur.dx * 10) / TILE_SIZE);
+      const aheadGy = Math.floor((nextY + 16 + vCur.dy * 10) / TILE_SIZE);
+      const blockedAhead =
+        this.tiles[aheadGy]?.[aheadGx] !== TileType.EMPTY ||
+        Boolean(this.voidMask[aheadGy]?.[aheadGx]);
+      const stormAhead = Boolean(storm && isTileOutsideSafeCircle(storm, aheadGx, aheadGy));
+
+      if (blockedAhead || stormAhead || Math.random() < dtSec * 1.1) {
+        const validDirs = dirs.filter(canMoveTo);
+        if (validDirs.length > 0) {
+          let bestDir = validDirs[0];
+          let bestScore = -Infinity;
+          for (const d of validDirs) {
+            const v = DIR_VECTOR[d];
+            const nx = gx + v.dx;
+            const ny = gy + v.dy;
+            let nearestPlayerDist = 99;
+            for (const bp of this.players) {
+              if (bp.isDead) continue;
+              const bpx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
+              const bpy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
+              nearestPlayerDist = Math.min(nearestPlayerDist, Math.hypot(nx - bpx, ny - bpy));
+            }
+            const stormPenalty = storm && isTileOutsideSafeCircle(storm, nx, ny) ? -25 : 0;
+            const sameDirBonus = d === m.dir ? 1.2 : 0;
+            const score = nearestPlayerDist + stormPenalty + sameDirBonus + Math.random() * 0.8;
+            if (score > bestScore) {
+              bestScore = score;
+              bestDir = d;
+            }
+          }
+          m.dir = bestDir;
+        }
+      }
+
+      const vMove = DIR_VECTOR[m.dir];
+      const stepX = m.x + vMove.dx * speedPx * dtSec;
+      const stepY = m.y + vMove.dy * speedPx * dtSec;
+      const destGx = Math.floor((stepX + 16) / TILE_SIZE);
+      const destGy = Math.floor((stepY + 16) / TILE_SIZE);
+      if (this.tiles[destGy]?.[destGx] === TileType.EMPTY && !this.voidMask[destGy]?.[destGx]) {
+        m.x = stepX;
+        m.y = stepY;
+        m.isMoving = true;
+        m.walkCycle += dtSec * 14;
+      } else {
+        m.isMoving = false;
+      }
+    }
   }
 
   private saveGame(): void {
@@ -7892,6 +10139,8 @@ export class GameSimulation {
           speed: this.player.speed,
           health: this.player.health,
           maxHealth: this.player.maxHealth,
+          livesLeft: this.player.livesLeft ?? 3,
+          maxLives: this.player.maxLives ?? 3,
           hasShield: this.player.hasShield,
           mount: this.player.mount,
           pet: this.player.pet
@@ -7994,11 +10243,13 @@ export class GameSimulation {
       boss: this.boss,
       player: this.player,
       players: this.players,
-      fallingBlocks: [],
+      fallingBlocks: this.brState ? this.brCollapse.fallingBlocks : [],
       floaters: this.floaters,
       trampolines: this.trampolines,
       conveyors: this.conveyors,
       traps: this.traps,
+      trapProjectiles: this.trapProjectiles,
+      roomDoors: this.roomDoors,
       bossTelegraphs: this.bossTelegraphs,
       rails: this.rails,
       minecarts: this.minecarts,
@@ -8012,6 +10263,24 @@ export class GameSimulation {
       animTimeMs: this.animTimeMs,
       dtSec,
       quality: this.quality,
+      battleRoyale: this.brState
+        ? {
+            storm: this.brState.storm,
+            supplyDrops: this.brState.supplyDrops,
+            meteors: this.brState.meteors,
+            frenzyActive: this.brState.activeEvent?.kind === 'bomb_frenzy',
+            denseFogActive: this.brState.activeEvent?.kind === 'dense_fog',
+            spectatorTargetId: this.brState.spectator.active ? this.brState.spectator.targetId : null,
+            looseMounts: this.brLooseMounts,
+          }
+        : null,
+      ctf:
+        this.gameMode === 'ctf4v4' && this.ctfBases && this.ctfState
+          ? {
+              bases: { alpha: this.ctfBases.alphaBase, beta: this.ctfBases.betaBase },
+              flags: this.ctfState.flags,
+            }
+          : null,
     });
   }
 
@@ -8120,9 +10389,22 @@ export class GameSimulation {
       }
     }
 
-    // 2. Telegraphed spike & frost pressure traps
+    // Tick bush rustle alert cooldowns
+    if (this.bushRustleAlertCooldownMs.size > 0) {
+      this.bushRustleAlertCooldownMs.forEach((v, k) => {
+        const next = v - dtMs;
+        if (next <= 0) this.bushRustleAlertCooldownMs.delete(k);
+        else this.bushRustleAlertCooldownMs.set(k, next);
+      });
+    }
+
+    // 2. Telegraphed legacy + 20 tactical traps (strict floorLevel independence)
     for (const trap of this.traps) {
+      if (trap.destroyed) continue;
       const floorLevel = (trap.floorLevel ?? 0) as FloorLevel;
+      const floorTiles = this.getTilesForFloorLevel(floorLevel);
+      const tcx = (trap.gx + 0.5) * TILE_SIZE;
+      const tcy = (trap.gy + 0.5) * TILE_SIZE;
       const playersOn = this.players.filter(
         (p) =>
           !p.isDead &&
@@ -8146,105 +10428,813 @@ export class GameSimulation {
         (b) => b.state === 'IDLE' && areOnSameFloor(b.floorLevel, floorLevel) && b.gx === trap.gx && b.gy === trap.gy
       );
       const hasWeight = playersOn.length > 0 || enemiesOn.length > 0 || bombsOn.length > 0;
-      const ev = stepPressureTrap(trap, hasWeight, dtMs);
-      if (ev.enteredWarning) {
-        audioController.playSfx('click');
+
+      // Legacy 3 traps
+      if (trap.kind === 'boost' || trap.kind === 'spikes' || trap.kind === 'frost') {
+        const ev = stepPressureTrap(trap, hasWeight, dtMs);
+        if (ev.enteredWarning) audioController.playSfx('click');
+        if (ev.triggeredNow) {
+          if (trap.kind === 'boost') {
+            audioController.playTrapBoostSfx();
+            this.renderer.spawnRingPx(tcx, tcy, '#34d399', 46, 0.28, floorLevel);
+            this.renderer.spawnBurstPx(tcx, tcy, '#34d399', 14, 1.05, floorLevel);
+            this.spawnFloater('¡IMPULSO!', tcx, tcy - 16, '#6ee7b7', floorLevel);
+            const enemyTargets = this.enemies
+              .filter((e) => !e.dying && areOnSameFloor(e.floorLevel, floorLevel))
+              .map((e) => ({ x: Math.floor((e.x + e.width / 2) / TILE_SIZE), y: Math.floor((e.y + e.height / 2) / TILE_SIZE) }));
+            for (const b of bombsOn) {
+              const ownerPlayer = b.ownerPlayerId ? this.players.find((pl) => pl.id === b.ownerPlayerId) : null;
+              const launchDir = pickBoostTrapDirection(floorTiles, trap.gx, trap.gy, ownerPlayer?.dir ?? null, enemyTargets);
+              if (launchDir) {
+                const vec = directionToVector(launchDir);
+                b.state = 'SLIDING';
+                b.conveyorCarryDir = null;
+                b.vx = vec.dx * TRAP_BOOST_BOMB_SPEED;
+                b.vy = vec.dy * TRAP_BOOST_BOMB_SPEED;
+                b.passThroughOwners = [];
+              }
+            }
+          } else {
+            audioController.playSfx(trap.kind === 'frost' ? 'dash' : 'click');
+            this.renderer.spawnBurstPx(tcx, tcy, trap.kind === 'frost' ? '#38bdf8' : '#fde047', 12, 0.95, floorLevel);
+            this.spawnFloater(trap.kind === 'frost' ? '¡ESCARCHA!' : '¡TROPIEZO!', tcx, tcy - 14, trap.kind === 'frost' ? '#7dd3fc' : '#fde047', floorLevel);
+            for (const b of bombsOn) {
+              if (trap.kind === 'spikes' && !b.manualTrigger) {
+                b.timerMs = Math.min(b.timerMs, TRAP_SPIKE_BOMB_FUSE_MS);
+              } else if (trap.kind === 'frost') {
+                b.timerMs += TRAP_FROST_BOMB_EXTEND_MS;
+                b.fuseTotalMs += TRAP_FROST_BOMB_EXTEND_MS;
+              }
+            }
+          }
+        }
+        if (trap.phase === 'triggered') {
+          const hitSet = (trap.hitEntityIds ??= new Set<string>());
+          if (trap.kind === 'spikes') {
+            const spawnGraceActive = this.elapsedMs < 3500;
+            for (const p of playersOn) {
+              if (p.isDead || p.isDowned || p.isInvincible || spawnGraceActive || (p.trapImmunityMs ?? 0) > 0) continue;
+              const key = p.id ?? 'p1';
+              if (hitSet.has(key)) continue;
+              hitSet.add(key);
+              p.trapImmunityMs = 1500;
+              p.snaredTimerMs = Math.max(p.snaredTimerMs ?? 0, 550);
+            }
+            for (const e of enemiesOn) {
+              if (hitSet.has(e.id)) continue;
+              hitSet.add(e.id);
+              e.stunTimerMs = Math.max(e.stunTimerMs, 650);
+            }
+          } else if (trap.kind === 'boost') {
+            for (const p of playersOn) {
+              const key = p.id ?? 'p1';
+              if (hitSet.has(key)) continue;
+              hitSet.add(key);
+              this.applyTempBuffToPlayer(p, { id: 'overdrive', label: 'IMPULSO', color: '#34d399', remainingMs: TRAP_BOOST_BUFF_MS, durationMs: TRAP_BOOST_BUFF_MS });
+              this.renderer.spawnRingPx(p.x + p.width / 2, p.y + p.height + 2, '#34d399', 30, 0.24, floorLevel);
+            }
+            for (const e of enemiesOn) {
+              if (hitSet.has(e.id)) continue;
+              hitSet.add(e.id);
+              e.stunTimerMs = Math.max(e.stunTimerMs, 650);
+            }
+          } else {
+            for (const e of enemiesOn) {
+              if (hitSet.has(e.id)) continue;
+              hitSet.add(e.id);
+              e.stunTimerMs = Math.max(e.stunTimerMs, TRAP_FROST_STUN_MS);
+            }
+          }
+        }
+        continue;
       }
-      if (ev.triggeredNow) {
-        const cx = (trap.gx + 0.5) * TILE_SIZE;
-        const cy = (trap.gy + 0.5) * TILE_SIZE;
-        if (trap.kind === 'boost') {
-          audioController.playTrapBoostSfx();
-          this.renderer.spawnRingPx(cx, cy, '#34d399', 46, 0.28, floorLevel);
-          this.renderer.spawnBurstPx(cx, cy, '#34d399', 14, 1.05, floorLevel);
-          this.spawnFloater('¡IMPULSO!', cx, cy - 16, '#6ee7b7', floorLevel);
-          const floorTiles = this.getTilesForFloorLevel(floorLevel);
-          const enemyTargets = this.enemies
-            .filter((e) => !e.dying && areOnSameFloor(e.floorLevel, floorLevel))
-            .map((e) => ({
-              x: Math.floor((e.x + e.width / 2) / TILE_SIZE),
-              y: Math.floor((e.y + e.height / 2) / TILE_SIZE),
-            }));
-          for (const b of bombsOn) {
-            const ownerPlayer = b.ownerPlayerId ? this.players.find((pl) => pl.id === b.ownerPlayerId) : null;
-            const launchDir = pickBoostTrapDirection(floorTiles, trap.gx, trap.gy, ownerPlayer?.dir ?? null, enemyTargets);
-            if (launchDir) {
-              const vec = directionToVector(launchDir);
+
+      // Non-lethal tactical traps
+      const meta = getTrapMetaSafe(trap.kind);
+      if (!meta) continue;
+      const dtSec = dtMs / 1000;
+
+      const shouldTrapHarmPlayer = (p: PlayerState): boolean => {
+        if (!trap.ownerPlayerId) return true;
+        return shouldHarmTargetInMode({
+          mode: this.gameMode,
+          attackerPlayerId: trap.ownerPlayerId,
+          attackerTeam: trap.ownerTeam,
+          targetPlayer: p,
+          friendlyFireOverride: this.activeRuleset?.friendlyFire,
+        });
+      };
+
+      const spawnGraceActive = this.elapsedMs < 3500;
+      const isPlayerTrapProtected = (p: PlayerState) =>
+        p.isDead ||
+        p.isDowned ||
+        p.isInvincible ||
+        (p.trapImmunityMs ?? 0) > 0 ||
+        spawnGraceActive ||
+        !shouldTrapHarmPlayer(p);
+
+      // Roaming disguised bomberman clone: always active, wanders aimlessly, draws enemy fire
+      if (trap.kind === 'decoy_clone') {
+        if (!trap.decoyCharacterId) {
+          this.assignDecoyDisguise(trap);
+        }
+        stepDecoyCloneMotion({
+          trap,
+          dtSec,
+          dtMs,
+          canStepTile: (nx, ny) =>
+            floorTiles[ny]?.[nx] === TileType.EMPTY &&
+            !(floorLevel === 0 && this.voidMask[ny]?.[nx]) &&
+            !this.hazardBlockedKeys.has(`${nx},${ny}`),
+          canCrossEdge: (cgx, cgy, dir) =>
+            floorLevel !== 0 || this.terrainBarriers.canCrossEdge(cgx, cgy, dir),
+        });
+        const dcx = typeof trap.x === 'number' ? trap.x : (trap.gx + 0.5) * TILE_SIZE;
+        const dcy = typeof trap.y === 'number' ? trap.y : (trap.gy + 0.5) * TILE_SIZE;
+        for (const e of this.enemies) {
+          if (e.dying || !areOnSameFloor(e.floorLevel, floorLevel)) continue;
+          const ecx = e.x + e.width * 0.5;
+          const ecy = e.y + e.height * 0.5;
+          const d = Math.hypot(ecx - dcx, ecy - dcy);
+          if (d <= TILE_SIZE * 4.5 && d > TILE_SIZE * 0.7) {
+            const dx = dcx - ecx;
+            const dy = dcy - ecy;
+            e.dir =
+              Math.abs(dx) >= Math.abs(dy)
+                ? dx >= 0 ? 'right' : 'left'
+                : dy >= 0 ? 'down' : 'up';
+          }
+        }
+        continue;
+      }
+
+      // Instant sliding tile: ice_slide
+      if (trap.kind === 'ice_slide') {
+        for (const p of playersOn) {
+          if (!p.iceSlideDir) p.iceSlideDir = p.dir;
+        }
+        for (const b of bombsOn) {
+          const ownerPlayer = b.ownerPlayerId
+            ? this.players.find((pl) => pl.id === b.ownerPlayerId)
+            : null;
+          const d = resolveIceSlideBombDir({
+            gx: b.gx,
+            gy: b.gy,
+            tiles: floorTiles,
+            preferredDir: b.conveyorCarryDir ?? null,
+            fallbackDir: ownerPlayer?.dir ?? trap.dir ?? null,
+          });
+          if (!d) continue;
+          const vec = directionToVector(d);
+          b.state = 'SLIDING';
+          b.conveyorCarryDir = null;
+          b.vx = vec.dx * 210;
+          b.vy = vec.dy * 210;
+          b.passThroughOwners = [];
+        }
+        continue;
+      }
+
+      // Phase state machine for periodic & weight-triggered tactical traps
+      let enteredWarning = false;
+      let triggeredNow = false;
+      if (meta.periodic) {
+        trap.timerMs -= dtMs;
+        if (trap.timerMs <= 0) {
+          if (trap.phase === 'armed' || trap.phase === 'cooldown') {
+            trap.phase = 'warning';
+            trap.timerMs = meta.telegraphMs;
+            enteredWarning = true;
+          } else if (trap.phase === 'warning') {
+            trap.phase = 'triggered';
+            trap.timerMs = meta.activeMs;
+            trap.hitEntityIds = new Set<string>();
+            if (trap.kind === 'gravity_well') trap.activeState = !trap.activeState;
+            triggeredNow = true;
+          } else if (trap.phase === 'triggered') {
+            trap.phase = 'cooldown';
+            trap.timerMs = meta.cooldownMs;
+          }
+        }
+      } else {
+        if (trap.phase === 'armed') {
+          if (hasWeight) {
+            trap.phase = 'warning';
+            trap.timerMs = meta.telegraphMs;
+            enteredWarning = true;
+          }
+        } else if (trap.phase === 'warning') {
+          trap.timerMs -= dtMs;
+          if (trap.timerMs <= 0) {
+            trap.phase = 'triggered';
+            trap.timerMs = meta.activeMs;
+            trap.hitEntityIds = new Set<string>();
+            triggeredNow = true;
+          }
+        } else if (trap.phase === 'triggered') {
+          trap.timerMs -= dtMs;
+          if (trap.timerMs <= 0) {
+            trap.phase = 'cooldown';
+            trap.timerMs = meta.cooldownMs;
+          }
+        } else if (trap.phase === 'cooldown') {
+          trap.timerMs -= dtMs;
+          if (trap.timerMs <= 0) {
+            trap.phase = 'armed';
+            trap.timerMs = 0;
+          }
+        }
+      }
+
+      if (enteredWarning) {
+        if (trap.kind === 'turret') {
+          audioController.playSfx('click');
+        }
+      }
+
+      if (triggeredNow) {
+        if (trap.kind === 'turret') {
+          if (!spawnGraceActive) {
+            const dir = trap.dir ?? 'right';
+            const vec = directionToVector(dir);
+            const frontGx = trap.gx + vec.dx;
+            const frontGy = trap.gy + vec.dy;
+            if (floorTiles[frontGy]?.[frontGx] === TileType.EMPTY) {
+              this.trapProjectiles.push({
+                id: `tproj_${this.nextIdCounter++}`,
+                floorLevel,
+                x: tcx + vec.dx * 16,
+                y: tcy + vec.dy * 16,
+                vx: vec.dx * 240,
+                vy: vec.dy * 240,
+                ownerTrapId: trap.id,
+                lifeMs: 1800,
+              });
+              this.renderer.spawnBurstPx(tcx + vec.dx * 14, tcy + vec.dy * 14, '#fb923c', 6, 0.7, floorLevel);
+            }
+          }
+        } else if (trap.kind === 'push_plate') {
+          const dir = trap.dir ?? 'right';
+          const vec = directionToVector(dir);
+          const dangerSet = this.getDangerousTileSet(floorLevel);
+          const floorBombs = this.bombs.filter((b) => areOnSameFloor(b.floorLevel, floorLevel));
+          const edgeOpen =
+            floorLevel !== 0 || this.terrainBarriers.canCrossEdge(trap.gx, trap.gy, dir);
+          this.renderer.spawnBurstPx(tcx, tcy, '#22d3ee', 10, 0.85, floorLevel);
+          if (edgeOpen) {
+            for (const b of bombsOn) {
               b.state = 'SLIDING';
               b.conveyorCarryDir = null;
-              b.vx = vec.dx * TRAP_BOOST_BOMB_SPEED;
-              b.vy = vec.dy * TRAP_BOOST_BOMB_SPEED;
+              b.vx = vec.dx * 320;
+              b.vy = vec.dy * 320;
               b.passThroughOwners = [];
             }
+            for (const p of playersOn) {
+              if (p.isDead || p.isDowned || p.isInvincible || spawnGraceActive) continue;
+              const nx = p.x + vec.dx * TILE_SIZE * 0.9;
+              const ny = p.y + vec.dy * TILE_SIZE * 0.9;
+              const ngX = Math.floor((nx + p.width * 0.5) / TILE_SIZE);
+              const ngY = Math.floor((ny + p.height * 0.5) / TILE_SIZE);
+              const safeFromStorm =
+                !this.brState ||
+                floorLevel !== 0 ||
+                !isTileOutsideSafeCircle(this.brState.storm, ngX, ngY);
+              const inVoid = floorLevel === 0 && Boolean(this.voidMask[ngY]?.[ngX]);
+              const ignoreBombIds = new Set<string>(
+                bombsOn.map((b) => b.id)
+              );
+              const canMove = canOccupyRect(floorTiles, nx, ny, p.width, p.height, {
+                bombs: floorBombs,
+                ignoreBombIds,
+                blockedTileKeys: this.hazardBlockedKeys,
+              });
+              if (canMove && !inVoid && !dangerSet.has(`${ngX},${ngY}`) && safeFromStorm) {
+                p.x = nx;
+                p.y = ny;
+              }
+            }
+            for (const e of enemiesOn) {
+              const nx = e.x + vec.dx * TILE_SIZE * 0.9;
+              const ny = e.y + vec.dy * TILE_SIZE * 0.9;
+              const ngX = Math.floor((nx + e.width * 0.5) / TILE_SIZE);
+              const ngY = Math.floor((ny + e.height * 0.5) / TILE_SIZE);
+              const inVoid = floorLevel === 0 && Boolean(this.voidMask[ngY]?.[ngX]);
+              const canMove = canOccupyRect(floorTiles, nx, ny, e.width, e.height, {
+                bombs: floorBombs,
+                blockedTileKeys: this.hazardBlockedKeys,
+              });
+              if (canMove && !inVoid) {
+                e.x = nx;
+                e.y = ny;
+              }
+            }
           }
-        } else {
-          audioController.playSfx(trap.kind === 'frost' ? 'dash' : 'hurt');
-          this.renderer.spawnBurstPx(
-            cx,
-            cy,
-            trap.kind === 'frost' ? '#38bdf8' : '#fb7185',
-            12,
-            0.95,
-            floorLevel
-          );
-          this.spawnFloater(
-            trap.kind === 'frost' ? '¡ESCARCHA!' : '¡PINCHOS!',
-            cx,
-            cy - 14,
-            trap.kind === 'frost' ? '#7dd3fc' : '#fb7185',
-            floorLevel
-          );
+        } else if (trap.kind === 'turntable') {
+          this.renderer.spawnRingPx(tcx, tcy, '#60a5fa', 42, 0.25, floorLevel);
+          for (const p of playersOn) {
+            if (p.isDead || p.isDowned || p.isInvincible || spawnGraceActive) continue;
+            p.dir = resolveTurntableDir(p.dir, 1);
+            if (p.iceSlideDir) p.iceSlideDir = resolveTurntableDir(p.iceSlideDir, 1);
+          }
+          for (const e of enemiesOn) {
+            e.dir = resolveTurntableDir(e.dir, 1);
+          }
           for (const b of bombsOn) {
-            if (trap.kind === 'spikes' && !b.manualTrigger) {
-              b.timerMs = Math.min(b.timerMs, TRAP_SPIKE_BOMB_FUSE_MS);
-            } else if (trap.kind === 'frost') {
-              b.timerMs += TRAP_FROST_BOMB_EXTEND_MS;
-              b.fuseTotalMs += TRAP_FROST_BOMB_EXTEND_MS;
+            const ownerPlayer = b.ownerPlayerId
+              ? this.players.find((pl) => pl.id === b.ownerPlayerId)
+              : null;
+            const nextDir = resolveTurntableBombDir({
+              incomingDir: b.conveyorCarryDir ?? ownerPlayer?.dir ?? null,
+              trapDir: trap.dir ?? null,
+            });
+            trap.dir = nextDir;
+            const v = directionToVector(nextDir);
+            b.state = 'SLIDING';
+            b.conveyorCarryDir = null;
+            b.vx = v.dx * 240;
+            b.vy = v.dy * 240;
+            b.passThroughOwners = [];
+          }
+        } else if (trap.kind === 'swap_portal') {
+          const twin = findPairedSwapPortal(this.traps, trap);
+          if (twin) {
+            const destX = (twin.gx + 0.5) * TILE_SIZE;
+            const destY = (twin.gy + 0.5) * TILE_SIZE;
+            const dangerSet = this.getDangerousTileSet(floorLevel);
+            const twinSafeFromStorm =
+              !this.brState ||
+              floorLevel !== 0 ||
+              !isTileOutsideSafeCircle(this.brState.storm, twin.gx, twin.gy);
+            const twinIsSafe = !dangerSet.has(`${twin.gx},${twin.gy}`) && twinSafeFromStorm;
+            let swappedAny = false;
+            for (const p of playersOn) {
+              if (p.isDead || p.isDowned || p.isInvincible || spawnGraceActive) continue;
+              if ((p.trapPortalCooldownMs ?? 0) > 0) continue;
+              const rivalOnTwin = this.players.find(
+                (o) =>
+                  o !== p &&
+                  !o.isDead &&
+                  !o.isDowned &&
+                  !o.isInvincible &&
+                  areOnSameFloor(o.floorLevel, floorLevel) &&
+                  Math.floor((o.x + o.width * 0.5) / TILE_SIZE) === twin.gx &&
+                  Math.floor((o.y + o.height * 0.5) / TILE_SIZE) === twin.gy
+              );
+              if (rivalOnTwin) {
+                const tx = rivalOnTwin.x;
+                const ty = rivalOnTwin.y;
+                rivalOnTwin.x = p.x;
+                rivalOnTwin.y = p.y;
+                rivalOnTwin.trapPortalCooldownMs = 3000;
+                rivalOnTwin.trapImmunityMs = Math.max(rivalOnTwin.trapImmunityMs ?? 0, 800);
+                p.x = tx;
+                p.y = ty;
+                p.trapPortalCooldownMs = 3000;
+                p.trapImmunityMs = Math.max(p.trapImmunityMs ?? 0, 800);
+                swappedAny = true;
+              } else if (twinIsSafe) {
+                p.x = destX - p.width * 0.5;
+                p.y = destY - p.height * 0.5;
+                p.trapPortalCooldownMs = 3000;
+                p.trapImmunityMs = Math.max(p.trapImmunityMs ?? 0, 800);
+                swappedAny = true;
+              } else {
+                this.spawnFloater('¡BLOQUEADO!', tcx, tcy - 14, '#fbbf24', floorLevel);
+                continue;
+              }
+              this.renderer.spawnRingPx(tcx, tcy, '#2dd4bf', 44, 0.3, floorLevel);
+              this.renderer.spawnRingPx(destX, destY, '#2dd4bf', 44, 0.3, floorLevel);
+              this.spawnFloater('¡PERMUTA!', destX, destY - 14, '#5eead4', floorLevel);
+            }
+            if (twinIsSafe) {
+              for (const b of bombsOn) {
+                if (b.portalTeleported) continue;
+                const occupied = this.bombs.some(
+                  (o) =>
+                    o.id !== b.id &&
+                    o.state !== 'CARRIED' &&
+                    o.state !== 'THROWN' &&
+                    areOnSameFloor(o.floorLevel, floorLevel) &&
+                    o.gx === twin.gx &&
+                    o.gy === twin.gy
+                );
+                if (occupied) continue;
+                b.gx = twin.gx;
+                b.gy = twin.gy;
+                b.px = destX;
+                b.py = destY;
+                b.portalTeleported = true;
+                swappedAny = true;
+              }
+            }
+            if (swappedAny) {
+              twin.phase = 'cooldown';
+              twin.timerMs = meta.cooldownMs;
+            }
+          }
+        } else if (trap.kind === 'rift_portal') {
+          const dangerSet = this.getDangerousTileSet(floorLevel);
+          const usedDestKeys = new Set<string>();
+          const pickUniqueRiftDest = () =>
+            pickRiftDestinationTile({
+              traps: this.traps,
+              source: trap,
+              tiles: floorTiles,
+              dangerKeys: dangerSet,
+              isTileSafeExtra: (rx, ry) => {
+                if (usedDestKeys.has(`${rx},${ry}`)) return false;
+                if (
+                  this.brState &&
+                  floorLevel === 0 &&
+                  isTileOutsideSafeCircle(this.brState.storm, rx, ry)
+                ) {
+                  return false;
+                }
+                return true;
+              },
+            });
+          for (const p of playersOn) {
+            if (p.isDead || p.isDowned || p.isInvincible || spawnGraceActive) continue;
+            if ((p.trapPortalCooldownMs ?? 0) > 0) continue;
+            const dest = pickUniqueRiftDest();
+            if (!dest) break;
+            usedDestKeys.add(`${dest.x},${dest.y}`);
+            const dx = (dest.x + 0.5) * TILE_SIZE;
+            const dy = (dest.y + 0.5) * TILE_SIZE;
+            p.x = dx - p.width * 0.5;
+            p.y = dy - p.height * 0.5;
+            p.trapPortalCooldownMs = 3200;
+            p.trapImmunityMs = Math.max(p.trapImmunityMs ?? 0, 900);
+            this.renderer.spawnRingPx(tcx, tcy, '#38bdf8', 46, 0.3, floorLevel);
+            this.renderer.spawnRingPx(dx, dy, '#38bdf8', 46, 0.3, floorLevel);
+            this.spawnFloater('¡GRIETA!', dx, dy - 14, '#7dd3fc', floorLevel);
+          }
+          for (const e of enemiesOn) {
+            if ((e.trapPortalCooldownMs ?? 0) > 0) continue;
+            const dest = pickUniqueRiftDest();
+            if (!dest) break;
+            usedDestKeys.add(`${dest.x},${dest.y}`);
+            const dx = (dest.x + 0.5) * TILE_SIZE;
+            const dy = (dest.y + 0.5) * TILE_SIZE;
+            e.x = dx - e.width * 0.5;
+            e.y = dy - e.height * 0.5;
+            e.trapPortalCooldownMs = 3200;
+          }
+          for (const b of bombsOn) {
+            if (b.portalTeleported) continue;
+            const dest = pickUniqueRiftDest();
+            if (!dest) break;
+            const occupied = this.bombs.some(
+              (o) =>
+                o.id !== b.id &&
+                o.state !== 'CARRIED' &&
+                o.state !== 'THROWN' &&
+                areOnSameFloor(o.floorLevel, floorLevel) &&
+                o.gx === dest.x &&
+                o.gy === dest.y
+            );
+            if (occupied) continue;
+            usedDestKeys.add(`${dest.x},${dest.y}`);
+            b.gx = dest.x;
+            b.gy = dest.y;
+            b.px = (dest.x + 0.5) * TILE_SIZE;
+            b.py = (dest.y + 0.5) * TILE_SIZE;
+            b.portalTeleported = true;
+          }
+        }
+      }
+
+      // Active-phase continuous effects
+      if (trap.phase === 'triggered') {
+        const hitSet = (trap.hitEntityIds ??= new Set<string>());
+        if (trap.kind === 'crumble_floor') {
+          for (const p of playersOn) {
+            if (isPlayerTrapProtected(p)) continue;
+            p.crumbleSlowTimerMs = Math.max(p.crumbleSlowTimerMs ?? 0, 450);
+            const key = p.id ?? 'p1';
+            if (hitSet.has(key)) continue;
+            hitSet.add(key);
+            p.trapImmunityMs = 1400;
+            p.snaredTimerMs = Math.max(p.snaredTimerMs ?? 0, 320);
+            this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, '#d6b37c', 10, 0.85, floorLevel);
+            this.spawnFloater('¡SUELO ROTO!', p.x + p.width / 2, p.y - 10, '#fde68a', floorLevel);
+          }
+          for (const e of enemiesOn) {
+            if (hitSet.has(e.id)) continue;
+            hitSet.add(e.id);
+            e.stunTimerMs = Math.max(e.stunTimerMs, 850);
+          }
+        } else if (trap.kind === 'shock_tile') {
+          for (const b of bombsOn) {
+            if (!b.manualTrigger) {
+              b.timerMs = Math.min(b.timerMs, 900);
+            }
+          }
+          for (const p of playersOn) {
+            if (isPlayerTrapProtected(p)) continue;
+            const key = p.id ?? 'p1';
+            if (hitSet.has(key)) continue;
+            hitSet.add(key);
+            p.trapImmunityMs = 1600;
+            p.snaredTimerMs = Math.max(p.snaredTimerMs ?? 0, 450);
+            p.silencedTimerMs = Math.max(p.silencedTimerMs ?? 0, 2000);
+            this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, '#60a5fa', 12, 0.9, floorLevel);
+            this.spawnFloater('¡EMP!', p.x + p.width / 2, p.y - 10, '#93c5fd', floorLevel);
+          }
+          for (const e of enemiesOn) {
+            if (hitSet.has(e.id)) continue;
+            hitSet.add(e.id);
+            e.stunTimerMs = Math.max(e.stunTimerMs, 1500);
+          }
+        } else if (trap.kind === 'snare_vines') {
+          for (const p of playersOn) {
+            if (isPlayerTrapProtected(p)) continue;
+            const key = p.id ?? 'p1';
+            if (hitSet.has(key)) continue;
+            hitSet.add(key);
+            p.trapImmunityMs = 2000;
+            p.snaredTimerMs = Math.max(p.snaredTimerMs ?? 0, 750);
+            this.spawnFloater('¡ATRAPADO!', p.x + p.width / 2, p.y - 10, '#4ade80', floorLevel);
+          }
+          for (const e of enemiesOn) {
+            if (hitSet.has(e.id)) continue;
+            hitSet.add(e.id);
+            e.snaredTimerMs = Math.max(e.snaredTimerMs ?? 0, 1500);
+          }
+        } else if (trap.kind === 'gravity_well') {
+          const floorBombs = this.bombs.filter((b) => areOnSameFloor(b.floorLevel, floorLevel));
+          for (const p of this.players) {
+            if (
+              p.isDead ||
+              p.isDowned ||
+              p.isInvincible ||
+              p.isJumping ||
+              p.ridingMinecartId ||
+              spawnGraceActive ||
+              !areOnSameFloor(p.floorLevel, floorLevel)
+            ) continue;
+            const curCx = p.x + p.width * 0.5;
+            const curCy = p.y + p.height * 0.5;
+            const curGx = Math.floor(curCx / TILE_SIZE);
+            const curGy = Math.floor(curCy / TILE_SIZE);
+            const force = resolveGravityWellForce({
+              trap,
+              entityPx: curCx,
+              entityPy: curCy,
+            });
+            if (force.mode === 'off') continue;
+            const nx = p.x + force.fx * dtSec;
+            const ny = p.y + force.fy * dtSec;
+            const ngX = Math.floor((nx + p.width * 0.5) / TILE_SIZE);
+            const ngY = Math.floor((ny + p.height * 0.5) / TILE_SIZE);
+            const inVoid = floorLevel === 0 && Boolean(this.voidMask[ngY]?.[ngX]);
+            let barrierBlocked = false;
+            if (floorLevel === 0 && (ngX !== curGx || ngY !== curGy)) {
+              const stepDir: Direction =
+                Math.abs(ngX - curGx) >= Math.abs(ngY - curGy)
+                  ? ngX > curGx ? 'right' : 'left'
+                  : ngY > curGy ? 'down' : 'up';
+              barrierBlocked = !this.terrainBarriers.canCrossEdge(curGx, curGy, stepDir);
+            }
+            const ignoreBombIds = new Set<string>(
+              floorBombs
+                .filter((b) => b.gx === curGx && b.gy === curGy)
+                .map((b) => b.id)
+            );
+            const canMove = canOccupyRect(floorTiles, nx, ny, p.width, p.height, {
+              bombs: floorBombs,
+              ignoreBombIds,
+              blockedTileKeys: this.hazardBlockedKeys,
+            });
+            if (canMove && !inVoid && !barrierBlocked) {
+              p.x = nx;
+              p.y = ny;
+            }
+          }
+          for (const e of this.enemies) {
+            if (e.dying || e.canFly || e.isJumping || !areOnSameFloor(e.floorLevel, floorLevel)) continue;
+            const force = resolveGravityWellForce({
+              trap,
+              entityPx: e.x + e.width * 0.5,
+              entityPy: e.y + e.height * 0.5,
+              strengthPxPerSec: 48,
+            });
+            if (force.mode === 'off') continue;
+            const nx = e.x + force.fx * dtSec;
+            const ny = e.y + force.fy * dtSec;
+            const ngX = Math.floor((nx + e.width * 0.5) / TILE_SIZE);
+            const ngY = Math.floor((ny + e.height * 0.5) / TILE_SIZE);
+            if (
+              !(floorLevel === 0 && this.voidMask[ngY]?.[ngX]) &&
+              canOccupyRect(floorTiles, nx, ny, e.width, e.height, {
+                bombs: floorBombs,
+                blockedTileKeys: this.hazardBlockedKeys,
+              })
+            ) {
+              e.x = nx;
+              e.y = ny;
+            }
+          }
+          for (const b of floorBombs) {
+            if (b.state !== 'IDLE') continue;
+            const res = resolveCardinalBombAttractionStep({
+              bomb: b,
+              trap,
+              mode: trap.activeState ? 'push' : 'pull',
+              radiusPx: getTrapRadiusPx('gravity_well', 2.5),
+              speedPxPerSec: 58,
+              dtSec,
+              canStepTile: (tx, ty) =>
+                floorTiles[ty]?.[tx] === TileType.EMPTY &&
+                !this.hazardBlockedKeys.has(`${tx},${ty}`) &&
+                !(floorLevel === 0 && this.voidMask[ty]?.[tx]) &&
+                !floorBombs.some(
+                  (o) =>
+                    o.id !== b.id &&
+                    o.state !== 'CARRIED' &&
+                    o.state !== 'THROWN' &&
+                    o.gx === tx &&
+                    o.gy === ty
+                ),
+              canCrossEdge: (cgx, cgy, dir) =>
+                floorLevel !== 0 || this.terrainBarriers.canCrossEdge(cgx, cgy, dir),
+            });
+            if (!res.active) continue;
+            b.px = res.px;
+            b.py = res.py;
+            b.gx = res.gx;
+            b.gy = res.gy;
+          }
+        } else if (trap.kind === 'magnet_field') {
+          const magFloorBombs = this.bombs.filter((fb) => areOnSameFloor(fb.floorLevel, floorLevel));
+          for (const b of magFloorBombs) {
+            if (b.state !== 'IDLE') continue;
+            const res = resolveCardinalBombAttractionStep({
+              bomb: b,
+              trap,
+              mode: 'pull',
+              radiusPx: getTrapRadiusPx('magnet_field', 3.1),
+              speedPxPerSec: 108,
+              dtSec,
+              canStepTile: (tx, ty) =>
+                floorTiles[ty]?.[tx] === TileType.EMPTY &&
+                !this.hazardBlockedKeys.has(`${tx},${ty}`) &&
+                !(floorLevel === 0 && this.voidMask[ty]?.[tx]) &&
+                !magFloorBombs.some(
+                  (o) =>
+                    o.id !== b.id &&
+                    o.state !== 'CARRIED' &&
+                    o.state !== 'THROWN' &&
+                    o.gx === tx &&
+                    o.gy === ty
+                ),
+              canCrossEdge: (cgx, cgy, dir) =>
+                floorLevel !== 0 || this.terrainBarriers.canCrossEdge(cgx, cgy, dir),
+            });
+            if (!res.active) continue;
+            b.px = res.px;
+            b.py = res.py;
+            b.gx = res.gx;
+            b.gy = res.gy;
+          }
+        } else if (trap.kind === 'silence_field') {
+          for (const p of this.players) {
+            if (p.isDead || p.isDowned || !areOnSameFloor(p.floorLevel, floorLevel)) continue;
+            if (!shouldTrapHarmPlayer(p)) continue;
+            if (isInsideSilenceField([trap], p.x + p.width * 0.5, p.y + p.height * 0.5, floorLevel)) {
+              p.silencedTimerMs = Math.max(p.silencedTimerMs ?? 0, 350);
+            }
+          }
+        } else if (trap.kind === 'fog_emitter') {
+          for (const p of this.players) {
+            if (p.isDead || p.isDowned || !areOnSameFloor(p.floorLevel, floorLevel)) continue;
+            if (!shouldTrapHarmPlayer(p)) continue;
+            if (isInsideLocalFogTrap([trap], p.x + p.width * 0.5, p.y + p.height * 0.5, floorLevel)) {
+              p.fogDebuffMs = Math.max(p.fogDebuffMs ?? 0, 400);
             }
           }
         }
       }
-      if (trap.phase === 'triggered') {
-        const hitSet = (trap.hitEntityIds ??= new Set<string>());
-        if (trap.kind === 'spikes') {
-          for (const p of playersOn) {
-            const key = p.id ?? 'p1';
-            if (hitSet.has(key)) continue;
-            hitSet.add(key);
-            this.damageBomber(p, 'Trampa de pinchos');
+    }
+
+    // 3. Step turret energy bolt projectiles
+    if (this.trapProjectiles.length > 0) {
+      const dtSec = dtMs / 1000;
+      const aliveProjectiles: TrapProjectileEntity[] = [];
+      for (const proj of this.trapProjectiles) {
+        const floorLevel = (proj.floorLevel ?? 0) as FloorLevel;
+        const floorTiles = this.getTilesForFloorLevel(floorLevel);
+        const step = stepTrapProjectile({
+          x: proj.x,
+          y: proj.y,
+          vx: proj.vx,
+          vy: proj.vy,
+          lifeMs: proj.lifeMs,
+          dtSec,
+          tiles: floorTiles,
+        });
+        if (step.hitWall || step.expired) {
+          if (step.hitWall) {
+            this.renderer.spawnBurstPx(proj.x, proj.y, '#fb923c', 6, 0.7, floorLevel);
           }
-          for (const e of enemiesOn) {
-            if (hitSet.has(e.id)) continue;
-            hitSet.add(e.id);
-            this.damageEnemy(e, 1);
+          continue;
+        }
+        let hit = false;
+        const ownerTrap = this.traps.find((t) => t.id === proj.ownerTrapId);
+        for (const p of this.players) {
+          if (
+            p.isDead ||
+            p.isDowned ||
+            p.isInvincible ||
+            (p.trapImmunityMs ?? 0) > 0 ||
+            !areOnSameFloor(p.floorLevel, floorLevel)
+          ) continue;
+          if (
+            ownerTrap?.ownerPlayerId &&
+            !shouldHarmTargetInMode({
+              mode: this.gameMode,
+              attackerPlayerId: ownerTrap.ownerPlayerId,
+              attackerTeam: ownerTrap.ownerTeam,
+              targetPlayer: p,
+              friendlyFireOverride: this.activeRuleset?.friendlyFire,
+            })
+          ) {
+            continue;
           }
-        } else if (trap.kind === 'boost') {
-          for (const p of playersOn) {
-            const key = p.id ?? 'p1';
-            if (hitSet.has(key)) continue;
-            hitSet.add(key);
-            this.applyTempBuffToPlayer(p, {
-              id: 'overdrive',
-              label: 'IMPULSO',
-              color: '#34d399',
-              remainingMs: TRAP_BOOST_BUFF_MS,
-              durationMs: TRAP_BOOST_BUFF_MS,
-            });
-            this.renderer.spawnRingPx(p.x + p.width / 2, p.y + p.height + 2, '#34d399', 30, 0.24, floorLevel);
-          }
-          for (const e of enemiesOn) {
-            if (hitSet.has(e.id)) continue;
-            hitSet.add(e.id);
-            e.stunTimerMs = Math.max(e.stunTimerMs, 650);
-          }
-        } else {
-          for (const e of enemiesOn) {
-            if (hitSet.has(e.id)) continue;
-            hitSet.add(e.id);
-            e.stunTimerMs = Math.max(e.stunTimerMs, TRAP_FROST_STUN_MS);
+          if (Math.hypot(p.x + p.width * 0.5 - step.x, p.y + p.height * 0.5 - step.y) < TILE_SIZE * 0.38) {
+            p.trapImmunityMs = 1600;
+            p.snaredTimerMs = Math.max(p.snaredTimerMs ?? 0, 750);
+            p.silencedTimerMs = Math.max(p.silencedTimerMs ?? 0, 1500);
+            this.spawnFloater('¡PULSO EMP!', p.x + p.width / 2, p.y - 10, '#fdba74', floorLevel);
+            hit = true;
+            break;
           }
         }
+        if (!hit) {
+          for (const e of this.enemies) {
+            if (e.dying || !areOnSameFloor(e.floorLevel, floorLevel)) continue;
+            if (Math.hypot(e.x + e.width * 0.5 - step.x, e.y + e.height * 0.5 - step.y) < TILE_SIZE * 0.44) {
+              e.stunTimerMs = Math.max(e.stunTimerMs, 1200);
+              hit = true;
+              break;
+            }
+          }
+        }
+        if (!hit) {
+          for (const b of this.bombs) {
+            if (b.state !== 'IDLE' || !areOnSameFloor(b.floorLevel, floorLevel)) continue;
+            if (Math.hypot(b.px - step.x, b.py - step.y) < TILE_SIZE * 0.42) {
+              const mag = Math.hypot(proj.vx, proj.vy) || 1;
+              b.state = 'SLIDING';
+              b.conveyorCarryDir = null;
+              b.vx = (proj.vx / mag) * 210;
+              b.vy = (proj.vy / mag) * 210;
+              b.passThroughOwners = [];
+              hit = true;
+              break;
+            }
+          }
+        }
+        if (!hit) {
+          for (const decoy of this.traps) {
+            if (
+              decoy.destroyed ||
+              decoy.kind !== 'decoy_clone' ||
+              !areOnSameFloor(decoy.floorLevel, floorLevel)
+            ) continue;
+            if (
+              ownerTrap?.ownerPlayerId &&
+              isDecoyTrapFriendlyToObserver(
+                this.gameMode,
+                { id: ownerTrap.ownerPlayerId, team: ownerTrap.ownerTeam },
+                decoy
+              )
+            ) continue;
+            const dcx = typeof decoy.x === 'number' ? decoy.x : (decoy.gx + 0.5) * TILE_SIZE;
+            const dcy = typeof decoy.y === 'number' ? decoy.y : (decoy.gy + 0.5) * TILE_SIZE;
+            if (Math.hypot(dcx - step.x, dcy - step.y) < TILE_SIZE * 0.38) {
+              decoy.destroyed = true;
+              decoy.phase = 'cooldown';
+              decoy.timerMs = 0;
+              this.renderer.spawnBurstPx(dcx, dcy, '#c084fc', 16, 1.05, floorLevel);
+              this.renderer.spawnRingPx(dcx, dcy, '#e879f9', 48, 0.3, floorLevel);
+              this.spawnFloater('¡ERA UN CLON!', dcx, dcy - 18, '#e879f9', floorLevel);
+              hit = true;
+              break;
+            }
+          }
+        }
+        if (hit) {
+          this.renderer.spawnBurstPx(step.x, step.y, '#fb923c', 10, 0.85, floorLevel);
+          continue;
+        }
+        proj.x = step.x;
+        proj.y = step.y;
+        proj.lifeMs = step.lifeMs;
+        aliveProjectiles.push(proj);
       }
+      this.trapProjectiles = aliveProjectiles;
     }
   }
 
@@ -8532,6 +11522,8 @@ export class GameSimulation {
       blocksBroken: this.blocksBroken,
       health: this.player.health,
       maxHealth: this.player.maxHealth,
+      livesLeft: this.player.livesLeft ?? 1,
+      maxLives: this.player.maxLives ?? Math.max(1, this.player.livesLeft ?? 1),
       hasShield: this.player.hasShield,
       dashEnergy: Math.round(this.player.dashEnergy),
       bombsAvailable: Math.max(0, effective.maxBombs - activePlayerBombs),
@@ -8566,6 +11558,14 @@ export class GameSimulation {
                   ? Math.round((1 - pet.recoveryTimerMs / Math.max(1, pet.recoveryDurationMs)) * 100)
                   : 100,
               dangerAlert: pet.dangerAlert,
+              brTransportOnly: pet.brTransportOnly,
+              fleeing: pet.fleeing,
+              staminaPct:
+                pet.brTransportOnly && pet.maxStaminaMs
+                  ? Math.round(((pet.staminaMs ?? 0) / Math.max(1, pet.maxStaminaMs)) * 100)
+                  : undefined,
+              hp: pet.hp,
+              maxHp: pet.maxHp,
             }
           : null,
       canKick: effective.canKick,
@@ -8638,6 +11638,107 @@ export class GameSimulation {
         };
       })(),
       onRailForMinecartMount: Boolean(this.getRailForMinecartMount(this.player)),
+      equippedTrapKind: this.gameMode === 'ctf4v4' ? this.player.equippedTrapKind : undefined,
+      equippedTrapCharges: this.gameMode === 'ctf4v4' ? (this.player.equippedTrapCharges ?? 0) : 0,
+      equippedTrapMaxCharges: this.gameMode === 'ctf4v4' ? (this.player.equippedTrapMaxCharges ?? 1) : 0,
+      battleRoyale: this.brState
+        ? (() => {
+            const br = this.brState;
+            const alivePlayers = this.players.filter(isPlayerStillInMatch);
+            const localCx = this.player.x + this.player.width / 2;
+            const localCy = this.player.y + this.player.height / 2;
+            const inStorm =
+              !this.player.isDead && isPointOutsideSafeCircle(br.storm, localCx, localCy);
+            const specTarget = br.spectator.active && br.spectator.targetId
+              ? this.players.find((p) => p.id === br.spectator.targetId) ?? null
+              : null;
+            const localGx = Math.floor(localCx / TILE_SIZE);
+            const localGy = Math.floor(localCy / TILE_SIZE);
+            const localBush =
+              (this.player.floorLevel ?? 0) === 0
+                ? getStealthVegetationStateAt(this.propRuntimeStates, localGx, localGy)
+                : null;
+            const localStealth: 'exposed' | 'rustling' | 'hidden' = !localBush
+              ? 'exposed'
+              : localBush.rustleTimerMs > 0
+                ? 'rustling'
+                : 'hidden';
+            const compassSource = specTarget ?? this.player;
+            const compass = computeSafeZoneCompass(
+              br.storm,
+              compassSource.x + compassSource.width / 2,
+              compassSource.y + compassSource.height / 2
+            );
+            return {
+              aliveCount: alivePlayers.length,
+              totalCount: this.players.length,
+              stormPhase: br.storm.phase,
+              maxStormPhases: BR_STORM_PHASES.length - 1,
+              stormState: br.storm.state,
+              stormTimerSec: Math.max(0, Math.ceil(br.storm.timerMs / 1000)),
+              inStorm,
+              collapseActive: this.brCollapse.active,
+              activeEvent: br.activeEvent
+                ? {
+                    kind: br.activeEvent.kind,
+                    label: br.activeEvent.label,
+                    detail: br.activeEvent.detail,
+                    remainingSec: Math.max(0, Math.ceil(br.activeEvent.remainingMs / 1000)),
+                    color: br.activeEvent.color,
+                  }
+                : null,
+              nextAirdropSec: Math.max(0, Math.ceil(br.nextAirdropMs / 1000)),
+              killFeed: toKillFeedSnapshot(br.killFeed),
+              spectator: br.spectator.active
+                ? {
+                    active: true,
+                    targetId: specTarget?.id ?? null,
+                    targetName: specTarget?.name ?? 'Bomber',
+                    targetCharacterId: (specTarget?.characterId ?? 'classic') as CharacterId,
+                    targetKills: specTarget?.kills ?? 0,
+                    targetHealth: specTarget?.health ?? 0,
+                    targetMaxHealth: specTarget?.maxHealth ?? 3,
+                    localRank: br.spectator.localRank,
+                    eliminatedBy: br.spectator.eliminatedBy,
+                  }
+                : null,
+              compass,
+              localStealth,
+              startCountdownSec: Math.max(0, Math.ceil(br.startCountdownMs / 1000)),
+            };
+          })()
+        : null,
+      ctf:
+        this.gameMode === 'ctf4v4' && this.ctfState
+          ? (() => {
+              const ctf = this.ctfState;
+              const toFlagSnap = (team: 'alpha' | 'beta') => {
+                const f = ctf.flags[team];
+                const carrier = f.carrierPlayerId
+                  ? this.players.find((p) => p.id === f.carrierPlayerId)
+                  : null;
+                return {
+                  status: f.status,
+                  carrierName: carrier?.name ?? null,
+                  gx: f.gx,
+                  gy: f.gy,
+                  autoReturnSec: f.status === 'dropped' ? Math.max(0, Math.ceil(f.droppedTimerMs / 1000)) : 0,
+                };
+              };
+              return {
+                targetCaptures: ctf.targetCaptures,
+                captures: { ...ctf.captures },
+                flags: {
+                  alpha: toFlagSnap('alpha'),
+                  beta: toFlagSnap('beta'),
+                },
+                playerClassId: this.player.ctfClassId ?? this.ctfClassId,
+                respawnTimerMs: Math.max(0, Math.round(this.player.respawnTimerMs ?? 0)),
+                playerCarryingFlag: Boolean(getPlayerCarriedFlagTeam(ctf, this.player.id)),
+                mapLabel: this.activeCtfLayout?.label,
+              };
+            })()
+          : null,
     };
   }
 
@@ -8646,7 +11747,7 @@ export class GameSimulation {
     const petHash = snap.pet
       ? `${snap.pet.variant}:${snap.pet.level}:${snap.pet.xp}:${snap.pet.status}:${snap.pet.mounted ? 1 : 0}:${snap.pet.recoverySecondsLeft}:${snap.pet.dangerAlert ? 1 : 0}`
       : 'none';
-    const stockHash = `${snap.activeBombVariant}:${snap.activeRemoteCount}:${snap.bombStock.pierce},${snap.bombStock.cryo},${snap.bombStock.cluster},${snap.bombStock.remote}`;
+    const stockHash = `${snap.activeBombVariant}:${snap.activeRemoteCount}:${snap.bombStock.pierce},${snap.bombStock.cryo},${snap.bombStock.cluster},${snap.bombStock.remote}:${snap.equippedTrapKind ?? 'n'}:${snap.equippedTrapCharges ?? 0}`;
     const playersHash = snap.matchPlayers
       .map((mp) => `${mp.id}:${mp.score}:${mp.lives}:${mp.health}:${mp.downed ? 1 : 0}:${mp.eliminated ? 1 : 0}`)
       .join(';');
@@ -8654,8 +11755,14 @@ export class GameSimulation {
     const cartHash = snap.minecart
       ? `${snap.minecart.speedKmh}:${snap.minecart.hp}:${snap.minecart.isAirborne ? 1 : 0}:${snap.minecart.isBraking ? 1 : 0}:${snap.minecart.elevation}`
       : `none:${snap.onRailForMinecartMount ? 1 : 0}`;
+    const brHash = snap.battleRoyale
+      ? `${snap.battleRoyale.aliveCount}:${snap.battleRoyale.stormPhase}:${snap.battleRoyale.stormState}:${snap.battleRoyale.stormTimerSec}:${snap.battleRoyale.inStorm ? 1 : 0}:${snap.battleRoyale.collapseActive ? 1 : 0}:${snap.battleRoyale.activeEvent?.kind ?? 'n'}:${snap.battleRoyale.activeEvent?.remainingSec ?? 0}:${snap.battleRoyale.startCountdownSec}:${snap.battleRoyale.spectator?.targetId ?? 'n'}:${snap.battleRoyale.localStealth ?? 'e'}:${Math.round((snap.battleRoyale.compass?.angleDeg ?? 0) / 10)}:${snap.battleRoyale.compass?.distanceTiles ?? 0}:${snap.battleRoyale.compass?.insideSafe ? 1 : 0}:${snap.battleRoyale.killFeed.map((k) => k.id).join(',')}`
+      : 'n';
+    const ctfHash = snap.ctf
+      ? `${snap.ctf.captures.alpha}-${snap.ctf.captures.beta}/${snap.ctf.targetCaptures}:${snap.ctf.flags.alpha.status}:${snap.ctf.flags.alpha.carrierName ?? ''}:${snap.ctf.flags.alpha.autoReturnSec}:${snap.ctf.flags.beta.status}:${snap.ctf.flags.beta.carrierName ?? ''}:${snap.ctf.flags.beta.autoReturnSec}:${Math.ceil(snap.ctf.respawnTimerMs / 250)}:${snap.ctf.playerCarryingFlag ? 1 : 0}`
+      : 'n';
     const matchSec = Math.ceil(snap.matchTimeLeftMs / 1000);
-    const hash = `${snap.phase}|${snap.gameMode}|${snap.level}|${snap.worldIndex}|${snap.score}|${snap.health}|${snap.hasShield}|${Math.floor(snap.dashEnergy / 10)}|${snap.bombsAvailable}/${snap.maxBombs}|${snap.bombRange}|${snap.speed}|${stockHash}|${petHash}|${cartHash}|${snap.capabilities.join(',')}|${snap.boss?.hp ?? -1}|${snap.miniBoss ? `${snap.miniBoss.name}:${snap.miniBoss.isPlayerEcho ? 1 : 0}` : 'none'}|${snap.godMode}|${snap.carryingBomb}|${snap.cameraMode}|${snap.visionLevel}|${snap.characterId}|${snap.skinId ?? 'original'}|${snap.wave}|${snap.bestSurvivalWave ?? 0}|${matchSec}|${snap.teamScores.alpha}-${snap.teamScores.beta}|${playersHash}|${buffsHash}`;
+    const hash = `${snap.phase}|${snap.gameMode}|${snap.level}|${snap.worldIndex}|${snap.score}|${snap.health}|${snap.livesLeft}/${snap.maxLives}|${snap.hasShield}|${Math.floor(snap.dashEnergy / 10)}|${snap.bombsAvailable}/${snap.maxBombs}|${snap.bombRange}|${snap.speed}|${stockHash}|${petHash}|${cartHash}|${snap.capabilities.join(',')}|${snap.boss?.hp ?? -1}|${snap.miniBoss ? `${snap.miniBoss.name}:${snap.miniBoss.isPlayerEcho ? 1 : 0}` : 'none'}|${snap.godMode}|${snap.carryingBomb}|${snap.cameraMode}|${snap.visionLevel}|${snap.characterId}|${snap.skinId ?? 'original'}|${snap.wave}|${snap.bestSurvivalWave ?? 0}|${matchSec}|${snap.teamScores.alpha}-${snap.teamScores.beta}|${playersHash}|${buffsHash}|${brHash}|${ctfHash}`;
     if (!force && hash === this.lastHudHash) return;
     this.lastHudHash = hash;
     this.callbacks.onHudChange(snap);

@@ -2,9 +2,11 @@ import React, { useEffect, useRef } from 'react';
 import { ToastNotice } from '../engine/GameSimulation';
 import { BOMB_VARIANT_ORDER, BOMB_VARIANTS, getBombAmmoCount } from '../game/bombs';
 import { getCharacterDef } from '../game/characters';
+import { getCtfClassDef } from '../game/ctf';
 import { PET_VARIANTS } from '../game/pets';
 import { getWorldBiomeForLevel } from '../game/powerups';
 import { getGameModeDef, getTeamDisplayMeta } from '../game/modes';
+import { getTrapMetaSafe } from '../game/trapCatalog';
 import { BombVariantId, HudSnapshot } from '../game/types';
 import {
   BoltIcon,
@@ -115,11 +117,28 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
           <CharacterAvatar characterId={hud.characterId} className="w-8 h-8 sm:w-9 sm:h-9 shrink-0" />
           <div className="flex flex-col gap-0.5 min-w-0">
             <div className="flex items-center gap-1">
-              <div className="flex items-center gap-0.5" aria-label={`Vida ${hud.health} de ${hud.maxHealth}`}>
-                {Array.from({ length: hud.maxHealth }, (_, idx) => (
-                  <HeartIcon key={idx} filled={idx < hud.health} className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                ))}
-              </div>
+              {hud.gameMode === 'ctf4v4' ? (
+                <div className="flex items-center gap-1" aria-label="Reaparición infinita">
+                  <HeartIcon filled={hud.health > 0} className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                  <span className="font-mono-tabular text-[11px] font-extrabold text-rose-300 leading-none">∞</span>
+                </div>
+              ) : hud.maxHealth <= 1 ? (
+                <div
+                  className="flex items-center gap-0.5"
+                  aria-label={`Vidas ${hud.livesLeft} de ${hud.maxLives}`}
+                  title={`Vidas restantes: ${hud.livesLeft}/${hud.maxLives}`}
+                >
+                  {Array.from({ length: Math.max(1, hud.maxLives) }, (_, idx) => (
+                    <HeartIcon key={idx} filled={idx < hud.livesLeft} className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                  ))}
+                </div>
+              ) : (
+                <div className="flex items-center gap-0.5" aria-label={`Vida ${hud.health} de ${hud.maxHealth}`}>
+                  {Array.from({ length: hud.maxHealth }, (_, idx) => (
+                    <HeartIcon key={idx} filled={idx < hud.health} className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                  ))}
+                </div>
+              )}
               {hud.hasShield && (
                 <span className="inline-flex items-center" title="Escudo activo">
                   <ShieldIcon className="w-3.5 h-3.5" />
@@ -152,9 +171,67 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
           </div>
         </div>
 
-        {/* Center: Mode-Specific Clock / Wave / Team Score Banner */}
+        {/* Center: Mode-Specific Clock / Wave / Team Score / Battle Royale Banner */}
         <div className="flex flex-col items-center justify-center px-3 py-1 rounded-lg bg-[#0b101d] border border-[#243150] min-w-[200px]">
-          {hud.gameMode === 'teams2v2' ? (
+          {hud.gameMode === 'battleroyale' && hud.battleRoyale ? (
+            <>
+              <div className="flex items-center gap-1.5 font-mono-tabular text-[10.5px] font-bold leading-none whitespace-nowrap">
+                <span className="text-fuchsia-300">VIVOS {hud.battleRoyale.aliveCount}/{hud.battleRoyale.totalCount}</span>
+                <span className="text-slate-500">·</span>
+                {hud.battleRoyale.startCountdownSec > 0 ? (
+                  <span className="text-amber-300">INICIA EN {hud.battleRoyale.startCountdownSec}s</span>
+                ) : hud.battleRoyale.collapseActive ? (
+                  <span className="text-rose-400">COLAPSO FINAL</span>
+                ) : (
+                  <span className={hud.battleRoyale.stormState === 'shrinking' ? 'text-fuchsia-300' : 'text-sky-300'}>
+                    FASE {Math.min(hud.battleRoyale.stormPhase + 1, hud.battleRoyale.maxStormPhases)}/{hud.battleRoyale.maxStormPhases}
+                    {' · '}
+                    <span className="text-amber-300">
+                      {Math.floor(hud.battleRoyale.stormTimerSec / 60)}:{String(hud.battleRoyale.stormTimerSec % 60).padStart(2, '0')}
+                    </span>
+                  </span>
+                )}
+              </div>
+              {hud.battleRoyale.inStorm && !hud.battleRoyale.spectator?.active && (
+                <div className="font-mono-tabular text-[9.5px] font-bold text-rose-300 mt-0.5 leading-none">
+                  ¡FUERA DE ZONA! Volvé al círculo seguro
+                </div>
+              )}
+              {!hud.battleRoyale.inStorm && hud.battleRoyale.startCountdownSec === 0 && (
+                <div className="font-mono-tabular text-[9.5px] text-slate-400 mt-0.5 leading-none">
+                  {hud.battleRoyale.stormState === 'shrinking' ? 'Tormenta cerrándose' : 'Zona segura'}
+                  {hud.battleRoyale.nextAirdropSec > 0 ? ` · Drop ${hud.battleRoyale.nextAirdropSec}s` : ''}
+                </div>
+              )}
+            </>
+          ) : hud.gameMode === 'ctf4v4' && hud.ctf ? (
+            <>
+              <div className="flex items-center gap-2 font-mono-tabular text-[11px] font-bold leading-none whitespace-nowrap">
+                <span className="text-sky-400">AZUL {hud.ctf.captures.alpha}</span>
+                <span className="text-amber-300 px-1">META {hud.ctf.targetCaptures}</span>
+                <span className="text-rose-400">{hud.ctf.captures.beta} ROJO</span>
+              </div>
+              <div className="flex items-center gap-2 font-mono-tabular text-[9px] text-slate-300 mt-0.5 leading-none whitespace-nowrap">
+                <span className="text-sky-300">
+                  ⚑A:{' '}
+                  {hud.ctf.flags.alpha.status === 'at_base'
+                    ? 'Base'
+                    : hud.ctf.flags.alpha.status === 'carried'
+                      ? hud.ctf.flags.alpha.carrierName ?? 'Robada'
+                      : `Caída ${hud.ctf.flags.alpha.autoReturnSec}s`}
+                </span>
+                <span className="text-slate-600">·</span>
+                <span className="text-rose-300">
+                  ⚑R:{' '}
+                  {hud.ctf.flags.beta.status === 'at_base'
+                    ? 'Base'
+                    : hud.ctf.flags.beta.status === 'carried'
+                      ? hud.ctf.flags.beta.carrierName ?? 'Robada'
+                      : `Caída ${hud.ctf.flags.beta.autoReturnSec}s`}
+                </span>
+              </div>
+            </>
+          ) : hud.gameMode === 'teams2v2' ? (
             <div className="flex items-center gap-2 font-mono-tabular text-[11px] font-bold leading-none">
               <span className="text-sky-400">AZUL {hud.teamScores.alpha} <span className="text-[9.5px] text-sky-300/80">♥{hud.teamLives.alpha}</span></span>
               <span className="text-amber-300 px-1">{timeFormatted}</span>
@@ -305,8 +382,28 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
         </div>
       </div>
 
-      {/* Multiplayer Match Players Status Strip (hidden in true solo mode) */}
-      {hud.matchPlayers && hud.matchPlayers.length > 1 && (
+      {/* Battle Royale Active Dynamic Event Banner */}
+      {hud.gameMode === 'battleroyale' && hud.battleRoyale?.activeEvent && (
+        <div
+          className="flex items-center justify-between gap-2 rounded-lg bg-[#0b101d] border px-2.5 py-1 font-mono-tabular text-[10px]"
+          style={{ borderColor: `${hud.battleRoyale.activeEvent.color}88` }}
+          role="status"
+          aria-live="polite"
+        >
+          <span className="font-bold tracking-wide truncate" style={{ color: hud.battleRoyale.activeEvent.color }}>
+            EVENTO · {hud.battleRoyale.activeEvent.label.toUpperCase()}
+          </span>
+          <span className="text-slate-300 truncate hidden sm:inline">
+            {hud.battleRoyale.activeEvent.detail}
+          </span>
+          <span className="font-bold text-amber-300 shrink-0">
+            {hud.battleRoyale.activeEvent.remainingSec}s
+          </span>
+        </div>
+      )}
+
+      {/* Multiplayer Match Players Status Strip (hidden in solo and 8-player BR to keep arena unobstructed) */}
+      {hud.gameMode !== 'battleroyale' && hud.matchPlayers && hud.matchPlayers.length > 1 && (
         <div
           className="flex items-center gap-1.5 overflow-x-auto py-0.5 px-1 rounded-lg bg-[#0b101d] border border-[#243150] font-mono-tabular text-[10px]"
           aria-label="Estado de jugadores"
@@ -329,20 +426,24 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
               >
                 <CharacterAvatar characterId={mp.characterId} className="w-5 h-5 shrink-0" />
                 <span className="font-bold text-slate-200 truncate max-w-[84px]">{mp.name}</span>
-                {hud.gameMode === 'teams2v2' && (
+                {(hud.gameMode === 'teams2v2' || hud.gameMode === 'ctf4v4') && (
                   <span className="text-[9px] font-bold px-1 rounded" style={{ color: teamMeta.color, backgroundColor: teamMeta.bg }}>
                     {teamMeta.label}
                   </span>
                 )}
                 <span className="text-amber-300 font-bold">{mp.score}pts</span>
-                {modeDef.usesDownedRevive ? (
-                  <span className={mp.downed ? 'text-emerald-400 font-extrabold' : 'text-emerald-300'}>
-                    {mp.downed ? 'CAÍDO' : `HP ${mp.health}/${mp.maxHealth}`}
+                {hud.gameMode === 'ctf4v4' ? (
+                  <span className={mp.eliminated ? 'text-amber-300 font-bold' : 'text-emerald-300'}>
+                    {mp.eliminated ? 'REAP.' : '♥∞'}
+                  </span>
+                ) : modeDef.usesDownedRevive ? (
+                  <span className={mp.eliminated ? 'text-rose-400 font-extrabold' : mp.downed ? 'text-emerald-400 font-extrabold' : 'text-rose-300'}>
+                    {mp.eliminated ? '♥0' : mp.downed ? `CAÍDO ♥${mp.lives}` : `♥${mp.lives}`}
                   </span>
                 ) : (
                   <span className="text-rose-300">♥{mp.lives}</span>
                 )}
-                {mp.eliminated && <span className="text-rose-400 font-extrabold">OUT</span>}
+                {mp.eliminated && hud.gameMode !== 'ctf4v4' && <span className="text-rose-400 font-extrabold">OUT</span>}
               </div>
             );
           })}
@@ -406,10 +507,22 @@ interface PlayingHudProps {
   onToggleGodMode: () => void;
   onSelectBombVariant: (variant: BombVariantId) => void;
   onDetonateRemote: () => void;
+  onDeployTrap?: () => void;
   onTouchVector: (x: number, y: number) => void;
   onTouchPrimary: () => void;
   onTouchDash: () => void;
+  onToggleMountOrCart?: () => void;
+  onSpectateStep?: (step: -1 | 1) => void;
+  onQuickRematch?: () => void;
 }
+
+const BR_CAUSE_LABELS: Record<'bomb' | 'storm' | 'meteor' | 'collapse' | 'other', string> = {
+  bomb: 'BOMBA',
+  storm: 'TORMENTA',
+  meteor: 'METEORITO',
+  collapse: 'COLAPSO',
+  other: 'ELIM.',
+};
 
 export const PlayingHud: React.FC<PlayingHudProps> = ({
   hud,
@@ -418,26 +531,206 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
   onToggleGodMode,
   onSelectBombVariant,
   onDetonateRemote,
+  onDeployTrap,
   onTouchVector,
   onTouchPrimary,
   onTouchDash,
+  onToggleMountOrCart,
+  onSpectateStep,
+  onQuickRematch,
 }) => {
   const gestureOrigin = useRef<{ x: number; y: number } | null>(null);
   const lastLeftTap = useRef<number>(0);
   const lastRightTap = useRef<number>(0);
+  const [touchKnob, setTouchKnob] = React.useState<{ x: number; y: number } | null>(null);
   const pet = hud.pet;
   const worldBiome = getWorldBiomeForLevel(hud.level);
   const activeSkills: string[] = [...hud.capabilities];
   if (hud.canKick && !activeSkills.includes('KICK')) {
     activeSkills.unshift('PATADA');
   }
+  const br = hud.gameMode === 'battleroyale' ? hud.battleRoyale ?? null : null;
+  const isSpectating = Boolean(br?.spectator?.active);
 
   return (
     <>
-      {/* Touch Gesture Zones (Mobile Playing Only) */}
+      {/* Battle Royale 3-2-1 Start Countdown */}
+      {br && br.startCountdownSec > 0 && (
+        <div
+          className="fixed inset-0 z-20 pointer-events-none flex flex-col items-center justify-center gap-2"
+          aria-live="assertive"
+        >
+          <span className="font-mono-tabular text-[11px] font-bold tracking-[0.22em] uppercase text-fuchsia-200 drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)]">
+            BATTLE ROYALE · 8 BOMBERS
+          </span>
+          <span className="font-display text-5xl sm:text-6xl text-amber-300 drop-shadow-[0_6px_0_#78350f]">
+            {br.startCountdownSec}
+          </span>
+        </div>
+      )}
+
+      {/* CTF 4v4 Respawn Countdown Banner */}
+      {hud.ctf && hud.ctf.respawnTimerMs > 0 && (
+        <div
+          className="fixed inset-0 z-20 pointer-events-none flex flex-col items-center justify-center gap-1.5"
+          aria-live="assertive"
+        >
+          <div className="px-4 py-2 rounded-xl bg-[#11182c]/92 border-2 border-cyan-400/75 shadow-xl flex flex-col items-center">
+            <span className="font-mono-tabular text-[10px] font-bold tracking-[0.18em] uppercase text-cyan-300">
+              REAPARECIENDO EN BASE AZUL
+            </span>
+            <span className="font-display text-2xl sm:text-3xl text-amber-300 mt-0.5">
+              {(hud.ctf.respawnTimerMs / 1000).toFixed(1)}s
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Battle Royale Ephemeral Kill Feed */}
+      {br && br.killFeed.length > 0 && (
+        <aside
+          aria-label="Registro de eliminaciones"
+          className="fixed top-[92px] sm:top-[100px] right-3 z-20 pointer-events-none flex flex-col items-end gap-1 max-w-[270px]"
+        >
+          {br.killFeed.map((item) => {
+            const fadeOpacity = Math.max(0.25, Math.min(1, item.remainingMs / 1200));
+            return (
+              <div
+                key={item.id}
+                style={{ opacity: fadeOpacity }}
+                className={`px-2 py-1 rounded-md bg-[#0b101d]/90 border font-mono-tabular text-[10px] leading-tight transition-opacity duration-150 ${
+                  item.isLocalVictim
+                    ? 'border-rose-500/75 text-rose-100'
+                    : item.isLocalAttacker
+                      ? 'border-amber-400/75 text-amber-100'
+                      : 'border-[#2b3b64] text-slate-200'
+                }`}
+              >
+                {item.attacker ? (
+                  <>
+                    <span className="font-bold text-slate-100">{item.attacker}</span>
+                    <span className="text-slate-400 mx-1">· {BR_CAUSE_LABELS[item.cause]} ·</span>
+                    <span className="font-bold text-rose-300">{item.victim}</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="font-bold text-rose-300">{item.victim}</span>
+                    <span className="text-slate-400 ml-1">· {BR_CAUSE_LABELS[item.cause]}</span>
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </aside>
+      )}
+
+      {/* Battle Royale Spectator Overlay Bar */}
+      {isSpectating && br?.spectator && (
+        <div
+          role="region"
+          aria-label="Modo espectador"
+          className="fixed bottom-3 left-1/2 -translate-x-1/2 z-20 w-[calc(100vw-24px)] max-w-[680px] rounded-xl bg-[#11182c]/95 border-2 border-sky-400/60 shadow-[0_12px_30px_rgba(0,0,0,0.75)] px-3 py-2 flex flex-col sm:flex-row items-center justify-between gap-2 text-slate-100"
+        >
+          <div className="flex items-center gap-2.5 min-w-0 w-full sm:w-auto">
+            <CharacterAvatar characterId={br.spectator.targetCharacterId} className="w-8 h-8 shrink-0" />
+            <div className="min-w-0">
+              <div className="font-mono-tabular text-[10px] text-rose-300 leading-tight truncate">
+                PUESTO #{br.spectator.localRank}/{br.totalCount} · Eliminado por {br.spectator.eliminatedBy}
+              </div>
+              <div className="font-mono-tabular text-xs font-bold text-sky-200 leading-tight truncate">
+                Siguiendo: <span className="text-slate-50">{br.spectator.targetName}</span> · {br.spectator.targetKills} bajas · ♥{br.spectator.targetHealth}/{br.spectator.targetMaxHealth}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onSpectateStep?.(-1);
+              }}
+              className="px-2.5 h-8 rounded-lg bg-[#1b243d] hover:bg-[#253154] border border-[#32436e] font-mono-tabular text-[10px] font-bold text-slate-100 cursor-pointer"
+            >
+              ◀ Anterior
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onSpectateStep?.(1);
+              }}
+              className="px-2.5 h-8 rounded-lg bg-[#1b243d] hover:bg-[#253154] border border-[#32436e] font-mono-tabular text-[10px] font-bold text-slate-100 cursor-pointer"
+            >
+              Siguiente ▶
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onQuickRematch?.();
+              }}
+              className="px-3 h-8 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#12182b] font-mono-tabular text-[10px] font-extrabold cursor-pointer"
+            >
+              Revancha rápida
+            </button>
+          </div>
+        </div>
+      )}
+      {/* Battle Royale Safe-Zone Compass & Bush Stealth Indicator (NO minimap — fair tactical play) */}
+      {br && !isSpectating && br.compass && (
+        <div
+          className="fixed top-[84px] sm:top-[92px] left-3 z-20 pointer-events-none flex items-center gap-1.5"
+          aria-label="Brújula de zona segura"
+        >
+          {br.localStealth && br.localStealth !== 'exposed' && (
+            <div
+              className={`px-2 py-1 rounded-lg border font-mono-tabular text-[10px] font-extrabold shadow-lg ${
+                br.localStealth === 'hidden'
+                  ? 'bg-emerald-950/90 border-emerald-400/80 text-emerald-200'
+                  : 'bg-amber-950/90 border-amber-400/80 text-amber-200'
+              }`}
+            >
+              {br.localStealth === 'hidden' ? 'OCULTO' : 'HOJAS'}
+            </div>
+          )}
+          <div
+            className={`flex items-center gap-1.5 px-2 py-1 rounded-xl border shadow-lg backdrop-blur-sm ${
+              !br.compass.insideSafe
+                ? 'bg-rose-950/90 border-rose-400/90 text-rose-100 animate-pulse'
+                : br.compass.nearEdge
+                  ? 'bg-amber-950/90 border-amber-400/80 text-amber-100'
+                  : 'bg-[#11182c]/90 border-emerald-400/60 text-emerald-100'
+            }`}
+          >
+            <div className="relative w-7 h-7 rounded-full border border-current/40 flex items-center justify-center bg-black/30">
+              <svg
+                viewBox="0 0 24 24"
+                className="w-4 h-4 transition-transform duration-150"
+                style={{ transform: `rotate(${br.compass.angleDeg + 90}deg)` }}
+                aria-hidden="true"
+              >
+                <path d="M12 2L19 20L12 16L5 20L12 2Z" fill="currentColor" />
+              </svg>
+            </div>
+            <div className="flex flex-col leading-none font-mono-tabular">
+              <span className="text-[8.5px] font-bold opacity-80">
+                {br.compass.insideSafe ? 'ZONA' : 'HUIR'}
+              </span>
+              <span className="text-[11px] font-extrabold">
+                {br.compass.insideSafe && br.compass.distanceTiles <= 1
+                  ? 'CENTRO'
+                  : `${br.compass.distanceTiles}t`}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Touch Gesture Zones + Clear Visual Mobile Controls */}
       <div className="fixed inset-0 z-10 hidden [@media(hover:none)_and_(pointer:coarse)]:flex" aria-hidden="true">
         <div
-          className="w-1/2 h-full touch-none"
+          className="w-1/2 h-full touch-none relative"
           onTouchStart={(e) => {
             const now = Date.now();
             if (now - lastLeftTap.current < 260) {
@@ -447,6 +740,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
             const touch = e.touches[0];
             if (touch) {
               gestureOrigin.current = { x: touch.clientX, y: touch.clientY };
+              setTouchKnob({ x: 0, y: 0 });
             }
           }}
           onTouchMove={(e) => {
@@ -455,6 +749,9 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
             const dx = touch.clientX - gestureOrigin.current.x;
             const dy = touch.clientY - gestureOrigin.current.y;
             const dist = Math.hypot(dx, dy);
+            const clamp = Math.min(28, dist);
+            const angle = Math.atan2(dy, dx);
+            setTouchKnob({ x: Math.cos(angle) * clamp, y: Math.sin(angle) * clamp });
             if (dist < 10) {
               onTouchVector(0, 0);
               return;
@@ -467,13 +764,25 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
           }}
           onTouchEnd={() => {
             gestureOrigin.current = null;
+            setTouchKnob(null);
             onTouchVector(0, 0);
           }}
           onTouchCancel={() => {
             gestureOrigin.current = null;
+            setTouchKnob(null);
             onTouchVector(0, 0);
           }}
-        />
+        >
+          {/* Visual Virtual Thumbstick Guide */}
+          <div className="pointer-events-none fixed bottom-20 left-5 w-24 h-24 rounded-full border-2 border-white/25 bg-black/25 backdrop-blur-[1px] flex items-center justify-center">
+            <div
+              className="w-10 h-10 rounded-full border border-sky-200/70 bg-sky-400/35 shadow-lg transition-transform duration-75"
+              style={{
+                transform: touchKnob ? `translate(${touchKnob.x}px, ${touchKnob.y}px)` : 'translate(0px, 0px)',
+              }}
+            />
+          </div>
+        </div>
         <div
           className="w-1/2 h-full touch-none"
           onTouchStart={() => {
@@ -488,9 +797,69 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
         />
       </div>
 
-      {/* Compact Active Capabilities, Minecart Mount & Pet Action Strip */}
-      {(activeSkills.length > 0 || hud.carryingBomb || pet || hud.minecart || hud.onRailForMinecartMount) && (
+      {/* Explicit Touch Action Buttons (Mobile Only) */}
+      {!isSpectating && (
+        <div className="fixed bottom-16 right-4 z-20 hidden [@media(hover:none)_and_(pointer:coarse)]:flex items-end gap-2.5">
+          {(hud.onRailForMinecartMount || hud.minecart || (hud.pet && hud.pet.status === 'healthy' && !hud.pet.fleeing)) && (
+            <button
+              type="button"
+              tabIndex={-1}
+              onTouchStart={(e) => {
+                e.stopPropagation();
+                onToggleMountOrCart?.();
+              }}
+              className="w-12 h-12 rounded-full bg-amber-500/80 border-2 border-amber-200 text-[#0b101d] font-mono-tabular text-[9px] font-extrabold shadow-xl active:scale-95 flex flex-col items-center justify-center"
+              aria-label="Montar o llamar vagoneta"
+            >
+              <span>{hud.minecart ? 'BAJAR' : hud.onRailForMinecartMount ? 'VAGÓN' : 'MONTAR'}</span>
+            </button>
+          )}
+          {hud.gameMode !== 'battleroyale' && (
+            <button
+              type="button"
+              tabIndex={-1}
+              onTouchStart={(e) => {
+                e.stopPropagation();
+                onTouchDash();
+              }}
+              className="w-11 h-11 rounded-full bg-sky-600/75 border-2 border-sky-200/80 text-white font-mono-tabular text-[9px] font-extrabold shadow-xl active:scale-95 flex items-center justify-center"
+              aria-label="Impulso"
+            >
+              DASH
+            </button>
+          )}
+          <button
+            type="button"
+            tabIndex={-1}
+            onTouchStart={(e) => {
+              e.stopPropagation();
+              onTouchPrimary();
+            }}
+            className="w-16 h-16 rounded-full bg-rose-600/85 border-2 border-rose-200 text-white font-mono-tabular text-[11px] font-extrabold shadow-xl active:scale-95 flex flex-col items-center justify-center"
+            aria-label="Poner bomba"
+          >
+            <BombIcon className="w-6 h-6" />
+            <span className="text-[8px] leading-none mt-0.5">BOMBA</span>
+          </button>
+        </div>
+      )}
+
+      {/* Compact Active Capabilities, CTF Carrier / Class Badge, Minecart Mount & Pet Action Strip */}
+      {!isSpectating && (activeSkills.length > 0 || hud.carryingBomb || hud.ctf || pet || hud.minecart || hud.onRailForMinecartMount) && (
         <div className="fixed bottom-14 sm:bottom-3 left-3 z-20 pointer-events-none flex flex-wrap items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#11182c]/92 border border-[#2b3b64] font-mono-tabular text-[10px] font-bold text-sky-300 shadow-lg">
+          {hud.ctf && (
+            <span
+              className={`inline-flex items-center gap-1.5 border-r border-slate-700 pr-2 ${
+                hud.ctf.playerCarryingFlag ? 'text-amber-300 animate-pulse' : 'text-cyan-300'
+              }`}
+            >
+              <span>
+                {hud.ctf.playerCarryingFlag
+                  ? '⚑ ¡LLEVAS LA BANDERA ROJA! VOLVÉ A BASE'
+                  : `CLASE: ${getCtfClassDef(hud.ctf.playerClassId).shortLabel}`}
+              </span>
+            </span>
+          )}
           {hud.minecart && (
             <span
               data-minecart-hud="true"
@@ -524,8 +893,12 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
           {pet &&
             (pet.status === 'healthy' ? (
               <span className="inline-flex items-center gap-1.5" style={{ color: pet.color }}>
-                <span>{PET_ABILITY_SHORT[pet.variant] ?? 'HABILIDAD'} [SHIFT]</span>
-                {!hud.minecart && !hud.onRailForMinecartMount && (
+                {pet.brTransportOnly ? (
+                  <span>TRANSPORTE {pet.staminaPct !== undefined ? `${pet.staminaPct}%` : ''}</span>
+                ) : (
+                  <span>{PET_ABILITY_SHORT[pet.variant] ?? 'HABILIDAD'} [SHIFT]</span>
+                )}
+                {!hud.minecart && !hud.onRailForMinecartMount && !pet.fleeing && (
                   <>
                     <span className="text-slate-400">·</span>
                     <span className="text-slate-300">{pet.mounted ? '[E] SEGUIR' : '[E] MONTAR'}</span>
@@ -553,6 +926,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
       )}
 
       {/* Compact Bomb Arsenal Selector & Remote Detonator */}
+      {!isSpectating && (
       <div
         aria-label="Arsenal de bombas"
         className="fixed bottom-3 right-3 z-20 pointer-events-auto flex items-center gap-1.5"
@@ -574,6 +948,40 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
             <span className="text-[9px] text-emerald-300/80">[R]</span>
           </button>
         )}
+
+        {hud.gameMode === 'ctf4v4' && hud.equippedTrapKind && (() => {
+          const trapMeta = getTrapMetaSafe(hud.equippedTrapKind);
+          if (!trapMeta) return null;
+          const charges = hud.equippedTrapCharges ?? 0;
+          const ready = charges > 0;
+          return (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-deploy-trap="true"
+              disabled={!ready}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onDeployTrap?.();
+              }}
+              title={`${trapMeta.label} [G] · ${trapMeta.counterplay} (1 uso por vida)`}
+              className={`inline-flex items-center gap-1.5 px-2.5 h-9 rounded-lg border font-mono-tabular text-[10px] font-extrabold shadow-lg transition ${
+                ready
+                  ? `${trapMeta.badgeClass} hover:brightness-110 cursor-pointer`
+                  : 'opacity-45 bg-[#0b101d]/70 border-slate-700 text-slate-400 cursor-not-allowed'
+              }`}
+            >
+              <span
+                className="inline-block w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: trapMeta.color }}
+                aria-hidden="true"
+              />
+              <span className="truncate max-w-[76px]">{trapMeta.shortLabel}</span>
+              <span className="text-[9px] opacity-85">{charges}/{hud.equippedTrapMaxCharges ?? 1}</span>
+              <span className="hidden sm:inline text-[9px] opacity-75">[G]</span>
+            </button>
+          );
+        })()}
 
         <div className="flex items-center gap-1 p-1 rounded-lg bg-[#11182c]/92 border border-[#2b3b64] shadow-lg">
           <span
@@ -633,6 +1041,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
           })}
         </div>
       </div>
+      )}
 
       {/* Transient Bottom-Center Pickup Toast */}
       {toast && (
@@ -731,16 +1140,36 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
               </div>
             </div>
 
-            {/* Active Bomb Variant */}
-            <div className="border-b border-slate-800 pb-2 text-[10px]">
-              <div className="flex items-center justify-between font-bold">
-                <span style={{ color: activeBombSpec.accentColor }}>
-                  Bomba activa: {activeBombSpec.name}
-                </span>
-                <span className="font-mono-tabular text-slate-400">[{activeBombSpec.hotkey}]</span>
+            {/* Active CTF Class or Bomb Variant */}
+            {hud.ctf ? (
+              <div className="border-b border-slate-800 pb-2 text-[10px]">
+                {(() => {
+                  const cls = getCtfClassDef(hud.ctf.playerClassId);
+                  return (
+                    <>
+                      <div className="flex items-center justify-between font-bold">
+                        <span style={{ color: cls.accentColor }}>
+                          Clase CTF: {cls.name}
+                        </span>
+                        <span className="font-mono-tabular text-slate-400">{cls.role}</span>
+                      </div>
+                      <p className="text-emerald-300 mt-0.5 leading-snug">+ {cls.pros}</p>
+                      <p className="text-rose-300/90 leading-snug">- {cls.cons}</p>
+                    </>
+                  );
+                })()}
               </div>
-              <p className="text-slate-300 mt-0.5 leading-snug">{activeBombSpec.desc}</p>
-            </div>
+            ) : (
+              <div className="border-b border-slate-800 pb-2 text-[10px]">
+                <div className="flex items-center justify-between font-bold">
+                  <span style={{ color: activeBombSpec.accentColor }}>
+                    Bomba activa: {activeBombSpec.name}
+                  </span>
+                  <span className="font-mono-tabular text-slate-400">[{activeBombSpec.hotkey}]</span>
+                </div>
+                <p className="text-slate-300 mt-0.5 leading-snug">{activeBombSpec.desc}</p>
+              </div>
+            )}
 
             {/* Companion Pet Status */}
             {pet && petDef && (
@@ -754,9 +1183,23 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
                   </span>
                 </div>
                 <div className="text-slate-300 leading-snug">
-                  <strong>{petDef.abilityName}:</strong> {petDef.abilityDesc}
+                  {pet.brTransportOnly ? (
+                    <><strong>Solo transporte:</strong> +velocidad temporal sin habilidades. Resistencia: {pet.staminaPct ?? 100}%</>
+                  ) : (
+                    <><strong>{petDef.abilityName}:</strong> {petDef.abilityDesc}</>
+                  )}
                 </div>
-                {pet.level < 3 && (
+                {pet.brTransportOnly ? (
+                  <div className="w-full h-1.5 rounded-full bg-slate-900 overflow-hidden border border-slate-700">
+                    <div
+                      className="h-full"
+                      style={{
+                        width: `${Math.min(100, Math.max(0, pet.staminaPct ?? 100))}%`,
+                        backgroundColor: (pet.staminaPct ?? 100) > 50 ? '#34d399' : (pet.staminaPct ?? 100) > 25 ? '#fbbf24' : '#f43f5e',
+                      }}
+                    />
+                  </div>
+                ) : pet.level < 3 ? (
                   <div className="w-full h-1.5 rounded-full bg-slate-900 overflow-hidden border border-slate-700">
                     <div
                       className="h-full"
@@ -766,7 +1209,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
                       }}
                     />
                   </div>
-                )}
+                ) : null}
               </div>
             )}
 

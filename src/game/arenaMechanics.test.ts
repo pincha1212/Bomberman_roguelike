@@ -365,3 +365,30 @@ test('boost pressure traps spawn across levels and pickBoostTrapDirection target
   assert.equal(pickBoostTrapDirection(arena, 4, 4, 'right', []), null);
 });
 
+test('stepPressureTrap uses PRESSURE_TRAP_META timings for cataloged traps like boost', () => {
+  const trap: PressureTrap = {
+    id: 'boost-meta',
+    gx: 4,
+    gy: 4,
+    kind: 'boost',
+    phase: 'armed',
+    timerMs: 0,
+    hitEntityIds: new Set<string>(),
+  };
+
+  stepPressureTrap(trap, true, 16);
+  assert.equal(trap.phase, 'warning');
+  assert.equal(trap.timerMs, 420);
+
+  stepPressureTrap(trap, false, 420);
+  assert.equal(trap.phase, 'triggered');
+  assert.equal(trap.timerMs, 360);
+
+  stepPressureTrap(trap, false, 360);
+  assert.equal(trap.phase, 'cooldown');
+  assert.equal(trap.timerMs, 2200);
+
+  stepPressureTrap(trap, false, 2200);
+  assert.equal(trap.phase, 'armed');
+});
+

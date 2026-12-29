@@ -1217,6 +1217,10 @@ export function generateStealthVegetationPatchProps(
     blockedCells?: readonly GridPoint[];
     targetRatio?: number;
     maxCount?: number;
+    denseFill?: boolean;
+    allowCorridorsAndAllSurfaces?: boolean;
+    preferBushChance?: number;
+    spawnClearRadius?: number;
   }
 ): MapProp[] {
   const { width, height, tiles, floorTiles, platformOverlays, edgeStairs, voidMask, rails, customSpawns } = map;
@@ -1225,6 +1229,8 @@ export function generateStealthVegetationPatchProps(
   const railKeys = new Set(rails.map((r) => `${r.gx},${r.gy}`));
   const blocked = new Set((options?.blockedCells ?? []).map((p) => `${p.x},${p.y}`));
   const used = options?.existingUsed ? new Set(options.existingUsed) : new Set<string>();
+  const allowCorridors = Boolean(options?.allowCorridorsAndAllSurfaces);
+  const spawnClearRadius = options?.spawnClearRadius ?? 2;
   const spawns: GridPoint[] =
     customSpawns && customSpawns.length > 0
       ? [...customSpawns]
@@ -1236,7 +1242,7 @@ export function generateStealthVegetationPatchProps(
         ];
 
   const isNearSpawn = (gx: number, gy: number): boolean =>
-    spawns.some((sp) => Math.abs(sp.x - gx) + Math.abs(sp.y - gy) <= 2);
+    spawns.some((sp) => Math.abs(sp.x - gx) + Math.abs(sp.y - gy) <= spawnClearRadius);
 
   const isValidStealthCell = (gx: number, gy: number): boolean => {
     if (gx <= 0 || gy <= 0 || gx >= width - 1 || gy >= height - 1) return false;
@@ -1251,8 +1257,10 @@ export function generateStealthVegetationPatchProps(
     if (isAnyStairsFloorKey(floorKey) || isAnyStairsFloorKey(overlayKey)) return false;
     if (edgeStairs?.[gy]?.[gx]) return false;
     if (isHazardousFloorKey(floorKey, overlayKey)) return false;
-    if (isThresholdAdjacent(floorTiles, platformOverlays, edgeStairs, gx, gy)) return false;
-    if (isNarrowBottleneck(tiles, voidMask, gx, gy)) return false;
+    if (!allowCorridors) {
+      if (isThresholdAdjacent(floorTiles, platformOverlays, edgeStairs, gx, gy)) return false;
+      if (isNarrowBottleneck(tiles, voidMask, gx, gy)) return false;
+    }
     return true;
   };
 
@@ -1264,23 +1272,55 @@ export function generateStealthVegetationPatchProps(
       const nearWater = isWaterAdjacent(floorTiles, platformOverlays, gx, gy);
       const nearWall = isWallAdjacent(tiles, gx, gy);
       let weight = 1;
-      if (surface === 'grass' || surface === 'dirt') weight += 2.2;
-      if (nearWater) weight += 1.6;
-      if (nearWall) weight += 1.1;
-      if (surface === 'cobble' || surface === 'wood') weight *= 0.35;
+      if (!allowCorridors) {
+        if (surface === 'grass' || surface === 'dirt') weight += 2.2;
+        if (nearWater) weight += 1.6;
+        if (nearWall) weight += 1.1;
+        if (surface === 'cobble' || surface === 'wood') weight *= 0.35;
+      }
       candidates.push({ x: gx, y: gy, weight });
     }
   }
   if (candidates.length === 0) return [];
 
-  const weightedOrder = candidates
-    .map((c) => ({ x: c.x, y: c.y, score: Math.pow(Math.max(1e-6, rng()), 1 / Math.max(0.2, c.weight)) }))
-    .sort((a, b) => b.score - a.score);
-
   const targetRatio = options?.targetRatio ?? 0.085;
   const maxAllowed = options?.maxCount ?? MAX_MAP_PROPS;
   const targetCount = Math.min(maxAllowed, Math.max(2, Math.round(candidates.length * targetRatio)));
   const out: MapProp[] = [];
+  const preferBushChance = options?.preferBushChance ?? 0;
+
+  if (options?.denseFill) {
+    const shuffled = [...candidates];
+    shuffleInPlace(shuffled, rng);
+    for (let i = 0; i < shuffled.length && out.length < targetCount; i++) {
+      const cell = shuffled[i];
+      const ck = `${cell.x},${cell.y}`;
+      if (used.has(ck)) continue;
+      const cellBiome = resolveCellFloorTheme(map, cell.x, cell.y);
+      const pool = getStealthVegetationKindsForBiome(cellBiome);
+      const nearWater = isWaterAdjacent(floorTiles, platformOverlays, cell.x, cell.y);
+      let kind: MapPropKind;
+      if (nearWater && pool.includes('reeds') && rng() < 0.35) {
+        kind = 'reeds';
+      } else if (preferBushChance > 0 && rng() < preferBushChance) {
+        kind = 'bush';
+      } else {
+        kind = pool[Math.floor(rng() * pool.length)];
+      }
+      used.add(ck);
+      out.push({
+        gx: cell.x,
+        gy: cell.y,
+        kind,
+        variant: Math.floor(rng() * 4),
+      });
+    }
+    return out;
+  }
+
+  const weightedOrder = candidates
+    .map((c) => ({ x: c.x, y: c.y, score: Math.pow(Math.max(1e-6, rng()), 1 / Math.max(0.2, c.weight)) }))
+    .sort((a, b) => b.score - a.score);
 
   for (const seedCell of weightedOrder) {
     if (out.length >= targetCount) break;
@@ -1986,15 +2026,16 @@ export function rustlePropsNearEntity(
   gx: number,
   gy: number,
   dir: Direction
-): void {
+): boolean {
   const state = states.get(`${gx},${gy}`);
-  if (!state || state.damageState === 'destroyed') return;
+  if (!state || state.damageState === 'destroyed') return false;
   const def = MAP_PROPS_CATALOG[state.kind];
-  if (!def?.rustles) return;
+  if (!def?.rustles) return false;
   const retriggerThreshold = def.stealth ? 210 : 180;
-  if (state.rustleTimerMs > retriggerThreshold) return;
+  if (state.rustleTimerMs > retriggerThreshold) return false;
   state.rustleTimerMs = def.stealth ? 380 : 340;
   state.rustleDir = dir === 'left' ? -1 : 1;
+  return true;
 }
 
 export function tickPropRuntimeStates(states: Map<string, PropRuntimeState>, dtMs: number): void {

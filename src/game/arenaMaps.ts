@@ -94,6 +94,28 @@ export const ARENA_MAP_PRESETS: readonly ArenaMapPresetDef[] = [
   },
 ] as const;
 
+export const BATTLEROYALE_ALLOWED_PRESET_IDS: readonly ArenaMapPresetId[] = [
+  'auto',
+  'river_crossing',
+  'central_hub',
+  'branching_loop',
+  'grand_wings',
+  'terraced',
+] as const;
+
+export function isArenaPresetAllowedForMode(
+  presetId: ArenaMapPresetId,
+  mode: GameModeId
+): boolean {
+  if (mode !== 'battleroyale') return true;
+  return BATTLEROYALE_ALLOWED_PRESET_IDS.includes(presetId);
+}
+
+export function getArenaPresetsForMode(mode: GameModeId): readonly ArenaMapPresetDef[] {
+  if (mode !== 'battleroyale') return ARENA_MAP_PRESETS;
+  return ARENA_MAP_PRESETS.filter((p) => BATTLEROYALE_ALLOWED_PRESET_IDS.includes(p.id));
+}
+
 export interface ArenaMapSelection {
   presetId: ArenaMapPresetId;
   biomeChoice: ArenaBiomeChoice;
@@ -155,23 +177,25 @@ export function resolveArenaBiomeTheme(
 
 export function resolveArenaPresetGeneration(
   presetId: ArenaMapPresetId,
-  seed: string
+  seed: string,
+  mode?: GameModeId
 ): {
   resolvedPresetId: Exclude<ArenaMapPresetId, 'auto' | 'saved_custom'>;
   connectedRooms: boolean;
   roomComposition?: RoomCompositionArchetype;
 } {
-  if (presetId === 'auto' || presetId === 'saved_custom') {
-    const concrete = ARENA_MAP_PRESETS.filter((p) => p.id !== 'auto');
+  const pool = getArenaPresetsForMode(mode ?? 'ffa').filter((p) => p.id !== 'auto');
+  const isAllowed = mode ? isArenaPresetAllowedForMode(presetId, mode) : true;
+  if (presetId === 'auto' || presetId === 'saved_custom' || !isAllowed) {
     const rng = createSeededRng(hashSeed(`${seed}|arenaPreset`));
-    const picked = concrete[Math.floor(rng() * concrete.length)] ?? concrete[0];
+    const picked = pool[Math.floor(rng() * pool.length)] ?? pool[0];
     return {
       resolvedPresetId: picked.id as Exclude<ArenaMapPresetId, 'auto' | 'saved_custom'>,
       connectedRooms: picked.connectedRooms,
       roomComposition: picked.composition,
     };
   }
-  const def = ARENA_MAP_PRESETS.find((p) => p.id === presetId) ?? ARENA_MAP_PRESETS[1];
+  const def = pool.find((p) => p.id === presetId) ?? ARENA_MAP_PRESETS.find((p) => p.id === presetId) ?? pool[0];
   return {
     resolvedPresetId: def.id as Exclude<ArenaMapPresetId, 'auto' | 'saved_custom'>,
     connectedRooms: def.connectedRooms,

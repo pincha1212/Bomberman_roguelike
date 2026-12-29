@@ -1,6 +1,6 @@
 import type { Direction, EnemyTypeId, PetVariantId } from './types';
 
-export const PLAYER_DEFEAT_DURATION_MS = 780;
+export const PLAYER_DEFEAT_DURATION_MS = 1080;
 export const ENEMY_DEFEAT_DURATION_MS = 480;
 export const BOSS_DEFEAT_DURATION_MS = 960;
 export const PET_HURT_DEFEAT_MS = 520;
@@ -8,6 +8,28 @@ export const MOUNT_TRANSITION_MS = 280;
 export const DISMOUNT_TRANSITION_MS = 260;
 
 export type DefeatEntityKind = 'player' | 'enemy' | 'boss' | 'pet';
+
+export type PlayerDeathBodyFrame = 'shock' | 'slump' | 'koFlat';
+
+export interface PlayerDeathSequencePose {
+  bodyFrame: PlayerDeathBodyFrame;
+  bodyAlpha: number;
+  bodyOffsetX: number;
+  bodyOffsetY: number;
+  bodyScaleX: number;
+  bodyScaleY: number;
+  bodyRotRad: number;
+  flashWhite: boolean;
+  ghostAlpha: number;
+  ghostOffsetX: number;
+  ghostOffsetY: number;
+  ghostScale: number;
+  showDustRing: boolean;
+  dustRingProgress: number;
+  showDizzyStars: boolean;
+  showSmokePuff: boolean;
+  smokePuffProgress: number;
+}
 
 export interface DefeatPoseFrame {
   offsetX: number;
@@ -65,6 +87,118 @@ function clamp01(value: number): number {
 
 function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - clamp01(t), 3);
+}
+
+/**
+ * Computes the classic 4-frame Super Bomberman death sequence choreography
+ * mapped onto the baked 2x2 character death sprite sheets:
+ *   0.00..0.24  shock  -> recoil hop backward, arms wide, white hit flash
+ *   0.24..0.48  slump  -> deflating cartoon slump with bounce settle
+ *   0.48..0.72  koFlat -> flattened pancake KO slam + dust ring + dizzy stars
+ *   0.72..1.00  ghost  -> KO fades softly as the character's ghost soul rises
+ */
+export function computePlayerDeathSequence(
+  rawProgress: number,
+  timeMs?: number
+): PlayerDeathSequencePose {
+  const p = clamp01(rawProgress);
+  const tNow = timeMs ?? p * PLAYER_DEFEAT_DURATION_MS;
+
+  if (p < 0.24) {
+    const t = p / 0.24;
+    const hop = Math.sin(t * Math.PI) * 18;
+    const shake = Math.sin(tNow * 0.14) * (1 - t) * 2.5;
+    return {
+      bodyFrame: 'shock',
+      bodyAlpha: 1,
+      bodyOffsetX: shake,
+      bodyOffsetY: -hop,
+      bodyScaleX: 1 + Math.sin(t * Math.PI) * 0.12,
+      bodyScaleY: 1 + Math.sin(t * Math.PI) * 0.08,
+      bodyRotRad: Math.sin(t * Math.PI) * -0.1,
+      flashWhite: t < 0.42 && Math.floor(tNow / 42) % 2 === 0,
+      ghostAlpha: 0,
+      ghostOffsetX: 0,
+      ghostOffsetY: 0,
+      ghostScale: 0.7,
+      showDustRing: false,
+      dustRingProgress: 0,
+      showDizzyStars: false,
+      showSmokePuff: false,
+      smokePuffProgress: 0,
+    };
+  }
+
+  if (p < 0.48) {
+    const t = (p - 0.24) / 0.24;
+    const e = easeOutCubic(t);
+    const bounce = Math.sin(t * Math.PI) * 6 * (1 - t * 0.4);
+    return {
+      bodyFrame: 'slump',
+      bodyAlpha: 1,
+      bodyOffsetX: 0,
+      bodyOffsetY: -bounce + e * 3,
+      bodyScaleX: 1 + Math.sin(t * Math.PI) * 0.08,
+      bodyScaleY: 1 - Math.sin(t * Math.PI) * 0.1,
+      bodyRotRad: Math.sin(t * Math.PI) * 0.06,
+      flashWhite: false,
+      ghostAlpha: 0,
+      ghostOffsetX: 0,
+      ghostOffsetY: 0,
+      ghostScale: 0.7,
+      showDustRing: true,
+      dustRingProgress: clamp01(t * 0.75),
+      showDizzyStars: t > 0.3,
+      showSmokePuff: false,
+      smokePuffProgress: 0,
+    };
+  }
+
+  if (p < 0.72) {
+    const t = (p - 0.48) / 0.24;
+    const squash = Math.sin(clamp01(t * 1.8) * Math.PI) * (1 - t * 0.65);
+    return {
+      bodyFrame: 'koFlat',
+      bodyAlpha: 1,
+      bodyOffsetX: 0,
+      bodyOffsetY: 6 - squash * 2,
+      bodyScaleX: 1.04 + squash * 0.14,
+      bodyScaleY: 0.98 - squash * 0.16,
+      bodyRotRad: 0,
+      flashWhite: false,
+      ghostAlpha: t > 0.7 ? ((t - 0.7) / 0.3) * 0.55 : 0,
+      ghostOffsetX: Math.sin(tNow * 0.012) * 2,
+      ghostOffsetY: -8 - (t > 0.7 ? ((t - 0.7) / 0.3) * 12 : 0),
+      ghostScale: 0.65 + (t > 0.7 ? ((t - 0.7) / 0.3) * 0.25 : 0),
+      showDustRing: t < 0.75,
+      dustRingProgress: clamp01(0.3 + t * 0.9),
+      showDizzyStars: true,
+      showSmokePuff: t > 0.45,
+      smokePuffProgress: clamp01((t - 0.45) / 0.55) * 0.45,
+    };
+  }
+
+  const t = (p - 0.72) / 0.28;
+  const e = easeOutCubic(t);
+  return {
+    bodyFrame: 'koFlat',
+    bodyAlpha: Math.max(0, 1 - Math.pow(t, 0.95)),
+    bodyOffsetX: 0,
+    bodyOffsetY: 6,
+    bodyScaleX: 1.04 - e * 0.08,
+    bodyScaleY: 0.96 - e * 0.1,
+    bodyRotRad: 0,
+    flashWhite: false,
+    ghostAlpha: t < 0.28 ? 0.55 + (t / 0.28) * 0.43 : Math.max(0, 0.98 * (1 - Math.pow((t - 0.28) / 0.72, 1.3))),
+    ghostOffsetX: Math.sin(tNow * 0.013 + t * 3.5) * 5,
+    ghostOffsetY: -20 - e * 28,
+    ghostScale: 0.9 + e * 0.18,
+    showDustRing: false,
+    dustRingProgress: 1,
+    showDizzyStars: t < 0.45,
+    showSmokePuff: t < 0.85,
+    smokePuffProgress: clamp01(0.45 + t * 0.65),
+  };
 }
 
 /**

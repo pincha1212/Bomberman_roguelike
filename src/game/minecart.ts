@@ -409,6 +409,46 @@ export function resolveMinecartVsMinecartBounce(
   return true;
 }
 
+export interface MinecartCrashResult {
+  crashed: true;
+  prevRiderAId: string | null;
+  prevRiderBId: string | null;
+  mx: number;
+  my: number;
+}
+
+/**
+ * Resolves a collision between two intact ground-level minecarts by destroying BOTH
+ * carts and clearing their riders so infinite bounce loops cannot occur.
+ */
+export function resolveMinecartVsMinecartCrash(
+  cartA: MinecartEntity,
+  cartB: MinecartEntity
+): MinecartCrashResult | null {
+  if (cartA.id === cartB.id) return null;
+  if (cartA.hp <= 0 || cartB.hp <= 0) return null;
+  if (cartA.isAirborne || cartB.isAirborne) return null;
+  if (!areOnSameFloor(cartA.floorLevel, cartB.floorLevel)) return null;
+  if (cartA.speedPxPerSec < 25 && cartB.speedPxPerSec < 25) return null;
+
+  const acx = cartA.x + cartA.width / 2;
+  const acy = cartA.y + cartA.height / 2;
+  const bcx = cartB.x + cartB.width / 2;
+  const bcy = cartB.y + cartB.height / 2;
+  const minDist = (cartA.width + cartB.width) * 0.44;
+  if (Math.hypot(bcx - acx, bcy - acy) > minDist) return null;
+
+  const resA = applyDamageToMinecart(cartA, cartA.hp);
+  const resB = applyDamageToMinecart(cartB, cartB.hp);
+  return {
+    crashed: true,
+    prevRiderAId: resA.prevRiderId,
+    prevRiderBId: resB.prevRiderId,
+    mx: (acx + bcx) / 2,
+    my: (acy + bcy) / 2,
+  };
+}
+
 export interface RailChoiceResult {
   nextDir: Direction;
   shouldLaunch: boolean;
@@ -742,6 +782,50 @@ export function getRailSegmentAtPlayer(params: {
   const gx = Math.floor((params.playerX + params.playerWidth / 2) / TILE_SIZE);
   const gy = Math.floor((params.playerY + params.playerHeight / 2) / TILE_SIZE);
   return params.railMap.get(railKey(gx, gy)) ?? null;
+}
+
+/**
+ * Finds the ground-level rail directly under the player or within `maxTileDist` tiles
+ * (Chebyshev distance) so both players and bots can call a minecart when standing on or near rails.
+ */
+export function findNearestCallableRail(params: {
+  playerX: number;
+  playerY: number;
+  playerWidth: number;
+  playerHeight: number;
+  railMap: ReadonlyMap<string, RailSegment>;
+  floorLevel?: FloorLevel;
+  maxTileDist?: number;
+}): RailSegment | null {
+  const floorLevel = params.floorLevel ?? 0;
+  if (floorLevel !== 0) return null;
+  const cx = params.playerX + params.playerWidth / 2;
+  const cy = params.playerY + params.playerHeight / 2;
+  const gx = Math.floor(cx / TILE_SIZE);
+  const gy = Math.floor(cy / TILE_SIZE);
+  const exact = params.railMap.get(railKey(gx, gy));
+  if (exact) return exact;
+
+  const maxDist = Math.max(0, Math.floor(params.maxTileDist ?? 1));
+  if (maxDist === 0) return null;
+
+  let best: RailSegment | null = null;
+  let bestScore = Infinity;
+  for (let dy = -maxDist; dy <= maxDist; dy++) {
+    for (let dx = -maxDist; dx <= maxDist; dx++) {
+      if (dx === 0 && dy === 0) continue;
+      const rail = params.railMap.get(railKey(gx + dx, gy + dy));
+      if (!rail) continue;
+      const rcx = (rail.gx + 0.5) * TILE_SIZE;
+      const rcy = (rail.gy + 0.5) * TILE_SIZE;
+      const distSq = (rcx - cx) * (rcx - cx) + (rcy - cy) * (rcy - cy);
+      if (distSq < bestScore) {
+        bestScore = distSq;
+        best = rail;
+      }
+    }
+  }
+  return best;
 }
 
 /**

@@ -431,6 +431,8 @@ export function applyPowerupToPlayer(
     speed: number;
     health: number;
     maxHealth: number;
+    livesLeft?: number;
+    maxLives?: number;
     hasShield: boolean;
     mount: MountId | null;
     pet?: PetState | null;
@@ -478,13 +480,28 @@ export function applyPowerupToPlayer(
     case 'SPEED_UP':
       player.speed = Math.min(PLAYER_CAPS.maxSpeed, +(player.speed + 0.35).toFixed(2));
       break;
-    case 'HEALTH_UP':
-      player.health = Math.min(player.maxHealth, player.health + 1);
+    case 'HEALTH_UP': {
+      let healed = false;
+      if (player.health < player.maxHealth) {
+        player.health = Math.min(player.maxHealth, player.health + 1);
+        healed = true;
+      } else if (
+        typeof player.livesLeft === 'number' &&
+        player.livesLeft < (player.maxLives ?? player.livesLeft)
+      ) {
+        player.livesLeft = Math.min(player.maxLives ?? player.livesLeft + 1, player.livesLeft + 1);
+        healed = true;
+      }
       if (player.pet && healPet(player.pet)) {
         player.mount = 'beast';
-        appliedDesc = 'Recuperaste 1 corazón y tu mascota sanó al instante.';
+        appliedDesc = healed
+          ? 'Recuperaste 1 vida y tu mascota sanó al instante.'
+          : 'Tu mascota sanó al instante.';
+      } else if (healed) {
+        appliedDesc = player.maxHealth <= 1 ? 'Recuperaste 1 vida.' : meta.desc;
       }
       break;
+    }
     case 'SHIELD_UP':
       player.hasShield = true;
       break;

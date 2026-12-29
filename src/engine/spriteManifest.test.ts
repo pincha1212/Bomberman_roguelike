@@ -15,6 +15,7 @@ import {
   BOSS_SPRITE_MAP,
   CHARACTER_ACTION_SOURCE_MAP,
   CHARACTER_ATLAS_SPECS,
+  CHARACTER_DEATH_SOURCE_MAP,
   ENEMY_SPRITE_MAP,
   EXPLOSION_SPRITE_CELL_MAP,
   MISSING_PICKUP_CELL_MAP,
@@ -94,6 +95,13 @@ describe('spriteManifest coverage', () => {
       assert.ok(actionSpec.kick.left && actionSpec.kick.right);
       assert.ok(actionSpec.throwWindup.left && actionSpec.throwWindup.right);
       assert.ok(actionSpec.throwRelease.left && actionSpec.throwRelease.right);
+      const deathSpec = CHARACTER_DEATH_SOURCE_MAP[c];
+      assert.ok(deathSpec, `Missing character death spec for ${c}`);
+      assert.equal(deathSpec.sheet, 'death2x2');
+      assert.ok(deathSpec.frames.shock);
+      assert.ok(deathSpec.frames.slump);
+      assert.ok(deathSpec.frames.koFlat);
+      assert.ok(deathSpec.frames.ghost);
     }
     for (const p of ALL_PETS) {
       assert.ok(PET_VARIANT_SPRITE_MAP[p], `Missing pet sprite for ${p}`);
@@ -119,6 +127,7 @@ describe('spriteManifest coverage', () => {
     assert.equal(summary.bosses, 7);
     assert.equal(summary.explosions, 4);
     assert.equal(summary.actionAtlases, 4);
+    assert.equal(summary.deathAtlases, 4);
   });
 
   it('findLargestOpaqueComponentBounds drops smaller caption blobs below an icon', () => {

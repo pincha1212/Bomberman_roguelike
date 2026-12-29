@@ -6,7 +6,16 @@ import {
   ExplosionAfterglow,
   QUALITY_LIGHT_BUDGET,
 } from '../game/lighting';
-import { isBombTelegraphVisibleTo, shouldShareVisionWith } from '../game/modes';
+import {
+  isBombTelegraphVisibleTo,
+  isDecoyTrapFriendlyToObserver,
+  shouldShareVisionWith,
+} from '../game/modes';
+import {
+  BattleRoyaleStormState,
+  BrMeteorTelegraph,
+  BrSupplyDropEntity,
+} from '../game/battleRoyale';
 import { getPetEffectiveBonuses } from '../game/pets';
 import { CLASSIC_ARENA_PALETTE, getWorldBiomeByTheme } from '../game/powerups';
 import { resolveEffectiveFloorTheme } from '../game/floorBiomePalette';
@@ -34,6 +43,7 @@ import {
   CameraMode,
   CollapseBlock,
   ConveyorBelt,
+  CtfRenderState,
   EnemyEntity,
   ExplosionEntity,
   FloatingText,
@@ -41,6 +51,7 @@ import {
   GamePhase,
   ItemPickup,
   MinecartEntity,
+  PetState,
   PlayerState,
   PressureTrap,
   QualityLevel,
@@ -49,8 +60,14 @@ import {
   TILE_SIZE,
   TileType,
   TrampolineEntity,
+  TrapProjectileEntity,
   WallThemeId,
 } from '../game/types';
+import {
+  drawRoomDoorSprite2D,
+  drawTrapProjectileSprite2D,
+  preloadAllTrapSprites,
+} from './trapSpriteAtlas';
 import {
   drawBlockTile2D,
   drawBomb2D,
@@ -66,6 +83,7 @@ import {
   drawPickup2D,
   drawPlayer2D,
   drawPressureTrap2D,
+  drawRagdollDecoy2D,
   drawRoundedRect,
   drawSkullPickup2D,
   drawSonarPings2D,
@@ -118,6 +136,7 @@ import {
 } from './orthogonalAutotileAtlas';
 import { pickOrganicTransitionForCell } from './terrainTransitionsAtlas';
 import {
+  drawAnimatedPropSprite2D,
   drawCombatDecals2D,
   drawContextualWallDecorations2D,
   drawMapProps2D,
@@ -179,6 +198,8 @@ export interface RenderFrameInput {
   trampolines: TrampolineEntity[];
   conveyors?: ConveyorBelt[];
   traps?: PressureTrap[];
+  trapProjectiles?: TrapProjectileEntity[];
+  roomDoors?: ReadonlySet<string>;
   bossTelegraphs?: import('../game/bossTelegraphs').BossTelegraphZone[];
   rails?: RailSegment[];
   minecarts?: MinecartEntity[];
@@ -193,6 +214,16 @@ export interface RenderFrameInput {
   animTimeMs: number;
   dtSec: number;
   quality: QualityLevel;
+  battleRoyale?: {
+    storm: BattleRoyaleStormState;
+    supplyDrops: BrSupplyDropEntity[];
+    meteors: BrMeteorTelegraph[];
+    frenzyActive: boolean;
+    denseFogActive?: boolean;
+    spectatorTargetId: string | null;
+    looseMounts?: PetState[];
+  } | null;
+  ctf?: CtfRenderState | null;
 }
 
 const TERRAIN_PADDING_TILES = 7;
@@ -1539,7 +1570,8 @@ export class CanvasGameRenderer {
     worldW: number,
     worldH: number,
     dtSec: number,
-    hasBossHud: boolean
+    hasBossHud: boolean,
+    spectatorTargetId?: string | null
   ): { topInset: number } {
     const fallbackTopMargin = hasBossHud ? 148 : 112;
     const topHudMargin =
@@ -1564,9 +1596,17 @@ export class CanvasGameRenderer {
 
     if (cameraMode === 'action') {
       const availablePlayers = (players ?? [player]).filter((p) => !p.isDead && !p.isDowned);
+      const spectated = spectatorTargetId
+        ? availablePlayers.find((p) => p.id === spectatorTargetId) ?? null
+        : null;
       const localHumans = (players ?? [player]).filter((p) => !p.isDead && p.controlSlot !== 'ai');
-      const focusPlayers =
-        localHumans.length > 0 ? localHumans : availablePlayers.length > 0 ? availablePlayers : [player];
+      const focusPlayers = spectated
+        ? [spectated]
+        : localHumans.length > 0
+          ? localHumans
+          : availablePlayers.length > 0
+            ? availablePlayers
+            : [player];
       let sumX = 0;
       let sumY = 0;
       let minX = Infinity;
@@ -1650,6 +1690,8 @@ export class CanvasGameRenderer {
       trampolines,
       conveyors = [],
       traps = [],
+      trapProjectiles = [],
+      roomDoors,
       bossTelegraphs = [],
       rails = [],
       minecarts = [],
@@ -1664,6 +1706,8 @@ export class CanvasGameRenderer {
       animTimeMs,
       dtSec,
       quality,
+      battleRoyale = null,
+      ctf = null,
     } = input;
 
     const gridH = tiles.length;
@@ -1673,6 +1717,7 @@ export class CanvasGameRenderer {
     const worldW = gridW * TILE_SIZE;
     const worldH = gridH * TILE_SIZE;
 
+    const spectatorTargetId = battleRoyale?.spectatorTargetId ?? null;
     this.ensureTerrainCache(tiles, gridRevision, mapSalt, dirtTiles, wallTheme, castleLayout, tileRotations, floorSprites, floorRotations, voidMask, platformOverlays, wallThemes, edgeStairs, floorTheme, floorThemes);
     this.updateParticles(dtSec);
     const { topInset } = this.updateCamera2D(
@@ -1683,7 +1728,8 @@ export class CanvasGameRenderer {
       worldW,
       worldH,
       dtSec,
-      Boolean(boss && !boss.defeated)
+      Boolean(boss && !boss.defeated),
+      spectatorTargetId
     );
 
     const ctx = this.ctx;
@@ -1751,19 +1797,32 @@ export class CanvasGameRenderer {
     const floorOffsetYAt = (_floorLevel: 0 | 1, _worldX: number, _worldY: number): number => 0;
 
     const allPlayers = players && players.length > 0 ? players : [player];
-    const isMultiMode = gameMode === 'ffa' || gameMode === 'teams2v2' || gameMode === 'coop' || allPlayers.length > 1;
-    const playerFloorLevel = (player.floorLevel ?? 0) as 0 | 1;
+    const spectatedPlayer = spectatorTargetId
+      ? (allPlayers.find((p) => p.id === spectatorTargetId && !p.isDead) ?? null)
+      : null;
+    const primaryViewPlayer = spectatedPlayer ?? player;
+    const isMultiMode = gameMode === 'ffa' || gameMode === 'teams2v2' || gameMode === 'battleroyale' || gameMode === 'coop' || allPlayers.length > 1;
+    const playerFloorLevel = (primaryViewPlayer.floorLevel ?? 0) as 0 | 1;
     const playerFloorOffsetX = floorOffsetXFor(playerFloorLevel);
     const playerFloorOffsetY = playerFloorLevel === 1
       ? floorOffsetYFor(1)
-      : -(player.accessVisualOffsetPx ?? 0);
-    const px = player.x + player.width / 2 + playerFloorOffsetX;
-    const py = player.y + player.height / 2 + playerFloorOffsetY;
-    const petBonuses = getPetEffectiveBonuses(player.pet);
-    const tempVisorBonus = (player.tempBuffs ?? []).some((b) => b.id === 'full_visor' && b.remainingMs > 0) ? 2.6 : 0;
-    const playerVis = getPlayerVisionProfile(player.visionLevel ?? 0, petBonuses.visionTilesBonus + tempVisorBonus);
+      : -(primaryViewPlayer.accessVisualOffsetPx ?? 0);
+    const px = primaryViewPlayer.x + primaryViewPlayer.width / 2 + playerFloorOffsetX;
+    const py = primaryViewPlayer.y + primaryViewPlayer.height / 2 + playerFloorOffsetY;
+    const petBonuses = getPetEffectiveBonuses(primaryViewPlayer.pet);
+    const tempVisorBonus = (primaryViewPlayer.tempBuffs ?? []).some((b) => b.id === 'full_visor' && b.remainingMs > 0) ? 2.6 : 0;
+    const basePlayerVis = getPlayerVisionProfile(primaryViewPlayer.visionLevel ?? 0, petBonuses.visionTilesBonus + tempVisorBonus);
+    preloadAllTrapSprites();
+    const fogEventMult = battleRoyale?.denseFogActive ? 0.62 : 1;
+    const localFogTrapMult = (primaryViewPlayer.fogDebuffMs ?? 0) > 0 ? 0.62 : 1;
+    const fogMult = Math.min(fogEventMult, localFogTrapMult);
+    const playerVis = {
+      ...basePlayerVis,
+      rangePx: Math.max(TILE_SIZE * 2.5, basePlayerVis.rangePx * fogMult),
+      softCircleRadiusPx: Math.max(TILE_SIZE * 2.3, basePlayerVis.softCircleRadiusPx * fogMult),
+    };
 
-    // Smoothly interpolate visor radius so picking up Vision+/buffs never snaps abruptly
+    // Smoothly interpolate visor radius so picking up Vision+/buffs or fog never snaps abruptly
     const visorLerp = 1 - Math.exp(-8 * Math.min(0.05, Math.max(0.001, dtSec)));
     this.smoothedVisorRadius += (playerVis.softCircleRadiusPx - this.smoothedVisorRadius) * visorLerp;
 
@@ -1771,13 +1830,20 @@ export class CanvasGameRenderer {
     for (const p of allPlayers) {
       if (p.isDead && !p.isDowned) continue;
       const isSameBoard = (p.floorLevel ?? 0) === playerFloorLevel;
-      const isPrimary = p === player || p.id === player.id;
-      const sharesVision = isSameBoard && (isPrimary || shouldShareVisionWith(gameMode, player, p));
+      const isPrimary = p === primaryViewPlayer || p.id === primaryViewPlayer.id;
+      const sharesVision = isSameBoard && (isPrimary || shouldShareVisionWith(gameMode, primaryViewPlayer, p));
       if (!sharesVision) continue;
 
       const pPet = getPetEffectiveBonuses(p.pet);
       const pBuffBonus = (p.tempBuffs ?? []).some((b) => b.id === 'full_visor' && b.remainingMs > 0) ? 2.6 : 0;
-      const pVis = getPlayerVisionProfile(p.visionLevel ?? 0, pPet.visionTilesBonus + pBuffBonus);
+      const pVisRaw = getPlayerVisionProfile(p.visionLevel ?? 0, pPet.visionTilesBonus + pBuffBonus);
+      const pVis = battleRoyale?.denseFogActive
+        ? {
+            ...pVisRaw,
+            rangePx: Math.max(TILE_SIZE * 2.8, pVisRaw.rangePx * fogMult),
+            softCircleRadiusPx: Math.max(TILE_SIZE * 2.6, pVisRaw.softCircleRadiusPx * fogMult),
+          }
+        : pVisRaw;
       const softR = isPrimary ? this.smoothedVisorRadius : pVis.softCircleRadiusPx;
       observers.push({
         x: p.x + p.width / 2 + floorOffsetXFor((p.floorLevel ?? 0) as 0 | 1),
@@ -1893,6 +1959,37 @@ export class CanvasGameRenderer {
       drawMapProps2D(ctx, mapProps, 'low', animTimeMs, accessMask, gridW, propOpts);
     }
 
+    // 3a.3 CTF 4v4 Team Base Pedestals & Zones
+    if (ctf && phase !== 'title') {
+      const drawBasePad = (gx: number, gy: number, team: 'alpha' | 'beta') => {
+        const cx = (gx + 0.5) * TILE_SIZE;
+        const cy = (gy + 0.5) * TILE_SIZE;
+        const pulse = 0.72 + 0.28 * Math.sin(animTimeMs * 0.005 + (team === 'alpha' ? 0 : Math.PI));
+        const color = team === 'alpha' ? '#38bdf8' : '#fb7185';
+        const fill = team === 'alpha' ? 'rgba(56, 189, 248, 0.16)' : 'rgba(251, 113, 133, 0.16)';
+        ctx.save();
+        ctx.fillStyle = fill;
+        ctx.beginPath();
+        ctx.arc(cx, cy + 2, TILE_SIZE * 0.44, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.2;
+        ctx.globalAlpha = 0.75 * pulse;
+        ctx.beginPath();
+        ctx.arc(cx, cy + 2, TILE_SIZE * 0.42, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 1.4;
+        ctx.globalAlpha = 0.55;
+        ctx.beginPath();
+        ctx.arc(cx, cy + 2, TILE_SIZE * 0.62, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      };
+      drawBasePad(ctf.bases.alpha.x, ctf.bases.alpha.y, 'alpha');
+      drawBasePad(ctf.bases.beta.x, ctf.bases.beta.y, 'beta');
+    }
+
     // 3b. Ground rails, pass-under lanes, conveyor belts, pressure traps, and Trampolines (culled in standby zones)
     if (rails.length > 0) {
       drawGroundRailPass2D(ctx, rails, animTimeMs, Boolean(castleLayout), accessMask, gridW);
@@ -1901,9 +1998,41 @@ export class CanvasGameRenderer {
       if (accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, belt.gx, belt.gy)) continue;
       drawConveyorBelt2D(ctx, belt, animTimeMs, Boolean(castleLayout));
     }
+    if (roomDoors && roomDoors.size > 0) {
+      roomDoors.forEach((key) => {
+        const comma = key.indexOf(',');
+        if (comma < 0) return;
+        const dx = Number(key.slice(0, comma));
+        const dy = Number(key.slice(comma + 1));
+        if (!Number.isInteger(dx) || !Number.isInteger(dy)) return;
+        if (tiles[dy]?.[dx] !== TileType.BLOCK) return;
+        if (accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, dx, dy)) return;
+        drawRoomDoorSprite2D(ctx, dx * TILE_SIZE, dy * TILE_SIZE, TILE_SIZE);
+      });
+    }
     for (const trap of traps) {
-      if (accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, trap.gx, trap.gy)) continue;
+      if (trap.destroyed) continue;
+      if (trap.kind === 'decoy_clone' && trap.decoyCharacterId) continue;
+      const trapFloor = (trap.floorLevel ?? 0) as 0 | 1;
+      if (trapFloor !== playerFloorLevel) continue;
+      if (trapFloor === 0 && accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, trap.gx, trap.gy)) continue;
+      ctx.save();
+      ctx.translate(floorOffsetXFor(trapFloor), floorOffsetYFor(trapFloor));
       drawPressureTrap2D(ctx, trap, animTimeMs);
+      ctx.restore();
+    }
+    if (trapProjectiles.length > 0) {
+      for (const proj of trapProjectiles) {
+        const projFloor = (proj.floorLevel ?? 0) as 0 | 1;
+        if (projFloor !== playerFloorLevel) continue;
+        const pgx = Math.floor(proj.x / TILE_SIZE);
+        const pgy = Math.floor(proj.y / TILE_SIZE);
+        if (projFloor === 0 && accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, pgx, pgy)) continue;
+        ctx.save();
+        ctx.translate(floorOffsetXFor(projFloor), floorOffsetYFor(projFloor));
+        drawTrapProjectileSprite2D(ctx, proj.x, proj.y, proj.vx, proj.vy, 24);
+        ctx.restore();
+      }
     }
     for (const t of trampolines) {
       if (accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, t.gx, t.gy)) continue;
@@ -1915,8 +2044,12 @@ export class CanvasGameRenderer {
       }
     }
 
+    const lightBombs =
+      isPlayingVision && gameMode === 'battleroyale'
+        ? bombs.filter((b) => isBombTelegraphVisibleTo(gameMode, primaryViewPlayer, b))
+        : bombs;
     const rawDynamicLights = isPlayingVision
-      ? collectPrioritizedDynamicLights(bombs, explosions, afterglows, animTimeMs, quality).map((light) => ({
+      ? collectPrioritizedDynamicLights(lightBombs, explosions, afterglows, animTimeMs, quality).map((light) => ({
           ...light,
           x: light.x + floorOffsetXFor((light.floorLevel ?? 0) as 0 | 1),
           y: light.y + floorOffsetYAt((light.floorLevel ?? 0) as 0 | 1, light.x, light.y),
@@ -1983,6 +2116,50 @@ export class CanvasGameRenderer {
       ctx.restore();
     }
 
+    // 4b. CTF 4v4 Ground Flags (at base or dropped on field, rendered using existing flag_blue / flag_red sprites)
+    if (ctf && phase !== 'title') {
+      for (const team of ['alpha', 'beta'] as const) {
+        const flag = ctf.flags[team];
+        if (flag.status === 'carried') continue;
+        const fx = (flag.gx + 0.5) * TILE_SIZE;
+        const fy = (flag.gy + 0.5) * TILE_SIZE;
+        const isAlpha = team === 'alpha';
+        const ringColor = isAlpha ? '#38bdf8' : '#fb7185';
+        const bob = flag.status === 'dropped' ? Math.sin(animTimeMs * 0.008) * 3 : 0;
+        const inVisor = !isPlayingVision
+          ? true
+          : computePlayerVisibilityAlpha({
+              tiles: floorTilesFor(0),
+              observers,
+              rx: flag.gx * TILE_SIZE + 8,
+              ry: flag.gy * TILE_SIZE + 8,
+              rw: TILE_SIZE - 16,
+              rh: TILE_SIZE - 16,
+            }) > 0.15;
+
+        ctx.save();
+        ctx.globalAlpha = inVisor ? 1 : 0.45;
+        if (flag.status === 'dropped') {
+          const pct = Math.max(0, Math.min(1, flag.droppedTimerMs / 15000));
+          ctx.strokeStyle = ringColor;
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          ctx.arc(fx, fy + 8, 17, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct);
+          ctx.stroke();
+        }
+        drawAnimatedPropSprite2D(
+          ctx,
+          isAlpha ? 'flag_blue' : 'flag_red',
+          fx,
+          fy - 2 + bob,
+          42,
+          animTimeMs,
+          isAlpha ? 0 : 1.5
+        );
+        ctx.restore();
+      }
+    }
+
     // 5. Grounded & sliding bombs + pre-detonation danger floor telegraphs (culled in sealed zones)
     const visibleBombsForDraw: Array<{ bomb: BombEntity; alpha: number; floorLevel: 0 | 1 }> = [];
     for (const bomb of bombs) {
@@ -2005,21 +2182,34 @@ export class CanvasGameRenderer {
           culledEntitiesCount += 1;
           continue;
         }
+        const isOwnOrAllyBomb = isBombTelegraphVisibleTo(gameMode, primaryViewPlayer, bomb);
+        const hideOutsideVisor = isPlayingVision && gameMode === 'battleroyale' && !isOwnOrAllyBomb;
         const targetAlpha = !isPlayingVision
           ? 1
-          : computeEntityPriorityAlpha({
-              tiles: floorTilesFor(bombFloor),
-              observers,
-              lights: dynamicLights,
-              priority: 'critical',
-              rx: bomb.px - 14 + bombOffsetX,
-              ry: bomb.py - 14 + bombOffsetY,
-              rw: 28,
-              rh: 28,
-            });
+          : hideOutsideVisor
+            ? computePlayerVisibilityAlpha({
+                tiles: floorTilesFor(bombFloor),
+                observers,
+                rx: bomb.px - 14 + bombOffsetX,
+                ry: bomb.py - 14 + bombOffsetY,
+                rw: 28,
+                rh: 28,
+              })
+            : computeEntityPriorityAlpha({
+                tiles: floorTilesFor(bombFloor),
+                observers,
+                lights: dynamicLights,
+                priority: 'critical',
+                rx: bomb.px - 14 + bombOffsetX,
+                ry: bomb.py - 14 + bombOffsetY,
+                rw: 28,
+                rh: 28,
+              });
         const alpha = !isPlayingVision
           ? 1
-          : this.resolveSmoothedAlpha(`bomb:${bomb.id}`, targetAlpha, dtSec, seenVisKeys);
+          : hideOutsideVisor
+            ? targetAlpha
+            : this.resolveSmoothedAlpha(`bomb:${bomb.id}`, targetAlpha, dtSec, seenVisKeys);
         if (alpha <= 0.02) continue;
         visibleBombCount += 1;
         visibleBombsForDraw.push({ bomb, alpha, floorLevel: bombFloor });
@@ -2178,9 +2368,9 @@ export class CanvasGameRenderer {
       }
     }
 
-    // 8. Carried & airborne thrown bombs (culled in sealed zones)
+    // 8. Airborne thrown bombs (culled in sealed zones; carried bombs render overhead with their carrier in Step 11)
     for (const bomb of bombs) {
-      if (bomb.state === 'CARRIED' || bomb.state === 'THROWN') {
+      if (bomb.state === 'THROWN') {
         const bombFloor = (bomb.floorLevel ?? 0) as 0 | 1;
         const bombOffsetX = floorOffsetXFor(bombFloor);
         const bombOffsetY = floorOffsetYAt(bombFloor, bomb.px, bomb.py);
@@ -2199,22 +2389,35 @@ export class CanvasGameRenderer {
           culledEntitiesCount += 1;
           continue;
         }
+        const isOwnOrAllyThrown = isBombTelegraphVisibleTo(gameMode, primaryViewPlayer, bomb);
+        const hideThrownOutsideVisor = isPlayingVision && gameMode === 'battleroyale' && !isOwnOrAllyThrown;
         const targetAlpha =
-          !isPlayingVision || bomb.state === 'CARRIED'
+          !isPlayingVision
             ? 1
-            : computeEntityPriorityAlpha({
-                tiles: floorTilesFor(bombFloor),
-                observers,
-                lights: dynamicLights,
-                priority: 'critical',
-                rx: bomb.px - 14 + bombOffsetX,
-                ry: bomb.py - 14 + bombOffsetY,
-                rw: 28,
-                rh: 28,
-              });
+            : hideThrownOutsideVisor
+              ? computePlayerVisibilityAlpha({
+                  tiles: floorTilesFor(bombFloor),
+                  observers,
+                  rx: bomb.px - 14 + bombOffsetX,
+                  ry: bomb.py - 14 + bombOffsetY,
+                  rw: 28,
+                  rh: 28,
+                })
+              : computeEntityPriorityAlpha({
+                  tiles: floorTilesFor(bombFloor),
+                  observers,
+                  lights: dynamicLights,
+                  priority: 'critical',
+                  rx: bomb.px - 14 + bombOffsetX,
+                  ry: bomb.py - 14 + bombOffsetY,
+                  rw: 28,
+                  rh: 28,
+                });
         const alpha = !isPlayingVision
           ? 1
-          : this.resolveSmoothedAlpha(`bomb:${bomb.id}`, targetAlpha, dtSec, seenVisKeys);
+          : hideThrownOutsideVisor
+            ? targetAlpha
+            : this.resolveSmoothedAlpha(`bomb:${bomb.id}`, targetAlpha, dtSec, seenVisKeys);
         if (alpha > 0.02) {
           visibleBombCount += 1;
           if (alpha < 0.995) {
@@ -2466,18 +2669,86 @@ export class CanvasGameRenderer {
       ctx.translate(floorOffsetXFor(cartFloor), floorOffsetYFor(cartFloor));
       ctx.globalAlpha = cAlpha;
       drawMinecart2D(ctx, cart, rider, animTimeMs, cartFloor === 0 && Boolean(castleLayout));
+      if (rider && rider.carryingBombId && !rider.isDead && !rider.isDowned) {
+        const carriedBomb = bombs.find((b) => b.id === rider.carryingBombId);
+        if (carriedBomb) {
+          visibleBombCount += 1;
+          drawBomb2D(ctx, carriedBomb, rider, animTimeMs);
+        }
+      }
       ctx.restore();
     };
     const groundCarts = minecarts.filter((cart) => cart.hp > 0 && cart.elevation === 0 && !cart.isAirborne);
     for (const cart of groundCarts) drawCartOnItsBoard(cart);
 
     if (phase !== 'title') {
-      const sortedPlayers = allPlayers.length > 1
-        ? [...allPlayers].sort((a, b) => a.y - b.y)
-        : allPlayers;
+      const decoyActors: PlayerState[] = [];
+      const friendlyDecoyMap = new Map<string, PressureTrap>();
+      for (const trap of traps) {
+        if (trap.destroyed || trap.kind !== 'decoy_clone' || !trap.decoyCharacterId) continue;
+        const decoyId = `decoy:${trap.id}`;
+        const isFriendly = isDecoyTrapFriendlyToObserver(gameMode, primaryViewPlayer, trap);
+        if (isFriendly) {
+          friendlyDecoyMap.set(decoyId, trap);
+        }
+        const dcx = typeof trap.x === 'number' ? trap.x : (trap.gx + 0.5) * TILE_SIZE;
+        const dcy = typeof trap.y === 'number' ? trap.y : (trap.gy + 0.5) * TILE_SIZE;
+        decoyActors.push({
+          id: decoyId,
+          name: trap.decoyName,
+          characterId: trap.decoyCharacterId,
+          skinId: trap.decoySkinId ?? 'original',
+          team: trap.decoyTeam ?? 'none',
+          controlSlot: trap.decoyControlSlot ?? 'ai',
+          isBot: (trap.decoyControlSlot ?? 'ai') === 'ai',
+          floorLevel: trap.floorLevel ?? 0,
+          x: dcx - 15,
+          y: dcy - 15,
+          width: 30,
+          height: 30,
+          dir: trap.dir ?? 'down',
+          isMoving: Boolean(trap.decoyIsMoving),
+          walkCycle: trap.decoyWalkCycle ?? 0,
+          speed: 2,
+          maxBombs: 1,
+          bombRange: 1,
+          health: 1,
+          maxHealth: 1,
+          hasShield: false,
+          mount: null,
+          pet: null,
+          capabilities: [],
+          dashEnergy: 0,
+          maxDashEnergy: 100,
+          isDashing: false,
+          dashTimerMs: 0,
+          isJumping: false,
+          jumpProgress: 0,
+          jumpDurationMs: 0,
+          jumpStartPx: 0,
+          jumpStartPy: 0,
+          jumpTargetPx: 0,
+          jumpTargetPy: 0,
+          dashGhostTrails: [],
+          isInvincible: false,
+          invincibleTimerMs: 0,
+          hitFlashMs: 0,
+          squashX: 1,
+          squashY: 1,
+          carryingBombId: null,
+          godMode: false,
+          visionLevel: 0,
+          visionAngle: 0,
+        });
+      }
+      const combinedPlayers = decoyActors.length > 0 ? [...allPlayers, ...decoyActors] : allPlayers;
+      const sortedPlayers = combinedPlayers.length > 1
+        ? [...combinedPlayers].sort((a, b) => a.y - b.y)
+        : combinedPlayers;
 
       for (const bp of sortedPlayers) {
-        if (bp.isDead && !bp.isDowned) continue;
+        if (bp.isDead && !bp.isDowned && (bp.defeatTimerMs ?? 0) <= 0) continue;
+        const friendlyDecoy = bp.id ? friendlyDecoyMap.get(bp.id) ?? null : null;
         const bomberFloor = (bp.floorLevel ?? 0) as 0 | 1;
         const bomberOffsetX = floorOffsetXFor(bomberFloor);
         const bomberOffsetY = bomberFloor === 1
@@ -2486,7 +2757,10 @@ export class CanvasGameRenderer {
 
         const isPrimaryOrAlly =
           bomberFloor === playerFloorLevel &&
-          (bp === player || bp.id === player.id || shouldShareVisionWith(gameMode, player, bp));
+          (Boolean(friendlyDecoy) ||
+            bp === primaryViewPlayer ||
+            bp.id === primaryViewPlayer.id ||
+            shouldShareVisionWith(gameMode, primaryViewPlayer, bp));
 
         if (
           accessMask &&
@@ -2537,6 +2811,27 @@ export class CanvasGameRenderer {
           ctx.translate(bomberOffsetX, bomberOffsetY);
           ctx.globalAlpha = pAlpha;
 
+          if (friendlyDecoy) {
+            const teamColor =
+              friendlyDecoy.ownerTeam === 'alpha'
+                ? '#38bdf8'
+                : friendlyDecoy.ownerTeam === 'beta'
+                  ? '#fb7185'
+                  : '#c084fc';
+            drawRagdollDecoy2D(
+              ctx,
+              bp.x + bp.width * 0.5,
+              bp.y + bp.height + 2,
+              bp.dir,
+              bp.walkCycle,
+              bp.isMoving,
+              animTimeMs,
+              teamColor
+            );
+            ctx.restore();
+            continue;
+          }
+
           const showLoosePet = Boolean(bp.pet && (!bp.pet.mounted || bp.pet.status === 'injured'));
           if (showLoosePet && bp.pet && bp.pet.y < bp.y) {
             drawCompanionPet2D(ctx, bp.pet, animTimeMs);
@@ -2545,6 +2840,44 @@ export class CanvasGameRenderer {
             drawPlayer2D(ctx, bp, animTimeMs, isMultiMode);
             if (showLoosePet && bp.pet) {
               drawCompanionPet2D(ctx, bp.pet, animTimeMs);
+            }
+          }
+
+          if (bp.carryingBombId && !bp.isDead && !bp.isDowned) {
+            const carriedBomb = bombs.find((b) => b.id === bp.carryingBombId);
+            if (carriedBomb) {
+              visibleBombCount += 1;
+              drawBomb2D(ctx, carriedBomb, bp, animTimeMs);
+            }
+          }
+
+          if (ctf && bp.id) {
+            const carriedTeam =
+              ctf.flags.alpha.status === 'carried' && ctf.flags.alpha.carrierPlayerId === bp.id
+                ? 'alpha'
+                : ctf.flags.beta.status === 'carried' && ctf.flags.beta.carrierPlayerId === bp.id
+                  ? 'beta'
+                  : null;
+            if (carriedTeam) {
+              const bobY = Math.sin(animTimeMs * 0.01) * 2;
+              const fcx = bp.x + bp.width * 0.5;
+              const fcy = bp.y - 14 + bobY;
+              ctx.save();
+              ctx.strokeStyle = carriedTeam === 'alpha' ? '#38bdf8' : '#fb7185';
+              ctx.lineWidth = 2;
+              ctx.beginPath();
+              ctx.ellipse(fcx, bp.y + bp.height + 5, 21, 8.5, 0, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.restore();
+              drawAnimatedPropSprite2D(
+                ctx,
+                carriedTeam === 'alpha' ? 'flag_blue' : 'flag_red',
+                fcx,
+                fcy,
+                30,
+                animTimeMs,
+                carriedTeam === 'alpha' ? 0.4 : 2.1
+              );
             }
           }
 
@@ -2566,6 +2899,30 @@ export class CanvasGameRenderer {
             ctx.restore();
           }
         }
+      }
+    }
+
+    // 11b. Battle Royale fleeing/loose transport mounts (have their own HP/life after being equipped)
+    if (battleRoyale?.looseMounts && battleRoyale.looseMounts.length > 0) {
+      for (const mount of battleRoyale.looseMounts) {
+        if (accessMask && !isRectMaskAccessible(accessMask, gridW, gridH, mount.x, mount.y, 32, 32)) {
+          continue;
+        }
+        const mAlpha = !isPlayingVision
+          ? 1
+          : computePlayerVisibilityAlpha({
+              tiles: floorTilesFor(0),
+              observers,
+              rx: mount.x,
+              ry: mount.y,
+              rw: 32,
+              rh: 32,
+            });
+        if (mAlpha <= 0.02) continue;
+        ctx.save();
+        ctx.globalAlpha = mAlpha;
+        drawCompanionPet2D(ctx, mount, animTimeMs);
+        ctx.restore();
       }
     }
 
@@ -2614,6 +2971,218 @@ export class CanvasGameRenderer {
       this.canvas.dataset.activeLights = String(dynamicLights.length);
       this.canvas.dataset.accessibleTiles = String(accessInfo?.accessibleCount ?? 0);
       this.canvas.dataset.culledEntities = String(culledEntitiesCount);
+    }
+
+    // 12d. Battle Royale overlays (storm safe circle, airdrops, golden chests, meteor telegraphs, spectator ring)
+    if (battleRoyale && phase !== 'title') {
+      const { storm, supplyDrops, meteors } = battleRoyale;
+
+      // Spectator targeting ring under the currently followed bomber
+      if (spectatedPlayer && !spectatedPlayer.isDead) {
+        const scx = spectatedPlayer.x + spectatedPlayer.width * 0.5;
+        const scy = spectatedPlayer.y + spectatedPlayer.height * 0.55;
+        const ringPulse = 1 + Math.sin(animTimeMs * 0.008) * 0.08;
+        ctx.save();
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.arc(scx, scy, 24 * ringPulse, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Meteor telegraphs (cross reticle + fill progress + falling rock)
+      if (meteors.length > 0) {
+        for (const m of meteors) {
+          const progress = Math.max(0, Math.min(1, 1 - m.timerMs / Math.max(1, m.durationMs)));
+          const cx = (m.gx + 0.5) * TILE_SIZE;
+          const cy = (m.gy + 0.5) * TILE_SIZE;
+
+          ctx.save();
+          // Cross arms blast warning
+          const crossTiles: Array<[number, number]> = [[m.gx, m.gy]];
+          const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+          for (const [dx, dy] of dirs) {
+            for (let step = 1; step <= m.blastRange; step++) {
+              const tx = m.gx + dx * step;
+              const ty = m.gy + dy * step;
+              if (tx < 0 || ty < 0 || tx >= gridW || ty >= gridH) break;
+              crossTiles.push([tx, ty]);
+            }
+          }
+          for (const [tx, ty] of crossTiles) {
+            ctx.fillStyle = `rgba(239, 68, 68, ${(0.14 + progress * 0.32).toFixed(3)})`;
+            ctx.fillRect(tx * TILE_SIZE + 2, ty * TILE_SIZE + 2, TILE_SIZE - 4, TILE_SIZE - 4);
+            ctx.strokeStyle = `rgba(251, 146, 60, ${(0.45 + progress * 0.5).toFixed(3)})`;
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(tx * TILE_SIZE + 3, ty * TILE_SIZE + 3, TILE_SIZE - 6, TILE_SIZE - 6);
+          }
+
+          // Center shrinking target ring
+          const ringR = TILE_SIZE * (0.48 - progress * 0.24);
+          ctx.strokeStyle = '#fef08a';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.arc(cx, cy, Math.max(6, ringR), 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Descending flaming meteor body
+          const dropY = cy - (1 - progress) * 210;
+          const meteorR = 9 + progress * 6;
+          ctx.fillStyle = 'rgba(251, 146, 60, 0.35)';
+          ctx.beginPath();
+          ctx.ellipse(cx, dropY - 12, meteorR * 0.9, meteorR * 1.9, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#ea580c';
+          ctx.beginPath();
+          ctx.arc(cx, dropY, meteorR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#fef08a';
+          ctx.beginPath();
+          ctx.arc(cx - meteorR * 0.2, dropY - meteorR * 0.2, meteorR * 0.45, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      // Supply drops & Golden chests
+      if (supplyDrops.length > 0) {
+        for (const drop of supplyDrops) {
+          if (drop.state === 'opened') continue;
+          const cx = (drop.gx + 0.5) * TILE_SIZE;
+          const cy = (drop.gy + 0.5) * TILE_SIZE;
+          const isGolden = drop.kind === 'golden_chest';
+          const isTactical = drop.kind === 'tactical_crate';
+          const mainColor = isGolden ? '#fbbf24' : isTactical ? '#2dd4bf' : '#38bdf8';
+          const glowFill = isGolden
+            ? 'rgba(251, 191, 36, 0.22)'
+            : isTactical
+              ? 'rgba(45, 212, 191, 0.22)'
+              : 'rgba(56, 189, 248, 0.2)';
+          const pulse = 0.5 + 0.5 * Math.sin(animTimeMs * 0.009 + drop.pulsePhase);
+
+          ctx.save();
+          // Ground landing pad circle
+          ctx.fillStyle = glowFill;
+          ctx.beginPath();
+          ctx.arc(cx, cy, 18 + pulse * 4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = mainColor;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(cx, cy, 15 + pulse * 3, 0, Math.PI * 2);
+          ctx.stroke();
+
+          if (drop.state === 'falling') {
+            const p = Math.max(0, Math.min(1, drop.fallProgress));
+            // Vertical light beacon
+            const beamGrad = ctx.createLinearGradient(cx, cy - 220, cx, cy);
+            beamGrad.addColorStop(0, 'rgba(255,255,255,0)');
+            beamGrad.addColorStop(
+              1,
+              isGolden ? 'rgba(251,191,36,0.38)' : isTactical ? 'rgba(45,212,191,0.34)' : 'rgba(56,189,248,0.34)'
+            );
+            ctx.fillStyle = beamGrad;
+            ctx.fillRect(cx - 12, cy - 220, 24, 220);
+
+            // Descending crate/chest
+            const yOffset = (1 - p) * 200;
+            const cyBox = cy - yOffset;
+            ctx.fillStyle = isGolden ? '#d97706' : isTactical ? '#0f766e' : '#0284c7';
+            drawRoundedRect(ctx, cx - 14, cyBox - 14, 28, 26, 4);
+            ctx.fill();
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.fillStyle = isGolden ? '#fef08a' : isTactical ? '#99f6e4' : '#e0f2fe';
+            ctx.fillRect(cx - 14, cyBox - 3, 28, 5);
+            ctx.fillRect(cx - 3, cyBox - 14, 6, 26);
+
+            // Parachute canopy while high
+            if (p < 0.85) {
+              ctx.fillStyle = isGolden ? '#fde68a' : isTactical ? '#5eead4' : '#bae6fd';
+              ctx.beginPath();
+              ctx.arc(cx, cyBox - 24, 15, Math.PI, 0);
+              ctx.closePath();
+              ctx.fill();
+              ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+              ctx.lineWidth = 1;
+              ctx.beginPath();
+              ctx.moveTo(cx - 13, cyBox - 24);
+              ctx.lineTo(cx - 8, cyBox - 12);
+              ctx.moveTo(cx + 13, cyBox - 24);
+              ctx.lineTo(cx + 8, cyBox - 12);
+              ctx.stroke();
+            }
+          } else {
+            // Landed interactive crate / golden chest
+            const bob = Math.sin(animTimeMs * 0.006 + drop.pulsePhase) * 2;
+            ctx.fillStyle = isGolden ? '#b45309' : '#0369a1';
+            drawRoundedRect(ctx, cx - 15, cy - 15 + bob, 30, 26, 4);
+            ctx.fill();
+            ctx.strokeStyle = mainColor;
+            ctx.lineWidth = 2.4;
+            ctx.stroke();
+            ctx.fillStyle = isGolden ? '#fef08a' : '#e0f2fe';
+            ctx.fillRect(cx - 15, cy - 4 + bob, 30, 5);
+            ctx.fillStyle = isGolden ? '#fde047' : '#ffffff';
+            ctx.fillRect(cx - 4, cy - 8 + bob, 8, 8);
+
+            // Crisp micro-tag
+            ctx.font = 'bold 8px "JetBrains Mono", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = '#0f172a';
+            ctx.fillText(isGolden ? 'COFRE' : 'DROP', cx + 1, cy - 19 + bob + 1);
+            ctx.fillStyle = mainColor;
+            ctx.fillText(isGolden ? 'COFRE' : 'DROP', cx, cy - 19 + bob);
+          }
+          ctx.restore();
+        }
+      }
+
+      // Circular Storm Safe Zone Overlay (even-odd mask outside safe radius)
+      const stormCx = (storm.centerGx + 0.5) * TILE_SIZE;
+      const stormCy = (storm.centerGy + 0.5) * TILE_SIZE;
+      const stormR = Math.max(0, storm.currentRadiusTiles * TILE_SIZE);
+      const pad = TERRAIN_PADDING_PX + 240;
+      const stormPulse = 0.5 + 0.5 * Math.sin(animTimeMs * 0.005);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(-pad, -pad, worldW + pad * 2, worldH + pad * 2);
+      if (stormR > 0.5) {
+        ctx.arc(stormCx, stormCy, stormR, 0, Math.PI * 2, true);
+      }
+      ctx.fillStyle = `rgba(112, 26, 117, ${(0.28 + stormPulse * 0.09).toFixed(3)})`;
+      ctx.fill('evenodd');
+
+      // Glowing magenta storm wall stroke
+      if (stormR > 1) {
+        ctx.strokeStyle = 'rgba(232, 121, 249, 0.92)';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.arc(stormCx, stormCy, stormR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.45)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(stormCx, stormCy, Math.max(1, stormR - 4), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Next safe circle guide when waiting/shrinking
+      if (storm.targetRadiusTiles < storm.currentRadiusTiles - 0.15 && storm.targetRadiusTiles > 0) {
+        const nextR = storm.targetRadiusTiles * TILE_SIZE;
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([8, 6]);
+        ctx.beginPath();
+        ctx.arc(stormCx, stormCy, nextR, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     // 13. Floating combat/pickup text (only in accessible tiles near an observer or active light)
@@ -2677,6 +3246,17 @@ export class CanvasGameRenderer {
           ctx.fillRect(pt.x - half, pt.y - half, pt.size, pt.size);
         }
       }
+      ctx.restore();
+    }
+
+    // 15. Subtle magenta border glow during Battle Royale Bomb Frenzy event
+    if (battleRoyale?.frenzyActive && phase === 'playing') {
+      const pulse = 0.22 + 0.14 * Math.sin(animTimeMs * 0.008);
+      ctx.save();
+      ctx.scale(this.dpr, this.dpr);
+      ctx.strokeStyle = `rgba(232, 121, 249, ${pulse.toFixed(3)})`;
+      ctx.lineWidth = 8;
+      ctx.strokeRect(4, 4, this.viewportW - 8, this.viewportH - 8);
       ctx.restore();
     }
   }

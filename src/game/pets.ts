@@ -236,6 +236,26 @@ export function getPetEffectiveBonuses(pet: PetState | null | undefined): PetEff
     };
   }
 
+  if (pet.brTransportOnly) {
+    const riding = Boolean(pet.mounted && !pet.fleeing);
+    return {
+      active: riding,
+      speedBonus: riding ? 0.45 : 0,
+      maxBombsBonus: 0,
+      bombRangeBonus: 0,
+      visionTilesBonus: 0,
+      grantsKick: false,
+      magnetRadiusTiles: 0,
+      dashRegenPerSec: 34,
+      leapMaxTiles: 0,
+      ramStunMs: 0,
+      pulseFreezeMs: 0,
+      pulseRadiusTiles: 0,
+      throwDistanceTiles: 0,
+      alfaGuardOnBreak: false,
+    };
+  }
+
   const def = PET_VARIANTS[pet.variant];
   const lv2 = pet.level >= 2;
   const lv3 = pet.level >= 3;

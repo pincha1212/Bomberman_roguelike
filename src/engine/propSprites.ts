@@ -974,5 +974,29 @@ export function drawCombatDecals2D(
   // Intentionally no-op: only real sprite assets are rendered on the arena floor.
 }
 
+export function drawAnimatedPropSprite2D(
+  ctx: CanvasRenderingContext2D,
+  kind: MapPropKind,
+  cx: number,
+  cy: number,
+  size: number,
+  animTimeMs: number,
+  phaseOffset = 0
+): boolean {
+  ensurePropSheetsLoaded();
+  const animFrames = animFramesCache.get(kind);
+  const frameMs = ANIM_FRAME_MS[kind];
+  const sprite =
+    animFrames && animFrames.length > 0 && frameMs
+      ? animFrames[Math.floor((animTimeMs / frameMs + phaseOffset) % animFrames.length)]
+      : spriteCache.get(kind);
+  if (!sprite) return false;
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(sprite, cx - size / 2, cy - size / 2, size, size);
+  ctx.restore();
+  return true;
+}
+
 // Kick off eager preload in browser environments
 ensurePropSheetsLoaded();

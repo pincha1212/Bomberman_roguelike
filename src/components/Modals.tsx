@@ -2,6 +2,7 @@ import React from 'react';
 import { User as FirebaseUser } from 'firebase/auth';
 import { GameSummary } from '../game/types';
 import { CharacterAvatar, TrophyIcon } from './GameIcons';
+import { getCtfClassDef } from '../game/ctf';
 import { getTeamDisplayMeta } from '../game/modes';
 
 interface PauseModalProps {
@@ -127,33 +128,63 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
 }) => {
   const isCustomOrTest =
     summary.sessionKind === 'custom_map' || summary.sessionKind === 'editor_test';
-  const headerEyebrow =
-    summary.sessionKind === 'editor_test'
-      ? 'PRUEBA DEL EDITOR'
-      : summary.sessionKind === 'custom_map'
-        ? 'MAPA PERSONALIZADO'
-        : 'PARTIDA FINALIZADA';
-  const headline = isCustomOrTest
-    ? summary.victory
-      ? summary.sessionKind === 'editor_test'
-        ? '¡PRUEBA COMPLETADA!'
-        : '¡MAPA COMPLETADO!'
-      : 'PARTIDA FINALIZADA'
-    : summary.victory
-      ? '¡VICTORIA!'
-      : 'FIN DE PARTIDA';
+  const isBattleRoyale = summary.gameMode === 'battleroyale';
+  const isCtf = summary.gameMode === 'ctf4v4';
+  const brRank = summary.placement ?? summary.standings?.find((s) => s.id === 'p1')?.rank ?? 1;
+  const brTotal = summary.totalPlayers ?? summary.standings?.length ?? 8;
+  const headerEyebrow = isBattleRoyale
+    ? 'BATTLE ROYALE'
+    : isCtf
+      ? 'CAPTURA LA BANDERA 4V4'
+      : summary.sessionKind === 'editor_test'
+        ? 'PRUEBA DEL EDITOR'
+        : summary.sessionKind === 'custom_map'
+          ? 'MAPA PERSONALIZADO'
+          : 'PARTIDA FINALIZADA';
+  const headline = isBattleRoyale
+    ? summary.victory || brRank === 1
+      ? '¡VICTORIA ROYALE!'
+      : `PUESTO #${brRank} DE ${brTotal}`
+    : isCtf
+      ? summary.victory
+        ? '¡VICTORIA EQUIPO AZUL!'
+        : summary.ctfCaptures && summary.ctfCaptures.alpha === summary.ctfCaptures.beta
+          ? '¡EMPATE!'
+          : 'VICTORIA EQUIPO ROJO'
+      : isCustomOrTest
+        ? summary.victory
+          ? summary.sessionKind === 'editor_test'
+            ? '¡PRUEBA COMPLETADA!'
+            : '¡MAPA COMPLETADO!'
+          : 'PARTIDA FINALIZADA'
+        : summary.victory
+          ? '¡VICTORIA!'
+          : 'FIN DE PARTIDA';
+
+  const formatMsShort = (ms?: number): string => {
+    if (typeof ms !== 'number' || !Number.isFinite(ms)) return summary.runTimeFormatted;
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const min = Math.floor(totalSec / 60);
+    const sec = totalSec % 60;
+    return `${min}:${String(sec).padStart(2, '0')}`;
+  };
+
+  const brStandings = isBattleRoyale && summary.standings ? summary.standings : [];
+  const podiumTop3 = brStandings.slice(0, 3);
+  const podiumOrdered = [podiumTop3[1], podiumTop3[0], podiumTop3[2]].filter(Boolean);
+  const remainingStandings = brStandings.slice(3);
 
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-[#070a14]/85 overflow-y-auto" role="dialog" aria-label="Fin de la partida">
       <div
-        className={`w-full max-w-[500px] my-auto max-h-[94dvh] overflow-y-auto rounded-2xl bg-[#12182b] border-2 shadow-[0_24px_60px_rgba(0,0,0,0.85),0_8px_0_#070a14] p-4 sm:p-5 flex flex-col gap-3 text-slate-100 ${
-          summary.victory ? 'border-emerald-400/70' : 'border-rose-500/55'
+        className={`w-full max-w-[520px] my-auto max-h-[94dvh] overflow-y-auto rounded-2xl bg-[#12182b] border-2 shadow-[0_24px_60px_rgba(0,0,0,0.85),0_8px_0_#070a14] p-4 sm:p-5 flex flex-col gap-3 text-slate-100 ${
+          summary.victory ? 'border-emerald-400/70' : isBattleRoyale ? 'border-fuchsia-400/60' : 'border-rose-500/55'
         }`}
       >
         <div className="text-center">
           <p
             className={`font-mono-tabular text-[10px] tracking-[0.2em] uppercase ${
-              summary.victory ? 'text-emerald-300' : 'text-rose-400'
+              summary.victory ? 'text-emerald-300' : isBattleRoyale ? 'text-fuchsia-300' : 'text-rose-400'
             }`}
           >
             {headerEyebrow}
@@ -173,15 +204,94 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           </p>
         </div>
 
-        {/* Standings / Squad Summary Table for all multi-player modes */}
-        {summary.standings && summary.standings.length > 1 && (
+        {/* Battle Royale Top 3 Podium + #4-#8 Ranking */}
+        {isBattleRoyale && brStandings.length > 0 && (
+          <div className="pt-3 border-t border-[#243150] flex flex-col gap-2.5">
+            <div className="grid grid-cols-3 items-end gap-2 pt-1">
+              {podiumOrdered.map((st) => {
+                const isFirst = st.rank === 1;
+                const isSecond = st.rank === 2;
+                const medalColor = isFirst
+                  ? 'border-amber-400 bg-amber-500/15 text-amber-300'
+                  : isSecond
+                    ? 'border-slate-300/80 bg-slate-400/10 text-slate-200'
+                    : 'border-orange-400/75 bg-orange-500/10 text-orange-300';
+                const heightCls = isFirst ? 'pt-3 pb-2.5 min-h-[122px]' : isSecond ? 'pt-2.5 pb-2 min-h-[106px]' : 'pt-2 pb-2 min-h-[96px]';
+                return (
+                  <div
+                    key={st.id}
+                    className={`rounded-xl border-2 px-1.5 flex flex-col items-center justify-end gap-1 text-center ${medalColor} ${heightCls}`}
+                  >
+                    <span className="font-display text-[11px] leading-none">#{st.rank}</span>
+                    <CharacterAvatar characterId={st.characterId} className={isFirst ? 'w-10 h-10' : 'w-8 h-8'} />
+                    <span className="font-mono-tabular text-[11px] font-bold text-slate-100 truncate w-full">
+                      {st.name}
+                    </span>
+                    <span className="font-mono-tabular text-[9.5px] text-slate-300 leading-none">
+                      {st.kills} bajas · {formatMsShort(st.survivedMs)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {remainingStandings.length > 0 && (
+              <div className="max-h-[144px] overflow-y-auto flex flex-col gap-1 pr-0.5">
+                {remainingStandings.map((st) => {
+                  const isSelf = st.id === 'p1';
+                  return (
+                    <div
+                      key={st.id}
+                      className={`flex items-center justify-between gap-2 px-2 py-1 rounded border font-mono-tabular text-[11px] ${
+                        isSelf ? 'bg-fuchsia-950/35 border-fuchsia-400/60' : 'bg-slate-900/80 border-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-bold text-slate-400 w-5 shrink-0">#{st.rank}</span>
+                        <CharacterAvatar characterId={st.characterId} className="w-5 h-5 shrink-0" />
+                        <span className={`font-bold truncate ${isSelf ? 'text-fuchsia-200' : 'text-slate-100'}`}>
+                          {st.name}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2.5 text-slate-300 shrink-0 text-[10px]">
+                        <span>{st.kills} bajas</span>
+                        <span className="text-slate-400">{formatMsShort(st.survivedMs)}</span>
+                        <span className="text-amber-300 font-bold">{st.score} pts</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* CTF 4v4 Final Captures Banner */}
+        {isCtf && summary.ctfCaptures && (
+          <div className="pt-2.5 border-t border-[#243150] flex items-center justify-around rounded-xl bg-[#0b101d] border px-3 py-2 font-mono-tabular">
+            <div className="text-center">
+              <div className="text-[10px] font-bold text-sky-400">EQUIPO AZUL</div>
+              <div className="text-xl font-extrabold text-sky-300">{summary.ctfCaptures.alpha}</div>
+            </div>
+            <div className="text-[10px] font-bold text-amber-300">
+              META {summary.ctfTargetCaptures ?? 3}
+            </div>
+            <div className="text-center">
+              <div className="text-[10px] font-bold text-rose-400">EQUIPO ROJO</div>
+              <div className="text-xl font-extrabold text-rose-300">{summary.ctfCaptures.beta}</div>
+            </div>
+          </div>
+        )}
+
+        {/* Standings / Squad Summary Table for other multi-player modes */}
+        {!isBattleRoyale && summary.standings && summary.standings.length > 1 && (
           <div className="pt-3 border-t border-[#243150] flex flex-col gap-2">
             <div className="text-[10px] font-bold tracking-wider uppercase text-slate-400">
-              {summary.gameMode === 'ffa' || summary.gameMode === 'teams2v2'
+              {summary.gameMode === 'ffa' || summary.gameMode === 'teams2v2' || isCtf
                 ? 'Clasificación de la Partida'
                 : 'Resumen del Escuadrón'}
             </div>
-            <div className="flex flex-col gap-1.5">
+            <div className="max-h-[190px] overflow-y-auto flex flex-col gap-1.5 pr-0.5">
               {summary.standings.map((st) => {
                 const teamMeta = getTeamDisplayMeta(st.team);
                 return (
@@ -190,13 +300,23 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                       <span className="font-bold text-amber-400 w-4">#{st.rank}</span>
                       <CharacterAvatar characterId={st.characterId} className="w-6 h-6 shrink-0" />
                       <span className="font-bold text-slate-100 truncate">{st.name}</span>
-                      {summary.gameMode === 'teams2v2' && st.team !== 'none' && (
-                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded" style={{ color: teamMeta.color, backgroundColor: teamMeta.bg }}>
+                      {(summary.gameMode === 'teams2v2' || isCtf) && st.team !== 'none' && (
+                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded shrink-0" style={{ color: teamMeta.color, backgroundColor: teamMeta.bg }}>
                           {teamMeta.label}
                         </span>
                       )}
+                      {isCtf && st.ctfClassId && (
+                        <span className="hidden sm:inline text-[9px] text-slate-400 shrink-0">
+                          {getCtfClassDef(st.ctfClassId).shortLabel}
+                        </span>
+                      )}
                     </div>
-                    <div className="flex items-center gap-3 text-slate-300 shrink-0">
+                    <div className="flex items-center gap-2.5 text-slate-300 shrink-0 text-[11px]">
+                      {isCtf && (
+                        <span className="text-cyan-300 font-bold" title="Capturas / Recuperaciones">
+                          {st.ctfCaptures ?? 0}⚑
+                        </span>
+                      )}
                       <span>{st.kills} bajas</span>
                       <span className="text-amber-300 font-bold">{st.score} pts</span>
                     </div>
@@ -211,25 +331,39 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
         <div className="grid grid-cols-3 gap-2 font-mono-tabular">
           <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
             <div className="text-[10px] text-slate-400">
-              {isCustomOrTest ? 'MAPA' : summary.gameMode === 'survival' ? 'OLEADA' : 'NIVEL'}
+              {isBattleRoyale ? 'PUESTO' : isCtf ? 'CAPTURAS' : isCustomOrTest ? 'MAPA' : summary.gameMode === 'survival' ? 'OLEADA' : 'NIVEL'}
             </div>
             <div className="text-sm font-bold text-sky-300 truncate px-1">
-              {isCustomOrTest
-                ? summary.mapLabel || 'CUSTOM'
-                : summary.gameMode === 'survival'
-                  ? (summary.wave ?? 1)
-                  : summary.level}
+              {isBattleRoyale
+                ? `#${brRank}/${brTotal}`
+                : isCtf && summary.ctfCaptures
+                  ? `${summary.ctfCaptures.alpha}-${summary.ctfCaptures.beta}`
+                  : isCustomOrTest
+                    ? summary.mapLabel || 'CUSTOM'
+                    : summary.gameMode === 'survival'
+                      ? (summary.wave ?? 1)
+                      : summary.level}
             </div>
           </div>
           <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
-            <div className="text-[10px] text-slate-400">PUNTAJE</div>
-            <div className="text-sm font-bold text-amber-300">{summary.score.toLocaleString()}</div>
+            <div className="text-[10px] text-slate-400">{isBattleRoyale ? 'BAJAS' : 'PUNTAJE'}</div>
+            <div className="text-sm font-bold text-amber-300">
+              {isBattleRoyale ? summary.kills : summary.score.toLocaleString()}
+            </div>
           </div>
           <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
             <div className="text-[10px] text-slate-400">TIEMPO</div>
             <div className="text-sm font-bold text-slate-100">{summary.runTimeFormatted}</div>
           </div>
         </div>
+
+        {isBattleRoyale && (
+          <div className="text-center font-mono-tabular text-[10px] text-slate-400">
+            Puntaje: <span className="text-amber-300 font-bold">{summary.score.toLocaleString()}</span>
+            {' · '}Airdrops: <span className="text-sky-300 font-bold">{summary.supplyDropsOpened ?? 0}</span>
+            {' · '}Eventos: <span className="text-fuchsia-300 font-bold">{summary.eventsSurvived ?? 0}</span>
+          </div>
+        )}
 
         {/* Global Leaderboard Sync (excluded for custom maps and editor tests) */}
         {!isCustomOrTest && (
@@ -284,7 +418,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             }}
             className="flex-1 py-3 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#12182b] font-display text-xs tracking-wider whitespace-nowrap shadow-[0_4px_0_#b45309] active:translate-y-0.5 transition-transform duration-150 cursor-pointer"
           >
-            {isCustomOrTest ? 'REINICIAR MAPA' : 'NUEVA PARTIDA'}
+            {isBattleRoyale ? 'REVANCHA' : isCustomOrTest ? 'REINICIAR MAPA' : 'NUEVA PARTIDA'}
           </button>
           <button
             type="button"

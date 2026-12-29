@@ -457,7 +457,38 @@ export interface SpriteCoverageSummary {
   bosses: number;
   explosions: number;
   actionAtlases: number;
+  deathAtlases: number;
 }
+
+export type CharacterDeathPoseFrame = 'shock' | 'slump' | 'koFlat' | 'ghost';
+
+export const CHARACTER_DEATH_POSE_FRAMES: readonly CharacterDeathPoseFrame[] = [
+  'shock',
+  'slump',
+  'koFlat',
+  'ghost',
+] as const;
+
+export const CHARACTER_DEATH_CELL_MAP: Record<CharacterDeathPoseFrame, GridCellRect> = {
+  shock: { col: 0, row: 0 },
+  slump: { col: 1, row: 0 },
+  koFlat: { col: 0, row: 1 },
+  ghost: { col: 1, row: 1 },
+};
+
+export interface CharacterDeathSheetSpec {
+  sheet: 'death2x2';
+  /** Use nearest-neighbor pixel scaling for crisp retro pixel-art sheets. */
+  pixelArt: boolean;
+  frames: Record<CharacterDeathPoseFrame, GridCellRect>;
+}
+
+export const CHARACTER_DEATH_SOURCE_MAP: Record<CharacterId, CharacterDeathSheetSpec> = {
+  classic: { sheet: 'death2x2', pixelArt: true, frames: CHARACTER_DEATH_CELL_MAP },
+  ignis: { sheet: 'death2x2', pixelArt: true, frames: CHARACTER_DEATH_CELL_MAP },
+  volt: { sheet: 'death2x2', pixelArt: false, frames: CHARACTER_DEATH_CELL_MAP },
+  titan: { sheet: 'death2x2', pixelArt: false, frames: CHARACTER_DEATH_CELL_MAP },
+};
 
 export type CharacterActionPoseRow =
   | 'seated'
@@ -872,5 +903,6 @@ export function getSpriteCoverageSummary(): SpriteCoverageSummary {
     bosses: Object.keys(BOSS_SPRITE_MAP).length,
     explosions: Object.keys(EXPLOSION_SPRITE_CELL_MAP).length,
     actionAtlases: Object.keys(CHARACTER_ACTION_SOURCE_MAP).length,
+    deathAtlases: Object.keys(CHARACTER_DEATH_SOURCE_MAP).length,
   };
 }

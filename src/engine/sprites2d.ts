@@ -13,7 +13,12 @@ import charVoltActionsUrl from '../assets/images/char_volt_actions_1797943343908
 import charVoltExtraUrl from '../assets/images/char_volt_extra_1797943369217.jpg';
 import charTitanActionsUrl from '../assets/images/char_titan_actions_1797943344573.jpg';
 import charTitanExtraUrl from '../assets/images/char_titan_extra_1797943370171.jpg';
+import charClassicDeathUrl from '../assets/images/char_classic_death_1798556400993.jpg';
+import charIgnisDeathUrl from '../assets/images/char_ignis_death_v2_1798556427486.jpg';
+import charVoltDeathUrl from '../assets/images/char_volt_death_v2_1798556431415.jpg';
+import charTitanDeathUrl from '../assets/images/char_titan_death_v2_1798556428389.jpg';
 import { drawCastleArrowTile2D } from './castleCourtyardSprites';
+import { drawRealTrapSprite2D } from './trapSpriteAtlas';
 import { computeBossPhasePulse, getBossPhaseVisualProfile } from '../game/bossVisuals';
 import { SKULL_CURSE_META } from '../game/classicMechanics';
 import {
@@ -24,7 +29,9 @@ import {
   computeBeastAnimFrame,
   computeDefeatPose,
   computeMountTransitionPose,
+  computePlayerDeathSequence,
   type DefeatPoseFrame,
+  type PlayerDeathSequencePose,
 } from '../game/entityAnims';
 import {
   AVATAR_BUST_HEIGHT,
@@ -34,6 +41,9 @@ import {
   BOMB_VARIANT_SPRITE_SPECS,
   CHARACTER_ACTION_SOURCE_MAP,
   CHARACTER_ATLAS_SPECS,
+  CHARACTER_DEATH_POSE_FRAMES,
+  CHARACTER_DEATH_SOURCE_MAP,
+  CharacterDeathPoseFrame,
   EGGS_AND_MOUNT_SHEET_PATH,
   EXPLOSION_SPRITE_CELL_MAP,
   ExplosionSpriteRole,
@@ -2729,6 +2739,357 @@ export function getCharacterActionPoseSprite(
   return null;
 }
 
+// ============================================================================
+// Character Death Atlases: classic 4-frame Super Bomberman KO sequence
+// (shock -> slump -> koFlat -> ghost) for all 4 Bombermans + Death Echo
+// ============================================================================
+
+type BakedCharacterDeathPoses = Partial<Record<CharacterDeathPoseFrame, HTMLCanvasElement>>;
+
+const characterDeathPoseCache: Partial<Record<CharacterId, BakedCharacterDeathPoses>> = {};
+let deathEchoDeathPoseCache: BakedCharacterDeathPoses | null = null;
+
+const CHARACTER_DEATH_URLS: Record<CharacterId, string> = {
+  classic: charClassicDeathUrl,
+  ignis: charIgnisDeathUrl,
+  volt: charVoltDeathUrl,
+  titan: charTitanDeathUrl,
+};
+
+function tintCanvasSpectralCyan(src: HTMLCanvasElement): HTMLCanvasElement | null {
+  const out = document.createElement('canvas');
+  out.width = src.width;
+  out.height = src.height;
+  const ctx = out.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+  ctx.drawImage(src, 0, 0);
+  const imgData = ctx.getImageData(0, 0, out.width, out.height);
+  const d = imgData.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const a = d[i + 3];
+    if (a < 16) {
+      d[i + 3] = 0;
+      continue;
+    }
+    const lum = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 255;
+    if (lum < 0.22) {
+      d[i] = 10;
+      d[i + 1] = 48;
+      d[i + 2] = 86;
+      d[i + 3] = Math.round(a * 0.92);
+    } else {
+      d[i] = Math.min(255, Math.round(70 + lum * 120));
+      d[i + 1] = Math.min(255, Math.round(195 + lum * 60));
+      d[i + 2] = 255;
+      d[i + 3] = Math.round(a * 0.85);
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+  return out;
+}
+
+function buildCharacterDeathPoses(characterId: CharacterId, img: HTMLImageElement): void {
+  if (!img.complete || img.naturalWidth <= 0) return;
+  const spec = CHARACTER_DEATH_SOURCE_MAP[characterId];
+  const keyed = createMagentaKeyedCanvas(img, {
+    seedMinR: 190,
+    seedMinB: 190,
+    seedMaxG: 78,
+    expandMinR: 112,
+    expandMinB: 112,
+    expandMaxG: 92,
+    expandMinRG: 48,
+    expandMinBG: 48,
+    expandMaxRB: 85,
+    fringeMaxRB: 85,
+    fringePasses: 2,
+  });
+  if (!keyed) return;
+
+  const halfW = keyed.width / 2;
+  const halfH = keyed.height / 2;
+  const dstSize = 72;
+  const pad = 2;
+  const maxDraw = dstSize - pad * 2;
+  const baked: BakedCharacterDeathPoses = {};
+
+  for (const frameName of CHARACTER_DEATH_POSE_FRAMES) {
+    const cell = spec.frames[frameName];
+    const rx = cell.col * halfW;
+    const ry = cell.row * halfH;
+    const bounds = getOpaqueBounds(keyed, rx, ry, halfW, halfH);
+    if (!bounds) continue;
+    const bw = bounds.maxX - bounds.minX + 1;
+    const bh = bounds.maxY - bounds.minY + 1;
+    const scale = Math.min(maxDraw / bw, maxDraw / bh);
+    const dw = Math.max(1, Math.round(bw * scale));
+    const dh = Math.max(1, Math.round(bh * scale));
+    const dx = Math.round((dstSize - dw) / 2);
+    const dy = frameName === 'ghost' ? Math.round((dstSize - dh) / 2) : Math.round(dstSize - pad - dh);
+
+    const out = document.createElement('canvas');
+    out.width = dstSize;
+    out.height = dstSize;
+    const ctx = out.getContext('2d');
+    if (!ctx) continue;
+    ctx.imageSmoothingEnabled = !spec.pixelArt;
+    if (!spec.pixelArt) {
+      ctx.imageSmoothingQuality = 'high';
+    }
+    ctx.drawImage(keyed, bounds.minX, bounds.minY, bw, bh, dx, dy, dw, dh);
+    baked[frameName] = out;
+  }
+
+  characterDeathPoseCache[characterId] = baked;
+  if (characterId === 'classic') {
+    const spectral: BakedCharacterDeathPoses = {};
+    for (const frameName of CHARACTER_DEATH_POSE_FRAMES) {
+      const frame = baked[frameName];
+      if (!frame) continue;
+      const tinted = tintCanvasSpectralCyan(frame);
+      if (tinted) spectral[frameName] = tinted;
+    }
+    deathEchoDeathPoseCache = spectral;
+  }
+  notifySpriteSheetsReady();
+}
+
+if (typeof Image !== 'undefined') {
+  for (const rawId of Object.keys(CHARACTER_DEATH_URLS)) {
+    const charId = rawId as CharacterId;
+    const img = new Image();
+    img.onload = () => {
+      try {
+        buildCharacterDeathPoses(charId, img);
+      } catch {
+        // Ignored if canvas cross-origin or security restriction
+      }
+    };
+    img.src = CHARACTER_DEATH_URLS[charId];
+    if (img.complete && img.naturalWidth > 0) {
+      try {
+        buildCharacterDeathPoses(charId, img);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+export function getCharacterDeathPoseSprite(
+  characterId: CharacterId,
+  frame: CharacterDeathPoseFrame,
+  isSpectralEcho = false
+): HTMLCanvasElement | null {
+  if (isSpectralEcho && deathEchoDeathPoseCache?.[frame]) {
+    return deathEchoDeathPoseCache[frame] ?? null;
+  }
+  return characterDeathPoseCache[characterId]?.[frame] ?? characterDeathPoseCache.classic?.[frame] ?? null;
+}
+
+function drawCharacterDeathEffects2D(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  feetY: number,
+  charId: CharacterId,
+  seq: PlayerDeathSequencePose,
+  timeMs: number,
+  accentColor: string,
+  scale = 1
+): void {
+  ctx.save();
+
+  // Expanding dust/impact shockwave ring on slump & koFlat landing
+  if (seq.showDustRing && seq.dustRingProgress > 0 && seq.dustRingProgress < 1) {
+    const rp = seq.dustRingProgress;
+    ctx.strokeStyle = accentColor;
+    ctx.globalAlpha = (1 - rp) * 0.68;
+    ctx.lineWidth = Math.max(1.2, 3.2 * (1 - rp) * scale);
+    ctx.beginPath();
+    ctx.ellipse(cx, feetY - 2 * scale, (11 + rp * 30) * scale, (4 + rp * 9) * scale, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Character-signature micro-effects
+  if (charId === 'volt' && (seq.bodyFrame === 'shock' || seq.bodyFrame === 'slump') && seq.bodyAlpha > 0.2) {
+    // Crisp cyan electric short-circuit arcs
+    ctx.strokeStyle = '#67e8f9';
+    ctx.lineWidth = 2 * scale;
+    ctx.globalAlpha = 0.85 * seq.bodyAlpha;
+    for (let i = 0; i < 3; i++) {
+      const ang = Math.floor(timeMs / 48) * 1.9 + i * 2.1;
+      const r0 = 14 * scale;
+      const r1 = (24 + (i % 2) * 6) * scale;
+      const x0 = cx + Math.cos(ang) * r0;
+      const y0 = feetY - 24 * scale + Math.sin(ang) * r0 * 0.7;
+      const xm = cx + Math.cos(ang + 0.18) * ((r0 + r1) * 0.5);
+      const ym = feetY - 24 * scale + Math.sin(ang - 0.15) * ((r0 + r1) * 0.4);
+      const x1 = cx + Math.cos(ang) * r1;
+      const y1 = feetY - 24 * scale + Math.sin(ang) * r1 * 0.7;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(xm, ym);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+    }
+  } else if (charId === 'ignis' && seq.bodyAlpha > 0.2 && seq.bodyFrame !== 'shock') {
+    // Warm rising ember sparks
+    const rise = (timeMs * 0.055) % 26;
+    for (let i = 0; i < 3; i++) {
+      const off = (rise + i * 8.5) % 26;
+      const ex = cx + Math.sin(timeMs * 0.014 + i * 2.4) * 10 * scale;
+      const ey = feetY - 12 * scale - off * scale;
+      ctx.fillStyle = i % 2 === 0 ? '#fde047' : '#fb923c';
+      ctx.globalAlpha = Math.max(0, (1 - off / 26) * 0.85 * seq.bodyAlpha);
+      ctx.beginPath();
+      ctx.arc(ex, ey, Math.max(1.3, (3 - (off / 26) * 1.8) * scale), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (charId === 'titan' && (seq.bodyFrame === 'shock' || seq.showDustRing)) {
+    // Golden armor glint diamonds on heavy impact
+    ctx.fillStyle = '#fde047';
+    ctx.globalAlpha = Math.max(0.25, seq.bodyAlpha * 0.9);
+    for (let i = 0; i < 4; i++) {
+      const ang = i * (Math.PI / 2) + 0.45 + seq.dustRingProgress * 0.6;
+      const dist = (18 + seq.dustRingProgress * 18) * scale;
+      const sx = cx + Math.cos(ang) * dist;
+      const sy = feetY - 20 * scale + Math.sin(ang) * dist * 0.5;
+      const r = 3.2 * scale * (1 - seq.dustRingProgress * 0.55);
+      ctx.beginPath();
+      ctx.moveTo(sx, sy - r * 1.4);
+      ctx.lineTo(sx + r, sy);
+      ctx.lineTo(sx, sy + r * 1.4);
+      ctx.lineTo(sx - r, sy);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  // Cartoon white smoke puff burst behind the rising spirit
+  if (seq.showSmokePuff && seq.smokePuffProgress > 0 && seq.smokePuffProgress < 1) {
+    const sp = seq.smokePuffProgress;
+    const smokeColor = charId === 'ignis' ? '#cbd5e1' : charId === 'volt' ? '#a5f3fc' : '#f8fafc';
+    ctx.fillStyle = smokeColor;
+    for (let i = 0; i < 4; i++) {
+      const ang = i * ((Math.PI * 2) / 4) + 0.35;
+      const spread = sp * 16 * scale;
+      const px = cx + Math.cos(ang) * spread;
+      const py = feetY - 12 * scale - sp * 14 * scale + Math.sin(ang) * spread * 0.45;
+      const pr = Math.max(1.5, (11 - sp * 5.5) * scale);
+      ctx.globalAlpha = Math.max(0, (1 - sp) * 0.72);
+      ctx.beginPath();
+      ctx.arc(px, py, pr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Orbiting dizzy stars above knocked-out Bomberman
+  if (seq.showDizzyStars) {
+    const starAlpha = Math.max(0.25, seq.bodyAlpha);
+    ctx.globalAlpha = starAlpha;
+    for (let i = 0; i < 3; i++) {
+      const ang = timeMs * 0.011 + (i * Math.PI * 2) / 3;
+      const sx = cx + Math.cos(ang) * 16 * scale;
+      const sy = feetY - (seq.bodyFrame === 'koFlat' ? 28 : 42) * scale + Math.sin(ang) * 4.2 * scale;
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(sx, sy, 3.6 * scale, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = i === 0 ? '#fde047' : '#fef08a';
+      ctx.beginPath();
+      ctx.arc(sx, sy, 2.3 * scale, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawCharacterDeathSequence2D(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  feetY: number,
+  charId: CharacterId,
+  seq: PlayerDeathSequencePose,
+  timeMs: number,
+  skinFilter: string,
+  accentColor: string,
+  isSpectralEcho = false,
+  scale = 1
+): boolean {
+  const bodySprite = getCharacterDeathPoseSprite(charId, seq.bodyFrame, isSpectralEcho);
+  if (!bodySprite) return false;
+
+  const spec = CHARACTER_DEATH_SOURCE_MAP[isSpectralEcho ? 'classic' : charId];
+  const drawSize = (seq.bodyFrame === 'koFlat' ? 56 : 54) * scale;
+
+  ctx.save();
+  // Ground shadow under KO body
+  ctx.fillStyle = `rgba(0, 0, 0, ${(0.38 * seq.bodyAlpha).toFixed(3)})`;
+  ctx.beginPath();
+  ctx.ellipse(
+    cx + seq.bodyOffsetX * scale,
+    feetY - 1 * scale,
+    (seq.bodyFrame === 'koFlat' ? 21 : 17) * scale,
+    6 * scale,
+    0,
+    0,
+    Math.PI * 2
+  );
+  ctx.fill();
+
+  // Body sprite (shock -> slump -> koFlat)
+  if (seq.bodyAlpha > 0.01) {
+    ctx.save();
+    ctx.globalAlpha *= seq.bodyAlpha;
+    ctx.translate(cx + seq.bodyOffsetX * scale, feetY + seq.bodyOffsetY * scale);
+    ctx.rotate(seq.bodyRotRad);
+    ctx.scale(seq.bodyScaleX, seq.bodyScaleY);
+    ctx.imageSmoothingEnabled = !spec.pixelArt;
+    if (!spec.pixelArt) {
+      ctx.imageSmoothingQuality = 'high';
+    }
+    if (seq.flashWhite) {
+      ctx.filter = 'brightness(2.3) contrast(1.1)';
+    } else if (!isSpectralEcho && skinFilter !== 'none') {
+      ctx.filter = skinFilter;
+    }
+    ctx.drawImage(bodySprite, -drawSize / 2, -drawSize + 3 * scale, drawSize, drawSize);
+    ctx.restore();
+  }
+
+  // Signature FX, smoke puffs, dust ring, dizzy stars
+  drawCharacterDeathEffects2D(ctx, cx, feetY, isSpectralEcho ? 'classic' : charId, seq, timeMs, accentColor, scale);
+
+  // Rising ghostly soul frame
+  if (seq.ghostAlpha > 0.01) {
+    const ghostSprite = getCharacterDeathPoseSprite(charId, 'ghost', isSpectralEcho);
+    if (ghostSprite) {
+      const ghostSize = 44 * seq.ghostScale * scale;
+      ctx.save();
+      ctx.globalAlpha *= seq.ghostAlpha;
+      ctx.imageSmoothingEnabled = !spec.pixelArt;
+      if (!spec.pixelArt) {
+        ctx.imageSmoothingQuality = 'high';
+      }
+      if (!isSpectralEcho && skinFilter !== 'none') {
+        ctx.filter = skinFilter;
+      }
+      ctx.drawImage(
+        ghostSprite,
+        cx + seq.ghostOffsetX * scale - ghostSize / 2,
+        feetY - 30 * scale + seq.ghostOffsetY * scale - ghostSize / 2,
+        ghostSize,
+        ghostSize
+      );
+      ctx.restore();
+    }
+  }
+
+  ctx.restore();
+  return true;
+}
+
 export function getPickupSpriteDataUrl(powerupId: PowerupId): string | null {
   return missingPickupDataUrls[powerupId] ?? null;
 }
@@ -3369,20 +3730,29 @@ export function drawBomb2D(
   if (bomb.state === 'CARRIED') {
     if (player.carryingBombId === bomb.id) {
       const carryBob = player.isMoving ? Math.abs(Math.cos(player.walkCycle)) * 2.2 : 0;
+      const grabHoist =
+        player.actionAnim?.kind === 'grab' && player.actionAnim.durationMs > 0
+          ? Math.sin(
+              Math.max(0, Math.min(1, 1 - player.actionAnim.timerMs / player.actionAnim.durationMs)) * Math.PI
+            ) * 4
+          : 0;
       const activeMountedPet = player.pet && player.pet.status === 'healthy' && player.pet.mounted ? player.pet : null;
       const isMountedCarry = Boolean(activeMountedPet || player.mount);
       const petVariant: PetVariantId = activeMountedPet ? activeMountedPet.variant : 'amber';
       const layout = isMountedCarry
         ? getMountedRiderLayout(player.dir, player.isMoving, player.walkCycle, petVariant)
         : null;
+      const jumpLiftPx = player.isJumping ? Math.sin(player.jumpProgress * Math.PI) * 34 : 0;
       drawX = player.x + player.width / 2 + (layout ? layout.riderOffsetX * 0.7 : 0);
       drawY =
         player.y +
-        player.height / 2 +
-        (layout ? layout.carriedBombOffsetY : -33) -
-        carryBob;
+        player.height / 2 -
+        jumpLiftPx +
+        (layout ? layout.carriedBombOffsetY - 4 : -37) -
+        carryBob -
+        grabHoist;
       liftY = 0;
-      scale = 0.84 * subScale;
+      scale = 0.88 * subScale;
     }
   } else if (bomb.state === 'THROWN') {
     const arc = bomb.arcProgress ?? 0;
@@ -4157,6 +4527,21 @@ export function drawCompanionPet2D(
     ctx.strokeRect(barX - 1, barY - 1, barW + 2, 6);
   }
 
+  // Fleeing BR transport mount life / HP bar
+  if (pet.brTransportOnly && pet.fleeing && pet.maxHp && pet.hp !== undefined) {
+    const hpPct = Math.max(0, Math.min(1, pet.hp / Math.max(1, pet.maxHp)));
+    const barW = 28;
+    const barX = cx - barW / 2;
+    const barY = feetY - 52;
+    ctx.fillStyle = 'rgba(11, 16, 32, 0.9)';
+    ctx.fillRect(barX - 1, barY - 1, barW + 2, 6);
+    ctx.fillStyle = hpPct > 0.5 ? '#34d399' : '#fbbf24';
+    ctx.fillRect(barX, barY, Math.round(barW * hpPct), 4);
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(barX - 1, barY - 1, barW + 2, 6);
+  }
+
   // Danger alert exclamation if nearby hot bomb threatens
   if (pet.dangerAlert) {
     drawPetDangerAlertBadge(ctx, cx + 12, feetY - 44, timeMs);
@@ -4693,12 +5078,32 @@ export function drawPlayer2D(
     const prog = Math.max(0, Math.min(1, 1 - defeatRemaining / Math.max(1, totalMs)));
     const charId: CharacterId = player.characterId ?? 'classic';
     const skinColors = getEffectiveHeroColors(charId, player.skinId);
-    const defeatPose = computeDefeatPose('player', prog, { timeMs });
     const dcx = player.x + player.width / 2;
+    const dFeetY = player.y + player.height + 6;
+    const seq = computePlayerDeathSequence(prog, timeMs);
+
+    if (
+      drawCharacterDeathSequence2D(
+        ctx,
+        dcx,
+        dFeetY,
+        charId,
+        seq,
+        timeMs,
+        skinColors.canvasFilter,
+        skinColors.glow,
+        false,
+        1
+      )
+    ) {
+      return;
+    }
+
+    // Fallback before death sheet finishes loading
+    const defeatPose = computeDefeatPose('player', prog, { timeMs });
     const dcy = player.y + player.height / 2;
 
     ctx.save();
-    // Fading ground shadow under fallen hero
     ctx.fillStyle = `rgba(0, 0, 0, ${(0.38 * defeatPose.alpha).toFixed(3)})`;
     ctx.beginPath();
     ctx.ellipse(dcx + defeatPose.offsetX, player.y + player.height + 5, 18, 6, 0, 0, Math.PI * 2);
@@ -4926,6 +5331,20 @@ export function drawPlayer2D(
     ctx.restore();
   }
 
+  // Battle Royale transport mount ride-stamina bar above rider
+  if (activeMountedPet && activeMountedPet.brTransportOnly && activeMountedPet.maxStaminaMs) {
+    const pct = Math.max(0, Math.min(1, (activeMountedPet.staminaMs ?? 0) / Math.max(1, activeMountedPet.maxStaminaMs)));
+    const barW = 30;
+    const barX = cx - barW / 2;
+    const barY = effectiveCy - 34;
+    ctx.save();
+    ctx.fillStyle = 'rgba(11, 16, 32, 0.85)';
+    ctx.fillRect(barX - 1, barY - 1, barW + 2, 5);
+    ctx.fillStyle = pct > 0.5 ? '#34d399' : pct > 0.25 ? '#fbbf24' : '#f43f5e';
+    ctx.fillRect(barX, barY, Math.round(barW * pct), 3);
+    ctx.restore();
+  }
+
   if (player.isDashing) {
     const dashPulse = 0.72 + 0.28 * Math.sin(timeMs * 0.04);
     ctx.save();
@@ -5032,35 +5451,54 @@ export function drawPlayer2D(
       ctx.restore();
     }
 
-    ctx.save();
-    if (dismountPose && (dismountPose.heroScaleX !== 1 || dismountPose.heroScaleY !== 1)) {
-      ctx.translate(heroDrawX, heroDrawFeetY);
-      ctx.scale(dismountPose.heroScaleX, dismountPose.heroScaleY);
-      ctx.translate(-heroDrawX, -heroDrawFeetY);
+    const downedSlumpSprite = player.isDowned ? getCharacterDeathPoseSprite(charId, 'slump') : null;
+    if (downedSlumpSprite) {
+      const breath = Math.sin(timeMs * 0.006);
+      const spec = CHARACTER_DEATH_SOURCE_MAP[charId];
+      const dSize = 54;
+      ctx.save();
+      ctx.translate(heroDrawX, heroDrawFeetY - 2);
+      ctx.scale(1 + breath * 0.035, 1 - breath * 0.04);
+      ctx.imageSmoothingEnabled = !spec.pixelArt;
+      if (!spec.pixelArt) {
+        ctx.imageSmoothingQuality = 'high';
+      }
+      if (skinFilter !== 'none') {
+        ctx.filter = skinFilter;
+      }
+      ctx.drawImage(downedSlumpSprite, -dSize / 2, -dSize + 3, dSize, dSize);
+      ctx.restore();
+    } else {
+      ctx.save();
+      if (dismountPose && (dismountPose.heroScaleX !== 1 || dismountPose.heroScaleY !== 1)) {
+        ctx.translate(heroDrawX, heroDrawFeetY);
+        ctx.scale(dismountPose.heroScaleX, dismountPose.heroScaleY);
+        ctx.translate(-heroDrawX, -heroDrawFeetY);
+      }
+      if (skinFilter !== 'none') {
+        ctx.filter = skinFilter;
+      }
+      const dismountActionPose =
+        dismountPose?.useVaultPose && activePose.mode === 'walk'
+          ? { mode: 'grab' as const, progress: dismountPose.progress, actionDir: player.dir, useSeatedLowerHalf: false }
+          : activePose;
+      drawPlayerActionOrWalkSprite(
+        ctx,
+        heroDrawX,
+        heroDrawFeetY,
+        player.dir,
+        player.walkCycle,
+        player.isMoving,
+        1,
+        isHit,
+        charId,
+        dismountActionPose,
+        1,
+        downedTilt + (dismountPose?.heroRotRad ?? 0)
+      );
+      drawCharacterCrestOverlay(ctx, charId, heroDrawX, heroDrawFeetY - 42, player.dir, timeMs);
+      ctx.restore();
     }
-    if (skinFilter !== 'none') {
-      ctx.filter = skinFilter;
-    }
-    const dismountActionPose =
-      dismountPose?.useVaultPose && activePose.mode === 'walk'
-        ? { mode: 'grab' as const, progress: dismountPose.progress, actionDir: player.dir, useSeatedLowerHalf: false }
-        : activePose;
-    drawPlayerActionOrWalkSprite(
-      ctx,
-      heroDrawX,
-      heroDrawFeetY,
-      player.dir,
-      player.walkCycle,
-      player.isMoving,
-      1,
-      isHit,
-      charId,
-      dismountActionPose,
-      1,
-      downedTilt + (dismountPose?.heroRotRad ?? 0)
-    );
-    drawCharacterCrestOverlay(ctx, charId, heroDrawX, heroDrawFeetY - 42, player.dir, timeMs);
-    ctx.restore();
 
     if (player.isDowned) {
       drawDefeatOverlay2D(
@@ -5438,6 +5876,28 @@ export function drawEnemy2D(
   const cy = enemy.y + enemy.height / 2;
   const theme = enemy.variantTheme ?? 'stone';
   const isGhost = enemy.type === 'DEATH_ECHO';
+
+  // Use spectral Bomberman 4-frame death sprite sheet when Death Echo is defeated
+  if (isGhost && enemy.dying) {
+    const prog = Math.max(0, Math.min(1, 1 - enemy.koTimerMs / ENEMY_DEFEAT_DURATION_MS));
+    const seq = computePlayerDeathSequence(prog, timeMs);
+    if (
+      drawCharacterDeathSequence2D(
+        ctx,
+        cx,
+        enemy.y + enemy.height + 6,
+        'classic',
+        seq,
+        timeMs,
+        'none',
+        '#22d3ee',
+        true,
+        1
+      )
+    ) {
+      return;
+    }
+  }
 
   // Render translucent cyan phantom trails behind Death Echo
   if (isGhost && !enemy.dying && enemy.ghostTrails && enemy.ghostTrails.length > 0) {
@@ -6056,6 +6516,17 @@ export function drawPressureTrap2D(
   const px = trap.gx * TILE_SIZE;
   const py = trap.gy * TILE_SIZE;
 
+  if (trap.kind !== 'boost' && trap.kind !== 'spikes' && trap.kind !== 'frost') {
+    drawRealTrapSprite2D(ctx, trap.kind, px, py, TILE_SIZE, {
+      phase: trap.phase,
+      animTimeMs,
+      dir: trap.dir,
+      destroyed: trap.destroyed,
+      activeState: trap.activeState,
+    });
+    return;
+  }
+
   if (trap.kind === 'boost') {
     const cx = px + TILE_SIZE / 2;
     const cy = py + TILE_SIZE / 2;
@@ -6345,5 +6816,170 @@ export function drawSkullPickup2D(
 
   ctx.restore();
 }
+
+/**
+ * Renders a friendly decoy_clone as an unmistakable stitched burlap ragdoll
+ * ("muñeco de trapo") so the owner and allies immediately recognize and ignore it,
+ * while enemies still see the disguised bomberman via drawPlayer2D.
+ */
+export function drawRagdollDecoy2D(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  feetBaseY: number,
+  dir: Direction,
+  walkCycle: number,
+  isMoving: boolean,
+  animTimeMs: number,
+  teamColor = '#c084fc'
+): void {
+  const swing = isMoving ? Math.sin(walkCycle) : 0;
+  const bob = isMoving ? Math.abs(Math.sin(walkCycle)) * 2.5 : Math.sin(animTimeMs * 0.005) * 0.8;
+  const tilt = isMoving ? Math.sin(walkCycle) * 0.14 : Math.sin(animTimeMs * 0.003) * 0.04;
+  const facingSide = dir === 'left' ? -1 : dir === 'right' ? 1 : 0;
+  const facingBack = dir === 'up';
+
+  ctx.save();
+  // Soft ground shadow
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+  ctx.beginPath();
+  ctx.ellipse(cx, feetBaseY + 2, 13, 5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.translate(cx, feetBaseY - 12 - bob);
+  ctx.rotate(tilt);
+
+  // Floppy burlap legs
+  ctx.lineWidth = 4;
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = '#9c7b52';
+  ctx.beginPath();
+  ctx.moveTo(-4, 5);
+  ctx.lineTo(-5 + swing * 4, 13);
+  ctx.moveTo(4, 5);
+  ctx.lineTo(5 - swing * 4, 13);
+  ctx.stroke();
+
+  // Stitched burlap torso
+  ctx.fillStyle = '#c8a97e';
+  ctx.strokeStyle = '#5c4028';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.roundRect(-9, -6, 18, 15, 5);
+  ctx.fill();
+  ctx.stroke();
+
+  // Cloth patch & cross-stitch on belly
+  ctx.fillStyle = '#a88255';
+  ctx.fillRect(-5, -1, 6, 6);
+  ctx.strokeStyle = '#4a321e';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(-5, 0.5);
+  ctx.lineTo(-3, 0.5);
+  ctx.moveTo(0, 2);
+  ctx.lineTo(2, 2);
+  ctx.moveTo(-1, -4);
+  ctx.lineTo(-1, 6);
+  ctx.stroke();
+
+  // Team-colored ribbon scarf so allies know whose ragdoll it is
+  ctx.fillStyle = teamColor;
+  ctx.fillRect(-9.5, -7, 19, 3.6);
+  ctx.beginPath();
+  ctx.moveTo(5, -4);
+  ctx.lineTo(9.5, 2 + swing * 1.6);
+  ctx.lineTo(6, 3 + swing * 1.6);
+  ctx.closePath();
+  ctx.fill();
+
+  // Floppy stitched arms
+  ctx.strokeStyle = '#b49266';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(-9, -3);
+  ctx.lineTo(-14 - swing * 1.5, 2 + swing * 3.5);
+  ctx.moveTo(9, -3);
+  ctx.lineTo(14 + swing * 1.5, 2 - swing * 3.5);
+  ctx.stroke();
+
+  // Round sackcloth head
+  const hx = facingSide * 1.5;
+  ctx.fillStyle = '#d6bc96';
+  ctx.strokeStyle = '#5c4028';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.arc(hx, -15, 10.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Tuft of straw/yarn sticking out of top knot
+  ctx.strokeStyle = '#eab308';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.moveTo(hx - 1, -25);
+  ctx.lineTo(hx - 5, -29.5);
+  ctx.moveTo(hx, -25.5);
+  ctx.lineTo(hx + 1, -30.5);
+  ctx.moveTo(hx + 1, -25);
+  ctx.lineTo(hx + 5.5, -28.5);
+  ctx.stroke();
+
+  if (facingBack) {
+    // Seam down back of sack head
+    ctx.strokeStyle = '#5c4028';
+    ctx.lineWidth = 1.3;
+    ctx.setLineDash([2.5, 2]);
+    ctx.beginPath();
+    ctx.moveTo(hx, -24);
+    ctx.lineTo(hx, -6);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  } else {
+    // Crooked button eyes (X left, O right) + stitched smile
+    const ex = hx + facingSide * 2.5;
+    ctx.strokeStyle = '#3b2412';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(ex - 5.5, -18);
+    ctx.lineTo(ex - 2, -14.5);
+    ctx.moveTo(ex - 2, -18);
+    ctx.lineTo(ex - 5.5, -14.5);
+    ctx.stroke();
+
+    ctx.fillStyle = '#1e1b18';
+    ctx.beginPath();
+    ctx.arc(ex + 4, -16.2, 2.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(ex + 3.2, -17.2, 1.2, 1.2);
+
+    // Wobbly stitched mouth
+    ctx.strokeStyle = '#4a321e';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(ex - 4, -10.5);
+    ctx.quadraticCurveTo(ex, -8.5, ex + 4.5, -11);
+    ctx.moveTo(ex - 2, -11.5);
+    ctx.lineTo(ex - 2, -8.8);
+    ctx.moveTo(ex + 1.5, -11.2);
+    ctx.lineTo(ex + 1.5, -8.6);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+
+  // Crisp allied-only label overhead
+  ctx.save();
+  ctx.font = 'bold 10px monospace';
+  ctx.textAlign = 'center';
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(2, 6, 23, 0.9)';
+  const labelY = feetBaseY - 46 - bob;
+  ctx.strokeText('CLON', cx, labelY);
+  ctx.fillStyle = teamColor;
+  ctx.fillText('CLON', cx, labelY);
+  ctx.restore();
+}
+
 
 

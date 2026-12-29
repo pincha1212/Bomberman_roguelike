@@ -269,6 +269,11 @@ export type BombTrapSynergy =
   | 'freeze_spikes'
   | 'thermal_shock'
   | 'boost_blast'
+  | 'cryo_vines'
+  | 'glacial_slide'
+  | 'magnetic_overload'
+  | 'fog_disperse'
+  | 'turret_override'
   | 'none';
 
 /**
@@ -288,6 +293,21 @@ export function resolveBombTrapSynergy(
   }
   if (trapKind === 'boost') {
     return 'boost_blast';
+  }
+  if (trapKind === 'snare_vines' && bombVariant === 'cryo') {
+    return 'cryo_vines';
+  }
+  if (trapKind === 'ice_slide' && bombVariant === 'cryo') {
+    return 'glacial_slide';
+  }
+  if (trapKind === 'magnet_field' && (bombVariant === 'pierce' || bombVariant === 'cluster')) {
+    return 'magnetic_overload';
+  }
+  if (trapKind === 'fog_emitter' && bombVariant !== 'cryo') {
+    return 'fog_disperse';
+  }
+  if (trapKind === 'turret' && bombVariant === 'remote') {
+    return 'turret_override';
   }
   return 'none';
 }

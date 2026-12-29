@@ -129,6 +129,14 @@ import {
   type WallThemeId,
 } from '../game/types';
 import {
+  ALL_PRESSURE_TRAP_KINDS,
+  PRESSURE_TRAP_META,
+  TRAP_CATEGORY_LABELS,
+  getTrapMetaSafe,
+  getUnpairedSwapPortalCount,
+  type TrapCategory,
+} from '../game/trapCatalog';
+import {
   MAP_PROP_CATEGORIES,
   MAP_PROP_ORDER,
   MAP_PROPS_CATALOG,
@@ -287,6 +295,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({
   const [selectedConveyorDir, setSelectedConveyorDir] = useState<Direction>('right');
   const [selectedConveyorSpeed, setSelectedConveyorSpeed] = useState<number>(112);
   const [selectedTrapKind, setSelectedTrapKind] = useState<PressureTrapKind>('boost');
+  const [selectedTrapCategory, setSelectedTrapCategory] = useState<TrapCategory | 'all'>('all');
   const [selectedPropCategory, setSelectedPropCategory] = useState<MapPropCategory | 'all'>('all');
   const [propBrushSize, setPropBrushSize] = useState<1 | 3 | 5>(1);
   const [propDensity, setPropDensity] = useState<PropDensityLevel>('medium');
@@ -3110,36 +3119,84 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                 </button>
               </div>
 
-              <div className="mb-1.5 grid grid-cols-3 gap-1">
-                {(
-                  [
-                    { kind: 'boost', label: 'Impulso', cls: 'border-emerald-300 bg-emerald-500/20 text-emerald-100' },
-                    { kind: 'spikes', label: 'Pinchos', cls: 'border-rose-300 bg-rose-500/20 text-rose-100' },
-                    { kind: 'frost', label: 'Escarcha', cls: 'border-sky-300 bg-sky-500/20 text-sky-100' },
-                  ] as const
-                ).map((item) => {
-                  const active = mode === 'trap' && selectedTrapKind === item.kind;
+              <div className="mb-1 flex flex-wrap gap-1">
+                {(['all', 'terrain', 'control', 'field', 'portal', 'active'] as const).map((cat) => {
+                  const active = selectedTrapCategory === cat;
+                  const label = cat === 'all' ? `Todas (${ALL_PRESSURE_TRAP_KINDS.length})` : TRAP_CATEGORY_LABELS[cat];
                   return (
                     <button
-                      key={item.kind}
+                      key={cat}
                       type="button"
-                      onClick={() => {
-                        setSelectedTrapKind(item.kind);
-                        setMode('trap');
-                      }}
-                      aria-pressed={active}
+                      onClick={() => setSelectedTrapCategory(cat)}
                       className={
-                        'rounded-md border px-1.5 py-1.5 text-[9.5px] font-black transition ' +
+                        'rounded border px-1.5 py-0.5 text-[8.5px] font-bold transition ' +
                         (active
-                          ? item.cls
-                          : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800')
+                          ? 'border-cyan-300 bg-cyan-500/25 text-cyan-100'
+                          : 'border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800')
                       }
                     >
-                      {item.label}
+                      {label}
                     </button>
                   );
                 })}
               </div>
+
+              <div className="mb-1.5 grid max-h-40 grid-cols-3 gap-1 overflow-y-auto pr-0.5">
+                {ALL_PRESSURE_TRAP_KINDS.filter(
+                  (k) => selectedTrapCategory === 'all' || PRESSURE_TRAP_META[k].category === selectedTrapCategory
+                ).map((kind) => {
+                  const meta = PRESSURE_TRAP_META[kind];
+                  const active = mode === 'trap' && selectedTrapKind === kind;
+                  return (
+                    <button
+                      key={kind}
+                      type="button"
+                      title={`${meta.label}: ${meta.counterplay}`}
+                      onClick={() => {
+                        setSelectedTrapKind(kind);
+                        setMode('trap');
+                      }}
+                      aria-pressed={active}
+                      className={
+                        'flex items-center gap-1 rounded-md border px-1.5 py-1 text-left text-[9px] font-black transition ' +
+                        (active
+                          ? meta.badgeClass
+                          : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800')
+                      }
+                    >
+                      <span
+                        className="inline-block h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: meta.color }}
+                      />
+                      <span className="truncate">{meta.shortLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {mode === 'trap' && (() => {
+                const meta = getTrapMetaSafe(selectedTrapKind);
+                if (!meta) return null;
+                return (
+                  <div className="mb-1.5 rounded border border-slate-700/80 bg-slate-950/70 px-2 py-1 text-[8.5px] leading-tight text-slate-300">
+                    <span className="font-black text-white">{meta.label}:</span>{' '}
+                    {meta.counterplay}
+                    {meta.directional && (
+                      <span className="block text-cyan-300">Usa las flechas de dirección de cinta para orientarla.</span>
+                    )}
+                  </div>
+                );
+              })()}
+              {(() => {
+                const mapTraps = map.traps ?? [];
+                const swapCount = mapTraps.filter((t) => t.kind === 'swap_portal').length;
+                if (getUnpairedSwapPortalCount(mapTraps) === 0) return null;
+                return (
+                  <div className="mb-1.5 rounded border border-amber-400/70 bg-amber-950/50 px-2 py-1 text-[8.5px] leading-tight text-amber-200">
+                    <span className="font-black">Aviso:</span> Hay {swapCount} portal{swapCount === 1 ? '' : 'es'} de intercambio. Añade otro para emparejarlos.
+                  </div>
+                );
+              })()}
 
               <button
                 type="button"
@@ -3560,19 +3617,26 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                           if (!trap) return null;
                           const isBoost = trap.kind === 'boost';
                           const isFrost = trap.kind === 'frost';
+                          const meta = getTrapMetaSafe(trap.kind);
                           return (
                             <span
                               aria-hidden="true"
+                              title={meta?.label ?? trap.kind}
                               className={
-                                'pointer-events-none absolute inset-[3px] flex items-center justify-center rounded-[3px] border text-[9px] font-black ' +
+                                'pointer-events-none absolute inset-[2px] flex items-center justify-center rounded-[3px] border text-[8px] font-black text-white ' +
                                 (isBoost
                                   ? 'border-emerald-300/90 bg-emerald-500/40 text-emerald-50'
                                   : isFrost
                                     ? 'border-sky-300/90 bg-sky-500/40 text-sky-50'
-                                    : 'border-rose-300/90 bg-rose-500/40 text-rose-50')
+                                    : 'border-white/60 bg-slate-950/65')
+                              }
+                              style={
+                                !isBoost && !isFrost && meta
+                                  ? { borderColor: meta.color, color: meta.color }
+                                  : undefined
                               }
                             >
-                              {isBoost ? '✦' : isFrost ? '❄' : '▲'}
+                              {isBoost ? '✦' : isFrost ? '❄' : (meta?.shortLabel ?? '?').slice(0, 2).toUpperCase()}
                             </span>
                           );
                         })()}

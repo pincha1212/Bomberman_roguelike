@@ -7,6 +7,7 @@ import {
   canBossWalkDirect,
   chooseEnemyDirection,
   computeExplosionCells,
+  doesRectOverlapTile,
   findBossPathNextStep,
   findMountJumpLandingTile,
   findReachableBossStalkTile,
@@ -1168,6 +1169,200 @@ test('findBossPathNextStep with allowWalls cuts through interior walls, routes a
   assert.ok(distToPlayer >= 2 && distToPlayer <= 8, `Expected stalk near player, got dist=${distToPlayer}`);
 });
 
+test('overlapping an opponent bomb allows clean exit while blocking re-entry once clear', () => {
+  const grid = makeOpenGrid(7);
+  const bomb: BombEntity = {
+    id: 'enemy_bomb_1',
+    owner: 'player',
+    ownerPlayerId: 'p2',
+    gx: 3,
+    gy: 3,
+    px: 3 * TILE_SIZE + 24,
+    py: 3 * TILE_SIZE + 24,
+    range: 2,
+    timerMs: 2200,
+    fuseTotalMs: 2400,
+    state: 'IDLE',
+    vx: 0,
+    vy: 0,
+    passThroughOwners: [],
+  };
 
+  // Player p1 is partially overlapping bomb tile (3,3) even though p2 placed it (p1 not initially in passThroughOwners)
+  let px = 3 * TILE_SIZE + 14;
+  const py = 3 * TILE_SIZE + 9;
+  const width = 30;
+  const height = 30;
+  const inset = 2;
 
+  const overlapsBomb = (x: number, y: number): boolean => {
+    const bx = bomb.gx * TILE_SIZE;
+    const by = bomb.gy * TILE_SIZE;
+    return (
+      x + inset < bx + TILE_SIZE &&
+      x + width - inset >= bx &&
+      y + inset < by + TILE_SIZE &&
+      y + height - inset >= by
+    );
+  };
 
+  assert.equal(overlapsBomb(px, py), true);
+
+  // Without ignoreBombIds, p1 would be completely immobilized inside the bomb tile:
+  const trappedStep = movePlayerWithCornerAssist({
+    tiles: grid,
+    x: px,
+    y: py,
+    width,
+    height,
+    dx: 1,
+    dy: 0,
+    stepPx: 6,
+    assistMarginPx: 20,
+    bombs: [bomb],
+    ignoreBombIds: new Set<string>(),
+  });
+  assert.equal(trappedStep.x, px);
+  assert.equal(trappedStep.moved, false);
+
+  // With overlap pass-through active while overlapping, p1 escapes cleanly until clear of tile (3,3):
+  for (let step = 0; step < 12; step++) {
+    const ignoreBombIds = overlapsBomb(px, py) ? new Set([bomb.id]) : new Set<string>();
+    const moved = movePlayerWithCornerAssist({
+      tiles: grid,
+      x: px,
+      y: py,
+      width,
+      height,
+      dx: 1,
+      dy: 0,
+      stepPx: 6,
+      assistMarginPx: 20,
+      bombs: [bomb],
+      ignoreBombIds,
+    });
+    px = moved.x;
+    if (!overlapsBomb(px, py)) break;
+  }
+
+  assert.equal(overlapsBomb(px, py), false, 'Player should walk completely clear of an overlapping bomb');
+
+  // Once clear, walking left back into the bomb tile is blocked cleanly:
+  const reEntry = movePlayerWithCornerAssist({
+    tiles: grid,
+    x: px,
+    y: py,
+    width,
+    height,
+    dx: -1,
+    dy: 0,
+    stepPx: 6,
+    assistMarginPx: 20,
+    bombs: [bomb],
+    ignoreBombIds: new Set<string>(),
+  });
+  assert.equal(overlapsBomb(reEntry.x, reEntry.y), false, 'Player must not walk back into a bomb after exiting');
+});
+
+test('doesRectOverlapTile keeps escape paths open while inside bomb tile and makes bomb a wall upon full exit', () => {
+  const grid: TileType[][] = Array.from({ length: 7 }, (_, y) =>
+    Array.from({ length: 7 }, (_, x) =>
+      x === 0 || y === 0 || x === 6 || y === 6 ? TileType.WALL : TileType.EMPTY
+    )
+  );
+  const bomb: BombEntity = {
+    id: 'b_exit_rule',
+    owner: 'player',
+    ownerPlayerId: 'p1',
+    gx: 3,
+    gy: 3,
+    px: 3 * TILE_SIZE + 24,
+    py: 3 * TILE_SIZE + 24,
+    range: 2,
+    timerMs: 2200,
+    fuseTotalMs: 2400,
+    state: 'IDLE',
+    vx: 0,
+    vy: 0,
+    passThroughOwners: ['p1'],
+  };
+  const width = 30;
+  const height = 30;
+  const inset = 2;
+
+  // Partially exiting right (still 3px overlapping tile (3,3)): free to turn back left or go up/down
+  const partialX = 4 * TILE_SIZE - inset - 3;
+  const partialY = 3 * TILE_SIZE + 9;
+  assert.equal(doesRectOverlapTile(partialX, partialY, width, height, 3, 3, inset), true);
+
+  const ignoreWhileInside = new Set([bomb.id]);
+  const reverseStep = movePlayerWithCornerAssist({
+    tiles: grid,
+    x: partialX,
+    y: partialY,
+    width,
+    height,
+    dx: -1,
+    dy: 0,
+    stepPx: 6,
+    assistMarginPx: 20,
+    bombs: [bomb],
+    ignoreBombIds: ignoreWhileInside,
+  });
+  assert.equal(reverseStep.moved, true);
+  assert.ok(reverseStep.x < partialX, 'While still inside bomb tile, player can flee back across it');
+
+  const turnUpStep = movePlayerWithCornerAssist({
+    tiles: grid,
+    x: partialX,
+    y: partialY,
+    width,
+    height,
+    dx: 0,
+    dy: -1,
+    stepPx: 6,
+    assistMarginPx: 20,
+    bombs: [bomb],
+    ignoreBombIds: ignoreWhileInside,
+  });
+  assert.equal(turnUpStep.moved, true);
+  assert.ok(turnUpStep.y < partialY, 'While still inside bomb tile, player can turn up freely');
+
+  // Completely exited tile (3,3) into (4,3): bomb now acts as a solid wall
+  const exitedX = 4 * TILE_SIZE - inset;
+  assert.equal(doesRectOverlapTile(exitedX, partialY, width, height, 3, 3, inset), false);
+
+  const blockedLeft = movePlayerWithCornerAssist({
+    tiles: grid,
+    x: exitedX,
+    y: partialY,
+    width,
+    height,
+    dx: -1,
+    dy: 0,
+    stepPx: 6,
+    assistMarginPx: 20,
+    bombs: [bomb],
+    ignoreBombIds: new Set<string>(),
+  });
+  assert.equal(blockedLeft.moved, false);
+  assert.equal(blockedLeft.x, exitedX);
+  assert.equal(blockedLeft.hitBomb?.id, bomb.id);
+
+  // Adjacent open directions (up/down/right) remain unobstructed after full exit
+  const fleeUpAfterExit = movePlayerWithCornerAssist({
+    tiles: grid,
+    x: exitedX,
+    y: partialY,
+    width,
+    height,
+    dx: 0,
+    dy: -1,
+    stepPx: 6,
+    assistMarginPx: 20,
+    bombs: [bomb],
+    ignoreBombIds: new Set<string>(),
+  });
+  assert.equal(fleeUpAfterExit.moved, true);
+  assert.ok(fleeUpAfterExit.y < partialY);
+});

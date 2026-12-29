@@ -4,7 +4,8 @@ import { GameSimulation, ToastNotice } from './engine/GameSimulation';
 import { audioController } from './engine/audioController';
 import { loginWithGoogle, subscribeToAuth } from './firebase/authService';
 import { RunSubmissionPayload, submitRunToLeaderboard } from './firebase/leaderboardService';
-import { CharacterId, CharacterSkinId, GameModeId, GameSummary, HudSnapshot, QualityLevel } from './game/types';
+import { CharacterId, CharacterSkinId, CtfClassId, CtfMapLayoutId, GameModeId, GameSummary, HudSnapshot, QualityLevel } from './game/types';
+import { CTF_DEFAULT_TARGET_CAPTURES, CTF_MAP_LAYOUTS } from './game/ctf';
 import { getSavedSkinForCharacter } from './game/skins';
 import { GameOverModal, PauseModal } from './components/Modals';
 import { ArcadeScoreboardBar, PlayingHud } from './components/PlayingHud';
@@ -15,6 +16,7 @@ import { CommunityMapsModal } from './components/CommunityMapsModal';
 import type { CustomMapData } from './game/mapEditor';
 import {
   getSavedArenaCustomMap,
+  isArenaPresetAllowedForMode,
   isSavedArenaMapAvailable,
   loadSavedArenaSelection,
   saveArenaSelection,
@@ -75,6 +77,9 @@ export const App: React.FC = () => {
     isSavedArenaMapAvailable()
   );
   const [selectedStartLevel, setSelectedStartLevel] = useState(1);
+  const [ctfClassId, setCtfClassId] = useState<CtfClassId>('tactician');
+  const [ctfMapId, setCtfMapId] = useState<CtfMapLayoutId>('auto');
+  const [ctfTargetCaptures, setCtfTargetCaptures] = useState<number>(CTF_DEFAULT_TARGET_CAPTURES);
 
   const [gameSummary, setGameSummary] = useState<GameSummary | null>(null);
   const [lastFinishedPayload, setLastFinishedPayload] = useState<RunSubmissionPayload | null>(null);
@@ -163,12 +168,25 @@ export const App: React.FC = () => {
       const requestedLevel = Number(params.get('level') || 1);
       const reqMode = (params.get('mode') as GameModeId) || 'roguelike';
       const reqChar = (params.get('char') as CharacterId) || 'classic';
+      const reqCtfClass = (params.get('ctfClass') as CtfClassId) || 'tactician';
+      const rawCtfMap = params.get('ctfMap') as CtfMapLayoutId | null;
+      const reqCtfMap: CtfMapLayoutId = rawCtfMap && rawCtfMap in CTF_MAP_LAYOUTS ? rawCtfMap : 'auto';
+      const reqCtfTarget = Number(params.get('ctfTarget') || CTF_DEFAULT_TARGET_CAPTURES);
       setSelectedMode(reqMode);
       setSelectedCharacter(reqChar);
+      setCtfClassId(reqCtfClass);
+      setCtfMapId(reqCtfMap);
+      if (Number.isFinite(reqCtfTarget) && reqCtfTarget >= 1) {
+        setCtfTargetCaptures(Math.round(reqCtfTarget));
+      }
       sim.startNewGame({
         initialLevel: Number.isFinite(requestedLevel) && requestedLevel >= 1 ? Math.floor(requestedLevel) : 1,
         gameMode: reqMode,
         characterId: reqChar,
+        ruleset: loadSavedMatchRuleset(reqMode),
+        ctfClassId: reqCtfClass,
+        ctfMapId: reqCtfMap,
+        ctfTargetCaptures: Number.isFinite(reqCtfTarget) && reqCtfTarget >= 1 ? Math.round(reqCtfTarget) : CTF_DEFAULT_TARGET_CAPTURES,
       });
     }
 
@@ -230,6 +248,43 @@ export const App: React.FC = () => {
 
   const phase = hud?.phase ?? 'title';
 
+  const restartCurrentSession = () => {
+    setGameSummary(null);
+    const last = lastLaunchRef.current;
+    if (last?.kind === 'editor_test') {
+      simRef.current?.startLevelEditorMap(last.customMap, last.targetLevel);
+      return;
+    }
+    if (last?.kind === 'custom_map') {
+      simRef.current?.startCustomMap(last.customMap, {
+        gameMode: last.gameMode,
+        localP2: localP2Enabled,
+        localP2CharacterId: localP2Character,
+        ruleset: last.ruleset,
+      });
+      return;
+    }
+    const isArenaMode = selectedMode !== 'roguelike' && selectedMode !== 'coop';
+    const savedCustom =
+      isArenaMode && selectedMode !== 'ctf4v4' && arenaSelection.presetId === 'saved_custom'
+        ? getSavedArenaCustomMap() ?? undefined
+        : undefined;
+    simRef.current?.startNewGame({
+      initialLevel: selectedStartLevel,
+      gameMode: selectedMode,
+      characterId: selectedCharacter,
+      localP2: localP2Enabled,
+      localP2CharacterId: localP2Character,
+      ruleset: matchRuleset,
+      arenaPresetId: isArenaMode && selectedMode !== 'ctf4v4' ? arenaSelection.presetId : 'auto',
+      arenaBiomeChoice: isArenaMode ? arenaSelection.biomeChoice : 'auto',
+      customMap: savedCustom,
+      ctfClassId,
+      ctfMapId,
+      ctfTargetCaptures,
+    });
+  };
+
   return (
     <main
       className="relative h-dvh w-screen overflow-hidden bg-[#070a14] select-none"
@@ -269,9 +324,13 @@ export const App: React.FC = () => {
             onToggleGodMode={() => simRef.current?.toggleGodMode()}
             onSelectBombVariant={(variant) => simRef.current?.selectBombVariant(variant)}
             onDetonateRemote={() => simRef.current?.detonateRemoteBombs()}
+            onDeployTrap={() => simRef.current?.deployEquippedTrap()}
             onTouchVector={(x, y) => simRef.current?.setTouchVector(x, y)}
             onTouchPrimary={() => simRef.current?.triggerPrimaryAction()}
             onTouchDash={() => simRef.current?.triggerDash()}
+            onToggleMountOrCart={() => simRef.current?.togglePetStance()}
+            onSpectateStep={(step) => simRef.current?.cycleSpectatorTarget(step)}
+            onQuickRematch={restartCurrentSession}
           />
         </>
       )}
@@ -290,9 +349,17 @@ export const App: React.FC = () => {
           matchRuleset={matchRuleset}
           arenaSelection={arenaSelection}
           hasSavedCustomMap={hasSavedCustomMap}
+          ctfClassId={ctfClassId}
+          ctfMapId={ctfMapId}
+          ctfTargetCaptures={ctfTargetCaptures}
           onSelectQuality={(q: QualityLevel) => simRef.current?.setQuality(q)}
           onSelectMode={(mode) => {
             setSelectedMode(mode);
+            if (!isArenaPresetAllowedForMode(arenaSelection.presetId, mode)) {
+              const nextSel: ArenaMapSelection = { ...arenaSelection, presetId: 'auto' };
+              setArenaSelection(nextSel);
+              saveArenaSelection(nextSel);
+            }
             simRef.current?.setMatchConfig({ gameMode: mode });
           }}
           onSelectCharacter={(cid) => {
@@ -320,6 +387,18 @@ export const App: React.FC = () => {
             setArenaSelection(next);
             saveArenaSelection(next);
           }}
+          onSelectCtfClass={(cid) => {
+            setCtfClassId(cid);
+            simRef.current?.setMatchConfig({ ctfClassId: cid });
+          }}
+          onSelectCtfMap={(mapId) => {
+            setCtfMapId(mapId);
+            simRef.current?.setMatchConfig({ ctfMapId: mapId });
+          }}
+          onSelectCtfTargetCaptures={(val) => {
+            setCtfTargetCaptures(val);
+            simRef.current?.setMatchConfig({ ctfTargetCaptures: val });
+          }}
           onStartGame={() => {
             if (selectedMode === 'roguelike' || selectedMode === 'coop') {
               setShowBiomeSelector(true);
@@ -328,7 +407,7 @@ export const App: React.FC = () => {
             setGameSummary(null);
             setSelectedStartLevel(1);
             const savedCustom =
-              arenaSelection.presetId === 'saved_custom'
+              selectedMode !== 'battleroyale' && selectedMode !== 'ctf4v4' && arenaSelection.presetId === 'saved_custom'
                 ? getSavedArenaCustomMap() ?? undefined
                 : undefined;
             lastLaunchRef.current = savedCustom
@@ -346,9 +425,12 @@ export const App: React.FC = () => {
               localP2: localP2Enabled,
               localP2CharacterId: localP2Character,
               ruleset: matchRuleset,
-              arenaPresetId: arenaSelection.presetId,
+              arenaPresetId: selectedMode === 'ctf4v4' ? 'auto' : arenaSelection.presetId,
               arenaBiomeChoice: arenaSelection.biomeChoice,
               customMap: savedCustom,
+              ctfClassId,
+              ctfMapId,
+              ctfTargetCaptures,
             });
           }}
           onResumeSavedGame={() => {
@@ -457,6 +539,7 @@ export const App: React.FC = () => {
               characterId: selectedCharacter,
               localP2: localP2Enabled,
               localP2CharacterId: localP2Character,
+              ruleset: matchRuleset,
               arenaPresetId: 'auto',
               arenaBiomeChoice: 'auto',
             });
@@ -510,39 +593,7 @@ export const App: React.FC = () => {
           submissionStatus={submissionStatus}
           onLoginAndSubmit={handleLoginAndSubmit}
           onRetrySubmission={handleRetrySubmission}
-          onRestart={() => {
-            setGameSummary(null);
-            const last = lastLaunchRef.current;
-            if (last?.kind === 'editor_test') {
-              simRef.current?.startLevelEditorMap(last.customMap, last.targetLevel);
-              return;
-            }
-            if (last?.kind === 'custom_map') {
-              simRef.current?.startCustomMap(last.customMap, {
-                gameMode: last.gameMode,
-                localP2: localP2Enabled,
-                localP2CharacterId: localP2Character,
-                ruleset: last.ruleset,
-              });
-              return;
-            }
-            const isArenaMode = selectedMode !== 'roguelike' && selectedMode !== 'coop';
-            const savedCustom =
-              isArenaMode && arenaSelection.presetId === 'saved_custom'
-                ? getSavedArenaCustomMap() ?? undefined
-                : undefined;
-            simRef.current?.startNewGame({
-              initialLevel: selectedStartLevel,
-              gameMode: selectedMode,
-              characterId: selectedCharacter,
-              localP2: localP2Enabled,
-              localP2CharacterId: localP2Character,
-              ruleset: matchRuleset,
-              arenaPresetId: isArenaMode ? arenaSelection.presetId : 'auto',
-              arenaBiomeChoice: isArenaMode ? arenaSelection.biomeChoice : 'auto',
-              customMap: savedCustom,
-            });
-          }}
+          onRestart={restartCurrentSession}
           onHardReset={() => {
             setGameSummary(null);
             simRef.current?.returnToTitle();

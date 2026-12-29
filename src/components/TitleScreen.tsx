@@ -1,8 +1,16 @@
 import React, { useState } from 'react';
 import { User as FirebaseUser } from 'firebase/auth';
-import { CharacterId, CharacterSkinId, GameModeId, QualityLevel } from '../game/types';
+import { CharacterId, CharacterSkinId, CtfClassId, CtfMapLayoutId, GameModeId, QualityLevel } from '../game/types';
 import { CHARACTER_ORDER, CHARACTER_ROSTER, getCharacterDef } from '../game/characters';
 import { CHARACTER_SKINS, CHARACTER_SKIN_ORDER, getSkinDef } from '../game/skins';
+import {
+  CTF_CLASSES,
+  CTF_CLASS_ORDER,
+  CTF_MAP_LAYOUTS,
+  CTF_MAP_LAYOUT_ORDER,
+  CTF_TARGET_CAPTURE_OPTIONS,
+  getCtfMapLayoutDef,
+} from '../game/ctf';
 import {
   GAME_MODE_DEFS,
   GAME_MODE_ORDER,
@@ -11,7 +19,7 @@ import {
   type MatchRulesetConfig,
 } from '../game/modes';
 import {
-  ARENA_MAP_PRESETS,
+  getArenaPresetsForMode,
   type ArenaMapSelection,
 } from '../game/arenaMaps';
 import { WORLD_BIOMES } from '../game/powerups';
@@ -32,6 +40,9 @@ interface TitleScreenProps {
   matchRuleset: MatchRulesetConfig;
   arenaSelection: ArenaMapSelection;
   hasSavedCustomMap: boolean;
+  ctfClassId: CtfClassId;
+  ctfMapId: CtfMapLayoutId;
+  ctfTargetCaptures: number;
   onSelectQuality: (q: QualityLevel) => void;
   onSelectMode: (mode: GameModeId) => void;
   onSelectCharacter: (charId: CharacterId) => void;
@@ -40,6 +51,9 @@ interface TitleScreenProps {
   onSelectP2Character: (charId: CharacterId) => void;
   onChangeMatchRuleset: (ruleset: MatchRulesetConfig) => void;
   onChangeArenaSelection: (selection: ArenaMapSelection) => void;
+  onSelectCtfClass: (classId: CtfClassId) => void;
+  onSelectCtfMap: (mapId: CtfMapLayoutId) => void;
+  onSelectCtfTargetCaptures: (captures: number) => void;
   onStartGame: () => void;
   onResumeSavedGame: () => void;
   onOpenMapEditor: () => void;
@@ -66,6 +80,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   matchRuleset,
   arenaSelection,
   hasSavedCustomMap,
+  ctfClassId,
+  ctfMapId,
+  ctfTargetCaptures,
   onSelectQuality,
   onSelectMode,
   onSelectCharacter,
@@ -74,6 +91,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onSelectP2Character,
   onChangeMatchRuleset,
   onChangeArenaSelection,
+  onSelectCtfClass,
+  onSelectCtfMap,
+  onSelectCtfTargetCaptures,
   onStartGame,
   onResumeSavedGame,
   onOpenMapEditor,
@@ -83,6 +103,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [activeTab, setActiveTab] = useState<'play' | 'leaderboard'>('play');
   const [showCustomRules, setShowCustomRules] = useState(false);
   const activeModeDef = GAME_MODE_DEFS[selectedMode];
+  const selectedCtfClass = CTF_CLASSES[ctfClassId];
   const charDef = getCharacterDef(selectedCharacter);
   const skinDef = getSkinDef(selectedSkin);
   const p2CharDef = getCharacterDef(localP2Character);
@@ -173,12 +194,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   {activeModeDef.tagline}
                 </span>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5" role="radiogroup" aria-label="Modo de juego">
+              <div className="grid grid-cols-2 sm:grid-cols-12 gap-1.5" role="radiogroup" aria-label="Modo de juego">
                 {GAME_MODE_ORDER.map((modeId, idx) => {
                   const mDef = GAME_MODE_DEFS[modeId];
                   const selected = selectedMode === modeId;
-                  const colSpanClass = idx < 3 ? 'sm:col-span-2' : 'sm:col-span-3';
-                  const mobileLastSpan = idx === GAME_MODE_ORDER.length - 1 ? 'col-span-2 sm:col-span-3' : '';
+                  const colSpanClass = idx < 4 ? 'sm:col-span-3' : 'sm:col-span-4';
+                  const mobileLastSpan = idx === GAME_MODE_ORDER.length - 1 ? 'col-span-2 sm:col-span-4' : '';
                   return (
                     <button
                       key={modeId}
@@ -205,67 +226,196 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 {activeModeDef.description}
               </p>
 
-              {/* Map & Biome Selector across arena modes (FFA, 2v2, Survival); Co-op strictly follows Adventure progression */}
-              {selectedMode !== 'roguelike' && selectedMode !== 'coop' && (
-                <div className="pt-2.5 border-t border-[#243150] flex flex-col gap-1.5" role="group" aria-label="Mapa y bioma">
-                  <div className="flex items-center justify-between text-[10px]">
-                    <span className="font-bold uppercase tracking-wider text-slate-300">Mapa</span>
-                    <span className="font-mono-tabular text-sky-300">
-                      {arenaSelection.presetId === 'saved_custom'
-                        ? 'Mi Mapa'
-                        : ARENA_MAP_PRESETS.find((p) => p.id === arenaSelection.presetId)?.label ?? 'Aleatorio'}
+              {/* CTF 4v4 Class Selector + Capture Goal */}
+              {selectedMode === 'ctf4v4' && (
+                <div className="pt-2.5 border-t border-[#243150] flex flex-col gap-2" role="group" aria-label="Configuración Captura la Bandera">
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <span className="font-bold uppercase tracking-wider text-slate-300">
+                      Clase Bomberman ({selectedCtfClass.name})
+                    </span>
+                    <span className="font-mono-tabular font-bold" style={{ color: selectedCtfClass.accentColor }}>
+                      {selectedCtfClass.role}
                     </span>
                   </div>
-                  <div className="grid grid-cols-4 sm:grid-cols-7 gap-1" role="radiogroup" aria-label="Arquitectura del mapa">
-                    {ARENA_MAP_PRESETS.map((preset) => {
-                      const active = arenaSelection.presetId === preset.id;
+
+                  <div className="grid grid-cols-1 sm:grid-cols-5 gap-1.5" role="radiogroup" aria-label="Clase táctica CTF">
+                    {CTF_CLASS_ORDER.map((cid) => {
+                      const cls = CTF_CLASSES[cid];
+                      const active = ctfClassId === cid;
                       return (
                         <button
-                          key={preset.id}
+                          key={cid}
                           type="button"
                           role="radio"
                           aria-checked={active}
-                          title={preset.description}
-                          onClick={() =>
-                            onChangeArenaSelection({
-                              ...arenaSelection,
-                              presetId: preset.id,
-                            })
-                          }
-                          className={`px-1.5 py-1.5 rounded-lg text-[10px] font-bold border transition cursor-pointer truncate ${
+                          onClick={() => onSelectCtfClass(cid)}
+                          className={`p-2 rounded-lg border text-left transition cursor-pointer flex flex-col gap-0.5 ${
                             active
-                              ? 'bg-sky-500/20 border-sky-400 text-sky-100'
+                              ? 'bg-slate-900 text-slate-100 shadow-sm'
                               : 'bg-[#0b101d] border-[#243150] text-slate-400 hover:border-slate-600'
                           }`}
+                          style={active ? { borderColor: cls.accentColor } : undefined}
                         >
-                          {preset.shortLabel}
+                          <div className="text-[10.5px] font-bold tracking-wide truncate" style={{ color: active ? cls.accentColor : undefined }}>
+                            {cls.name}
+                          </div>
+                          <div className="text-[9px] text-emerald-300 leading-tight">{cls.pros}</div>
+                          <div className="text-[9px] text-rose-300/90 leading-tight">{cls.cons}</div>
                         </button>
                       );
                     })}
-                    {hasSavedCustomMap && (
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={arenaSelection.presetId === 'saved_custom'}
-                        title="Jugar con tu mapa guardado en el Editor"
-                        onClick={() =>
-                          onChangeArenaSelection({
-                            ...arenaSelection,
-                            presetId: 'saved_custom',
-                          })
-                        }
-                        className={`px-1.5 py-1.5 rounded-lg text-[10px] font-bold border transition cursor-pointer truncate col-span-2 sm:col-span-7 ${
-                          arenaSelection.presetId === 'saved_custom'
-                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100'
-                            : 'bg-[#0b101d] border-[#243150] text-emerald-300/80 hover:border-emerald-500/60'
-                        }`}
-                      >
-                        Usar mi mapa guardado del Editor
-                      </button>
-                    )}
                   </div>
 
-                  {arenaSelection.presetId !== 'saved_custom' && (
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                      Capturas para ganar
+                    </span>
+                    <div className="flex items-center gap-1" role="radiogroup" aria-label="Capturas para ganar">
+                      {CTF_TARGET_CAPTURE_OPTIONS.map((opt) => {
+                        const active = ctfTargetCaptures === opt;
+                        return (
+                          <button
+                            key={opt}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() => onSelectCtfTargetCaptures(opt)}
+                            className={`px-2.5 py-1 rounded-md font-mono-tabular text-[10.5px] font-bold border transition cursor-pointer ${
+                              active
+                                ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                                : 'bg-[#0b101d] border-[#243150] text-slate-400 hover:border-slate-600'
+                            }`}
+                          >
+                            {opt}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Map & Biome Selector across arena modes (FFA, 2v2, Survival); Co-op strictly follows Adventure progression */}
+              {selectedMode !== 'roguelike' && selectedMode !== 'coop' && (
+                <div className="pt-2.5 border-t border-[#243150] flex flex-col gap-1.5" role="group" aria-label="Mapa y bioma">
+                  {selectedMode !== 'ctf4v4' ? (
+                    <>
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="font-bold uppercase tracking-wider text-slate-300">
+                          Mapa{selectedMode === 'battleroyale' ? ' (cuadrado gigante · habitaciones)' : ''}
+                        </span>
+                        <span className="font-mono-tabular text-sky-300">
+                          {arenaSelection.presetId === 'saved_custom' && selectedMode !== 'battleroyale'
+                            ? 'Mi Mapa'
+                            : getArenaPresetsForMode(selectedMode).find((p) => p.id === arenaSelection.presetId)?.label ?? 'Aleatorio'}
+                        </span>
+                      </div>
+                      <div
+                        className={`grid gap-1 ${
+                          selectedMode === 'battleroyale' ? 'grid-cols-3 sm:grid-cols-6' : 'grid-cols-4 sm:grid-cols-7'
+                        }`}
+                        role="radiogroup"
+                        aria-label="Arquitectura del mapa"
+                      >
+                        {getArenaPresetsForMode(selectedMode).map((preset) => {
+                          const active = arenaSelection.presetId === preset.id;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              title={preset.description}
+                              onClick={() =>
+                                onChangeArenaSelection({
+                                  ...arenaSelection,
+                                  presetId: preset.id,
+                                })
+                              }
+                              className={`px-1.5 py-1.5 rounded-lg text-[10px] font-bold border transition cursor-pointer truncate ${
+                                active
+                                  ? 'bg-sky-500/20 border-sky-400 text-sky-100'
+                                  : 'bg-[#0b101d] border-[#243150] text-slate-400 hover:border-slate-600'
+                              }`}
+                            >
+                              {preset.shortLabel}
+                            </button>
+                          );
+                        })}
+                        {hasSavedCustomMap && selectedMode !== 'battleroyale' && (
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={arenaSelection.presetId === 'saved_custom'}
+                            title="Jugar con tu mapa guardado en el Editor"
+                            onClick={() =>
+                              onChangeArenaSelection({
+                                ...arenaSelection,
+                                presetId: 'saved_custom',
+                              })
+                            }
+                            className={`px-1.5 py-1.5 rounded-lg text-[10px] font-bold border transition cursor-pointer truncate col-span-2 sm:col-span-7 ${
+                              arenaSelection.presetId === 'saved_custom'
+                                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100'
+                                : 'bg-[#0b101d] border-[#243150] text-emerald-300/80 hover:border-emerald-500/60'
+                            }`}
+                          >
+                            Usar mi mapa guardado del Editor
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      {(() => {
+                        const activeCtfMap = getCtfMapLayoutDef(ctfMapId);
+                        return (
+                          <>
+                            <div className="flex items-center justify-between text-[10px]">
+                              <span className="font-bold uppercase tracking-wider text-slate-300">
+                                Arena Táctica CTF ({activeCtfMap.sizeLabel})
+                              </span>
+                              <span className="font-mono-tabular text-cyan-300">
+                                {activeCtfMap.label}
+                              </span>
+                            </div>
+                            <div
+                              className="grid grid-cols-3 sm:grid-cols-6 gap-1"
+                              role="radiogroup"
+                              aria-label="Mapa estratégico CTF"
+                            >
+                              {CTF_MAP_LAYOUT_ORDER.map((mid) => {
+                                const mDef = CTF_MAP_LAYOUTS[mid];
+                                const active = ctfMapId === mid;
+                                return (
+                                  <button
+                                    key={mid}
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={active}
+                                    title={`${mDef.label} (${mDef.sizeLabel}): ${mDef.strategyHint}`}
+                                    onClick={() => onSelectCtfMap(mid)}
+                                    className={`px-1.5 py-1.5 rounded-lg text-[10px] font-bold border transition cursor-pointer truncate ${
+                                      active
+                                        ? 'bg-cyan-500/20 border-cyan-400 text-cyan-100'
+                                        : 'bg-[#0b101d] border-[#243150] text-slate-400 hover:border-slate-600'
+                                    }`}
+                                  >
+                                    {mDef.shortLabel}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <p className="text-[9.5px] text-slate-400 leading-snug">
+                              {activeCtfMap.strategyHint}
+                            </p>
+                          </>
+                        );
+                      })()}
+                    </>
+                  )}
+
+                  {(selectedMode === 'ctf4v4' || arenaSelection.presetId !== 'saved_custom') && (
                     <div className="flex flex-col gap-1 pt-0.5">
                       <span className="text-[9.5px] font-bold uppercase tracking-wider text-slate-400">Bioma</span>
                       <div className="grid grid-cols-4 sm:grid-cols-8 gap-1" role="radiogroup" aria-label="Bioma del mapa">
@@ -324,6 +474,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 </div>
               )}
 
+              {selectedMode !== 'ctf4v4' ? (
               <div className="pt-2.5 border-t border-[#243150] flex flex-col gap-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
@@ -332,13 +483,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                         ? MATCH_RULESET_PRESETS[matchRuleset.presetId].label
                         : 'Personalizado'}
                     </span>
-                    {(selectedMode === 'ffa' || selectedMode === 'teams2v2') && (
+                    {(selectedMode === 'ffa' || selectedMode === 'teams2v2' || selectedMode === 'battleroyale') && (
                       <span className="text-slate-400 font-normal ml-1.5">
-                        {matchRuleset.matchDurationSec === 0 ? '∞' : `${matchRuleset.matchDurationSec}s`} · {matchRuleset.startingLives} vidas · B{matchRuleset.startingBombs}/A{matchRuleset.startingRange}
+                        {selectedMode === 'battleroyale'
+                          ? 'Tormenta lenta · 1 vida · Base igual (drops)'
+                          : `${matchRuleset.matchDurationSec === 0 ? '∞' : `${matchRuleset.matchDurationSec}s`} · ${matchRuleset.startingLives} vidas · B${matchRuleset.startingBombs}/A${matchRuleset.startingRange}`}
                       </span>
                     )}
                   </span>
-                  {(selectedMode === 'ffa' || selectedMode === 'teams2v2') && (
+                  {(selectedMode === 'ffa' || selectedMode === 'teams2v2' || selectedMode === 'battleroyale') && (
                     <button
                       type="button"
                       onClick={() => setShowCustomRules((v) => !v)}
@@ -372,19 +525,22 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                             [item.key]: !enabled,
                           })
                         }
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition cursor-pointer ${
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition cursor-pointer inline-flex items-center gap-1 ${
                           enabled
                             ? item.activeCls
-                            : 'bg-slate-950 border-slate-800 text-slate-500 line-through hover:border-slate-600'
+                            : 'bg-slate-950 border-slate-700 text-slate-500 hover:border-slate-500'
                         }`}
                       >
-                        {item.label}
+                        <span className={enabled ? '' : 'line-through'}>{item.label}</span>
+                        <span className="font-mono-tabular text-[8.5px] opacity-80">
+                          {enabled ? 'ON' : 'OFF'}
+                        </span>
                       </button>
                     );
                   })}
                 </div>
 
-                {(selectedMode === 'ffa' || selectedMode === 'teams2v2') && (
+                {(selectedMode === 'ffa' || selectedMode === 'teams2v2' || selectedMode === 'battleroyale') && (
                   <>
                     <div className="flex flex-wrap gap-1 pt-0.5">
                       {MATCH_RULESET_PRESET_ORDER.map((pid) => {
@@ -410,73 +566,89 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
                     {showCustomRules && (
                       <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-1.5 border-t border-slate-800 text-[10px]">
-                      <label className="flex flex-col gap-0.5 text-slate-300">
-                        <span>Duración: <strong>{matchRuleset.matchDurationSec === 0 ? 'Sin límite' : `${matchRuleset.matchDurationSec}s`}</strong></span>
-                        <input
-                          type="range"
-                          min={0}
-                          max={300}
-                          step={30}
-                          value={matchRuleset.matchDurationSec}
-                          onChange={(e) =>
-                            onChangeMatchRuleset({
-                              ...matchRuleset,
-                              presetId: 'custom',
-                              matchDurationSec: Number(e.target.value),
-                            })
-                          }
-                        />
-                      </label>
-                      <label className="flex flex-col gap-0.5 text-slate-300">
-                        <span>Vidas iniciales: <strong>{matchRuleset.startingLives}</strong></span>
-                        <input
-                          type="range"
-                          min={1}
-                          max={5}
-                          step={1}
-                          value={matchRuleset.startingLives}
-                          onChange={(e) =>
-                            onChangeMatchRuleset({
-                              ...matchRuleset,
-                              presetId: 'custom',
-                              startingLives: Number(e.target.value),
-                            })
-                          }
-                        />
-                      </label>
-                      <label className="flex flex-col gap-0.5 text-slate-300">
-                        <span>Bombas / Alcance: <strong>{matchRuleset.startingBombs} / {matchRuleset.startingRange}</strong></span>
-                        <div className="flex gap-1">
-                          <input
-                            type="range"
-                            min={1}
-                            max={5}
-                            value={matchRuleset.startingBombs}
-                            className="w-1/2"
-                            onChange={(e) =>
-                              onChangeMatchRuleset({
-                                ...matchRuleset,
-                                presetId: 'custom',
-                                startingBombs: Number(e.target.value),
-                              })
-                            }
-                          />
-                          <input
-                            type="range"
-                            min={1}
-                            max={6}
-                            value={matchRuleset.startingRange}
-                            className="w-1/2"
-                            onChange={(e) =>
-                              onChangeMatchRuleset({
-                                ...matchRuleset,
-                                presetId: 'custom',
-                                startingRange: Number(e.target.value),
-                              })
-                            }
-                          />
+                      {selectedMode === 'battleroyale' ? (
+                        <div className="flex flex-col gap-0.5 text-slate-300 justify-center">
+                          <span>Cierre de zona: <strong className="text-fuchsia-300">Tormenta + Bloques</strong></span>
+                          <span className="text-[9.5px] text-slate-400">3 fases circulares y colapso final</span>
                         </div>
-                      </label>
+                      ) : (
+                        <label className="flex flex-col gap-0.5 text-slate-300">
+                          <span>Duración: <strong>{matchRuleset.matchDurationSec === 0 ? 'Sin límite' : `${matchRuleset.matchDurationSec}s`}</strong></span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={300}
+                            step={30}
+                            value={matchRuleset.matchDurationSec}
+                            onChange={(e) =>
+                              onChangeMatchRuleset({
+                                ...matchRuleset,
+                                presetId: 'custom',
+                                matchDurationSec: Number(e.target.value),
+                              })
+                            }
+                          />
+                        </label>
+                      )}
+                      {selectedMode === 'battleroyale' ? (
+                        <div className="flex flex-col gap-0.5 text-slate-300 justify-center">
+                          <span>Vidas: <strong className="text-amber-300">1 vida (justo)</strong></span>
+                          <span className="text-[9.5px] text-slate-400">Stats base iguales · Sin agarrar/patear/lanzar</span>
+                        </div>
+                      ) : (
+                        <>
+                          <label className="flex flex-col gap-0.5 text-slate-300">
+                            <span>Vidas iniciales: <strong>{matchRuleset.startingLives}</strong></span>
+                            <input
+                              type="range"
+                              min={1}
+                              max={5}
+                              step={1}
+                              value={matchRuleset.startingLives}
+                              onChange={(e) =>
+                                onChangeMatchRuleset({
+                                  ...matchRuleset,
+                                  presetId: 'custom',
+                                  startingLives: Number(e.target.value),
+                                })
+                              }
+                            />
+                          </label>
+                          <label className="flex flex-col gap-0.5 text-slate-300">
+                            <span>Bombas / Alcance: <strong>{matchRuleset.startingBombs} / {matchRuleset.startingRange}</strong></span>
+                            <div className="flex gap-1">
+                              <input
+                                type="range"
+                                min={1}
+                                max={5}
+                                value={matchRuleset.startingBombs}
+                                className="w-1/2"
+                                onChange={(e) =>
+                                  onChangeMatchRuleset({
+                                    ...matchRuleset,
+                                    presetId: 'custom',
+                                    startingBombs: Number(e.target.value),
+                                  })
+                                }
+                              />
+                              <input
+                                type="range"
+                                min={1}
+                                max={6}
+                                value={matchRuleset.startingRange}
+                                className="w-1/2"
+                                onChange={(e) =>
+                                  onChangeMatchRuleset({
+                                    ...matchRuleset,
+                                    presetId: 'custom',
+                                    startingRange: Number(e.target.value),
+                                  })
+                                }
+                              />
+                            </div>
+                          </label>
+                        </>
+                      )}
                       <label className="flex flex-col gap-0.5 text-slate-300">
                         <span>Drop mejoras: <strong>{Math.round(matchRuleset.powerupDropRate * 100)}%</strong></span>
                         <input
@@ -527,6 +699,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   </>
                 )}
               </div>
+              ) : (
+                <div className="pt-2 border-t border-[#243150] flex items-center justify-between text-[10px] font-mono-tabular text-slate-300">
+                  <span>4v4 · Reaparición infinita</span>
+                  <span className="text-cyan-300">Sin power-ups en mapa · Clases fijas</span>
+                </div>
+              )}
             </div>
 
             {/* Character Selector */}

@@ -293,6 +293,17 @@ test('elemental bomb synergies, geyser boost range, and chain slow-mo scaling wo
   assert.equal(resolveBombTrapSynergy('classic', 'frost'), 'thermal_shock');
   assert.equal(resolveBombTrapSynergy('cryo', 'frost'), 'none');
   assert.equal(resolveBombTrapSynergy('classic', 'boost'), 'boost_blast');
+  assert.equal(resolveBombTrapSynergy('cryo', 'snare_vines'), 'cryo_vines');
+  assert.equal(resolveBombTrapSynergy('classic', 'snare_vines'), 'none');
+  assert.equal(resolveBombTrapSynergy('cryo', 'ice_slide'), 'glacial_slide');
+  assert.equal(resolveBombTrapSynergy('classic', 'ice_slide'), 'none');
+  assert.equal(resolveBombTrapSynergy('pierce', 'magnet_field'), 'magnetic_overload');
+  assert.equal(resolveBombTrapSynergy('cluster', 'magnet_field'), 'magnetic_overload');
+  assert.equal(resolveBombTrapSynergy('classic', 'magnet_field'), 'none');
+  assert.equal(resolveBombTrapSynergy('classic', 'fog_emitter'), 'fog_disperse');
+  assert.equal(resolveBombTrapSynergy('cryo', 'fog_emitter'), 'none');
+  assert.equal(resolveBombTrapSynergy('remote', 'turret'), 'turret_override');
+  assert.equal(resolveBombTrapSynergy('classic', 'turret'), 'none');
 
   assert.equal(isThermalShockBombPair('classic', 'cryo'), true);
   assert.equal(isThermalShockBombPair('cryo', 'cryo'), false);

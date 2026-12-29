@@ -20,6 +20,10 @@ import {
   resolvePlayablePlayerSpawns,
 } from './rules';
 import {
+  carveBattleRoyaleSpawns,
+  resolveBattleRoyaleSpawnPoints,
+} from './battleRoyale';
+import {
   computeShapeAwareCornerSpawns,
   createShapeVoidMask,
   generateBiomeFloorLayers,
@@ -691,7 +695,8 @@ export function generateArcadeStage(params: {
 }): GeneratedMapData {
   const { seed, level } = params;
   const isBoss = params.isBoss ?? isBossStage(level);
-  const playerCount = Math.max(1, Math.min(4, Math.floor(params.playerCount ?? 1)));
+  const playerCount = Math.max(1, Math.min(8, Math.floor(params.playerCount ?? 1)));
+  const isEightPlayerArena = playerCount >= 8;
   const rng = createRng(`${seed}|level:${level}|${isBoss ? 'boss' : 'stage'}`);
   const biome = params.wallTheme ? getWorldBiomeByTheme(params.wallTheme) : getWorldBiomeForLevel(level);
   const wallTheme = biome.wallTheme;
@@ -703,9 +708,13 @@ export function generateArcadeStage(params: {
   );
 
   if (params.connectedRooms) {
-    const roomCount = isBoss ? 3 : Math.min(7, Math.max(4, 4 + (hashSeed(`${seed}|rc:${level}`) % 3)));
-    const targetW = roomCount >= 6 ? 33 : 29;
-    const targetH = roomCount >= 6 ? 25 : 23;
+    const roomCount = isBoss
+      ? 3
+      : isEightPlayerArena
+        ? 9
+        : Math.min(7, Math.max(4, 4 + (hashSeed(`${seed}|rc:${level}`) % 3)));
+    const targetW = isEightPlayerArena ? 33 : roomCount >= 6 ? 33 : 29;
+    const targetH = isEightPlayerArena ? 33 : roomCount >= 6 ? 25 : 23;
     const layout = generateConnectedRoomsLayout({
       width: targetW,
       height: targetH,
@@ -750,14 +759,34 @@ export function generateArcadeStage(params: {
       }
     }
 
-    const allSpawns = resolvePlayablePlayerSpawns({
-      tiles,
-      voidMask: collisionVoidMask,
-      preferredSpawns: layout.spawnPoints.slice(0, 4),
-      playerCount: 4,
-      blockedKeys: hazardBlockedKeys,
-      canCrossEdge: barrierGrid.canCrossEdge,
-    });
+    const brSpawnBlockedKeys = new Set(hazardBlockedKeys);
+    if (isEightPlayerArena) {
+      for (let y = 0; y < layout.height; y++) {
+        for (let x = 0; x < layout.width; x++) {
+          if (voidMask[y]?.[x]) brSpawnBlockedKeys.add(key(x, y));
+        }
+      }
+    }
+    const allSpawns = isEightPlayerArena
+      ? resolveBattleRoyaleSpawnPoints({
+          tiles,
+          voidMask,
+          blockedKeys: brSpawnBlockedKeys,
+          existingSpawns: layout.spawnPoints.filter((sp) => !voidMask[sp.y]?.[sp.x]),
+          count: playerCount,
+          canCrossEdge: barrierGrid.canCrossEdge,
+        })
+      : resolvePlayablePlayerSpawns({
+          tiles,
+          voidMask: collisionVoidMask,
+          preferredSpawns: layout.spawnPoints.slice(0, 4),
+          playerCount: 4,
+          blockedKeys: hazardBlockedKeys,
+          canCrossEdge: barrierGrid.canCrossEdge,
+        });
+    if (isEightPlayerArena) {
+      carveBattleRoyaleSpawns(tiles, allSpawns, collisionVoidMask, hazardBlockedKeys);
+    }
     const cornerSpawns = allSpawns.slice(0, playerCount);
     const playerSpawn: GridPoint = cornerSpawns[0] ?? layout.entrance;
 
@@ -889,7 +918,10 @@ export function generateArcadeStage(params: {
   }
 
   const blueprint = resolveCampaignStageBlueprint(seed, level, isBoss, wallTheme);
-  const { width, height, shape, style, hazardKind } = blueprint;
+  const width = isEightPlayerArena ? Math.max(blueprint.width, 23) : blueprint.width;
+  const height = isEightPlayerArena ? Math.max(blueprint.height, 19) : blueprint.height;
+  const shape = isEightPlayerArena ? 'rect' : blueprint.shape;
+  const { style, hazardKind } = blueprint;
   const voidMask = createShapeVoidMask(shape, width, height);
 
   const tiles: TileType[][] = Array.from({ length: height }, () =>
@@ -897,7 +929,15 @@ export function generateArcadeStage(params: {
   );
   sealVoidPerimeterWalls(tiles, voidMask);
 
-  const allCornerSpawns = computeShapeAwareCornerSpawns(tiles, voidMask);
+  const baseCornerSpawns = computeShapeAwareCornerSpawns(tiles, voidMask);
+  const allCornerSpawns = isEightPlayerArena
+    ? resolveBattleRoyaleSpawnPoints({
+        tiles,
+        voidMask,
+        existingSpawns: baseCornerSpawns,
+        count: playerCount,
+      })
+    : baseCornerSpawns;
   const cornerSpawns = allCornerSpawns.slice(0, playerCount);
   const playerSpawn: GridPoint = cornerSpawns[0] ?? { x: 1, y: 1 };
 
@@ -1357,14 +1397,26 @@ export function generateArcadeStage(params: {
   }
 
   const finalBarrierGrid = buildTerrainBarrierGrid(floorTiles, floorRotations, platformOverlays, edgeStairs);
-  const verifiedSpawns = resolvePlayablePlayerSpawns({
-    tiles,
-    voidMask: repairVoidMask,
-    preferredSpawns: allCornerSpawns,
-    playerCount: 4,
-    blockedKeys: nonWalkableForRepair,
-    canCrossEdge: finalBarrierGrid.canCrossEdge,
-  });
+  const verifiedSpawns = isEightPlayerArena
+    ? resolveBattleRoyaleSpawnPoints({
+        tiles,
+        voidMask: repairVoidMask,
+        blockedKeys: nonWalkableForRepair,
+        existingSpawns: allCornerSpawns,
+        count: playerCount,
+        canCrossEdge: finalBarrierGrid.canCrossEdge,
+      })
+    : resolvePlayablePlayerSpawns({
+        tiles,
+        voidMask: repairVoidMask,
+        preferredSpawns: allCornerSpawns,
+        playerCount: 4,
+        blockedKeys: nonWalkableForRepair,
+        canCrossEdge: finalBarrierGrid.canCrossEdge,
+      });
+  if (isEightPlayerArena) {
+    carveBattleRoyaleSpawns(tiles, verifiedSpawns, repairVoidMask, nonWalkableForRepair);
+  }
   const verifiedPlayerSpawn = verifiedSpawns[0] ?? playerSpawn;
   const finalReachable = getReachableNonWallTiles(
     tiles,

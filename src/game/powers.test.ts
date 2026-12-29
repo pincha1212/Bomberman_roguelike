@@ -77,6 +77,14 @@ test('applyPowerupToPlayer handles classic powerups, caps, capabilities, and Bea
   assert.equal(visionPlayer.visionLevel, 1);
   for (let i = 0; i < 8; i++) applyPowerupToPlayer(visionPlayer, 'VISION_UP');
   assert.equal(visionPlayer.visionLevel, PLAYER_CAPS.maxVision);
+
+  // HEALTH_UP recovers 1 lost life in single-hit life modes without exceeding maxLives
+  const lifePlayer = { ...makeTestPlayer(), health: 1, maxHealth: 1, livesLeft: 1, maxLives: 3 };
+  applyPowerupToPlayer(lifePlayer, 'HEALTH_UP');
+  assert.equal(lifePlayer.livesLeft, 2);
+  applyPowerupToPlayer(lifePlayer, 'HEALTH_UP');
+  applyPowerupToPlayer(lifePlayer, 'HEALTH_UP');
+  assert.equal(lifePlayer.livesLeft, 3);
 });
 
 test('getEffectivePlayerStats applies balanced pet variant bonuses and suspends them while injured', () => {

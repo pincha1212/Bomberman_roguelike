@@ -23,6 +23,7 @@ import {
   railKey,
   resolveMinecartEnemyImpact,
   resolveMinecartVsMinecartBounce,
+  resolveMinecartVsMinecartCrash,
   resolveRailVisualTile,
   stepMinecartMovement,
 } from './minecart';
@@ -371,6 +372,33 @@ test('high-speed minecart shatters 2-HP armor, boosts boss damage, escalates com
   cartA.speedPxPerSec = 0;
   cartB.speedPxPerSec = 0;
   assert.equal(resolveMinecartVsMinecartBounce(cartA, cartB), false);
+
+  // Cart-vs-cart crash breaks both carts & clears riders to prevent infinite bounces
+  const crashA = createMinecartEntity('ca', rMap.get(railKey(3, 4))!, 'right');
+  const crashB = createMinecartEntity('cb', rMap.get(railKey(3, 4))!, 'left');
+  crashA.riderPlayerId = 'p1';
+  crashB.riderPlayerId = 'p2';
+  crashA.speedPxPerSec = 180;
+  crashB.speedPxPerSec = 180;
+  crashB.x += 6;
+  crashB.isAirborne = true;
+  assert.equal(resolveMinecartVsMinecartCrash(crashA, crashB), null);
+  crashB.isAirborne = false;
+  crashB.floorLevel = 1;
+  assert.equal(resolveMinecartVsMinecartCrash(crashA, crashB), null);
+  crashB.floorLevel = 0;
+  const crashRes = resolveMinecartVsMinecartCrash(crashA, crashB);
+  assert.ok(crashRes);
+  assert.equal(crashRes.crashed, true);
+  assert.equal(crashRes.prevRiderAId, 'p1');
+  assert.equal(crashRes.prevRiderBId, 'p2');
+  assert.equal(crashA.hp, 0);
+  assert.equal(crashB.hp, 0);
+  assert.equal(crashA.riderPlayerId, null);
+  assert.equal(crashB.riderPlayerId, null);
+  assert.equal(crashA.speedPxPerSec, 0);
+  assert.equal(crashB.speedPxPerSec, 0);
+  assert.equal(resolveMinecartVsMinecartCrash(crashA, crashB), null);
 
   // Boost pad emits burst and pushes speed past normal max (and overspeed persists across frames)
   const booster = createMinecartEntity('boost', rMap.get(railKey(2, 4))!, 'right');

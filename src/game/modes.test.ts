@@ -10,6 +10,7 @@ import {
   getSuddenDeathSecondsLeft,
   isBombTelegraphVisibleTo,
   isCoopSquadDefeated,
+  isDecoyTrapFriendlyToObserver,
   isPlayerStillInMatch,
   isSquadDefeated,
   MATCH_RULESET_PRESETS,
@@ -17,6 +18,7 @@ import {
   normalizeMatchRuleset,
   resolveFfaWinner,
   resolveMatchSessionPolicy,
+  resolveModeVitality,
   resolveTeams2v2Winner,
   shouldClearCampaignSaveOnFinish,
   shouldHarmTargetInMode,
@@ -396,5 +398,70 @@ test('shouldClearCampaignSaveOnFinish protects saved Adventure runs from other m
     shouldClearCampaignSaveOnFinish(resolveMatchSessionPolicy({ gameMode: 'ffa', isCustomMap: false, isEditorTest: false })),
     false
   );
+});
+
+test('isDecoyTrapFriendlyToObserver identifies owner and allies while fooling enemies and ignoring neutral decoys', () => {
+  const alphaDecoy = { ownerPlayerId: 'p1', ownerTeam: 'alpha' as const };
+  const betaDecoy = { ownerPlayerId: 'b1', ownerTeam: 'beta' as const };
+  const neutralDecoy = {};
+
+  // Owner and teammate always see their own/allied decoy as friendly ragdoll
+  assert.equal(isDecoyTrapFriendlyToObserver('ctf4v4', { id: 'p1', team: 'alpha' }, alphaDecoy), true);
+  assert.equal(isDecoyTrapFriendlyToObserver('ctf4v4', { id: 'p3', team: 'alpha' }, alphaDecoy), true);
+  assert.equal(isDecoyTrapFriendlyToObserver('teams2v2', { id: 'p3', team: 'alpha' }, alphaDecoy), true);
+
+  // Enemy team sees alpha's decoy as hostile, and their own team's decoy as friendly
+  assert.equal(isDecoyTrapFriendlyToObserver('ctf4v4', { id: 'b1', team: 'beta' }, alphaDecoy), false);
+  assert.equal(isDecoyTrapFriendlyToObserver('ctf4v4', { id: 'b2', team: 'beta' }, betaDecoy), true);
+  assert.equal(isDecoyTrapFriendlyToObserver('ctf4v4', { id: 'p1', team: 'alpha' }, betaDecoy), false);
+
+  // FFA / BR: only the exact owner sees it as friendly
+  assert.equal(isDecoyTrapFriendlyToObserver('ffa', { id: 'p1', team: 'none' }, { ownerPlayerId: 'p1', ownerTeam: 'none' }), true);
+  assert.equal(isDecoyTrapFriendlyToObserver('ffa', { id: 'p2', team: 'none' }, { ownerPlayerId: 'p1', ownerTeam: 'none' }), false);
+
+  // Co-op: all players see player-deployed decoys as friendly
+  assert.equal(isDecoyTrapFriendlyToObserver('coop', { id: 'p2', team: 'alpha' }, alphaDecoy), true);
+
+  // Neutral map-placed decoy has no owner -> fools everyone
+  assert.equal(isDecoyTrapFriendlyToObserver('ctf4v4', { id: 'p1', team: 'alpha' }, neutralDecoy), false);
+  assert.equal(isDecoyTrapFriendlyToObserver('coop', { id: 'p1', team: 'alpha' }, neutralDecoy), false);
+});
+
+test('resolveModeVitality guarantees exact per-mode lives with 1 HP per life (never 3x3 = 9)', () => {
+  const solo = resolveModeVitality('roguelike');
+  assert.equal(solo.health, 1);
+  assert.equal(solo.maxHealth, 1);
+  assert.equal(solo.startingLives, 3);
+  assert.equal(solo.maxLives, 3);
+  assert.equal(solo.usesDownedRevive, false);
+
+  const coop = resolveModeVitality('coop');
+  assert.equal(coop.health, 1);
+  assert.equal(coop.maxHealth, 1);
+  assert.equal(coop.startingLives, 3);
+  assert.equal(coop.maxLives, 3);
+  assert.equal(coop.usesDownedRevive, true);
+
+  const survival = resolveModeVitality('survival');
+  assert.equal(survival.health, 1);
+  assert.equal(survival.maxHealth, 1);
+  assert.equal(survival.startingLives, 3);
+  assert.equal(survival.maxLives, 3);
+
+  const ffaCustom = resolveModeVitality('ffa', 5);
+  assert.equal(ffaCustom.health, 1);
+  assert.equal(ffaCustom.maxHealth, 1);
+  assert.equal(ffaCustom.startingLives, 5);
+
+  const teamsCustom = resolveModeVitality('teams2v2', 2);
+  assert.equal(teamsCustom.health, 1);
+  assert.equal(teamsCustom.maxHealth, 1);
+  assert.equal(teamsCustom.startingLives, 2);
+
+  // Non-customizable modes ignore ruleset life overrides
+  assert.equal(resolveModeVitality('roguelike', 5).startingLives, 3);
+  assert.equal(resolveModeVitality('coop', 5).startingLives, 3);
+  assert.equal(resolveModeVitality('battleroyale', 5).startingLives, 1);
+  assert.equal(resolveModeVitality('ctf4v4', 1).startingLives, 99);
 });
 

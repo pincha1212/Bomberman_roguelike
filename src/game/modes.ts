@@ -1,6 +1,7 @@
 import {
   BombEntity,
   CharacterId,
+  CharacterSkinId,
   GameModeId,
   GridPoint,
   MatchSessionKind,
@@ -39,6 +40,8 @@ export const GAME_MODE_ORDER: readonly GameModeId[] = [
   'coop',
   'ffa',
   'teams2v2',
+  'ctf4v4',
+  'battleroyale',
   'survival',
 ] as const;
 
@@ -148,6 +151,48 @@ export const GAME_MODE_DEFS: Record<GameModeId, GameModeDef> = {
     p2Allowed: false,
     p2RoleLabel: '',
   },
+  battleroyale: {
+    id: 'battleroyale',
+    name: 'Battle Royale',
+    shortLabel: 'ROYALE 8P',
+    tagline: '8 Bombers · Tormenta + Airdrops',
+    description: '8 Bombers en arena compacta. Sobreviví a la tormenta por fases, eventos dinámicos y el colapso final en espiral.',
+    accentColor: '#e879f9',
+    maxPlayers: 8,
+    hasTeams: false,
+    friendlyFire: true,
+    sharedVision: false,
+    sharedPowerups: false,
+    hasEnemies: false,
+    hasWaves: false,
+    usesDownedRevive: false,
+    matchDurationMs: 0,
+    suddenDeathMs: 28_000,
+    startingLives: 1,
+    p2Allowed: false,
+    p2RoleLabel: '',
+  },
+  ctf4v4: {
+    id: 'ctf4v4',
+    name: 'Captura la Bandera 4v4',
+    shortLabel: 'CTF 4v4',
+    tagline: '4 vs 4 · Clases · Sin Power-ups',
+    description: 'Dos bases enfrentadas en mapa simétrico. Elegí una clase con ventajas y desventajas, robá la bandera rival y capturala en tu base. Reaparición infinita.',
+    accentColor: '#38bdf8',
+    maxPlayers: 8,
+    hasTeams: true,
+    friendlyFire: false,
+    sharedVision: true,
+    sharedPowerups: false,
+    hasEnemies: false,
+    hasWaves: false,
+    usesDownedRevive: false,
+    matchDurationMs: 0,
+    suddenDeathMs: 0,
+    startingLives: 99,
+    p2Allowed: false,
+    p2RoleLabel: '',
+  },
 };
 
 export function getGameModeDef(mode?: GameModeId | null): GameModeDef {
@@ -155,6 +200,55 @@ export function getGameModeDef(mode?: GameModeId | null): GameModeDef {
     return GAME_MODE_DEFS[mode];
   }
   return GAME_MODE_DEFS.roguelike;
+}
+
+export interface ModeVitalitySpec {
+  health: number;
+  maxHealth: number;
+  startingLives: number;
+  maxLives: number;
+  usesDownedRevive: boolean;
+}
+
+/**
+ * Single source of truth for player vitality across all game modes.
+ * Every Bomberman takes 1 hit per life so total hits before elimination strictly equal startingLives.
+ */
+export function resolveModeVitality(
+  mode: GameModeId,
+  rulesetStartingLives?: number
+): ModeVitalitySpec {
+  const def = getGameModeDef(mode);
+  if (mode === 'ctf4v4') {
+    return {
+      health: 1,
+      maxHealth: 1,
+      startingLives: 99,
+      maxLives: 99,
+      usesDownedRevive: false,
+    };
+  }
+  if (mode === 'battleroyale') {
+    return {
+      health: 1,
+      maxHealth: 1,
+      startingLives: 1,
+      maxLives: 1,
+      usesDownedRevive: false,
+    };
+  }
+  const supportsCustomLives = mode === 'ffa' || mode === 'teams2v2';
+  const lives =
+    supportsCustomLives && typeof rulesetStartingLives === 'number' && Number.isFinite(rulesetStartingLives)
+      ? Math.max(1, Math.min(5, Math.round(rulesetStartingLives)))
+      : def.startingLives;
+  return {
+    health: 1,
+    maxHealth: 1,
+    startingLives: lives,
+    maxLives: lives,
+    usesDownedRevive: def.usesDownedRevive,
+  };
 }
 
 export interface ModeSessionPolicy {
@@ -217,6 +311,34 @@ export function resolveMatchSessionPolicy(params: {
       endsOnObjectiveClear: false,
       endsOnTimer: false,
       endsOnElimination: true,
+      submitsToGlobalLeaderboard: true,
+    };
+  }
+
+  if (gameMode === 'battleroyale') {
+    return {
+      sessionKind: 'battleroyale',
+      canProgressLevels: false,
+      savesCampaignProgress: false,
+      updatesCampaignRecords: false,
+      spawnsDeathEcho: false,
+      endsOnObjectiveClear: false,
+      endsOnTimer: false,
+      endsOnElimination: true,
+      submitsToGlobalLeaderboard: true,
+    };
+  }
+
+  if (gameMode === 'ctf4v4') {
+    return {
+      sessionKind: 'ctf',
+      canProgressLevels: false,
+      savesCampaignProgress: false,
+      updatesCampaignRecords: false,
+      spawnsDeathEcho: false,
+      endsOnObjectiveClear: false,
+      endsOnTimer: false,
+      endsOnElimination: false,
       submitsToGlobalLeaderboard: true,
     };
   }
@@ -623,8 +745,17 @@ export function shouldHarmTargetInMode(params: {
   return true;
 }
 
-export function computeMatchStandings(players: ReadonlyArray<Pick<PlayerState, 'id' | 'name' | 'characterId' | 'team' | 'score' | 'kills' | 'deaths'>>): MatchStanding[] {
+export function computeMatchStandings(
+  players: ReadonlyArray<
+    Pick<
+      PlayerState,
+      'id' | 'name' | 'characterId' | 'team' | 'score' | 'kills' | 'deaths' | 'ctfClassId' | 'ctfCaptures' | 'ctfReturns'
+    >
+  >
+): MatchStanding[] {
   const sorted = [...players].sort((a, b) => {
+    const capDiff = (b.ctfCaptures ?? 0) - (a.ctfCaptures ?? 0);
+    if (capDiff !== 0) return capDiff;
     const scoreDiff = (b.score ?? 0) - (a.score ?? 0);
     if (scoreDiff !== 0) return scoreDiff;
     const killDiff = (b.kills ?? 0) - (a.kills ?? 0);
@@ -641,6 +772,9 @@ export function computeMatchStandings(players: ReadonlyArray<Pick<PlayerState, '
     kills: p.kills ?? 0,
     deaths: p.deaths ?? 0,
     rank: idx + 1,
+    ...(p.ctfClassId ? { ctfClassId: p.ctfClassId } : {}),
+    ...(typeof p.ctfCaptures === 'number' ? { ctfCaptures: p.ctfCaptures } : {}),
+    ...(typeof p.ctfReturns === 'number' ? { ctfReturns: p.ctfReturns } : {}),
   }));
 }
 
@@ -676,6 +810,7 @@ export interface PlayerRosterSlot {
   controlSlot: NonNullable<PlayerState['controlSlot']>;
   team: TeamId;
   characterId: CharacterId;
+  skinId?: CharacterSkinId;
   name: string;
   cornerIndex: number;
 }
@@ -686,6 +821,7 @@ export interface PlayerRosterSlot {
  * - `coop`: 4P allied squad (alpha team) with downed/revive.
  * - `ffa`: 4P independent free-for-all (no teams).
  * - `teams2v2`: 2v2 Azul (left corners) vs Rojo (right corners).
+ * - `battleroyale`: 8P compact-arena elimination (1 human + 7 unique bots).
  * - `survival`: 4P allied squad vs waves.
  */
 export function getPlayerRosterBlueprint(params: {
@@ -714,6 +850,76 @@ export function getPlayerRosterBlueprint(params: {
         cornerIndex: 0,
       },
     ];
+  }
+
+  if (mode === 'ctf4v4') {
+    const allChars: CharacterId[] = [p1CharacterId, ...otherCharacters];
+    const allyNames = ['Céfiro', 'Forja', 'Centella'];
+    const enemyNames = ['Vórtice', 'Brasa', 'Escudo', 'Lanza'];
+    const slots: PlayerRosterSlot[] = [
+      {
+        id: 'p1',
+        controlSlot: 'local1',
+        team: 'alpha',
+        characterId: p1CharacterId,
+        name: 'J1 (Tú)',
+        cornerIndex: 0,
+      },
+    ];
+    for (let i = 0; i < 3; i++) {
+      const cid = allChars[(i + 1) % allChars.length] ?? 'ignis';
+      slots.push({
+        id: `p${i + 2}`,
+        controlSlot: 'ai',
+        team: 'alpha',
+        characterId: cid,
+        skinId: (['neon', 'emerald', 'original'] as CharacterSkinId[])[i % 3],
+        name: `${allyNames[i] ?? characterName(cid)}`,
+        cornerIndex: i + 1,
+      });
+    }
+    for (let i = 0; i < 4; i++) {
+      const cid = allChars[i % allChars.length] ?? 'volt';
+      slots.push({
+        id: `p${i + 5}`,
+        controlSlot: 'ai',
+        team: 'beta',
+        characterId: cid,
+        skinId: (['solar', 'shadow', 'solar', 'shadow'] as CharacterSkinId[])[i % 4],
+        name: `${enemyNames[i] ?? characterName(cid)}`,
+        cornerIndex: i + 4,
+      });
+    }
+    return slots;
+  }
+
+  if (mode === 'battleroyale') {
+    const allChars: CharacterId[] = [p1CharacterId, ...otherCharacters];
+    const brNames = ['Kobra', 'Vex', 'Nova', 'Sombra', 'Rexo', 'Boreal', 'Chispa'];
+    const brSkins: CharacterSkinId[] = ['solar', 'neon', 'shadow', 'emerald', 'original', 'solar', 'neon'];
+    const slots: PlayerRosterSlot[] = [
+      {
+        id: 'p1',
+        controlSlot: 'local1',
+        team: 'none',
+        characterId: p1CharacterId,
+        name: 'J1 (Tú)',
+        cornerIndex: 0,
+      },
+    ];
+    for (let i = 0; i < 7; i++) {
+      const cid = allChars[(i + 1) % allChars.length] ?? 'ignis';
+      slots.push({
+        id: `p${i + 2}`,
+        controlSlot: 'ai',
+        team: 'none',
+        characterId: cid,
+        skinId: brSkins[i % brSkins.length],
+        name: `${brNames[i] ?? characterName(cid)}`,
+        cornerIndex: i + 1,
+      });
+    }
+    return slots;
   }
 
   if (mode === 'teams2v2') {
@@ -802,6 +1008,26 @@ export function isBombTelegraphVisibleTo(
     return bomb.ownerTeam === viewer.team;
   }
   return !bomb.ownerPlayerId;
+}
+
+/**
+ * Returns true when an observer (human viewer, allied bot, or allied turret)
+ * owns or is allied with a decoy_clone trap and should see it as a ragdoll
+ * and ignore it — even if friendlyFire is enabled.
+ */
+export function isDecoyTrapFriendlyToObserver(
+  mode: GameModeId,
+  observer: Pick<PlayerState, 'id' | 'team'>,
+  trap: { ownerPlayerId?: string; ownerTeam?: TeamId }
+): boolean {
+  if (!trap.ownerPlayerId) return false;
+  if (observer.id && trap.ownerPlayerId === observer.id) return true;
+  if (mode === 'coop') return true;
+  const def = getGameModeDef(mode);
+  if (def.hasTeams && observer.team && observer.team !== 'none') {
+    return trap.ownerTeam === observer.team;
+  }
+  return false;
 }
 
 /** Clamps the resulting score at >= 0 instead of dropping negative penalties like -25 self-KO. */

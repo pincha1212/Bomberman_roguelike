@@ -56,6 +56,8 @@ import {
   type WallThemeId,
 } from './types';
 
+import { isValidPressureTrapKind } from './trapCatalog';
+
 export interface CustomConveyorTile {
   gx: number;
   gy: number;
@@ -67,6 +69,7 @@ export interface CustomTrapTile {
   gx: number;
   gy: number;
   kind: PressureTrapKind;
+  dir?: Direction;
 }
 import {
   MAP_GENERATION_STYLES,
@@ -3074,12 +3077,19 @@ export function normalizeCustomMapData(value: unknown): CustomMapData | null {
             gy > 0 &&
             gx < width - 1 &&
             gy < height - 1 &&
-            (kind === 'spikes' || kind === 'frost' || kind === 'boost') &&
+            isValidPressureTrapKind(kind) &&
             tiles[gy]?.[gx] === TileType.EMPTY &&
             !voidMask[gy]?.[gx]
           );
         })
-        .map((m) => ({ gx: m.gx, gy: m.gy, kind: m.kind }))
+        .map((m) => ({
+          gx: m.gx,
+          gy: m.gy,
+          kind: m.kind,
+          ...(m.dir === 'up' || m.dir === 'down' || m.dir === 'left' || m.dir === 'right'
+            ? { dir: m.dir }
+            : {}),
+        }))
     : [];
   const defaultRules = normalizeMatchRuleset((c as { defaultRules?: unknown }).defaultRules);
 
@@ -3517,12 +3527,16 @@ export function applyMapEditorCellAction(
       return { next: null, notice: 'Las placas y trampas solo van en casillas vacías.' };
     }
     const kind: PressureTrapKind = opts.selectedTrapKind ?? 'boost';
+    const dir: Direction | undefined =
+      kind === 'push_plate' || kind === 'turret'
+        ? opts.selectedConveyorDir ?? (rotation === 0 ? 'up' : rotation === 1 ? 'right' : rotation === 2 ? 'down' : 'left')
+        : undefined;
     const prevTraps = current.traps ?? [];
     const existing = prevTraps.find((t) => t.gx === x && t.gy === y);
-    if (existing && existing.kind === kind) return { next: null };
+    if (existing && existing.kind === kind && existing.dir === dir) return { next: null };
     const nextTraps: CustomTrapTile[] = [
       ...prevTraps.filter((t) => !(t.gx === x && t.gy === y)),
-      { gx: x, gy: y, kind },
+      dir ? { gx: x, gy: y, kind, dir } : { gx: x, gy: y, kind },
     ];
     const nextBelts = (current.conveyors ?? []).filter((b) => !(b.gx === x && b.gy === y));
     return {

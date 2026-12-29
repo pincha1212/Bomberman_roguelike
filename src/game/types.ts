@@ -49,6 +49,14 @@ export interface PetState {
   dangerAlert: boolean;
   abilityFlashMs: number;
   hurtDefeatMs?: number;
+  brTransportOnly?: boolean;
+  staminaMs?: number;
+  maxStaminaMs?: number;
+  fleeing?: boolean;
+  fleeTimerMs?: number;
+  maxFleeTimerMs?: number;
+  hp?: number;
+  maxHp?: number;
 }
 
 export interface SonarPing {
@@ -180,7 +188,29 @@ export type CharacterId = 'classic' | 'ignis' | 'volt' | 'titan';
 
 export type CharacterSkinId = 'original' | 'solar' | 'neon' | 'shadow' | 'emerald';
 
-export type GameModeId = 'roguelike' | 'ffa' | 'teams2v2' | 'coop' | 'survival';
+export type GameModeId = 'roguelike' | 'ffa' | 'teams2v2' | 'coop' | 'survival' | 'battleroyale' | 'ctf4v4';
+
+export type CtfClassId = 'runner' | 'artillery' | 'sapper' | 'sentinel' | 'tactician';
+
+export type CtfMapLayoutId = 'auto' | 'lanes' | 'fortress' | 'bridge' | 'labyrinth' | 'arena_blitz';
+
+export type CtfFlagStatus = 'at_base' | 'carried' | 'dropped';
+
+export interface CtfFlagState {
+  team: 'alpha' | 'beta';
+  baseGx: number;
+  baseGy: number;
+  gx: number;
+  gy: number;
+  status: CtfFlagStatus;
+  carrierPlayerId: string | null;
+  droppedTimerMs: number;
+}
+
+export interface CtfRenderState {
+  bases: { alpha: GridPoint; beta: GridPoint };
+  flags: { alpha: CtfFlagState; beta: CtfFlagState };
+}
 
 export type TeamId = 'alpha' | 'beta' | 'none';
 
@@ -216,15 +246,26 @@ export interface PlayerState {
   controlSlot?: PlayerControlSlot;
   isBot?: boolean;
   livesLeft?: number;
+  maxLives?: number;
   score?: number;
   kills?: number;
   deaths?: number;
   isDead?: boolean;
   isDowned?: boolean;
   reviveProgressMs?: number;
+  respawnTimerMs?: number;
+  ctfClassId?: CtfClassId;
+  ctfCaptures?: number;
+  ctfReturns?: number;
   spawnCornerIndex?: number;
+  eliminationOrder?: number;
+  eliminatedAtMs?: number;
+  stormDamageAccumMs?: number;
   tempBuffs?: TempBuffState[];
   botCooldownMs?: number;
+  botMinecartCooldownMs?: number;
+  botAmbushHoldMs?: number;
+  botAmbushCooldownMs?: number;
   botTurnCommitMs?: number;
   botPersonality?: BotPersonalityId;
   botRecentTiles?: string[];
@@ -233,6 +274,8 @@ export interface PlayerState {
   botLastTileKey?: string;
   botNoProgressMs?: number;
   botLoopRecoveryMs?: number;
+  botDangerDelayMs?: number;
+  botWasInDanger?: boolean;
   botObjective?: {
     gx: number;
     gy: number;
@@ -288,6 +331,17 @@ export interface PlayerState {
   activeBombVariant?: BombVariantId;
   bombStock?: BombStockMap;
   ridingMinecartId?: string | null;
+  snaredTimerMs?: number;
+  silencedTimerMs?: number;
+  iceSlideDir?: Direction | null;
+  crumbleFallTimerMs?: number;
+  crumbleSlowTimerMs?: number;
+  fogDebuffMs?: number;
+  trapPortalCooldownMs?: number;
+  trapImmunityMs?: number;
+  equippedTrapKind?: PressureTrapKind;
+  equippedTrapCharges?: number;
+  equippedTrapMaxCharges?: number;
 }
 
 export interface BombEntity {
@@ -324,6 +378,7 @@ export interface BombEntity {
   lastTickStage?: number;
   conveyorCarryDir?: Direction | null;
   geyserBoosted?: boolean;
+  portalTeleported?: boolean;
 }
 
 export interface ExplosionCell {
@@ -404,6 +459,8 @@ export interface EnemyEntity {
   alertTimerMs?: number;
   lastKnownPlayerTile?: GridPoint | null;
   isPhasingWall?: boolean;
+  snaredTimerMs?: number;
+  trapPortalCooldownMs?: number;
 }
 
 export type BossAiState = 'stalk' | 'windup' | 'chase' | 'lunge' | 'recover';
@@ -501,7 +558,24 @@ export interface ConveyorBelt {
   speedPxPerSec: number;
 }
 
-export type PressureTrapKind = 'spikes' | 'frost' | 'boost';
+export type PressureTrapKind =
+  | 'spikes'
+  | 'frost'
+  | 'boost'
+  | 'crumble_floor'
+  | 'push_plate'
+  | 'shock_tile'
+  | 'gravity_well'
+  | 'turntable'
+  | 'swap_portal'
+  | 'ice_slide'
+  | 'fog_emitter'
+  | 'turret'
+  | 'magnet_field'
+  | 'snare_vines'
+  | 'decoy_clone'
+  | 'silence_field'
+  | 'rift_portal';
 
 export type PressureTrapPhase = 'armed' | 'warning' | 'triggered' | 'cooldown';
 
@@ -514,6 +588,39 @@ export interface PressureTrap {
   phase: PressureTrapPhase;
   timerMs: number;
   hitEntityIds?: Set<string>;
+  dir?: Direction;
+  linkedId?: string;
+  cycleOffsetMs?: number;
+  destroyed?: boolean;
+  x?: number;
+  y?: number;
+  originGx?: number;
+  originGy?: number;
+  activeState?: boolean;
+  ownerPlayerId?: string;
+  ownerTeam?: TeamId;
+  isPlayerDeployed?: boolean;
+  /** Disguise copied from an enemy bomberman for decoy_clone traps. */
+  decoyCharacterId?: CharacterId;
+  decoySkinId?: CharacterSkinId;
+  decoyTeam?: TeamId;
+  decoyName?: string;
+  decoyControlSlot?: PlayerControlSlot;
+  decoyWalkCycle?: number;
+  decoyTurnMs?: number;
+  decoyPauseMs?: number;
+  decoyIsMoving?: boolean;
+}
+
+export interface TrapProjectileEntity {
+  id: string;
+  floorLevel?: FloorLevel;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  ownerTrapId: string;
+  lifeMs: number;
 }
 
 export type RailKind = 'straight' | 'curve' | 'fork' | 'ramp' | 'aerial' | 'boost';
@@ -625,6 +732,8 @@ export interface HudSnapshot {
   blocksBroken: number;
   health: number;
   maxHealth: number;
+  livesLeft: number;
+  maxLives: number;
   hasShield: boolean;
   dashEnergy: number;
   bombsAvailable: number;
@@ -651,6 +760,11 @@ export interface HudSnapshot {
     recoverySecondsLeft: number;
     recoveryPct: number;
     dangerAlert: boolean;
+    brTransportOnly?: boolean;
+    fleeing?: boolean;
+    staminaPct?: number;
+    hp?: number;
+    maxHp?: number;
   } | null;
   canKick: boolean;
   capabilities: CapabilityId[];
@@ -681,6 +795,9 @@ export interface HudSnapshot {
   activeBombVariant: BombVariantId;
   bombStock: BombStockMap;
   activeRemoteCount: number;
+  equippedTrapKind?: PressureTrapKind;
+  equippedTrapCharges?: number;
+  equippedTrapMaxCharges?: number;
   gameMode: GameModeId;
   characterId: CharacterId;
   skinId?: CharacterSkinId;
@@ -715,20 +832,97 @@ export interface HudSnapshot {
     elevation: 0 | 1;
   } | null;
   onRailForMinecartMount?: boolean;
+  battleRoyale?: BattleRoyaleHudSnapshot | null;
+  ctf?: CtfHudSnapshot | null;
+}
+
+export interface CtfHudSnapshot {
+  targetCaptures: number;
+  captures: { alpha: number; beta: number };
+  flags: {
+    alpha: { status: CtfFlagStatus; carrierName: string | null; gx: number; gy: number; autoReturnSec: number };
+    beta: { status: CtfFlagStatus; carrierName: string | null; gx: number; gy: number; autoReturnSec: number };
+  };
+  playerClassId: CtfClassId;
+  respawnTimerMs: number;
+  playerCarryingFlag: boolean;
+  mapLabel?: string;
+}
+
+export type BrEventKind =
+  | 'meteor_shower'
+  | 'golden_chest'
+  | 'bomb_frenzy'
+  | 'dense_fog'
+  | 'supply_rain';
+
+export interface BrKillFeedSnapshot {
+  id: number;
+  attacker: string;
+  victim: string;
+  cause: 'bomb' | 'storm' | 'meteor' | 'collapse' | 'other';
+  remainingMs: number;
+  isLocalVictim?: boolean;
+  isLocalAttacker?: boolean;
+}
+
+export interface BattleRoyaleHudSnapshot {
+  aliveCount: number;
+  totalCount: number;
+  stormPhase: number;
+  maxStormPhases: number;
+  stormState: 'waiting' | 'shrinking' | 'collapsed';
+  stormTimerSec: number;
+  inStorm: boolean;
+  collapseActive: boolean;
+  activeEvent: {
+    kind: BrEventKind;
+    label: string;
+    detail: string;
+    remainingSec: number;
+    color: string;
+  } | null;
+  nextAirdropSec: number;
+  killFeed: BrKillFeedSnapshot[];
+  spectator: {
+    active: boolean;
+    targetId: string | null;
+    targetName: string;
+    targetCharacterId: CharacterId;
+    targetKills: number;
+    targetHealth: number;
+    targetMaxHealth: number;
+    localRank: number;
+    eliminatedBy: string;
+  } | null;
+  compass?: {
+    angleDeg: number;
+    distanceTiles: number;
+    insideSafe: boolean;
+    nearEdge: boolean;
+  };
+  localStealth?: 'exposed' | 'rustling' | 'hidden';
+  startCountdownSec: number;
 }
 
 export interface MatchStanding {
   id: string;
   name: string;
   characterId: CharacterId;
+  skinId?: CharacterSkinId;
   team: TeamId;
   score: number;
   kills: number;
   deaths: number;
   rank: number;
+  survivedMs?: number;
+  eliminated?: boolean;
+  ctfClassId?: CtfClassId;
+  ctfCaptures?: number;
+  ctfReturns?: number;
 }
 
-export type MatchSessionKind = 'adventure' | 'custom_map' | 'editor_test' | 'survival' | 'pvp';
+export type MatchSessionKind = 'adventure' | 'custom_map' | 'editor_test' | 'survival' | 'pvp' | 'battleroyale' | 'ctf';
 
 export interface GameSummary {
   score: number;
@@ -750,4 +944,10 @@ export interface GameSummary {
   bestSurvivalWave?: number;
   winnerLabel?: string;
   standings?: MatchStanding[];
+  placement?: number;
+  totalPlayers?: number;
+  supplyDropsOpened?: number;
+  eventsSurvived?: number;
+  ctfCaptures?: { alpha: number; beta: number };
+  ctfTargetCaptures?: number;
 }

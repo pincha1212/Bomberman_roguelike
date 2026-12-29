@@ -9,6 +9,12 @@ import {
   TILE_SIZE,
   TileType,
 } from './types';
+import {
+  ActivePressureTrapKind,
+  NEW_TACTICAL_TRAP_KINDS,
+  PRESSURE_TRAP_META,
+  getTrapMetaSafe,
+} from './trapCatalog';
 
 export const CONVEYOR_SPEED_DEFAULT = 112;
 export const CONVEYOR_ENTITY_SPEED_MULT = 0.62;
@@ -116,6 +122,12 @@ export function generateArenaMechanics(params: {
   const isNearSpawn = (x: number, y: number, minDist: number) =>
     spawnPoints.some((sp) => Math.abs(x - sp.x) + Math.abs(y - sp.y) < minDist);
 
+  const isChokePoint = (x: number, y: number) => {
+    const wallLR = tiles[y]?.[x - 1] === TileType.WALL && tiles[y]?.[x + 1] === TileType.WALL;
+    const wallUD = tiles[y - 1]?.[x] === TileType.WALL && tiles[y + 1]?.[x] === TileType.WALL;
+    return wallLR || wallUD;
+  };
+
   const isOpen = (x: number, y: number) =>
     x > 0 &&
     y > 0 &&
@@ -123,7 +135,7 @@ export function generateArenaMechanics(params: {
     y < height - 1 &&
     tiles[y]?.[x] === TileType.EMPTY &&
     !occupied.has(`${x},${y}`) &&
-    !isNearSpawn(x, y, 3);
+    !isNearSpawn(x, y, 4);
 
   const dirs: Direction[] = ['right', 'left', 'down', 'up'];
   const targetBeltRuns = isBoss ? 2 : Math.min(3, 1 + Math.floor(level / 2));
@@ -167,12 +179,17 @@ export function generateArenaMechanics(params: {
     }
   }
 
-  // Place telegraphed spike/frost pressure traps in open lanes
-  const targetTraps = isBoss ? 3 : Math.min(5, 2 + Math.floor(level / 2));
+  // Place telegraphed legacy + 20 tactical traps in open lanes (skip narrow bottlenecks for fairness)
+  const isLargeArena = width >= 25 || height >= 25;
+  const targetTraps = isLargeArena
+    ? Math.min(18, Math.max(10, Math.floor((width * height) / 68)))
+    : isBoss
+      ? 4
+      : Math.min(6, 2 + Math.floor(level / 2));
   const candidates: GridPoint[] = [];
   for (let y = 2; y < height - 2; y++) {
     for (let x = 2; x < width - 2; x++) {
-      if (isOpen(x, y)) {
+      if (isOpen(x, y) && !isChokePoint(x, y)) {
         candidates.push({ x, y });
       }
     }
@@ -185,24 +202,80 @@ export function generateArenaMechanics(params: {
     candidates[j] = tmp;
   }
 
+  const minSpacing = isLargeArena ? 4 : 3;
+  const pickOpenDir = (gx: number, gy: number): Direction => {
+    const order: Direction[] = ['right', 'left', 'down', 'up'];
+    const scored = order
+      .map((d) => {
+        const v = directionToVector(d);
+        let run = 0;
+        for (let step = 1; step <= 4; step++) {
+          const tx = gx + v.dx * step;
+          const ty = gy + v.dy * step;
+          if (tiles[ty]?.[tx] === TileType.EMPTY) run++;
+          else break;
+        }
+        return { d, run };
+      })
+      .sort((a, b) => b.run - a.run);
+    return scored[0]?.d ?? order[rng.int(0, 3)];
+  };
+
+  // Shuffled bag so every level/mode gets varied traps from the full 20-trap pool
+  const newBag = [...NEW_TACTICAL_TRAP_KINDS];
+  for (let i = newBag.length - 1; i > 0; i--) {
+    const j = rng.int(0, i);
+    const tmp = newBag[i];
+    newBag[i] = newBag[j];
+    newBag[j] = tmp;
+  }
+  let bagIdx = 0;
+  let pendingSwapPortal: PressureTrap | null = null;
+
   for (const pt of candidates) {
     if (traps.length >= targetTraps) break;
-    // Keep traps spaced at least 2 tiles apart so players always have clean detours
-    const tooClose = traps.some((t) => Math.abs(t.gx - pt.x) + Math.abs(t.gy - pt.y) < 3);
+    const tooClose = traps.some((t) => Math.abs(t.gx - pt.x) + Math.abs(t.gy - pt.y) < minSpacing);
     if (tooClose) continue;
-    const rollKind = rng.next();
-    const kind: PressureTrapKind =
-      rollKind < 0.42 ? 'spikes' : rollKind < 0.75 ? 'frost' : 'boost';
-    traps.push({
-      id: `trap-${level}-${traps.length}`,
+
+    let kind: ActivePressureTrapKind;
+    if (pendingSwapPortal) {
+      kind = 'swap_portal';
+    } else {
+      const rollKind = rng.next();
+      if (rollKind < 0.3) {
+        kind = rollKind < 0.1 ? 'frost' : rollKind < 0.2 ? 'spikes' : 'boost';
+      } else {
+        kind = newBag[bagIdx % newBag.length];
+        bagIdx += 1;
+      }
+    }
+
+    const meta = PRESSURE_TRAP_META[kind];
+    const id = `trap-${level}-${traps.length}`;
+    const trap: PressureTrap = {
+      id,
       floorLevel: 0,
       gx: pt.x,
       gy: pt.y,
       kind,
       phase: 'armed',
-      timerMs: 0,
+      timerMs: meta.periodic ? rng.int(0, Math.max(400, meta.cooldownMs - 200)) : 0,
       hitEntityIds: new Set<string>(),
-    });
+      ...(meta.directional ? { dir: pickOpenDir(pt.x, pt.y) } : {}),
+      ...(kind === 'gravity_well' ? { activeState: rng.next() > 0.5 } : {}),
+    };
+
+    if (kind === 'swap_portal') {
+      if (pendingSwapPortal) {
+        trap.linkedId = pendingSwapPortal.id;
+        pendingSwapPortal.linkedId = trap.id;
+        pendingSwapPortal = null;
+      } else {
+        pendingSwapPortal = trap;
+      }
+    }
+
+    traps.push(trap);
     occupied.add(`${pt.x},${pt.y}`);
   }
 
@@ -649,11 +722,15 @@ export function stepPressureTrap(
     cooledDown: false,
   };
   if (dtMs <= 0) return events;
+  const meta = getTrapMetaSafe(trap.kind);
+  const warningMs = meta?.telegraphMs ?? TRAP_WARNING_MS;
+  const triggeredMs = meta?.activeMs ?? TRAP_TRIGGERED_MS;
+  const cooldownMs = meta?.cooldownMs ?? TRAP_COOLDOWN_MS;
 
   if (trap.phase === 'armed') {
     if (hasTriggerWeight) {
       trap.phase = 'warning';
-      trap.timerMs = TRAP_WARNING_MS;
+      trap.timerMs = warningMs;
       trap.hitEntityIds?.clear();
       events.enteredWarning = true;
     }
@@ -665,7 +742,7 @@ export function stepPressureTrap(
   if (trap.phase === 'warning') {
     if (trap.timerMs <= 0) {
       trap.phase = 'triggered';
-      trap.timerMs = TRAP_TRIGGERED_MS;
+      trap.timerMs = triggeredMs;
       events.triggeredNow = true;
     }
     return events;
@@ -674,7 +751,7 @@ export function stepPressureTrap(
   if (trap.phase === 'triggered') {
     if (trap.timerMs <= 0) {
       trap.phase = 'cooldown';
-      trap.timerMs = TRAP_COOLDOWN_MS;
+      trap.timerMs = cooldownMs;
     }
     return events;
   }

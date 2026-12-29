@@ -5,6 +5,7 @@ import {
   computeBeastAnimFrame,
   computeDefeatPose,
   computeMountTransitionPose,
+  computePlayerDeathSequence,
   createMountTransitionState,
   ENEMY_DEFEAT_DURATION_MS,
   PLAYER_DEFEAT_DURATION_MS,
@@ -114,4 +115,31 @@ test('mount and dismount transitions arc smoothly and clear cleanly after durati
   const dPose = computeMountTransitionPose(dMid);
   assert.ok(dPose.heroOffsetX > 0, 'Dismounting left hops hero clear to the right side');
   assert.ok(dPose.heroLiftPx > 18);
+});
+
+test('computePlayerDeathSequence cycles through shock, slump, koFlat, and ghost rise cleanly', () => {
+  const s = computePlayerDeathSequence(0.1);
+  assert.equal(s.bodyFrame, 'shock');
+  assert.ok(s.bodyOffsetY < 0, 'Shock frame hops upward in recoil');
+  assert.equal(s.ghostAlpha, 0);
+
+  const sl = computePlayerDeathSequence(0.36);
+  assert.equal(sl.bodyFrame, 'slump');
+  assert.equal(sl.showDustRing, true);
+  assert.equal(sl.ghostAlpha, 0);
+
+  const flat = computePlayerDeathSequence(0.6);
+  assert.equal(flat.bodyFrame, 'koFlat');
+  assert.equal(flat.showDizzyStars, true);
+  assert.ok(flat.bodyScaleX > 1, 'Flattened KO squashes wide');
+
+  const ghost = computePlayerDeathSequence(0.82);
+  assert.equal(ghost.bodyFrame, 'koFlat');
+  assert.ok(ghost.ghostAlpha > 0.5, 'Ghost spirit emerges clearly');
+  assert.ok(ghost.ghostOffsetY < -18, 'Ghost floats upward');
+  assert.equal(ghost.showSmokePuff, true);
+
+  const end = computePlayerDeathSequence(1.0);
+  assert.equal(end.bodyAlpha, 0);
+  assert.equal(end.ghostAlpha, 0);
 });

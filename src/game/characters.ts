@@ -1,4 +1,4 @@
-import { BombVariantId, CharacterId } from './types';
+import { BombVariantId, CharacterId, PressureTrapKind } from './types';
 
 export type CharacterCrestStyle = 'antenna' | 'flame' | 'visor' | 'crown';
 
@@ -33,6 +33,7 @@ export interface CharacterDef {
   crestStyle: CharacterCrestStyle;
   palette: CharacterPalette;
   stats: CharacterStatsModifier;
+  signatureTrap: PressureTrapKind;
 }
 
 export const CHARACTER_ORDER: readonly CharacterId[] = [
@@ -69,6 +70,7 @@ export const CHARACTER_ROSTER: Record<CharacterId, CharacterDef> = {
       visionLevel: 0,
       fuseMultiplier: 1.0,
     },
+    signatureTrap: 'push_plate',
   },
   ignis: {
     id: 'ignis',
@@ -96,6 +98,7 @@ export const CHARACTER_ROSTER: Record<CharacterId, CharacterDef> = {
       visionLevel: 0,
       fuseMultiplier: 1.0,
     },
+    signatureTrap: 'boost',
   },
   volt: {
     id: 'volt',
@@ -123,6 +126,7 @@ export const CHARACTER_ROSTER: Record<CharacterId, CharacterDef> = {
       visionLevel: 0,
       fuseMultiplier: 1.0,
     },
+    signatureTrap: 'shock_tile',
   },
   titan: {
     id: 'titan',
@@ -150,6 +154,7 @@ export const CHARACTER_ROSTER: Record<CharacterId, CharacterDef> = {
       visionLevel: 0,
       fuseMultiplier: 1.0,
     },
+    signatureTrap: 'snare_vines',
   },
 };
 

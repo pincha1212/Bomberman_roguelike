@@ -264,6 +264,10 @@ export interface PlayerState {
   tempBuffs?: TempBuffState[];
   botCooldownMs?: number;
   botMinecartCooldownMs?: number;
+  botMinecartElapsedMs?: number;
+  botMinecartBestDist?: number;
+  botMinecartStallMs?: number;
+  botMinecartRecentTiles?: string[];
   botAmbushHoldMs?: number;
   botAmbushCooldownMs?: number;
   botTurnCommitMs?: number;
@@ -322,6 +326,9 @@ export interface PlayerState {
   carryingBombId: string | null;
   actionAnim?: PlayerActionAnimState | null;
   mountTransition?: import('./entityAnims').MountTransitionState | null;
+  wallBump?: import('./entityAnims').WallBumpState | null;
+  wallBumpLockedDir?: Direction | null;
+  wallBumpCooldownMs?: number;
   defeatTimerMs?: number;
   defeatDurationMs?: number;
   skullCurse?: import('./classicMechanics').SkullCurseState | null;
@@ -575,9 +582,20 @@ export type PressureTrapKind =
   | 'snare_vines'
   | 'decoy_clone'
   | 'silence_field'
-  | 'rift_portal';
+  | 'rift_portal'
+  | 'spell_mage';
 
 export type PressureTrapPhase = 'armed' | 'warning' | 'triggered' | 'cooldown';
+
+export type SpellMageAnimState =
+  | 'idle'
+  | 'walk'
+  | 'read'
+  | 'telegraph'
+  | 'cast'
+  | 'recoil'
+  | 'dying'
+  | 'dead';
 
 export interface PressureTrap {
   id: string;
@@ -600,6 +618,21 @@ export interface PressureTrap {
   ownerPlayerId?: string;
   ownerTeam?: TeamId;
   isPlayerDeployed?: boolean;
+  /** Initial spell assigned to a spell_mage board trap (cast randomly nearby). */
+  mageSpellKind?: PressureTrapKind;
+  /** Parent spell_mage trap ID if this zone was temporarily conjured by a mage. */
+  ephemeralFromMageId?: string;
+  /** Remaining lifetime in ms for temporary mage-conjured spell zones. */
+  ephemeralTtlMs?: number;
+  /** When true, monsters ignore this trap/spell and are immune to its effects. */
+  mageAlliedToMonsters?: boolean;
+  /** Lightweight visual animation state for the Bomberman-style spell mage. */
+  mageAnimState?: SpellMageAnimState;
+  mageAnimTimerMs?: number;
+  mageCastDir?: Direction;
+  magePendingTarget?: GridPoint;
+  mageDeathTimerMs?: number;
+  mageRecoilVariant?: 0 | 1 | 2;
   /** Disguise copied from an enemy bomberman for decoy_clone traps. */
   decoyCharacterId?: CharacterId;
   decoySkinId?: CharacterSkinId;

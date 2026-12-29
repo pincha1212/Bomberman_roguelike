@@ -6,12 +6,17 @@ import {
   computeDefeatPose,
   computeMountTransitionPose,
   computePlayerDeathSequence,
+  computeWallBumpPose,
   createMountTransitionState,
+  createWallBumpState,
   ENEMY_DEFEAT_DURATION_MS,
+  evaluateWallBumpOnMove,
   PLAYER_DEFEAT_DURATION_MS,
   stepMountTransitionState,
+  stepWallBumpState,
+  WALL_BUMP_BOT_COOLDOWN_MS,
 } from './entityAnims';
-import type { EnemyTypeId, PetVariantId } from './types';
+import type { Direction, EnemyTypeId, PetVariantId } from './types';
 
 test('computeDefeatPose produces readable multi-stage animations for players, bosses, pets, and every enemy type', () => {
   // Player hops then lands flat on back before fading with rising ghost puff
@@ -143,3 +148,172 @@ test('computePlayerDeathSequence cycles through shock, slump, koFlat, and ghost 
   assert.equal(end.bodyAlpha, 0);
   assert.equal(end.ghostAlpha, 0);
 });
+
+test('computeWallBumpPose cycles cleanly through impact, compression, and recovery in every direction', () => {
+  const directions: Direction[] = ['up', 'down', 'left', 'right'];
+  for (const dir of directions) {
+    const bump = createWallBumpState(dir, false);
+    const pImpact = computeWallBumpPose({ ...bump, timerMs: bump.durationMs * 0.85 });
+    const pCompress = computeWallBumpPose({ ...bump, timerMs: bump.durationMs * 0.6 });
+    const pRecover = computeWallBumpPose({ ...bump, timerMs: bump.durationMs * 0.2 });
+    const pEnd = computeWallBumpPose({ ...bump, timerMs: 0 });
+
+    assert.equal(pImpact.phase, 'impact');
+    assert.equal(pCompress.phase, 'compress');
+    assert.equal(pRecover.phase, 'recover');
+
+    if (dir === 'right') {
+      assert.ok(pImpact.offsetX > 0 && pImpact.rotRad > 0);
+      assert.ok(pCompress.scaleX < 1 && pCompress.scaleY > 1);
+      assert.ok(pImpact.riderExtraRotRad > 0);
+    } else if (dir === 'left') {
+      assert.ok(pImpact.offsetX < 0 && pImpact.rotRad < 0);
+      assert.ok(pCompress.scaleX < 1 && pCompress.scaleY > 1);
+    } else if (dir === 'up') {
+      assert.ok(pImpact.offsetY < 0);
+      assert.ok(pCompress.scaleY < 1 && pCompress.scaleX > 1);
+    } else {
+      assert.ok(pImpact.offsetY > 0);
+      assert.ok(pCompress.scaleY < 1 && pCompress.scaleX > 1);
+    }
+
+    assert.ok(Math.abs(pRecover.offsetX) < Math.abs(pImpact.offsetX) || dir === 'up' || dir === 'down');
+    assert.equal(pEnd.offsetX, 0);
+    assert.equal(pEnd.offsetY, 0);
+    assert.equal(pEnd.scaleX, 1);
+    assert.equal(pEnd.scaleY, 1);
+    assert.equal(pEnd.rotRad, 0);
+    assert.equal(stepWallBumpState(bump, bump.durationMs), null);
+  }
+
+  // Dash impact produces noticeably stronger compression/lean than walking
+  const walkBump = createWallBumpState('right', false);
+  const dashBump = createWallBumpState('right', true);
+  const walkComp = computeWallBumpPose({ ...walkBump, timerMs: walkBump.durationMs * 0.6 });
+  const dashComp = computeWallBumpPose({ ...dashBump, timerMs: dashBump.durationMs * 0.6 });
+  assert.ok(dashComp.scaleX < walkComp.scaleX, 'Dash bump compresses more deeply');
+});
+
+test('evaluateWallBumpOnMove fires once per flat stop, ignores corner slides/kicks, and blocks held loops', () => {
+  // Initial flat wall impact
+  const first = evaluateWallBumpOnMove({
+    wallBump: null,
+    lockedDir: null,
+    cooldownMs: 0,
+    intendedDir: 'right',
+    moved: false,
+    slidCorner: false,
+    didKickBomb: false,
+    isDashing: false,
+    isBot: false,
+    canTrigger: true,
+  });
+  assert.equal(first.triggered, true);
+  assert.equal(first.wallBump?.dir, 'right');
+  assert.equal(first.lockedDir, 'right');
+
+  // Holding movement into the same wall does not re-trigger
+  const held = evaluateWallBumpOnMove({
+    wallBump: null,
+    lockedDir: first.lockedDir,
+    cooldownMs: first.cooldownMs,
+    intendedDir: 'right',
+    moved: false,
+    slidCorner: false,
+    didKickBomb: false,
+    isDashing: false,
+    isBot: false,
+    canTrigger: true,
+  });
+  assert.equal(held.triggered, false);
+  assert.equal(held.wallBump, null);
+
+  // Corner-assisted slide or bomb kick never triggers a wall bump
+  const slid = evaluateWallBumpOnMove({
+    wallBump: null,
+    lockedDir: null,
+    cooldownMs: 0,
+    intendedDir: 'right',
+    moved: true,
+    slidCorner: true,
+    didKickBomb: false,
+    isDashing: false,
+    isBot: false,
+    canTrigger: true,
+  });
+  assert.equal(slid.triggered, false);
+
+  const kicked = evaluateWallBumpOnMove({
+    wallBump: null,
+    lockedDir: null,
+    cooldownMs: 0,
+    intendedDir: 'right',
+    moved: false,
+    slidCorner: false,
+    didKickBomb: true,
+    isDashing: false,
+    isBot: false,
+    canTrigger: true,
+  });
+  assert.equal(kicked.triggered, false);
+
+  // Releasing movement unlocks the direction so pressing again triggers cleanly
+  const released = evaluateWallBumpOnMove({
+    wallBump: null,
+    lockedDir: held.lockedDir,
+    cooldownMs: 0,
+    intendedDir: null,
+    moved: false,
+    slidCorner: false,
+    didKickBomb: false,
+    isDashing: false,
+    isBot: false,
+    canTrigger: true,
+  });
+  assert.equal(released.lockedDir, null);
+
+  const repressed = evaluateWallBumpOnMove({
+    wallBump: null,
+    lockedDir: released.lockedDir,
+    cooldownMs: 0,
+    intendedDir: 'right',
+    moved: false,
+    slidCorner: false,
+    didKickBomb: false,
+    isDashing: false,
+    isBot: false,
+    canTrigger: true,
+  });
+  assert.equal(repressed.triggered, true);
+
+  // Bot cooldown blocks rapid flickering across adjacent walls
+  const botFirst = evaluateWallBumpOnMove({
+    wallBump: null,
+    lockedDir: null,
+    cooldownMs: 0,
+    intendedDir: 'up',
+    moved: false,
+    slidCorner: false,
+    didKickBomb: false,
+    isDashing: false,
+    isBot: true,
+    canTrigger: true,
+  });
+  assert.equal(botFirst.triggered, true);
+  assert.equal(botFirst.cooldownMs, WALL_BUMP_BOT_COOLDOWN_MS);
+
+  const botFlicker = evaluateWallBumpOnMove({
+    wallBump: botFirst.wallBump,
+    lockedDir: botFirst.lockedDir,
+    cooldownMs: 60,
+    intendedDir: 'left',
+    moved: false,
+    slidCorner: false,
+    didKickBomb: false,
+    isDashing: false,
+    isBot: true,
+    canTrigger: true,
+  });
+  assert.equal(botFlicker.triggered, false);
+});
+

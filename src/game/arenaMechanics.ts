@@ -11,6 +11,7 @@ import {
 } from './types';
 import {
   ActivePressureTrapKind,
+  MAGE_SPELL_KINDS,
   NEW_TACTICAL_TRAP_KINDS,
   PRESSURE_TRAP_META,
   getTrapMetaSafe,
@@ -231,6 +232,8 @@ export function generateArenaMechanics(params: {
   }
   let bagIdx = 0;
   let pendingSwapPortal: PressureTrap | null = null;
+  let mageCount = 0;
+  const maxMages = isLargeArena ? 2 : 1;
 
   for (const pt of candidates) {
     if (traps.length >= targetTraps) break;
@@ -245,8 +248,13 @@ export function generateArenaMechanics(params: {
       if (rollKind < 0.3) {
         kind = rollKind < 0.1 ? 'frost' : rollKind < 0.2 ? 'spikes' : 'boost';
       } else {
-        kind = newBag[bagIdx % newBag.length];
+        let picked = newBag[bagIdx % newBag.length];
         bagIdx += 1;
+        if (picked === 'spell_mage' && mageCount >= maxMages) {
+          picked = newBag[bagIdx % newBag.length];
+          bagIdx += 1;
+        }
+        kind = picked;
       }
     }
 
@@ -259,11 +267,25 @@ export function generateArenaMechanics(params: {
       gy: pt.y,
       kind,
       phase: 'armed',
-      timerMs: meta.periodic ? rng.int(0, Math.max(400, meta.cooldownMs - 200)) : 0,
+      timerMs:
+        kind === 'spell_mage'
+          ? rng.int(1200, Math.max(1500, meta.cooldownMs - 200))
+          : meta.periodic
+            ? rng.int(0, Math.max(400, meta.cooldownMs - 200))
+            : 0,
       hitEntityIds: new Set<string>(),
       ...(meta.directional ? { dir: pickOpenDir(pt.x, pt.y) } : {}),
       ...(kind === 'gravity_well' ? { activeState: rng.next() > 0.5 } : {}),
+      ...(kind === 'spell_mage'
+        ? {
+            mageSpellKind: MAGE_SPELL_KINDS[rng.int(0, MAGE_SPELL_KINDS.length - 1)],
+            mageAlliedToMonsters: true,
+          }
+        : {}),
     };
+    if (kind === 'spell_mage') {
+      mageCount += 1;
+    }
 
     if (kind === 'swap_portal') {
       if (pendingSwapPortal) {

@@ -25,6 +25,7 @@ import {
   resolveMinecartVsMinecartBounce,
   resolveMinecartVsMinecartCrash,
   resolveRailVisualTile,
+  shouldBotBoardMinecart,
   stepMinecartMovement,
 } from './minecart';
 import {
@@ -484,3 +485,128 @@ test('minecart mount helpers only activate on ground-level rails and orient towa
   assert.equal(mounted.floorLevel, 0);
 });
 
+test('bot minecart AI rejects rescue boarding and exits immediately on forced rescue, oscillation loops, stalls, or diverging tracks', () => {
+  const floor = Array.from({ length: 14 }, () => Array.from({ length: 14 }, () => TileType.EMPTY));
+  const net = buildCustomMinecartTrackNetwork(
+    [
+      { gx: 2, gy: 5, kind: 'straight', rotation: 1 },
+      { gx: 3, gy: 5, kind: 'straight', rotation: 1 },
+      { gx: 4, gy: 5, kind: 'straight', rotation: 1 },
+      { gx: 5, gy: 5, kind: 'straight', rotation: 1 },
+      { gx: 6, gy: 5, kind: 'straight', rotation: 1 },
+    ],
+    floor
+  );
+  const rMap = buildRailMap(net.rails);
+  const startRail = rMap.get(railKey(2, 5))!;
+
+  // Never board a minecart when rescuing a downed ally or when targetKind === 'rescue'
+  assert.equal(
+    shouldBotBoardMinecart({
+      rail: startRail,
+      railMap: rMap,
+      targetTile: { x: 10, y: 5 },
+      targetKind: 'hostile',
+      hasDownedAlly: true,
+    }),
+    false
+  );
+  assert.equal(
+    shouldBotBoardMinecart({
+      rail: startRail,
+      railMap: rMap,
+      targetTile: { x: 10, y: 5 },
+      targetKind: 'rescue',
+      hasDownedAlly: false,
+    }),
+    false
+  );
+  // Board when track actually brings bot closer to distant hostile
+  assert.equal(
+    shouldBotBoardMinecart({
+      rail: startRail,
+      railMap: rMap,
+      targetTile: { x: 10, y: 5 },
+      targetKind: 'hostile',
+      hasDownedAlly: false,
+    }),
+    true
+  );
+
+  // Rejects boarding when rail runs away from target
+  assert.equal(
+    shouldBotBoardMinecart({
+      rail: rMap.get(railKey(6, 5))!,
+      railMap: rMap,
+      targetTile: { x: 11, y: 5 },
+      targetKind: 'hostile',
+      hasDownedAlly: false,
+    }),
+    false
+  );
+
+  const botCart = createMinecartEntity('mc_loop', rMap.get(railKey(3, 5))!, 'right', 3);
+  botCart.speedPxPerSec = 130;
+
+  // Forced rescue exit dismounts immediately on safe ground
+  const rescueExit = getBotMinecartInput({
+    cart: botCart,
+    railMap: rMap,
+    targetTile: { x: 10, y: 8 },
+    dangerTiles: new Set(),
+    forceDismount: true,
+    dtMs: 16,
+  });
+  assert.equal(rescueExit.shouldDismount, true);
+  assert.equal(rescueExit.exitReason, 'forced');
+
+  // Oscillation loop (A -> B -> A) immediately triggers fast dismount
+  const rideProgress = {
+    elapsedMs: 400,
+    bestDist: 6,
+    stallMs: 200,
+    recentTiles: [railKey(3, 5), railKey(4, 5), railKey(3, 5)],
+  };
+  const loopExit = getBotMinecartInput({
+    cart: botCart,
+    railMap: rMap,
+    targetTile: { x: 10, y: 5 },
+    dangerTiles: new Set(),
+    dtMs: 16,
+    rideProgress,
+  });
+  assert.equal(loopExit.shouldDismount, true);
+  assert.equal(loopExit.exitReason, 'loop');
+
+  // Stalled ride (> 1350ms without progress) exits cleanly
+  const stallProgress = {
+    elapsedMs: 1600,
+    bestDist: 7,
+    stallMs: 1400,
+    recentTiles: [railKey(3, 5)],
+  };
+  const stallExit = getBotMinecartInput({
+    cart: botCart,
+    railMap: rMap,
+    targetTile: { x: 10, y: 5 },
+    dangerTiles: new Set(),
+    dtMs: 16,
+    rideProgress: stallProgress,
+  });
+  assert.equal(stallExit.shouldDismount, true);
+  assert.equal(stallExit.exitReason, 'stall');
+
+  // Diverging rail near target (dist <= 6 and moving away from bestDist) dismounts to walk directly
+  const divCart = createMinecartEntity('mc_div', rMap.get(railKey(6, 5))!, 'right', 3);
+  divCart.speedPxPerSec = 140;
+  const divExit = getBotMinecartInput({
+    cart: divCart,
+    railMap: rMap,
+    targetTile: { x: 8, y: 7 },
+    dangerTiles: new Set(),
+    dtMs: 16,
+    rideProgress: { elapsedMs: 700, bestDist: 2, stallMs: 100, recentTiles: [railKey(5, 5)] },
+  });
+  assert.equal(divExit.shouldDismount, true);
+  assert.equal(divExit.exitReason, 'diverging');
+});

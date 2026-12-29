@@ -51,7 +51,29 @@ export type MapPropKind =
   | 'corner_cobweb'
   | 'wall_banner_royal'
   | 'wall_chain'
-  | 'moss_arch';
+  | 'moss_arch'
+  // Sheet E (Biome Enrichment — 10 new coral/ice/sandstone/moss props)
+  | 'coral_reef'
+  | 'anemone_cluster'
+  | 'sunken_amphora'
+  | 'frozen_pine'
+  | 'frost_pillar'
+  | 'frozen_barrel'
+  | 'desert_urn'
+  | 'sand_obelisk'
+  | 'desert_agave'
+  | 'moss_totem'
+  // Sheet F (Biome Enrichment — 10 new moss/volcanic/obsidian/stone props)
+  | 'clover_patch'
+  | 'hollow_log'
+  | 'magma_crystal'
+  | 'basalt_spire'
+  | 'ash_cauldron'
+  | 'void_crystal'
+  | 'obsidian_obelisk'
+  | 'arcane_brazier'
+  | 'stone_statue'
+  | 'weapon_rack';
 
 export type MapPropCategory = 'nature' | 'ruins' | 'light' | 'arena' | 'walls' | 'shores';
 
@@ -206,6 +228,28 @@ export const MAP_PROP_ORDER: readonly MapPropKind[] = [
   'wall_banner_royal',
   'wall_chain',
   'moss_arch',
+  // Sheet E (10 new coral/ice/sandstone/moss props)
+  'coral_reef',
+  'anemone_cluster',
+  'sunken_amphora',
+  'frozen_pine',
+  'frost_pillar',
+  'frozen_barrel',
+  'desert_urn',
+  'sand_obelisk',
+  'desert_agave',
+  'moss_totem',
+  // Sheet F (10 new moss/volcanic/obsidian/stone props)
+  'clover_patch',
+  'hollow_log',
+  'magma_crystal',
+  'basalt_spire',
+  'ash_cauldron',
+  'void_crystal',
+  'obsidian_obelisk',
+  'arcane_brazier',
+  'stone_statue',
+  'weapon_rack',
 ] as const;
 
 export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
@@ -225,7 +269,7 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     label: 'Flores',
     category: 'nature',
     layer: 'ground',
-    biomes: ['moss', 'stone', 'coral'],
+    biomes: ['moss', 'stone'],
     blastReaction: 'burn',
     decalOnBlast: 'ash',
     rustles: true,
@@ -235,7 +279,7 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     label: 'Hongo',
     category: 'nature',
     layer: 'ground',
-    biomes: ['moss', 'obsidian'],
+    biomes: ['moss', 'stone', 'obsidian'],
     blastReaction: 'burn',
     decalOnBlast: 'ash',
     rustles: true,
@@ -273,7 +317,7 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     label: 'Pilar Roto',
     category: 'ruins',
     layer: 'low',
-    biomes: ['stone', 'sandstone', 'obsidian'],
+    biomes: ['stone', 'sandstone', 'obsidian', 'moss'],
     blastReaction: 'shatter',
     decalOnBlast: 'scorch',
     solid: true,
@@ -283,7 +327,7 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     label: 'Losa Rota',
     category: 'ruins',
     layer: 'ground',
-    biomes: ['stone', 'ice', 'obsidian', 'sandstone'],
+    biomes: ['stone', 'ice', 'obsidian', 'sandstone', 'moss', 'volcanic'],
     blastReaction: 'scorch',
     decalOnBlast: 'scorch',
   },
@@ -292,7 +336,7 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     label: 'Estandarte',
     category: 'ruins',
     layer: 'low',
-    biomes: ['stone', 'obsidian', 'volcanic'],
+    biomes: ['stone', 'obsidian', 'volcanic', 'sandstone'],
     blastReaction: 'burn',
     decalOnBlast: 'ash',
     rustles: true,
@@ -302,7 +346,7 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     label: 'Huesos',
     category: 'ruins',
     layer: 'ground',
-    biomes: ['sandstone', 'volcanic', 'obsidian'],
+    biomes: ['sandstone', 'volcanic', 'obsidian', 'stone', 'ice'],
     blastReaction: 'shatter',
     decalOnBlast: 'scorch',
   },
@@ -320,7 +364,7 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     label: 'Farol',
     category: 'light',
     layer: 'low',
-    biomes: ['stone', 'moss', 'ice', 'sandstone'],
+    biomes: ['stone', 'moss', 'ice', 'sandstone', 'obsidian'],
     glowColor: '#fbbf24',
     glowRadiusPx: 74,
     blastReaction: 'extinguish',
@@ -377,7 +421,7 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     label: 'Barril',
     category: 'arena',
     layer: 'low',
-    biomes: ['stone', 'moss', 'coral', 'sandstone'],
+    biomes: ['stone', 'moss', 'coral', 'sandstone', 'ice'],
     blastReaction: 'splinter',
     decalOnBlast: 'splinters',
     solid: true,
@@ -387,7 +431,7 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     label: 'Cajita',
     category: 'arena',
     layer: 'low',
-    biomes: ['stone', 'sandstone', 'ice', 'moss'],
+    biomes: ['stone', 'sandstone', 'ice', 'moss', 'coral', 'volcanic'],
     blastReaction: 'splinter',
     decalOnBlast: 'splinters',
     solid: true,
@@ -412,7 +456,7 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     decalOnBlast: 'ash',
     rustles: true,
   },
-  // === Sheet C: New Floor, Nature & Shoreline Props ===
+  // === Sheet C: Floor, Nature & Shoreline Props ===
   fern_cluster: {
     kind: 'fern_cluster',
     label: 'Helecho',
@@ -451,7 +495,7 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     label: 'Esquirla Hielo',
     category: 'shores',
     layer: 'low',
-    biomes: ['ice', 'coral'],
+    biomes: ['ice'],
     glowColor: '#7dd3fc',
     glowRadiusPx: 62,
     blastReaction: 'shatter',
@@ -472,7 +516,7 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     label: 'Cráneo Arena',
     category: 'ruins',
     layer: 'ground',
-    biomes: ['sandstone', 'volcanic'],
+    biomes: ['sandstone', 'coral'],
     blastReaction: 'shatter',
     decalOnBlast: 'scorch',
   },
@@ -481,7 +525,7 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     label: 'Runa Suelo',
     category: 'ruins',
     layer: 'ground',
-    biomes: ['obsidian', 'stone', 'ice'],
+    biomes: ['obsidian', 'stone', 'ice', 'sandstone'],
     glowColor: '#38bdf8',
     glowRadiusPx: 64,
     blastReaction: 'scorch',
@@ -492,7 +536,7 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     label: 'Rocas Musgo',
     category: 'shores',
     layer: 'ground',
-    biomes: ['moss', 'stone', 'coral'],
+    biomes: ['moss', 'stone'],
     blastReaction: 'scorch',
     decalOnBlast: 'scorch',
   },
@@ -501,7 +545,7 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     label: 'Escombro',
     category: 'ruins',
     layer: 'ground',
-    biomes: ['stone', 'sandstone', 'volcanic', 'obsidian'],
+    biomes: ['stone', 'sandstone', 'volcanic', 'obsidian', 'moss'],
     blastReaction: 'scorch',
     decalOnBlast: 'scorch',
   },
@@ -510,7 +554,7 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     label: 'Tocón Quemado',
     category: 'nature',
     layer: 'low',
-    biomes: ['volcanic', 'obsidian', 'stone'],
+    biomes: ['volcanic', 'obsidian'],
     glowColor: '#f97316',
     glowRadiusPx: 44,
     blastReaction: 'scorch',
@@ -533,7 +577,7 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     label: 'Antorcha Arcana',
     category: 'light',
     layer: 'wall',
-    biomes: ['stone', 'obsidian', 'ice', 'moss', 'coral'],
+    biomes: ['stone', 'obsidian', 'ice', 'moss', 'coral', 'sandstone'],
     glowColor: '#2dd4bf',
     glowRadiusPx: 88,
     blastReaction: 'extinguish',
@@ -591,7 +635,7 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     label: 'Telaraña',
     category: 'walls',
     layer: 'wall',
-    biomes: ['stone', 'obsidian', 'moss', 'sandstone', 'volcanic'],
+    biomes: ['stone', 'obsidian', 'moss', 'sandstone', 'volcanic', 'ice'],
     blastReaction: 'burn',
     decalOnBlast: 'ash',
     rustles: true,
@@ -629,6 +673,223 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     decalOnBlast: 'scorch',
     wallMountable: true,
   },
+  // === Sheet E: Biome Enrichment (Coral, Ice, Sandstone, Moss) ===
+  coral_reef: {
+    kind: 'coral_reef',
+    label: 'Arrecife Coral',
+    category: 'shores',
+    layer: 'low',
+    biomes: ['coral'],
+    blastReaction: 'shatter',
+    decalOnBlast: 'shards',
+  },
+  anemone_cluster: {
+    kind: 'anemone_cluster',
+    label: 'Anémonas',
+    category: 'nature',
+    layer: 'ground',
+    biomes: ['coral'],
+    glowColor: '#2dd4bf',
+    glowRadiusPx: 54,
+    blastReaction: 'burn',
+    decalOnBlast: 'ash',
+    rustles: true,
+  },
+  sunken_amphora: {
+    kind: 'sunken_amphora',
+    label: 'Ánfora Hundida',
+    category: 'arena',
+    layer: 'low',
+    biomes: ['coral'],
+    blastReaction: 'shatter',
+    decalOnBlast: 'shards',
+    solid: true,
+  },
+  frozen_pine: {
+    kind: 'frozen_pine',
+    label: 'Pino Nevado',
+    category: 'nature',
+    layer: 'low',
+    biomes: ['ice'],
+    blastReaction: 'splinter',
+    decalOnBlast: 'splinters',
+    rustles: true,
+    solid: true,
+  },
+  frost_pillar: {
+    kind: 'frost_pillar',
+    label: 'Pilar Glacial',
+    category: 'ruins',
+    layer: 'low',
+    biomes: ['ice'],
+    glowColor: '#7dd3fc',
+    glowRadiusPx: 62,
+    blastReaction: 'shatter',
+    decalOnBlast: 'frost_puddle',
+    solid: true,
+  },
+  frozen_barrel: {
+    kind: 'frozen_barrel',
+    label: 'Barril Helado',
+    category: 'arena',
+    layer: 'low',
+    biomes: ['ice'],
+    blastReaction: 'splinter',
+    decalOnBlast: 'splinters',
+    solid: true,
+  },
+  desert_urn: {
+    kind: 'desert_urn',
+    label: 'Urna Arena',
+    category: 'arena',
+    layer: 'low',
+    biomes: ['sandstone'],
+    blastReaction: 'shatter',
+    decalOnBlast: 'shards',
+    solid: true,
+  },
+  sand_obelisk: {
+    kind: 'sand_obelisk',
+    label: 'Obelisco Solar',
+    category: 'ruins',
+    layer: 'low',
+    biomes: ['sandstone'],
+    blastReaction: 'shatter',
+    decalOnBlast: 'scorch',
+    solid: true,
+  },
+  desert_agave: {
+    kind: 'desert_agave',
+    label: 'Agave Desierto',
+    category: 'nature',
+    layer: 'low',
+    biomes: ['sandstone'],
+    blastReaction: 'burn',
+    decalOnBlast: 'ash',
+    rustles: true,
+  },
+  moss_totem: {
+    kind: 'moss_totem',
+    label: 'Tótem Musgo',
+    category: 'ruins',
+    layer: 'low',
+    biomes: ['moss'],
+    glowColor: '#4ade80',
+    glowRadiusPx: 58,
+    blastReaction: 'shatter',
+    decalOnBlast: 'scorch',
+    solid: true,
+  },
+  // === Sheet F: Biome Enrichment (Moss, Volcanic, Obsidian, Stone) ===
+  clover_patch: {
+    kind: 'clover_patch',
+    label: 'Tréboles',
+    category: 'nature',
+    layer: 'ground',
+    biomes: ['moss', 'stone'],
+    blastReaction: 'burn',
+    decalOnBlast: 'ash',
+    rustles: true,
+  },
+  hollow_log: {
+    kind: 'hollow_log',
+    label: 'Tronco Hueco',
+    category: 'nature',
+    layer: 'ground',
+    biomes: ['moss', 'stone'],
+    blastReaction: 'splinter',
+    decalOnBlast: 'splinters',
+  },
+  magma_crystal: {
+    kind: 'magma_crystal',
+    label: 'Cristal Magma',
+    category: 'light',
+    layer: 'low',
+    biomes: ['volcanic'],
+    glowColor: '#fb923c',
+    glowRadiusPx: 74,
+    blastReaction: 'shatter',
+    decalOnBlast: 'slag_crack',
+  },
+  basalt_spire: {
+    kind: 'basalt_spire',
+    label: 'Roca Basalto',
+    category: 'ruins',
+    layer: 'low',
+    biomes: ['volcanic'],
+    glowColor: '#f97316',
+    glowRadiusPx: 52,
+    blastReaction: 'shatter',
+    decalOnBlast: 'slag_crack',
+    solid: true,
+  },
+  ash_cauldron: {
+    kind: 'ash_cauldron',
+    label: 'Caldero Magma',
+    category: 'light',
+    layer: 'low',
+    biomes: ['volcanic'],
+    glowColor: '#fb923c',
+    glowRadiusPx: 78,
+    blastReaction: 'shatter',
+    decalOnBlast: 'slag_crack',
+    solid: true,
+  },
+  void_crystal: {
+    kind: 'void_crystal',
+    label: 'Cristal Vacío',
+    category: 'light',
+    layer: 'low',
+    biomes: ['obsidian'],
+    glowColor: '#c084fc',
+    glowRadiusPx: 78,
+    blastReaction: 'shatter',
+    decalOnBlast: 'shards',
+  },
+  obsidian_obelisk: {
+    kind: 'obsidian_obelisk',
+    label: 'Obelisco Oscuro',
+    category: 'ruins',
+    layer: 'low',
+    biomes: ['obsidian'],
+    glowColor: '#a855f7',
+    glowRadiusPx: 66,
+    blastReaction: 'shatter',
+    decalOnBlast: 'shards',
+    solid: true,
+  },
+  arcane_brazier: {
+    kind: 'arcane_brazier',
+    label: 'Brasero Arcano',
+    category: 'light',
+    layer: 'low',
+    biomes: ['obsidian'],
+    glowColor: '#c084fc',
+    glowRadiusPx: 82,
+    blastReaction: 'shatter',
+    decalOnBlast: 'slag_crack',
+    solid: true,
+  },
+  stone_statue: {
+    kind: 'stone_statue',
+    label: 'Gárgola Piedra',
+    category: 'ruins',
+    layer: 'low',
+    biomes: ['stone'],
+    blastReaction: 'shatter',
+    decalOnBlast: 'scorch',
+    solid: true,
+  },
+  weapon_rack: {
+    kind: 'weapon_rack',
+    label: 'Armero',
+    category: 'arena',
+    layer: 'low',
+    biomes: ['stone'],
+    blastReaction: 'splinter',
+    decalOnBlast: 'splinters',
+    solid: true,
+  },
 };
 
 export const MAP_PROP_CATEGORIES: ReadonlyArray<{ id: MapPropCategory | 'all'; label: string }> = [
@@ -657,6 +918,19 @@ export const SOLID_PROP_KINDS: readonly MapPropKind[] = [
   'lantern',
   'brazier',
   'pillar_broken',
+  'sunken_amphora',
+  'frozen_pine',
+  'frost_pillar',
+  'frozen_barrel',
+  'desert_urn',
+  'sand_obelisk',
+  'moss_totem',
+  'basalt_spire',
+  'ash_cauldron',
+  'obsidian_obelisk',
+  'arcane_brazier',
+  'stone_statue',
+  'weapon_rack',
 ] as const;
 
 export function isSolidPropKind(kind: MapPropKind | undefined | null): boolean {
@@ -752,12 +1026,31 @@ export function getBurstColorsForProp(kind: MapPropKind): { color: string; secon
   const def = MAP_PROPS_CATALOG[kind];
   switch (def.blastReaction) {
     case 'burn':
+      if (kind === 'anemone_cluster') return { color: '#2dd4bf', secondary: '#fb7185' };
       return { color: '#fb923c', secondary: '#57534e' };
     case 'splinter':
+      if (kind === 'frozen_pine' || kind === 'frozen_barrel') {
+        return { color: '#bae6fd', secondary: '#78350f' };
+      }
       return { color: '#b45309', secondary: '#78350f' };
     case 'shatter':
-      if (kind === 'ice_shard' || kind === 'wall_icicle' || kind === 'crystal') {
+      if (kind === 'ice_shard' || kind === 'wall_icicle' || kind === 'crystal' || kind === 'frost_pillar') {
         return { color: '#7dd3fc', secondary: '#e0f2fe' };
+      }
+      if (kind === 'void_crystal' || kind === 'obsidian_obelisk' || kind === 'arcane_brazier') {
+        return { color: '#c084fc', secondary: '#4c1d95' };
+      }
+      if (kind === 'magma_crystal' || kind === 'basalt_spire' || kind === 'ash_cauldron') {
+        return { color: '#fb923c', secondary: '#44403c' };
+      }
+      if (kind === 'coral_reef' || kind === 'coral_shell' || kind === 'sunken_amphora') {
+        return { color: '#fb7185', secondary: '#f59e0b' };
+      }
+      if (kind === 'desert_urn' || kind === 'sand_obelisk') {
+        return { color: '#facc15', secondary: '#b45309' };
+      }
+      if (kind === 'moss_totem') {
+        return { color: '#4ade80', secondary: '#57534e' };
       }
       return { color: '#cbd5e1', secondary: '#94a3b8' };
     case 'extinguish':
@@ -878,13 +1171,13 @@ export const BIOME_DECORATION_PROFILES: Record<WallThemeId, BiomeDecorationProfi
     allowLilyPad: true,
     allowLavaVent: false,
     maxLandFillRatio: 0.24,
-    floraGround: ['flowers', 'mushroom', 'log'],
-    ruinGround: ['moss_rocks'],
-    shoreWaterLand: ['moss_rocks', 'flowers'],
+    floraGround: ['flowers', 'clover_patch', 'mushroom', 'hollow_log', 'log'],
+    ruinGround: ['moss_rocks', 'cracked_slab', 'cobble_rubble'],
+    shoreWaterLand: ['moss_rocks', 'clover_patch', 'flowers'],
     shoreLavaLand: [],
-    wallAnchoredProps: ['stump'],
+    wallAnchoredProps: ['moss_totem', 'pillar_broken', 'stump'],
     supplyProps: ['barrel_deco', 'crate_small'],
-    floorLights: ['lantern'],
+    floorLights: ['lantern', 'moss_totem'],
     wallOrnaments: ['wall_vine', 'moss_arch'],
     wallLights: ['wall_torch'],
     cornerProps: ['wall_vine', 'corner_cobweb'],
@@ -897,75 +1190,94 @@ export const BIOME_DECORATION_PROFILES: Record<WallThemeId, BiomeDecorationProfi
     allowLilyPad: true,
     allowLavaVent: false,
     maxLandFillRatio: 0.2,
-    floraGround: ['flowers', 'log'],
-    ruinGround: ['cracked_slab', 'cobble_rubble', 'rune_circle'],
+    floraGround: ['flowers', 'clover_patch', 'mushroom', 'hollow_log', 'log'],
+    ruinGround: ['cracked_slab', 'cobble_rubble', 'rune_circle', 'moss_rocks'],
     shoreWaterLand: ['moss_rocks'],
     shoreLavaLand: [],
-    wallAnchoredProps: ['pillar_broken', 'banner', 'stump'],
-    supplyProps: ['barrel_deco', 'crate_small'],
+    wallAnchoredProps: ['stone_statue', 'weapon_rack', 'pillar_broken', 'banner', 'stump'],
+    supplyProps: ['barrel_deco', 'crate_small', 'weapon_rack'],
     floorLights: ['lantern', 'brazier'],
     wallOrnaments: ['wall_shield', 'wall_banner_royal', 'wall_chain', 'wall_vine', 'moss_arch'],
     wallLights: ['wall_torch', 'wall_rune_crack'],
     cornerProps: ['corner_cobweb', 'wall_vine'],
   },
   coral: {
-    densityScale: 1.08,
+    densityScale: 1.1,
     wallLightSpacing: 5,
     wallOrnamentSpacing: 2,
     floorLightSpacing: 6,
     allowLilyPad: true,
     allowLavaVent: false,
     maxLandFillRatio: 0.22,
-    floraGround: ['flowers'],
-    ruinGround: ['moss_rocks'],
-    shoreWaterLand: ['coral_shell', 'moss_rocks'],
+    floraGround: ['anemone_cluster', 'coral_shell', 'coral_reef'],
+    ruinGround: ['coral_reef', 'coral_shell', 'sand_skull'],
+    shoreWaterLand: ['coral_shell', 'anemone_cluster', 'coral_reef'],
     shoreLavaLand: [],
-    wallAnchoredProps: ['ice_shard'],
-    supplyProps: ['barrel_deco'],
-    floorLights: ['crystal'],
+    wallAnchoredProps: ['coral_reef', 'sunken_amphora'],
+    supplyProps: ['sunken_amphora', 'barrel_deco', 'crate_small'],
+    floorLights: ['anemone_cluster', 'crystal'],
     wallOrnaments: ['wall_vine'],
     wallLights: ['wall_torch'],
     cornerProps: ['wall_vine'],
   },
   ice: {
-    densityScale: 0.84,
+    densityScale: 0.88,
     wallLightSpacing: 5,
     wallOrnamentSpacing: 3,
     floorLightSpacing: 6,
     allowLilyPad: false,
     allowLavaVent: false,
-    maxLandFillRatio: 0.17,
-    floraGround: ['snow_drift'],
-    ruinGround: ['cracked_slab', 'rune_circle'],
+    maxLandFillRatio: 0.18,
+    floraGround: ['snow_drift', 'frozen_pine'],
+    ruinGround: ['cracked_slab', 'rune_circle', 'bone_pile', 'ice_shard'],
     shoreWaterLand: ['ice_shard', 'snow_drift'],
     shoreLavaLand: [],
-    wallAnchoredProps: ['ice_shard'],
-    supplyProps: ['crate_small'],
-    floorLights: ['crystal', 'lantern'],
+    wallAnchoredProps: ['frost_pillar', 'frozen_pine', 'ice_shard'],
+    supplyProps: ['frozen_barrel', 'barrel_deco', 'crate_small'],
+    floorLights: ['crystal', 'frost_pillar', 'lantern'],
     wallOrnaments: ['wall_icicle', 'wall_chain'],
     wallLights: ['wall_torch', 'wall_rune_crack'],
-    cornerProps: ['wall_icicle'],
+    cornerProps: ['wall_icicle', 'corner_cobweb'],
   },
   sandstone: {
-    densityScale: 0.78,
+    densityScale: 0.84,
     wallLightSpacing: 6,
     wallOrnamentSpacing: 3,
     floorLightSpacing: 6,
     allowLilyPad: false,
     allowLavaVent: false,
-    maxLandFillRatio: 0.16,
-    floraGround: ['sand_skull', 'bone_pile'],
-    ruinGround: ['cracked_slab', 'cobble_rubble'],
+    maxLandFillRatio: 0.17,
+    floraGround: ['desert_agave', 'cactus', 'sand_skull', 'bone_pile'],
+    ruinGround: ['cracked_slab', 'cobble_rubble', 'rune_circle', 'sand_skull'],
     shoreWaterLand: [],
     shoreLavaLand: [],
-    wallAnchoredProps: ['cactus', 'pillar_broken'],
-    supplyProps: ['barrel_deco', 'crate_small'],
+    wallAnchoredProps: ['sand_obelisk', 'pillar_broken', 'cactus', 'banner'],
+    supplyProps: ['desert_urn', 'barrel_deco', 'crate_small'],
     floorLights: ['brazier', 'lantern'],
     wallOrnaments: ['wall_shield', 'wall_banner_royal'],
-    wallLights: [],
+    wallLights: ['wall_torch'],
     cornerProps: ['corner_cobweb'],
   },
   obsidian: {
+    densityScale: 0.92,
+    wallLightSpacing: 5,
+    wallOrnamentSpacing: 3,
+    floorLightSpacing: 6,
+    allowLilyPad: false,
+    allowLavaVent: true,
+    maxLandFillRatio: 0.19,
+    floraGround: ['mushroom', 'void_crystal'],
+    ruinGround: ['rune_circle', 'cracked_slab', 'cobble_rubble', 'bone_pile'],
+    shoreWaterLand: [],
+    shoreLavaLand: ['lava_vent', 'charred_stump'],
+    wallAnchoredProps: ['obsidian_obelisk', 'pillar_broken', 'banner', 'charred_stump'],
+    supplyProps: [],
+    floorLights: ['void_crystal', 'arcane_brazier', 'crystal', 'brazier', 'lantern'],
+    wallOrnaments: ['wall_chain', 'wall_banner_royal', 'wall_shield'],
+    wallLights: ['wall_rune_crack', 'wall_torch', 'wall_lava_grate'],
+    cornerProps: ['corner_cobweb'],
+  },
+  volcanic: {
     densityScale: 0.9,
     wallLightSpacing: 5,
     wallOrnamentSpacing: 3,
@@ -973,32 +1285,13 @@ export const BIOME_DECORATION_PROFILES: Record<WallThemeId, BiomeDecorationProfi
     allowLilyPad: false,
     allowLavaVent: true,
     maxLandFillRatio: 0.19,
-    floraGround: ['mushroom'],
-    ruinGround: ['rune_circle', 'cracked_slab', 'cobble_rubble', 'bone_pile'],
+    floraGround: ['magma_crystal', 'bone_pile'],
+    ruinGround: ['cobble_rubble', 'cracked_slab', 'bone_pile', 'lava_vent'],
     shoreWaterLand: [],
-    shoreLavaLand: ['lava_vent', 'charred_stump'],
-    wallAnchoredProps: ['pillar_broken', 'banner', 'charred_stump'],
-    supplyProps: [],
-    floorLights: ['crystal', 'brazier'],
-    wallOrnaments: ['wall_chain', 'wall_banner_royal', 'wall_shield'],
-    wallLights: ['wall_rune_crack', 'wall_torch', 'wall_lava_grate'],
-    cornerProps: ['corner_cobweb'],
-  },
-  volcanic: {
-    densityScale: 0.86,
-    wallLightSpacing: 5,
-    wallOrnamentSpacing: 3,
-    floorLightSpacing: 6,
-    allowLilyPad: false,
-    allowLavaVent: true,
-    maxLandFillRatio: 0.18,
-    floraGround: ['bone_pile', 'sand_skull'],
-    ruinGround: ['cobble_rubble', 'bone_pile'],
-    shoreWaterLand: [],
-    shoreLavaLand: ['lava_vent', 'charred_stump'],
-    wallAnchoredProps: ['charred_stump', 'banner'],
-    supplyProps: [],
-    floorLights: ['brazier'],
+    shoreLavaLand: ['lava_vent', 'charred_stump', 'magma_crystal'],
+    wallAnchoredProps: ['basalt_spire', 'charred_stump', 'banner'],
+    supplyProps: ['crate_small'],
+    floorLights: ['ash_cauldron', 'brazier', 'magma_crystal'],
     wallOrnaments: ['wall_chain', 'wall_banner_royal'],
     wallLights: ['wall_lava_grate'],
     cornerProps: ['corner_cobweb'],
@@ -1042,13 +1335,20 @@ export function classifyFloorSurface(
   ) {
     return 'grass';
   }
-  if (floorKey.includes('pathDirt') || floorKey.startsWith('pathFill_4') || floorKey.startsWith('pathFill_5')) {
+  if (
+    floorKey.includes('pathDirt') ||
+    floorKey.includes('pathBlend') ||
+    floorKey.startsWith('pathFill_4') ||
+    floorKey.startsWith('pathFill_5')
+  ) {
     return 'dirt';
   }
   if (floorKey.includes('pathWood')) return 'wood';
   if (floorKey.startsWith('pathFill_11')) return 'terrace';
   if (
     floorKey.includes('pathStone') ||
+    floorKey.includes('pathCobble') ||
+    floorKey.includes('pathPaving') ||
     floorKey.includes('cobble') ||
     floorKey.startsWith('pathFill_6') ||
     floorKey.startsWith('pathFill_7') ||
@@ -1101,8 +1401,43 @@ function resolveCellWallTheme(map: AutoDecorateInput, gx: number, gy: number): W
   return map.wallThemes?.[gy]?.[gx] ?? map.wallTheme ?? 'stone';
 }
 
+function inferLocalZoneThemeFromWallsOrHazards(
+  map: Pick<AutoDecorateInput, 'wallThemes' | 'floorTiles' | 'platformOverlays'>,
+  gx: number,
+  gy: number
+): WallThemeId | null {
+  if (!map.wallThemes) return null;
+  const counts = new Map<WallThemeId, number>();
+  for (let dy = -2; dy <= 2; dy++) {
+    for (let dx = -2; dx <= 2; dx++) {
+      const dist = Math.abs(dx) + Math.abs(dy);
+      if (dist === 0 || dist > 3) continue;
+      const wt = map.wallThemes[gy + dy]?.[gx + dx];
+      if (wt) {
+        const w = dist === 1 ? 3 : dist === 2 ? 2 : 1;
+        counts.set(wt, (counts.get(wt) ?? 0) + w);
+      }
+    }
+  }
+  if (counts.size === 0) return null;
+  let best: WallThemeId | null = null;
+  let bestScore = -1;
+  for (const [theme, score] of counts) {
+    if (score > bestScore) {
+      bestScore = score;
+      best = theme;
+    }
+  }
+  return best;
+}
+
 function resolveCellFloorTheme(map: AutoDecorateInput, gx: number, gy: number): WallThemeId {
-  return map.floorThemes?.[gy]?.[gx] ?? map.floorTheme ?? resolveCellWallTheme(map, gx, gy);
+  const explicitCell = map.floorThemes?.[gy]?.[gx];
+  if (explicitCell) return explicitCell;
+  if (map.floorTheme) return map.floorTheme;
+  const inferredZone = inferLocalZoneThemeFromWallsOrHazards(map, gx, gy);
+  if (inferredZone) return inferredZone;
+  return resolveCellWallTheme(map, gx, gy);
 }
 
 function isCellImpassableForThreshold(
@@ -1257,7 +1592,7 @@ export function generateStealthVegetationPatchProps(
   }
 ): MapProp[] {
   const { width, height, tiles, floorTiles, platformOverlays, edgeStairs, voidMask, rails, customSpawns } = map;
-  const biome: WallThemeId = map.wallTheme ?? 'stone';
+  const biome: WallThemeId = map.floorTheme ?? map.wallTheme ?? 'stone';
   const rng = mulberry32(seed ?? hashStringSeed(`${map.name ?? 'map'}-${width}x${height}-${biome}-stealth-v2`));
   const railKeys = new Set(rails.map((r) => `${r.gx},${r.gy}`));
   const blocked = new Set((options?.blockedCells ?? []).map((p) => `${p.x},${p.y}`));
@@ -1373,6 +1708,8 @@ export function generateStealthVegetationPatchProps(
       const curr = queue.shift()!;
       const ck = `${curr.x},${curr.y}`;
       if (used.has(ck) || !isValidStealthCell(curr.x, curr.y)) continue;
+      const currBiome = resolveCellFloorTheme(map, curr.x, curr.y);
+      if (currBiome !== cellBiome) continue;
       used.add(ck);
       out.push({
         gx: curr.x,
@@ -1392,7 +1729,7 @@ export function generateStealthVegetationPatchProps(
       for (const [dx, dy] of dirs) {
         const nx = curr.x + dx;
         const ny = curr.y + dy;
-        if (!used.has(`${nx},${ny}`) && isValidStealthCell(nx, ny)) {
+        if (!used.has(`${nx},${ny}`) && isValidStealthCell(nx, ny) && resolveCellFloorTheme(map, nx, ny) === cellBiome) {
           queue.push({ x: nx, y: ny });
         }
       }
@@ -1416,12 +1753,14 @@ export function autoDecorateMap(
   options: AutoDecorateOptions = {}
 ): MapProp[] {
   const { width, height, tiles, floorTiles, platformOverlays, edgeStairs, voidMask, rails, customSpawns } = map;
-  const baseBiome: WallThemeId = map.wallTheme ?? 'stone';
-  const baseProfile = BIOME_DECORATION_PROFILES[baseBiome];
+  const wallBaseBiome: WallThemeId = map.wallTheme ?? 'stone';
+  const floorBaseBiome: WallThemeId = map.floorTheme ?? wallBaseBiome;
+  const wallBaseProfile = BIOME_DECORATION_PROFILES[wallBaseBiome];
+  const floorBaseProfile = BIOME_DECORATION_PROFILES[floorBaseBiome];
   const densityRatio = getDensityRatio(options.density);
   const scope: AutoDecorateLayerScope = options.layerScope ?? 'all';
   const includeTeamFlags = Boolean(options.includeTeamFlags);
-  const rng = mulberry32(seed ?? hashStringSeed(`${map.name ?? 'map'}-${width}x${height}-${baseBiome}-deco-v3`));
+  const rng = mulberry32(seed ?? hashStringSeed(`${map.name ?? 'map'}-${width}x${height}-${wallBaseBiome}-${floorBaseBiome}-deco-v4`));
 
   const railKeys = new Set(rails.map((r) => `${r.gx},${r.gy}`));
   const blocked = new Set((options.blockedCells ?? []).map((p) => `${p.x},${p.y}`));
@@ -1591,7 +1930,7 @@ export function autoDecorateMap(
     // Sort remaining walls spatially for clean rhythmic lighting & ornament spacing
     wallCandidates.sort((a, b) => (a.gy !== b.gy ? a.gy - b.gy : a.gx - b.gx));
     const wallTarget = Math.min(
-      Math.max(3, Math.round(wallCandidates.length * Math.min(0.42, densityRatio * baseProfile.densityScale * 1.55))),
+      Math.max(3, Math.round(wallCandidates.length * Math.min(0.42, densityRatio * wallBaseProfile.densityScale * 1.55))),
       MAX_MAP_PROPS - props.length
     );
     let wallPlaced = 0;
@@ -1722,7 +2061,7 @@ export function autoDecorateMap(
 
     const freeLand = landCells.filter((c) => !c.reserved);
     const landCount = freeLand.length;
-    const effectiveRatio = Math.min(baseProfile.maxLandFillRatio, densityRatio * baseProfile.densityScale);
+    const effectiveRatio = Math.min(floorBaseProfile.maxLandFillRatio, densityRatio * floorBaseProfile.densityScale);
     const nonStealthFloorBudget = Math.max(4, Math.round(landCount * effectiveRatio * 0.68));
     let floorPlaced = 0;
 
@@ -1844,7 +2183,7 @@ export function autoDecorateMap(
         while (queue.length > 0 && added < maxSize && floorPlaced < nonStealthFloorBudget && props.length < MAX_MAP_PROPS) {
           const curr = queue.shift()!;
           const ck = `${curr.gx},${curr.gy}`;
-          if (used.has(ck) || curr.reserved || !allowCell(curr)) continue;
+          if (used.has(ck) || curr.reserved || curr.biome !== seedCell.biome || !allowCell(curr)) continue;
           const kind =
             added === 0 || secondaryPool.length === 0 || rng() < 0.55 ? primaryKind : pickFrom(secondaryPool, rng);
           if (!isAllowedInBiome(kind, curr.biome)) continue;
@@ -1861,7 +2200,7 @@ export function autoDecorateMap(
           shuffleInPlace(dirs, rng);
           for (const [dx, dy] of dirs) {
             const next = landMap.get(`${curr.gx + dx},${curr.gy + dy}`);
-            if (next && !used.has(`${next.gx},${next.gy}`) && !next.reserved && allowCell(next)) {
+            if (next && !used.has(`${next.gx},${next.gy}`) && !next.reserved && next.biome === seedCell.biome && allowCell(next)) {
               queue.push(next);
             }
           }
@@ -1869,7 +2208,7 @@ export function autoDecorateMap(
         return added;
       };
 
-      // 3e. Supply/arena corner clusters (barrel + crate anchored strictly to walls/inner corners)
+      // 3e. Supply/arena corner clusters (barrel + crate/urn/amphora anchored strictly to walls/inner corners)
       const supplySeeds = freeLand.filter((c) => c.innerCorner || (c.wallAdj && c.openNeighbors <= 5));
       shuffleInPlace(supplySeeds, rng);
       for (const sc of supplySeeds) {
@@ -1907,27 +2246,40 @@ export function autoDecorateMap(
         }
       }
 
-      // 3g. Organic flora / ground detail clusters on compatible surfaces (grass/dirt/default)
-      const floraSeeds = freeLand.filter(
-        (c) => c.surface === 'grass' || c.surface === 'dirt' || (c.surface === 'default' && (c.wallAdj || c.openNeighbors >= 6))
-      );
+      // 3g. Organic flora / ground detail clusters matching each cell's floor biome
+      // Note: ice, coral, sandstone, volcanic & obsidian use cobble/terrace base sprites tinted as snow, sand, basalt, etc.
+      const isMineralFloorBiome = (b: WallThemeId): boolean =>
+        b === 'ice' || b === 'coral' || b === 'sandstone' || b === 'volcanic' || b === 'obsidian';
+      const isFloraCompatibleCell = (c: AnalyzedCell): boolean =>
+        c.surface === 'grass' ||
+        c.surface === 'dirt' ||
+        (c.surface === 'default' && (c.wallAdj || c.openNeighbors >= 6)) ||
+        (isMineralFloorBiome(c.biome) &&
+          (c.surface === 'cobble' || c.surface === 'terrace') &&
+          (c.wallAdj || c.openNeighbors >= 6));
+
+      const floraSeeds = freeLand.filter(isFloraCompatibleCell);
       shuffleInPlace(floraSeeds, rng);
       for (const fc of floraSeeds) {
         if (floorPlaced >= nonStealthFloorBudget || props.length >= MAX_MAP_PROPS) break;
         if (used.has(`${fc.gx},${fc.gy}`)) continue;
         const prof = BIOME_DECORATION_PROFILES[fc.biome];
         const validFlora = prof.floraGround.filter((k) => isAllowedInBiome(k, fc.biome));
-        if (validFlora.length === 0 || rng() > 0.32) continue;
+        if (validFlora.length === 0 || rng() > 0.34) continue;
         growCluster(
           fc,
           pickFrom(validFlora, rng),
           validFlora,
           2 + Math.floor(rng() * 2),
-          (cell) => cell.surface === 'grass' || cell.surface === 'dirt' || cell.surface === 'default'
+          (cell) =>
+            cell.surface === 'grass' ||
+            cell.surface === 'dirt' ||
+            cell.surface === 'default' ||
+            (isMineralFloorBiome(cell.biome) && (cell.surface === 'cobble' || cell.surface === 'terrace'))
         );
       }
 
-      // 3h. Guarantee organic stealth-vegetation patches faithful to each biome
+      // 3h. Guarantee organic stealth-vegetation patches faithful to each floor biome
       if (props.length < MAX_MAP_PROPS) {
         const stealthRatio = Math.max(0.055, Math.min(0.13, effectiveRatio * 0.62));
         const existingStealth = props.filter((p) => isStealthVegetationKind(p.kind)).length;
@@ -1935,7 +2287,7 @@ export function autoDecorateMap(
         if (desiredExtra > 0) {
           const patchProps = generateStealthVegetationPatchProps(
             map,
-            (seed ?? hashStringSeed(`${map.name ?? 'map'}-${baseBiome}`)) + 911,
+            (seed ?? hashStringSeed(`${map.name ?? 'map'}-${floorBaseBiome}`)) + 911,
             {
               existingUsed: used,
               blockedCells: options.blockedCells,
@@ -1982,6 +2334,8 @@ export function computeContextualWallDecorations(input: {
   edgeStairs?: readonly (readonly (number | null)[])[];
   wallTheme?: WallThemeId;
   wallThemes?: readonly (readonly (WallThemeId | null)[])[];
+  floorTheme?: WallThemeId | null;
+  floorThemes?: readonly (readonly (WallThemeId | null)[])[];
   existingProps?: readonly MapProp[];
   blockedCells?: readonly GridPoint[];
 }): ContextualWallAttachment[] {
@@ -1993,6 +2347,8 @@ export function computeContextualWallDecorations(input: {
     edgeStairs,
     wallTheme = 'stone',
     wallThemes,
+    floorTheme,
+    floorThemes,
     existingProps,
     blockedCells,
   } = input;
@@ -2011,8 +2367,14 @@ export function computeContextualWallDecorations(input: {
     for (let gx = 0; gx < width; gx++) {
       if (voidMask?.[gy]?.[gx]) continue;
       const t = tiles[gy]?.[gx];
-      const theme: WallThemeId = wallThemes?.[gy]?.[gx] ?? wallTheme;
-      const prof = BIOME_DECORATION_PROFILES[theme];
+      const cellWallTheme: WallThemeId = wallThemes?.[gy]?.[gx] ?? wallTheme;
+      const cellFloorTheme: WallThemeId =
+        floorThemes?.[gy]?.[gx] ??
+        floorTheme ??
+        inferLocalZoneThemeFromWallsOrHazards({ wallThemes, floorTiles, platformOverlays }, gx, gy) ??
+        cellWallTheme;
+      const wallProf = BIOME_DECORATION_PROFILES[cellWallTheme];
+      const floorProf = BIOME_DECORATION_PROFILES[cellFloorTheme];
       const h = cellHash(gx, gy, 73);
 
       // South-exposed solid wall faces
@@ -2021,8 +2383,8 @@ export function computeContextualWallDecorations(input: {
         const leftWall = tiles[gy + 1]?.[gx - 1] === 1 && !voidMask?.[gy + 1]?.[gx - 1];
         const rightWall = tiles[gy + 1]?.[gx + 1] === 1 && !voidMask?.[gy + 1]?.[gx + 1];
 
-        if ((leftWall || rightWall) && h < 0.24 && prof.cornerProps.length > 0) {
-          const validCorners = prof.cornerProps.filter((k) => isAllowedInBiome(k, theme));
+        if ((leftWall || rightWall) && h < 0.24 && wallProf.cornerProps.length > 0) {
+          const validCorners = wallProf.cornerProps.filter((k) => isAllowedInBiome(k, cellWallTheme));
           if (validCorners.length > 0) {
             out.push({
               gx,
@@ -2036,7 +2398,7 @@ export function computeContextualWallDecorations(input: {
         }
 
         if (h < 0.13) {
-          const validOrnaments = prof.wallOrnaments.filter((k) => isAllowedInBiome(k, theme));
+          const validOrnaments = wallProf.wallOrnaments.filter((k) => isAllowedInBiome(k, cellWallTheme));
           if (validOrnaments.length > 0) {
             out.push({
               gx,
@@ -2050,7 +2412,7 @@ export function computeContextualWallDecorations(input: {
         continue;
       }
 
-      // Subtle shoreline decals on unbridged water/lava edges touching open land
+      // Subtle shoreline decals on unbridged water/lava edges touching open land (follows floor biome)
       if (t === 0 && floorTiles) {
         const fk = floorTiles[gy]?.[gx] ?? null;
         const ok = platformOverlays?.[gy]?.[gx] ?? null;
@@ -2066,9 +2428,9 @@ export function computeContextualWallDecorations(input: {
         });
         if (!touchesLand) continue;
 
-        if (isWaterSurfaceKey(fk) && prof.allowLilyPad && h < 0.22) {
+        if (isWaterSurfaceKey(fk) && floorProf.allowLilyPad && isAllowedInBiome('lily_pad', cellFloorTheme) && h < 0.22) {
           out.push({ gx, gy, kind: 'lily_pad', slot: 'shore_water', variant: Math.floor(h * 53) % 4 });
-        } else if (isLavaSurfaceKey(fk) && prof.allowLavaVent && h < 0.2) {
+        } else if (isLavaSurfaceKey(fk) && floorProf.allowLavaVent && isAllowedInBiome('lava_vent', cellFloorTheme) && h < 0.2) {
           out.push({ gx, gy, kind: 'lava_vent', slot: 'shore_lava', variant: Math.floor(h * 41) % 4 });
         }
       }
@@ -2178,8 +2540,19 @@ export function reactPropsToBlast(
       st.extinguishTimerMs = 6500;
     } else if (def.blastReaction === 'burn' || def.blastReaction === 'splinter' || def.blastReaction === 'shatter') {
       st.damageState = wasIntact ? 'scorched' : 'destroyed';
-      // Fragile organic props shatter/burn cleanly on first direct hit
-      if (st.kind === 'flowers' || st.kind === 'ice_shard' || st.kind === 'snow_drift' || st.kind === 'corner_cobweb') {
+      // Fragile organic & crystalline props shatter/burn cleanly on first direct hit
+      if (
+        st.kind === 'flowers' ||
+        st.kind === 'clover_patch' ||
+        st.kind === 'desert_agave' ||
+        st.kind === 'anemone_cluster' ||
+        st.kind === 'coral_reef' ||
+        st.kind === 'ice_shard' ||
+        st.kind === 'magma_crystal' ||
+        st.kind === 'void_crystal' ||
+        st.kind === 'snow_drift' ||
+        st.kind === 'corner_cobweb'
+      ) {
         st.damageState = 'destroyed';
       }
     } else if (def.blastReaction === 'scorch') {

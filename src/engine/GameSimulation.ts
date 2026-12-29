@@ -100,7 +100,9 @@ import {
   PET_HURT_DEFEAT_MS,
   PLAYER_DEFEAT_DURATION_MS,
   createMountTransitionState,
+  evaluateWallBumpOnMove,
   stepMountTransitionState,
+  stepWallBumpState,
 } from '../game/entityAnims';
 import {
   ITEM_BURN_IMMUNE_MS,
@@ -236,24 +238,34 @@ import {
   type CtfMatchState,
 } from '../game/ctf';
 import {
+  DEFAULT_MAGE_SPELL_KIND,
+  MAGE_DEATH_ANIM_MS,
+  MAGE_RECOIL_ANIM_MS,
+  computeMageCastDir,
+  computeMageVariableCooldownMs,
   findPairedSwapPortal,
   getPeriodicTrapStartTimerMs,
   getTrapDangerSet,
   getTrapMetaSafe,
   getTrapProjectileDangerSet,
   getTrapRadiusPx,
+  isDeployablePressureTrapKind,
   isInsideLocalFogTrap,
   isInsideSilenceField,
+  isTrapAlliedToMonsters,
   isValidPressureTrapKind,
   pickDecoyDisguise,
+  pickMageRandomCastTile,
   pickRiftDestinationTile,
   resolveCardinalBombAttractionStep,
   resolveGravityWellForce,
   resolveIceSlideBombDir,
+  resolveMageSpellKind,
   resolveTurntableBombDir,
   resolveTurntableDir,
   shouldBotDeployEquippedTrap,
   stepDecoyCloneMotion,
+  stepSpellMageMotion,
   stepTrapProjectile,
 } from '../game/trapCatalog';
 import {
@@ -355,6 +367,7 @@ import {
   railKey,
   resolveMinecartEnemyImpact,
   resolveMinecartVsMinecartCrash,
+  shouldBotBoardMinecart,
   stepMinecartMovement,
 } from '../game/minecart';
 import { audioController } from './audioController';
@@ -713,6 +726,9 @@ export class GameSimulation {
       squashY: 1,
       carryingBombId: null,
       actionAnim: null,
+      wallBump: null,
+      wallBumpLockedDir: null,
+      wallBumpCooldownMs: 0,
       godMode: false,
       visionLevel: isBr ? 0 : st.visionLevel,
       visionAngle: directionToAngle('down'),
@@ -1403,6 +1419,13 @@ export class GameSimulation {
     }
 
     p.ridingMinecartId = null;
+    p.botMinecartElapsedMs = 0;
+    p.botMinecartBestDist = undefined;
+    p.botMinecartStallMs = 0;
+    p.botMinecartRecentTiles = undefined;
+    if (p.controlSlot === 'ai') {
+      p.botMinecartCooldownMs = Math.max(p.botMinecartCooldownMs ?? 0, BR_BOT_MINECART_COOLDOWN_MS);
+    }
     this.playerMinecartDesiredDir.delete(p.id || 'p1');
     this.minecartRamCombo.delete(cartId);
     this.cartRamCooldownMs.delete(cartId);
@@ -1664,7 +1687,7 @@ export class GameSimulation {
     }
     const charges = p.equippedTrapCharges ?? 0;
     const kind = p.equippedTrapKind;
-    if (charges <= 0 || !kind || !isValidPressureTrapKind(kind)) return false;
+    if (charges <= 0 || !kind || !isDeployablePressureTrapKind(kind)) return false;
 
     const floorLevel = (p.floorLevel ?? 0) as FloorLevel;
     const floorTiles = this.getTilesForFloorLevel(floorLevel);
@@ -2620,6 +2643,9 @@ export class GameSimulation {
       bp.carryingBombId = null;
       bp.ridingMinecartId = null;
       bp.actionAnim = null;
+      bp.wallBump = null;
+      bp.wallBumpLockedDir = null;
+      bp.wallBumpCooldownMs = 0;
       bp.dashGhostTrails = [];
       bp.isDowned = false;
       bp.reviveProgressMs = 0;
@@ -2711,10 +2737,19 @@ export class GameSimulation {
             gy: t.gy,
             kind: t.kind,
             phase: 'armed' as const,
-            timerMs: getPeriodicTrapStartTimerMs(meta, idx),
+            timerMs:
+              t.kind === 'spell_mage'
+                ? 1400 + ((idx * 650) % Math.max(800, (meta?.cooldownMs ?? 4200) - 1000))
+                : getPeriodicTrapStartTimerMs(meta, idx),
             hitEntityIds: new Set<string>(),
             ...(t.dir ? { dir: t.dir } : {}),
             ...(t.kind === 'gravity_well' ? { activeState: idx % 2 === 0 } : {}),
+            ...(t.kind === 'spell_mage'
+              ? {
+                  mageSpellKind: resolveMageSpellKind(t.mageSpellKind),
+                  mageAlliedToMonsters: true,
+                }
+              : {}),
           };
         });
       // Link custom swap_portal pairs in order
@@ -2888,6 +2923,8 @@ export class GameSimulation {
       edgeStairs: this.edgeStairs,
       wallTheme: this.wallTheme,
       wallThemes: this.wallThemes,
+      floorTheme: this.floorTheme,
+      floorThemes: this.floorThemes,
       existingProps: this.activeMapProps,
       blockedCells: decoBlockedCells,
     });
@@ -3617,7 +3654,7 @@ export class GameSimulation {
         const flagColor = ev.flagTeam === 'alpha' ? '#38bdf8' : '#fb7185';
         const px = (ev.gx + 0.5) * TILE_SIZE;
         const py = (ev.gy + 0.5) * TILE_SIZE;
-        audioController.playSfx('pickup');
+        audioController.playSfx('flagGrab');
         this.renderer.spawnRingPx(px, py, flagColor, 46, 0.35);
         this.renderer.spawnBurstPx(px, py, flagColor, 14, 1.0);
         this.spawnFloater('¡BANDERA ROBADA!', px, py - 14, flagColor);
@@ -3633,7 +3670,7 @@ export class GameSimulation {
         const flagColor = ev.flagTeam === 'alpha' ? '#38bdf8' : '#fb7185';
         const px = (ev.gx + 0.5) * TILE_SIZE;
         const py = (ev.gy + 0.5) * TILE_SIZE;
-        audioController.playSfx('reward');
+        audioController.playSfx('flagReturn');
         this.renderer.spawnRingPx(px, py, flagColor, 44, 0.32);
         this.spawnFloater('¡RECUPERADA!', px, py - 14, flagColor);
         const rescuer = this.players.find((p) => p.id === ev.playerId);
@@ -3651,6 +3688,7 @@ export class GameSimulation {
         const flagColor = ev.flagTeam === 'alpha' ? '#38bdf8' : '#fb7185';
         const px = (ev.gx + 0.5) * TILE_SIZE;
         const py = (ev.gy + 0.5) * TILE_SIZE;
+        audioController.playSfx('flagReturn');
         this.renderer.spawnRingPx(px, py, flagColor, 38, 0.3);
         this.spawnFloater('BANDERA EN BASE', px, py - 12, flagColor);
       } else if (ev.kind === 'capture') {
@@ -3658,7 +3696,7 @@ export class GameSimulation {
         const basePt = ev.scoringTeam === 'alpha' ? this.ctfBases?.alphaBase : this.ctfBases?.betaBase;
         const px = ((basePt?.x ?? 14) + 0.5) * TILE_SIZE;
         const py = ((basePt?.y ?? 7) + 0.5) * TILE_SIZE;
-        audioController.playSfx('reward');
+        audioController.playSfx('flagScore');
         this.renderer.spawnRingPx(px, py, scoreColor, 68, 0.42);
         this.renderer.spawnBurstPx(px, py, '#fbbf24', 24, 1.25);
         this.spawnFloater('¡CAPTURA!', px, py - 16, '#fbbf24');
@@ -4323,6 +4361,9 @@ export class GameSimulation {
               bp.dashEnergy = bp.maxDashEnergy;
               bp.carryingBombId = null;
               bp.actionAnim = null;
+              bp.wallBump = null;
+              bp.wallBumpLockedDir = null;
+              bp.wallBumpCooldownMs = 0;
               bp.isInvincible = true;
               bp.invincibleTimerMs = CTF_RESPAWN_INVINCIBLE_MS;
               bp.hitFlashMs = 0;
@@ -4457,6 +4498,10 @@ export class GameSimulation {
     p.hitFlashMs = Math.max(0, p.hitFlashMs - dtMs);
     p.actionAnim = stepPlayerActionAnim(p.actionAnim, dtMs);
     p.mountTransition = stepMountTransitionState(p.mountTransition, dtMs);
+    p.wallBump = stepWallBumpState(p.wallBump, dtMs);
+    if (p.wallBumpCooldownMs && p.wallBumpCooldownMs > 0) {
+      p.wallBumpCooldownMs = Math.max(0, p.wallBumpCooldownMs - dtMs);
+    }
     if (p.snaredTimerMs && p.snaredTimerMs > 0) p.snaredTimerMs = Math.max(0, p.snaredTimerMs - dtMs);
     if (p.crumbleSlowTimerMs && p.crumbleSlowTimerMs > 0) {
       p.crumbleSlowTimerMs = Math.max(0, p.crumbleSlowTimerMs - dtMs);
@@ -4520,6 +4565,7 @@ export class GameSimulation {
         }
         this.checkBomberItemPickup(p);
       }
+      p.wallBumpLockedDir = null;
       return;
     }
 
@@ -4542,6 +4588,7 @@ export class GameSimulation {
         if (cart.elevation === 0 && !cart.isAirborne) {
           this.checkBomberItemPickup(p);
         }
+        p.wallBumpLockedDir = null;
         return;
       }
     }
@@ -4550,11 +4597,13 @@ export class GameSimulation {
       p.isMoving = false;
       if (primaryDir) p.dir = primaryDir;
       p.visionAngle = stepAngleToward(p.visionAngle, directionToAngle(p.dir), dtSec * 20);
+      p.wallBumpLockedDir = null;
       return;
     }
 
     const prevIceSlideDir = p.iceSlideDir ?? null;
     const effectiveMoveDir: Direction | null = prevIceSlideDir ?? primaryDir;
+    let resolvedMoveDir: Direction | null = effectiveMoveDir;
     if (effectiveMoveDir) p.dir = effectiveMoveDir;
     p.visionAngle = stepAngleToward(p.visionAngle, directionToAngle(p.dir), dtSec * 20);
 
@@ -4646,6 +4695,7 @@ export class GameSimulation {
       });
       if (fbRes.moved || fbRes.hitBomb) {
         res = fbRes;
+        resolvedMoveDir = fallbackDir;
         p.dir = fallbackDir;
         p.visionAngle = stepAngleToward(p.visionAngle, directionToAngle(p.dir), dtSec * 20);
       }
@@ -4674,6 +4724,7 @@ export class GameSimulation {
           blockedTileKeys: this.hazardBlockedKeys,
           solidPropKeys: floorSolidProps,
         });
+        resolvedMoveDir = primaryDir;
         if (escRes.moved || escRes.hitBomb) {
           res = escRes;
           p.dir = primaryDir;
@@ -4765,6 +4816,7 @@ export class GameSimulation {
       }
     }
 
+    let didKickBomb = false;
     if (
       res.hitBomb &&
       res.hitBombDir &&
@@ -4794,7 +4846,27 @@ export class GameSimulation {
         b.passThroughOwners = [];
         p.actionAnim = createPlayerActionAnim('kick', res.hitBombDir);
         audioController.playBombKickSfx();
+        didKickBomb = true;
       }
+    }
+
+    const wallBumpEval = evaluateWallBumpOnMove({
+      wallBump: p.wallBump,
+      lockedDir: p.wallBumpLockedDir,
+      cooldownMs: p.wallBumpCooldownMs,
+      intendedDir: resolvedMoveDir,
+      moved: res.moved,
+      slidCorner: Boolean(res.slidCorner),
+      didKickBomb,
+      isDashing: Boolean(p.isDashing),
+      isBot: p.controlSlot === 'ai',
+      canTrigger: !p.isDead && !p.isDowned && !p.mountTransition,
+    });
+    p.wallBump = wallBumpEval.wallBump;
+    p.wallBumpLockedDir = wallBumpEval.lockedDir;
+    p.wallBumpCooldownMs = wallBumpEval.cooldownMs;
+    if (wallBumpEval.triggered && p.controlSlot !== 'ai') {
+      audioController.playWallBumpSfx(Boolean(p.isDashing));
     }
 
     this.checkBomberItemPickup(p);
@@ -5014,63 +5086,90 @@ export class GameSimulation {
       const cart = botMinecarts.find((c) => c.id === bot.ridingMinecartId && c.hp > 0);
       if (!cart) {
         bot.ridingMinecartId = null;
+        bot.botMinecartElapsedMs = 0;
+        bot.botMinecartBestDist = undefined;
+        bot.botMinecartStallMs = 0;
+        bot.botMinecartRecentTiles = undefined;
       } else {
-        if (downedAllies.length > 0 && !inDanger && this.dismountMinecart(bot, false)) {
-          bot.botObjective = undefined;
-          bot.botTurnCommitMs = 0;
-        } else {
-          const brStorm = this.gameMode === 'battleroyale' && this.brState ? this.brState.storm : null;
-          const isStormPressuredOnCart = Boolean(
-            brStorm && isTileInBotStormRisk(brStorm, gx, gy, 0.4)
-          );
-          let minecartTarget: GridPoint | null = isStormPressuredOnCart && brStorm
-            ? { x: Math.round(brStorm.centerGx), y: Math.round(brStorm.centerGy) }
+        const brStorm = this.gameMode === 'battleroyale' && this.brState ? this.brState.storm : null;
+        const isStormPressuredOnCart = Boolean(
+          brStorm && isTileInBotStormRisk(brStorm, gx, gy, 0.4)
+        );
+        let minecartTarget: GridPoint | null = isStormPressuredOnCart && brStorm
+          ? { x: Math.round(brStorm.centerGx), y: Math.round(brStorm.centerGy) }
+          : downedAllies.length > 0
+            ? {
+                x: Math.floor((downedAllies[0].x + downedAllies[0].width / 2) / TILE_SIZE),
+                y: Math.floor((downedAllies[0].y + downedAllies[0].height / 2) / TILE_SIZE),
+              }
             : bot.botObjective
               ? { x: bot.botObjective.objectiveGx, y: bot.botObjective.objectiveGy }
               : null;
-          if (!minecartTarget) {
-            for (const enemy of botEnemies) {
-              if (!enemy.dying && enemy.hp > 0) {
-                minecartTarget = {
-                  x: Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE),
-                  y: Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE),
-                };
-                break;
-              }
+        if (!minecartTarget) {
+          for (const enemy of botEnemies) {
+            if (!enemy.dying && enemy.hp > 0) {
+              minecartTarget = {
+                x: Math.floor((enemy.x + enemy.width / 2) / TILE_SIZE),
+                y: Math.floor((enemy.y + enemy.height / 2) / TILE_SIZE),
+              };
+              break;
             }
           }
-          if (!minecartTarget) {
-            for (const other of this.players) {
-              if (
-                other === bot ||
-                other.isDead ||
-                other.isDowned ||
-                !areOnSameFloor(other.floorLevel, botFloorLevel)
-              ) continue;
-              if (shouldHarmTargetInMode({ mode: this.gameMode, attackerPlayerId: bot.id, attackerTeam: bot.team, targetPlayer: other, friendlyFireOverride: this.activeRuleset?.friendlyFire })) {
-                minecartTarget = {
-                  x: Math.floor((other.x + other.width / 2) / TILE_SIZE),
-                  y: Math.floor((other.y + other.height / 2) / TILE_SIZE),
-                };
-                break;
-              }
+        }
+        if (!minecartTarget) {
+          for (const other of this.players) {
+            if (
+              other === bot ||
+              other.isDead ||
+              other.isDowned ||
+              !areOnSameFloor(other.floorLevel, botFloorLevel)
+            ) continue;
+            if (shouldHarmTargetInMode({ mode: this.gameMode, attackerPlayerId: bot.id, attackerTeam: bot.team, targetPlayer: other, friendlyFireOverride: this.activeRuleset?.friendlyFire })) {
+              minecartTarget = {
+                x: Math.floor((other.x + other.width / 2) / TILE_SIZE),
+                y: Math.floor((other.y + other.height / 2) / TILE_SIZE),
+              };
+              break;
             }
           }
-          const mcDecision = getBotMinecartInput({
-            cart,
-            railMap: this.railMap,
-            targetTile: minecartTarget,
-            dangerTiles: dangerSet,
-          });
-          if (mcDecision.shouldDismount && this.dismountMinecart(bot, false)) {
-            bot.botMinecartCooldownMs = BR_BOT_MINECART_COOLDOWN_MS;
-            this.updateBomberMovement(bot, mcDecision.desiredDir, null, dtMs, dtSec);
-            return;
-          }
+        }
+
+        const rideProgress = {
+          elapsedMs: bot.botMinecartElapsedMs ?? 0,
+          bestDist: bot.botMinecartBestDist,
+          stallMs: bot.botMinecartStallMs ?? 0,
+          recentTiles: bot.botMinecartRecentTiles ?? [],
+        };
+        const mcDecision = getBotMinecartInput({
+          cart,
+          railMap: this.railMap,
+          targetTile: minecartTarget,
+          dangerTiles: dangerSet,
+          forceDismount: downedAllies.length > 0 && !isStormPressuredOnCart && !inDanger,
+          dtMs,
+          rideProgress,
+        });
+        bot.botMinecartElapsedMs = rideProgress.elapsedMs;
+        bot.botMinecartBestDist = rideProgress.bestDist;
+        bot.botMinecartStallMs = rideProgress.stallMs;
+        bot.botMinecartRecentTiles = rideProgress.recentTiles;
+
+        if (mcDecision.shouldDismount && this.dismountMinecart(bot, false)) {
+          bot.botObjective = undefined;
+          bot.botTurnCommitMs = 0;
+          bot.botLoopRecoveryMs = Math.max(bot.botLoopRecoveryMs ?? 0, 900);
+          bot.botMinecartCooldownMs = Math.max(bot.botMinecartCooldownMs ?? 0, 5500);
+          // Fall directly through to foot pathfinding on this very tick for instant reaction!
+        } else {
           this.updateBomberMovement(bot, mcDecision.desiredDir, null, dtMs, dtSec);
           return;
         }
       }
+    } else {
+      bot.botMinecartElapsedMs = 0;
+      bot.botMinecartBestDist = undefined;
+      bot.botMinecartStallMs = 0;
+      bot.botMinecartRecentTiles = undefined;
     }
 
     // Record tile changes. A repeated A-B-A-B pattern triggers a temporary anti-loop response.
@@ -5460,27 +5559,47 @@ export class GameSimulation {
       addTarget(item.gx, item.gy, 'item', healingBonus + proximityBonus);
     }
 
-    // Bots call a minecart when standing on or near rails if traveling to a distant objective
+    // Bots call a minecart when standing on or near rails if traveling to a distant non-rescue objective
     if (
       shouldPlanObjectives &&
       !bot.ridingMinecartId &&
       botFloorLevel === 0 &&
       this.rails.length > 0 &&
       !inDanger &&
+      downedAllies.length === 0 &&
+      !hasReachableRescue &&
       (bot.botMinecartCooldownMs ?? 0) <= 0 &&
-      target
+      target &&
+      target.kind !== 'rescue'
     ) {
       const distToTarget = Math.abs(target.gx - gx) + Math.abs(target.gy - gy);
       if (distToTarget >= 6) {
         const callableRail = this.getRailForMinecartMount(bot);
-        if (callableRail && this.mountMinecartForPlayer(bot, false)) {
+        if (
+          callableRail &&
+          shouldBotBoardMinecart({
+            rail: callableRail,
+            railMap: this.railMap,
+            targetTile: { x: target.gx, y: target.gy },
+            targetKind: target.kind,
+            hasDownedAlly: downedAllies.length > 0,
+            dangerTiles: dangerSet,
+          }) &&
+          this.mountMinecartForPlayer(bot, false)
+        ) {
           return;
         }
       }
     }
 
-    // Bots also seek nearby parked Minecarts when distant targets exist to traverse fast & ram enemies
-    if (shouldPlanObjectives && !bot.ridingMinecartId && botMinecarts.length > 0) {
+    // Bots also seek nearby parked Minecarts when distant targets exist to traverse fast & ram enemies (never detour during rescues)
+    if (
+      shouldPlanObjectives &&
+      !bot.ridingMinecartId &&
+      downedAllies.length === 0 &&
+      !hasReachableRescue &&
+      botMinecarts.length > 0
+    ) {
       for (const cart of botMinecarts) {
         if (cart.hp <= 0 || cart.riderPlayerId !== null || cart.isAirborne || cart.elevation > 0 || cart.dismountLockMs > 0) {
           continue;
@@ -7436,7 +7555,7 @@ export class GameSimulation {
 
     // Bomb x Pressure Trap elemental synergies
     for (const trap of this.traps) {
-      if ((trap.floorLevel ?? 0) !== floorLevel || !cellKeys.has(`${trap.gx},${trap.gy}`)) continue;
+      if (trap.destroyed || (trap.floorLevel ?? 0) !== floorLevel || !cellKeys.has(`${trap.gx},${trap.gy}`)) continue;
       const synergy = resolveBombTrapSynergy(variant, trap.kind);
       if (synergy === 'none') continue;
       const tcx = (trap.gx + 0.5) * TILE_SIZE;
@@ -7530,7 +7649,11 @@ export class GameSimulation {
       }
     }
 
-    // Counterplay: blasts disrupt vulnerable tactical traps & free snared entities
+    // Counterplay: blasts destroy vulnerable traps (all board traps), defeat spell mages & free snared entities
+    const trapAttacker =
+      bomb.owner === 'player' && bomb.ownerPlayerId
+        ? this.players.find((pl) => pl.id === bomb.ownerPlayerId)
+        : undefined;
     for (const trap of this.traps) {
       if (trap.destroyed || (trap.floorLevel ?? 0) !== floorLevel) continue;
       if (!cellKeys.has(`${trap.gx},${trap.gy}`)) continue;
@@ -7539,6 +7662,7 @@ export class GameSimulation {
       if (trap.kind === 'turret' && variant === 'remote') continue;
       const tcx = (trap.gx + 0.5) * TILE_SIZE;
       const tcy = (trap.gy + 0.5) * TILE_SIZE;
+      audioController.playSfx('trapBreak');
       if (trap.kind === 'snare_vines') {
         trap.destroyed = true;
         trap.phase = 'cooldown';
@@ -7564,13 +7688,31 @@ export class GameSimulation {
         this.renderer.spawnBurstPx(dcx, dcy, meta.color, 18, 1.15, floorLevel);
         this.renderer.spawnRingPx(dcx, dcy, '#e879f9', 54, 0.32, floorLevel);
         this.spawnFloater('¡ERA UN CLON!', dcx, dcy - 18, '#e879f9', floorLevel);
-      } else if (
-        trap.kind === 'turret' ||
-        trap.kind === 'fog_emitter' ||
-        trap.kind === 'shock_tile' ||
-        trap.kind === 'magnet_field' ||
-        trap.kind === 'silence_field'
-      ) {
+      } else if (trap.kind === 'spell_mage') {
+        const spellColor =
+          getTrapMetaSafe(resolveMageSpellKind(trap.mageSpellKind))?.color ?? '#c084fc';
+        const mcx = typeof trap.x === 'number' ? trap.x : tcx;
+        const mcy = typeof trap.y === 'number' ? trap.y : tcy;
+        trap.destroyed = true;
+        trap.phase = 'cooldown';
+        trap.timerMs = 0;
+        trap.decoyIsMoving = false;
+        trap.mageAnimState = 'dying';
+        trap.mageDeathTimerMs = MAGE_DEATH_ANIM_MS;
+        trap.magePendingTarget = undefined;
+        this.renderer.spawnBurstPx(mcx, mcy, spellColor, 18, 1.15, floorLevel);
+        this.renderer.spawnRingPx(mcx, mcy, '#fde047', 58, 0.35, floorLevel);
+        this.spawnFloater('¡MAGO ELIMINADO!', mcx, mcy - 20, '#e9d5ff', floorLevel);
+        if (trapAttacker) {
+          this.addScoreForPlayer(trapAttacker, 60);
+        }
+        // Gently fade any temporary spell zones conjured by this mage
+        for (const z of this.traps) {
+          if (z.ephemeralFromMageId === trap.id) {
+            z.ephemeralTtlMs = Math.min(z.ephemeralTtlMs ?? 240, 240);
+          }
+        }
+      } else {
         trap.destroyed = true;
         trap.phase = 'cooldown';
         trap.timerMs = 0;
@@ -7587,6 +7729,18 @@ export class GameSimulation {
           for (const p of this.players) {
             if (areOnSameFloor(p.floorLevel, floorLevel) && Math.hypot(p.x + p.width / 2 - tcx, p.y + p.height / 2 - tcy) <= TILE_SIZE * 3.5) {
               p.silencedTimerMs = 0;
+            }
+          }
+        } else if (trap.kind === 'ice_slide') {
+          for (const p of this.players) {
+            if (areOnSameFloor(p.floorLevel, floorLevel) && cellKeys.has(`${Math.floor((p.x + p.width / 2) / TILE_SIZE)},${Math.floor((p.y + p.height / 2) / TILE_SIZE)}`)) {
+              p.iceSlideDir = null;
+            }
+          }
+        } else if (trap.kind === 'crumble_floor') {
+          for (const p of this.players) {
+            if (areOnSameFloor(p.floorLevel, floorLevel) && cellKeys.has(`${Math.floor((p.x + p.width / 2) / TILE_SIZE)},${Math.floor((p.y + p.height / 2) / TILE_SIZE)}`)) {
+              p.crumbleSlowTimerMs = 0;
             }
           }
         }
@@ -9515,6 +9669,7 @@ export class GameSimulation {
           const dropped = dropPlayerCarriedFlag(this.ctfState, p, TILE_SIZE);
           if (dropped) {
             const flagColor = dropped.team === 'alpha' ? '#38bdf8' : '#fb7185';
+            audioController.playSfx('flagDrop');
             this.renderer.spawnRingPx(p.x + p.width / 2, p.y + p.height / 2, flagColor, 46, 0.34);
             this.spawnFloater('¡BANDERA CAÍDA!', p.x + p.width / 2, p.y - 16, flagColor);
           }
@@ -9566,6 +9721,8 @@ export class GameSimulation {
           p.pet = null;
           p.mount = null;
           p.mountTransition = null;
+          p.wallBump = null;
+          p.wallBumpLockedDir = null;
           this.petOwnerTiles.delete(p.id ?? 'p1');
         } else {
           // A lost life in non-CTF modes restores health only (equipped class traps are CTF-exclusive).
@@ -9720,6 +9877,8 @@ export class GameSimulation {
           p.pet = null;
           p.mount = null;
           p.mountTransition = null;
+          p.wallBump = null;
+          p.wallBumpLockedDir = null;
           this.petOwnerTiles.delete(p.id ?? 'p1');
           this.spawnFloater('¡SIN VIDAS!', p.x + p.width / 2, p.y, '#f87171');
         } else {
@@ -10655,13 +10814,49 @@ export class GameSimulation {
       });
     }
 
-    // 2. Telegraphed legacy + 20 tactical traps (strict floorLevel independence)
+    // 2. Telegraphed legacy + tactical traps (strict floorLevel independence)
+    // First expire any temporary mage-conjured spell zones whose TTL elapsed
+    if (this.traps.some((t) => typeof t.ephemeralTtlMs === 'number')) {
+      const surviving: PressureTrap[] = [];
+      for (const t of this.traps) {
+        if (typeof t.ephemeralTtlMs === 'number') {
+          t.ephemeralTtlMs -= dtMs;
+          if (t.ephemeralTtlMs <= 0) {
+            if (!t.destroyed) {
+              const fl = (t.floorLevel ?? 0) as FloorLevel;
+              const spellColor = getTrapMetaSafe(t.kind)?.color ?? '#a78bfa';
+              this.renderer.spawnBurstPx(
+                (t.gx + 0.5) * TILE_SIZE,
+                (t.gy + 0.5) * TILE_SIZE,
+                spellColor,
+                8,
+                0.7,
+                fl
+              );
+            }
+            continue;
+          }
+        }
+        surviving.push(t);
+      }
+      this.traps = surviving;
+    }
+
+    const newlyConjuredTraps: PressureTrap[] = [];
     for (const trap of this.traps) {
-      if (trap.destroyed) continue;
+      if (trap.destroyed) {
+        if (trap.kind === 'spell_mage' && (trap.mageDeathTimerMs ?? 0) > 0) {
+          const nextDeath = Math.max(0, (trap.mageDeathTimerMs ?? 0) - dtMs);
+          trap.mageDeathTimerMs = nextDeath;
+          trap.mageAnimState = nextDeath > 0 ? 'dying' : 'dead';
+        }
+        continue;
+      }
       const floorLevel = (trap.floorLevel ?? 0) as FloorLevel;
       const floorTiles = this.getTilesForFloorLevel(floorLevel);
       const tcx = (trap.gx + 0.5) * TILE_SIZE;
       const tcy = (trap.gy + 0.5) * TILE_SIZE;
+      const alliedToMonsters = isTrapAlliedToMonsters(trap);
       const playersOn = this.players.filter(
         (p) =>
           !p.isDead &&
@@ -10672,15 +10867,17 @@ export class GameSimulation {
           Math.floor((p.x + p.width / 2) / TILE_SIZE) === trap.gx &&
           Math.floor((p.y + p.height / 2) / TILE_SIZE) === trap.gy
       );
-      const enemiesOn = this.enemies.filter(
-        (e) =>
-          !e.dying &&
-          !e.canFly &&
-          !e.isJumping &&
-          areOnSameFloor(e.floorLevel, floorLevel) &&
-          Math.floor((e.x + e.width / 2) / TILE_SIZE) === trap.gx &&
-          Math.floor((e.y + e.height / 2) / TILE_SIZE) === trap.gy
-      );
+      const enemiesOn = alliedToMonsters
+        ? []
+        : this.enemies.filter(
+            (e) =>
+              !e.dying &&
+              !e.canFly &&
+              !e.isJumping &&
+              areOnSameFloor(e.floorLevel, floorLevel) &&
+              Math.floor((e.x + e.width / 2) / TILE_SIZE) === trap.gx &&
+              Math.floor((e.y + e.height / 2) / TILE_SIZE) === trap.gy
+          );
       const bombsOn = this.bombs.filter(
         (b) => b.state === 'IDLE' && areOnSameFloor(b.floorLevel, floorLevel) && b.gx === trap.gx && b.gy === trap.gy
       );
@@ -10719,7 +10916,7 @@ export class GameSimulation {
               }
             }
           } else {
-            audioController.playSfx(trap.kind === 'frost' ? 'dash' : 'click');
+            audioController.playSfx(trap.kind === 'frost' ? 'dash' : 'trapTrigger');
             this.renderer.spawnBurstPx(tcx, tcy, trap.kind === 'frost' ? '#38bdf8' : '#fde047', 12, 0.95, floorLevel);
             this.spawnFloater(trap.kind === 'frost' ? '¡ESCARCHA!' : '¡TROPIEZO!', tcx, tcy - 14, trap.kind === 'frost' ? '#7dd3fc' : '#fde047', floorLevel);
             for (const b of bombsOn) {
@@ -10879,7 +11076,16 @@ export class GameSimulation {
             triggeredNow = true;
           } else if (trap.phase === 'triggered') {
             trap.phase = 'cooldown';
-            trap.timerMs = meta.cooldownMs;
+            if (trap.kind === 'spell_mage') {
+              trap.timerMs = computeMageVariableCooldownMs(meta.cooldownMs);
+              trap.magePendingTarget = undefined;
+              trap.mageAnimState = 'recoil';
+              trap.mageAnimTimerMs = MAGE_RECOIL_ANIM_MS;
+              trap.mageRecoilVariant = Math.random() < 0.5 ? 0 : 2;
+              trap.decoyIsMoving = false;
+            } else {
+              trap.timerMs = meta.cooldownMs;
+            }
           }
         }
       } else {
@@ -10912,15 +11118,177 @@ export class GameSimulation {
         }
       }
 
+      if (trap.kind === 'spell_mage') {
+        stepSpellMageMotion({
+          trap,
+          dtSec,
+          dtMs,
+          canStepTile: (nx, ny) => {
+            if (
+              floorTiles[ny]?.[nx] !== TileType.EMPTY ||
+              (floorLevel === 0 && this.voidMask[ny]?.[nx]) ||
+              this.hazardBlockedKeys.has(`${nx},${ny}`) ||
+              (floorLevel === 0 && this.solidPropBlockedKeys.has(`${nx},${ny}`))
+            ) {
+              return false;
+            }
+            if (
+              this.bombs.some(
+                (b) =>
+                  b.state !== 'CARRIED' &&
+                  b.state !== 'THROWN' &&
+                  areOnSameFloor(b.floorLevel, floorLevel) &&
+                  b.gx === nx &&
+                  b.gy === ny
+              )
+            ) {
+              return false;
+            }
+            if (
+              this.traps.some(
+                (other) =>
+                  other.id !== trap.id &&
+                  !other.destroyed &&
+                  !other.ephemeralFromMageId &&
+                  areOnSameFloor(other.floorLevel, floorLevel) &&
+                  other.gx === nx &&
+                  other.gy === ny
+              )
+            ) {
+              return false;
+            }
+            return true;
+          },
+          canCrossEdge: (cgx, cgy, dir) =>
+            floorLevel !== 0 || this.terrainBarriers.canCrossEdge(cgx, cgy, dir),
+        });
+      }
+
       if (enteredWarning) {
         if (trap.kind === 'turret') {
           audioController.playSfx('click');
+        } else if (trap.kind === 'spell_mage') {
+          const occupiedTrapKeys = new Set<string>();
+          for (const existing of this.traps) {
+            if (!existing.destroyed && (existing.floorLevel ?? 0) === floorLevel) {
+              occupiedTrapKeys.add(`${existing.gx},${existing.gy}`);
+            }
+          }
+          for (const pending of newlyConjuredTraps) {
+            if ((pending.floorLevel ?? 0) === floorLevel) {
+              occupiedTrapKeys.add(`${pending.gx},${pending.gy}`);
+            }
+          }
+          const plannedTile = pickMageRandomCastTile({
+            mageGx: trap.gx,
+            mageGy: trap.gy,
+            tiles: floorTiles,
+            isTileEligible: (rx, ry) => {
+              const key = `${rx},${ry}`;
+              if (occupiedTrapKeys.has(key)) return false;
+              if (floorLevel === 0 && this.voidMask[ry]?.[rx]) return false;
+              if (this.hazardBlockedKeys.has(key)) return false;
+              if (floorLevel === 0 && this.solidPropBlockedKeys.has(key)) return false;
+              if (this.trampolines.some((tr) => (tr.floorLevel ?? 0) === floorLevel && tr.gx === rx && tr.gy === ry)) {
+                return false;
+              }
+              return true;
+            },
+            minDistTiles: 1,
+            maxDistTiles: 4,
+          });
+          if (plannedTile) {
+            trap.magePendingTarget = plannedTile;
+            const castDir = computeMageCastDir(trap.gx, trap.gy, plannedTile.x, plannedTile.y);
+            trap.mageCastDir = castDir;
+            trap.dir = castDir;
+          }
+          trap.mageAnimState = 'telegraph';
+          trap.decoyIsMoving = false;
         }
       }
 
       if (triggeredNow) {
-        if (trap.kind === 'turret') {
+        if (trap.kind === 'spell_mage') {
           if (!spawnGraceActive) {
+            const activeZonesCount =
+              this.traps.filter((z) => !z.destroyed && z.ephemeralFromMageId === trap.id).length +
+              newlyConjuredTraps.filter((z) => z.ephemeralFromMageId === trap.id).length;
+            const spellKind = resolveMageSpellKind(trap.mageSpellKind ?? DEFAULT_MAGE_SPELL_KIND);
+            const spellMeta = getTrapMetaSafe(spellKind);
+            if (activeZonesCount < 3 && spellMeta) {
+              const occupiedTrapKeys = new Set<string>();
+              for (const existing of this.traps) {
+                if (!existing.destroyed && (existing.floorLevel ?? 0) === floorLevel) {
+                  occupiedTrapKeys.add(`${existing.gx},${existing.gy}`);
+                }
+              }
+              for (const pending of newlyConjuredTraps) {
+                if ((pending.floorLevel ?? 0) === floorLevel) {
+                  occupiedTrapKeys.add(`${pending.gx},${pending.gy}`);
+                }
+              }
+              const isEligible = (rx: number, ry: number): boolean => {
+                const key = `${rx},${ry}`;
+                if (occupiedTrapKeys.has(key)) return false;
+                if (floorLevel === 0 && this.voidMask[ry]?.[rx]) return false;
+                if (this.hazardBlockedKeys.has(key)) return false;
+                if (floorLevel === 0 && this.solidPropBlockedKeys.has(key)) return false;
+                if (this.trampolines.some((tr) => (tr.floorLevel ?? 0) === floorLevel && tr.gx === rx && tr.gy === ry)) {
+                  return false;
+                }
+                return true;
+              };
+              const pendingTarget = trap.magePendingTarget;
+              const targetTile =
+                pendingTarget &&
+                floorTiles[pendingTarget.y]?.[pendingTarget.x] === TileType.EMPTY &&
+                isEligible(pendingTarget.x, pendingTarget.y)
+                  ? pendingTarget
+                  : pickMageRandomCastTile({
+                      mageGx: trap.gx,
+                      mageGy: trap.gy,
+                      tiles: floorTiles,
+                      isTileEligible: isEligible,
+                      minDistTiles: 1,
+                      maxDistTiles: 4,
+                    });
+              trap.magePendingTarget = undefined;
+              if (targetTile) {
+                const castDir = computeMageCastDir(trap.gx, trap.gy, targetTile.x, targetTile.y);
+                trap.mageCastDir = castDir;
+                trap.dir = castDir;
+                trap.mageAnimState = 'cast';
+                const mcx = typeof trap.x === 'number' ? trap.x : tcx;
+                const mcy = typeof trap.y === 'number' ? trap.y : tcy;
+                const tx = (targetTile.x + 0.5) * TILE_SIZE;
+                const ty = (targetTile.y + 0.5) * TILE_SIZE;
+                newlyConjuredTraps.push({
+                  id: `mspell_${this.nextIdCounter++}`,
+                  floorLevel,
+                  gx: targetTile.x,
+                  gy: targetTile.y,
+                  kind: spellKind,
+                  phase: spellMeta.periodic ? 'triggered' : 'warning',
+                  timerMs: spellMeta.periodic ? Math.min(spellMeta.activeMs, 2600) : spellMeta.telegraphMs,
+                  hitEntityIds: new Set<string>(),
+                  ephemeralFromMageId: trap.id,
+                  ephemeralTtlMs: 7200,
+                  mageAlliedToMonsters: true,
+                  ...(spellKind === 'gravity_well' ? { activeState: Math.random() > 0.5 } : {}),
+                });
+                audioController.playSfx('trapCast');
+                this.renderer.spawnBurstPx(mcx, mcy - 10, spellMeta.color, 10, 0.9, floorLevel);
+                this.renderer.spawnRingPx(mcx, mcy, spellMeta.color, 44, 0.28, floorLevel);
+                this.renderer.spawnRingPx(tx, ty, spellMeta.color, 48, 0.32, floorLevel);
+                this.renderer.spawnBurstPx(tx, ty, spellMeta.color, 12, 0.95, floorLevel);
+                this.spawnFloater(`¡${spellMeta.shortLabel.toUpperCase()}!`, tx, ty - 16, spellMeta.color, floorLevel);
+              }
+            }
+          }
+        } else if (trap.kind === 'turret') {
+          if (!spawnGraceActive) {
+            audioController.playSfx('trapTrigger');
             const dir = trap.dir ?? 'right';
             const vec = directionToVector(dir);
             const frontGx = trap.gx + vec.dx;
@@ -10946,6 +11314,7 @@ export class GameSimulation {
           const floorBombs = this.bombs.filter((b) => areOnSameFloor(b.floorLevel, floorLevel));
           const edgeOpen =
             floorLevel !== 0 || this.terrainBarriers.canCrossEdge(trap.gx, trap.gy, dir);
+          audioController.playSfx('trapTrigger');
           this.renderer.spawnBurstPx(tcx, tcy, '#22d3ee', 10, 0.85, floorLevel);
           if (edgeOpen) {
             for (const b of bombsOn) {
@@ -10998,6 +11367,7 @@ export class GameSimulation {
             }
           }
         } else if (trap.kind === 'turntable') {
+          audioController.playSfx('trapTrigger');
           this.renderer.spawnRingPx(tcx, tcy, '#60a5fa', 42, 0.25, floorLevel);
           for (const p of playersOn) {
             if (p.isDead || p.isDowned || p.isInvincible || spawnGraceActive) continue;
@@ -11096,6 +11466,7 @@ export class GameSimulation {
               }
             }
             if (swappedAny) {
+              audioController.playSfx('trapTrigger');
               twin.phase = 'cooldown';
               twin.timerMs = meta.cooldownMs;
             }
@@ -11133,6 +11504,7 @@ export class GameSimulation {
             p.y = dy - p.height * 0.5;
             p.trapPortalCooldownMs = 3200;
             p.trapImmunityMs = Math.max(p.trapImmunityMs ?? 0, 900);
+            audioController.playSfx('trapTrigger');
             this.renderer.spawnRingPx(tcx, tcy, '#38bdf8', 46, 0.3, floorLevel);
             this.renderer.spawnRingPx(dx, dy, '#38bdf8', 46, 0.3, floorLevel);
             this.spawnFloater('¡GRIETA!', dx, dy - 14, '#7dd3fc', floorLevel);
@@ -11184,6 +11556,7 @@ export class GameSimulation {
             hitSet.add(key);
             p.trapImmunityMs = 1400;
             p.snaredTimerMs = Math.max(p.snaredTimerMs ?? 0, 320);
+            audioController.playSfx('trapTrigger');
             this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, '#d6b37c', 10, 0.85, floorLevel);
             this.spawnFloater('¡SUELO ROTO!', p.x + p.width / 2, p.y - 10, '#fde68a', floorLevel);
           }
@@ -11206,6 +11579,7 @@ export class GameSimulation {
             p.trapImmunityMs = 1600;
             p.snaredTimerMs = Math.max(p.snaredTimerMs ?? 0, 450);
             p.silencedTimerMs = Math.max(p.silencedTimerMs ?? 0, 2000);
+            audioController.playSfx('trapTrigger');
             this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, '#60a5fa', 12, 0.9, floorLevel);
             this.spawnFloater('¡EMP!', p.x + p.width / 2, p.y - 10, '#93c5fd', floorLevel);
           }
@@ -11222,6 +11596,7 @@ export class GameSimulation {
             hitSet.add(key);
             p.trapImmunityMs = 2000;
             p.snaredTimerMs = Math.max(p.snaredTimerMs ?? 0, 750);
+            audioController.playSfx('trapTrigger');
             this.spawnFloater('¡ATRAPADO!', p.x + p.width / 2, p.y - 10, '#4ade80', floorLevel);
           }
           for (const e of enemiesOn) {
@@ -11280,29 +11655,31 @@ export class GameSimulation {
               p.y = ny;
             }
           }
-          for (const e of this.enemies) {
-            if (e.dying || e.canFly || e.isJumping || !areOnSameFloor(e.floorLevel, floorLevel)) continue;
-            const force = resolveGravityWellForce({
-              trap,
-              entityPx: e.x + e.width * 0.5,
-              entityPy: e.y + e.height * 0.5,
-              strengthPxPerSec: 48,
-            });
-            if (force.mode === 'off') continue;
-            const nx = e.x + force.fx * dtSec;
-            const ny = e.y + force.fy * dtSec;
-            const ngX = Math.floor((nx + e.width * 0.5) / TILE_SIZE);
-            const ngY = Math.floor((ny + e.height * 0.5) / TILE_SIZE);
-            if (
-              !(floorLevel === 0 && this.voidMask[ngY]?.[ngX]) &&
-              canOccupyRect(floorTiles, nx, ny, e.width, e.height, {
-                bombs: floorBombs,
-                blockedTileKeys: this.hazardBlockedKeys,
-                solidPropKeys: this.getFloor0SolidPropKeys(floorLevel),
-              })
-            ) {
-              e.x = nx;
-              e.y = ny;
+          if (!alliedToMonsters) {
+            for (const e of this.enemies) {
+              if (e.dying || e.canFly || e.isJumping || !areOnSameFloor(e.floorLevel, floorLevel)) continue;
+              const force = resolveGravityWellForce({
+                trap,
+                entityPx: e.x + e.width * 0.5,
+                entityPy: e.y + e.height * 0.5,
+                strengthPxPerSec: 48,
+              });
+              if (force.mode === 'off') continue;
+              const nx = e.x + force.fx * dtSec;
+              const ny = e.y + force.fy * dtSec;
+              const ngX = Math.floor((nx + e.width * 0.5) / TILE_SIZE);
+              const ngY = Math.floor((ny + e.height * 0.5) / TILE_SIZE);
+              if (
+                !(floorLevel === 0 && this.voidMask[ngY]?.[ngX]) &&
+                canOccupyRect(floorTiles, nx, ny, e.width, e.height, {
+                  bombs: floorBombs,
+                  blockedTileKeys: this.hazardBlockedKeys,
+                  solidPropKeys: this.getFloor0SolidPropKeys(floorLevel),
+                })
+              ) {
+                e.x = nx;
+                e.y = ny;
+              }
             }
           }
           for (const b of floorBombs) {
@@ -11388,6 +11765,9 @@ export class GameSimulation {
         }
       }
     }
+    if (newlyConjuredTraps.length > 0) {
+      this.traps.push(...newlyConjuredTraps);
+    }
 
     // 3. Step turret energy bolt projectiles
     if (this.trapProjectiles.length > 0) {
@@ -11443,7 +11823,7 @@ export class GameSimulation {
             break;
           }
         }
-        if (!hit) {
+        if (!hit && (!ownerTrap || !isTrapAlliedToMonsters(ownerTrap))) {
           for (const e of this.enemies) {
             if (e.dying || !areOnSameFloor(e.floorLevel, floorLevel)) continue;
             if (Math.hypot(e.x + e.width * 0.5 - step.x, e.y + e.height * 0.5 - step.y) < TILE_SIZE * 0.44) {

@@ -6,6 +6,9 @@ export const BOSS_DEFEAT_DURATION_MS = 960;
 export const PET_HURT_DEFEAT_MS = 520;
 export const MOUNT_TRANSITION_MS = 280;
 export const DISMOUNT_TRANSITION_MS = 260;
+export const WALL_BUMP_DURATION_MS = 230;
+export const WALL_BUMP_DASH_DURATION_MS = 265;
+export const WALL_BUMP_BOT_COOLDOWN_MS = 180;
 
 export type DefeatEntityKind = 'player' | 'enemy' | 'boss' | 'pet';
 
@@ -78,6 +81,26 @@ export interface MountTransitionPose {
   beastScaleY: number;
   showDustPuff: boolean;
   useVaultPose: boolean;
+}
+
+export interface WallBumpState {
+  dir: Direction;
+  timerMs: number;
+  durationMs: number;
+  isDashing: boolean;
+}
+
+export type WallBumpPhase = 'impact' | 'compress' | 'recover';
+
+export interface WallBumpPose {
+  progress: number;
+  phase: WallBumpPhase;
+  offsetX: number;
+  offsetY: number;
+  scaleX: number;
+  scaleY: number;
+  rotRad: number;
+  riderExtraRotRad: number;
 }
 
 function clamp01(value: number): number {
@@ -569,5 +592,173 @@ export function computeMountTransitionPose(state: MountTransitionState): MountTr
     beastScaleY: 1 + pop * 0.06,
     showDustPuff: progress > 0.68,
     useVaultPose: progress < 0.75,
+  };
+}
+
+export function createWallBumpState(dir: Direction, isDashing = false): WallBumpState {
+  const durationMs = isDashing ? WALL_BUMP_DASH_DURATION_MS : WALL_BUMP_DURATION_MS;
+  return {
+    dir,
+    timerMs: durationMs,
+    durationMs,
+    isDashing,
+  };
+}
+
+export function stepWallBumpState(
+  state: WallBumpState | null | undefined,
+  dtMs: number
+): WallBumpState | null {
+  if (!state) return null;
+  const nextTimer = state.timerMs - Math.max(0, dtMs);
+  if (nextTimer <= 0) return null;
+  return {
+    ...state,
+    timerMs: nextTimer,
+  };
+}
+
+/**
+ * Computes a brief, subtle 3-phase wall-bump sprite transform:
+ *   1) Impact   (0.00..0.24): leans slightly toward the wall direction
+ *   2) Compress (0.24..0.56): brief squash against the wall axis preserving volume
+ *   3) Recover  (0.56..1.00): smoothly eases back to neutral stance
+ * All curve segments are C0-continuous across phase boundaries.
+ */
+export function computeWallBumpPose(state: WallBumpState): WallBumpPose {
+  const progress = clamp01(1 - state.timerMs / Math.max(1, state.durationMs));
+  const isDash = state.isDashing;
+  const reachPx = isDash ? 2.8 : 1.65;
+  const compAmp = isDash ? 0.15 : 0.095;
+  const sideLeanMax = isDash ? 0.165 : 0.105;
+
+  const isHorizontal = state.dir === 'left' || state.dir === 'right';
+  const axisSign =
+    state.dir === 'right' || state.dir === 'down' ? 1 : -1;
+  // Lateral impacts tilt clearly into the wall; vertical impacts use a subtle pitch bias
+  const rotPeak =
+    state.dir === 'right'
+      ? sideLeanMax
+      : state.dir === 'left'
+        ? -sideLeanMax
+        : state.dir === 'up'
+          ? sideLeanMax * 0.24
+          : -sideLeanMax * 0.24;
+
+  let phase: WallBumpPhase;
+  let reachRatio: number;
+  let leanRatio: number;
+  let squashRatio: number;
+
+  if (progress < 0.24) {
+    phase = 'impact';
+    const t = progress / 0.24;
+    const snap = Math.sin(t * Math.PI * 0.5);
+    reachRatio = snap;
+    leanRatio = snap;
+    squashRatio = easeOutCubic(t) * 0.2;
+  } else if (progress < 0.56) {
+    phase = 'compress';
+    const t = (progress - 0.24) / 0.32;
+    const hold = Math.cos(t * Math.PI * 0.5);
+    reachRatio = 0.65 + 0.35 * hold;
+    leanRatio = 0.38 + 0.62 * hold;
+    squashRatio = 0.2 + 0.8 * Math.sin(t * Math.PI);
+  } else {
+    phase = 'recover';
+    const t = (progress - 0.56) / 0.44;
+    const inv = 1 - easeOutCubic(t);
+    reachRatio = 0.65 * inv;
+    leanRatio = 0.38 * inv;
+    squashRatio = 0.2 * inv;
+  }
+
+  const offsetAlong = axisSign * reachPx * reachRatio * (isHorizontal ? 1 : 0.85);
+  const scaleAlong = 1 - compAmp * squashRatio;
+  const scalePerp = 1 + compAmp * 0.82 * squashRatio;
+  const rotRad = rotPeak * leanRatio;
+
+  return {
+    progress,
+    phase,
+    offsetX: isHorizontal ? (offsetAlong || 0) : 0,
+    offsetY: isHorizontal ? 0 : (offsetAlong || 0),
+    scaleX: isHorizontal ? scaleAlong : scalePerp,
+    scaleY: isHorizontal ? scalePerp : scaleAlong,
+    rotRad: rotRad || 0,
+    riderExtraRotRad: (rotRad * 0.45) || 0,
+  };
+}
+
+export interface WallBumpEvalParams {
+  wallBump: WallBumpState | null | undefined;
+  lockedDir: Direction | null | undefined;
+  cooldownMs: number | undefined;
+  intendedDir: Direction | null;
+  moved: boolean;
+  slidCorner: boolean;
+  didKickBomb: boolean;
+  isDashing: boolean;
+  isBot: boolean;
+  canTrigger: boolean;
+}
+
+export interface WallBumpEvalResult {
+  wallBump: WallBumpState | null;
+  lockedDir: Direction | null;
+  cooldownMs: number;
+  triggered: boolean;
+}
+
+/**
+ * Pure gating rule ensuring wall bumps fire once per flat obstacle stop,
+ * ignore corner-assisted slides and successful bomb kicks, and never repeat
+ * while the player or bot continues holding movement into the obstacle.
+ */
+export function evaluateWallBumpOnMove(params: WallBumpEvalParams): WallBumpEvalResult {
+  const currentBump = params.wallBump ?? null;
+  const currentCooldown = Math.max(0, params.cooldownMs ?? 0);
+
+  if (!params.canTrigger || !params.intendedDir) {
+    return {
+      wallBump: currentBump,
+      lockedDir: null,
+      cooldownMs: currentCooldown,
+      triggered: false,
+    };
+  }
+
+  if (params.moved || params.slidCorner || params.didKickBomb) {
+    return {
+      wallBump: currentBump,
+      lockedDir: params.slidCorner ? (params.lockedDir ?? null) : null,
+      cooldownMs: currentCooldown,
+      triggered: false,
+    };
+  }
+
+  if (params.lockedDir === params.intendedDir) {
+    return {
+      wallBump: currentBump,
+      lockedDir: params.lockedDir,
+      cooldownMs: currentCooldown,
+      triggered: false,
+    };
+  }
+
+  if (params.isBot && currentCooldown > 0) {
+    return {
+      wallBump: currentBump,
+      lockedDir: params.intendedDir,
+      cooldownMs: currentCooldown,
+      triggered: false,
+    };
+  }
+
+  return {
+    wallBump: createWallBumpState(params.intendedDir, params.isDashing),
+    lockedDir: params.intendedDir,
+    cooldownMs: params.isBot ? WALL_BUMP_BOT_COOLDOWN_MS : 0,
+    triggered: true,
   };
 }

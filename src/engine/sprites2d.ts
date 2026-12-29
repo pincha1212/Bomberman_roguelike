@@ -20,9 +20,11 @@ import charTitanDeathUrl from '../assets/images/char_titan_death_v2_179855642838
 import { drawCastleArrowTile2D } from './castleCourtyardSprites';
 import {
   drawRealTrapSprite2D,
+  drawTrapCooldownBadge2D,
   getTrapTerrainPalette,
   type TrapTerrainContext,
 } from './trapSpriteAtlas';
+import { getTrapMetaSafe, resolveMageSpellKind } from '../game/trapCatalog';
 import { computeBossPhasePulse, getBossPhaseVisualProfile } from '../game/bossVisuals';
 import { SKULL_CURSE_META } from '../game/classicMechanics';
 import {
@@ -34,6 +36,7 @@ import {
   computeDefeatPose,
   computeMountTransitionPose,
   computePlayerDeathSequence,
+  computeWallBumpPose,
   type DefeatPoseFrame,
   type PlayerDeathSequencePose,
 } from '../game/entityAnims';
@@ -4940,6 +4943,7 @@ function drawMountedHeroAndBeast2D(
     timeMs: number;
     isGhost?: boolean;
     mountTransition?: PlayerState['mountTransition'];
+    riderBumpRotRad?: number;
   }
 ): void {
   const {
@@ -4960,6 +4964,7 @@ function drawMountedHeroAndBeast2D(
     timeMs,
     isGhost = false,
     mountTransition = null,
+    riderBumpRotRad = 0,
   } = params;
   const layout = getMountedRiderLayout(dir, isMoving, walkCycle, petVariant);
   const transitionPose = !isGhost && mountTransition ? computeMountTransitionPose(mountTransition) : null;
@@ -5038,7 +5043,7 @@ function drawMountedHeroAndBeast2D(
       charId,
       effectivePose,
       layout.riderScale,
-      layout.gallopLeanRad + (transitionPose?.heroRotRad ?? 0)
+      layout.gallopLeanRad + (transitionPose?.heroRotRad ?? 0) + riderBumpRotRad
     );
     if (!isGhost) {
       drawCharacterCrestOverlay(ctx, charId, riderX, riderFeetY - 40, dir, timeMs);
@@ -5389,6 +5394,12 @@ export function drawPlayer2D(
     ctx.stroke();
   }
 
+  const bumpPose =
+    !player.isDead && !player.isDowned && player.wallBump
+      ? computeWallBumpPose(player.wallBump)
+      : null;
+
+  ctx.save();
   const dashLeanRad =
     player.isDashing && !isMounted
       ? player.dir === 'right'
@@ -5403,6 +5414,16 @@ export function drawPlayer2D(
   }
   ctx.scale(player.squashX, player.squashY);
   ctx.translate(-cx, -(effectiveCy + 4));
+
+  if (bumpPose) {
+    const bumpPivotY = effectiveCy + 13;
+    ctx.translate(cx + bumpPose.offsetX, bumpPivotY + bumpPose.offsetY);
+    if (bumpPose.rotRad !== 0) {
+      ctx.rotate(bumpPose.rotRad);
+    }
+    ctx.scale(bumpPose.scaleX, bumpPose.scaleY);
+    ctx.translate(-cx, -bumpPivotY);
+  }
 
   const isHit = player.hitFlashMs > 0 && Math.floor(timeMs / 45) % 2 === 0;
 
@@ -5428,6 +5449,7 @@ export function drawPlayer2D(
       pose: activePose,
       timeMs,
       mountTransition: player.mountTransition,
+      riderBumpRotRad: bumpPose?.riderExtraRotRad ?? 0,
     });
 
     if (activePose.mode === 'kick' || activePose.mode === 'throwRelease' || activePose.mode === 'grab') {
@@ -5560,6 +5582,7 @@ export function drawPlayer2D(
       );
     }
   }
+  ctx.restore();
 
   // Compact overhead tag for multi-bomber modes (no rounded pills)
   if (showMultiBadge) {
@@ -6536,10 +6559,27 @@ export function drawPressureTrap2D(
   animTimeMs: number,
   terrainContext?: TrapTerrainContext
 ): void {
-  const px = trap.gx * TILE_SIZE;
-  const py = trap.gy * TILE_SIZE;
+  const px =
+    trap.kind === 'spell_mage' && typeof trap.x === 'number'
+      ? trap.x - TILE_SIZE * 0.5
+      : trap.gx * TILE_SIZE;
+  const py =
+    trap.kind === 'spell_mage' && typeof trap.y === 'number'
+      ? trap.y - TILE_SIZE * 0.5
+      : trap.gy * TILE_SIZE;
+  const trapMeta = getTrapMetaSafe(trap.kind);
+  const cooldownMs = trapMeta?.cooldownMs ?? 0;
 
-  if (trap.kind !== 'boost' && trap.kind !== 'spikes' && trap.kind !== 'frost') {
+  if (
+    trap.destroyed ||
+    (trap.kind !== 'boost' && trap.kind !== 'spikes' && trap.kind !== 'frost')
+  ) {
+    const resolvedMageSpell =
+      trap.kind === 'spell_mage' ? resolveMageSpellKind(trap.mageSpellKind) : undefined;
+    const spellColor =
+      resolvedMageSpell ? getTrapMetaSafe(resolvedMageSpell)?.color : undefined;
+    const skipRemains =
+      trap.kind === 'spell_mage' && Boolean(trap.destroyed && (trap.mageDeathTimerMs ?? 0) > 0);
     drawRealTrapSprite2D(ctx, trap.kind, px, py, TILE_SIZE, {
       phase: trap.phase,
       animTimeMs,
@@ -6547,6 +6587,11 @@ export function drawPressureTrap2D(
       destroyed: trap.destroyed,
       activeState: trap.activeState,
       terrainContext,
+      timerMs: trap.timerMs,
+      cooldownMs,
+      spellColor,
+      spellKind: resolvedMageSpell,
+      skipRemains,
     });
     return;
   }
@@ -6560,15 +6605,15 @@ export function drawPressureTrap2D(
     const plateSize = TILE_SIZE - pad * 2;
     ctx.save();
     if (trap.phase === 'cooldown') {
-      ctx.globalAlpha *= 0.5;
+      ctx.globalAlpha *= 0.94;
     } else if (trap.phase === 'armed') {
-      ctx.globalAlpha *= 0.86;
+      ctx.globalAlpha *= 0.92;
     }
 
     // Terrain-matched recessed bevel under proportional 36px plate
     ctx.fillStyle = terrainPalette.shadow;
     ctx.fillRect(px + pad - 1, py + pad - 1, plateSize + 2, plateSize + 2);
-    ctx.fillStyle = '#182234';
+    ctx.fillStyle = trap.phase === 'cooldown' ? '#121926' : '#182234';
     ctx.fillRect(px + pad, py + pad, plateSize, plateSize);
     ctx.strokeStyle =
       trap.phase === 'triggered'
@@ -6576,7 +6621,7 @@ export function drawPressureTrap2D(
         : trap.phase === 'warning'
           ? '#a7f3d0'
           : trap.phase === 'cooldown'
-            ? '#475569'
+            ? '#64748b'
             : terrainPalette.rim;
     ctx.lineWidth = trap.phase === 'triggered' || trap.phase === 'warning' ? 2.2 : 1.6;
     ctx.strokeRect(px + pad, py + pad, plateSize, plateSize);
@@ -6623,6 +6668,8 @@ export function drawPressureTrap2D(
       ctx.globalCompositeOperation = 'lighter';
       ctx.fillStyle = `rgba(110, 231, 183, ${(0.18 + 0.16 * pulse).toFixed(3)})`;
       ctx.fillRect(px + pad, py + pad, plateSize, plateSize);
+    } else if (trap.phase === 'cooldown') {
+      drawTrapCooldownBadge2D(ctx, cx, cy, TILE_SIZE, trap.timerMs, cooldownMs || 2200, animTimeMs, '#34d399');
     }
     ctx.restore();
     return;
@@ -6651,11 +6698,17 @@ export function drawPressureTrap2D(
   ctx.fillRect(px + pad - 1, py + pad - 1, drawSize + 2, drawSize + 2);
 
   if (trap.phase === 'cooldown') {
-    ctx.globalAlpha = 0.65;
+    ctx.globalAlpha = 0.94;
+    if ('filter' in ctx) {
+      ctx.filter = 'grayscale(0.7) brightness(0.72)';
+    }
   } else if (trap.phase === 'armed') {
-    ctx.globalAlpha = 0.85;
+    ctx.globalAlpha = 0.92;
   }
   ctx.drawImage(sprite, px + pad, py + pad, drawSize, drawSize);
+  if (trap.phase === 'cooldown' && 'filter' in ctx) {
+    ctx.filter = 'none';
+  }
 
   if (trap.phase === 'armed') {
     ctx.strokeStyle = terrainPalette.rim;
@@ -6663,6 +6716,20 @@ export function drawPressureTrap2D(
     ctx.strokeRect(px + pad, py + pad, drawSize, drawSize);
     ctx.fillStyle = terrainPalette.wash;
     ctx.fillRect(px + pad, py + pad, drawSize, drawSize);
+  } else if (trap.phase === 'cooldown') {
+    ctx.strokeStyle = 'rgba(100, 116, 139, 0.72)';
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(px + pad, py + pad, drawSize, drawSize);
+    drawTrapCooldownBadge2D(
+      ctx,
+      cx,
+      cy,
+      TILE_SIZE,
+      trap.timerMs,
+      cooldownMs || 2400,
+      animTimeMs,
+      isFrost ? '#38bdf8' : '#fb7185'
+    );
   } else if (trap.phase === 'warning') {
     const pulse = 0.55 + 0.45 * Math.sin(animTimeMs * 0.028);
     ctx.globalCompositeOperation = 'lighter';

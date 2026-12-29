@@ -1,6 +1,17 @@
-import type { Direction, PressureTrapKind, PressureTrapPhase, WallThemeId } from '../game/types';
+import type {
+  Direction,
+  PressureTrapKind,
+  PressureTrapPhase,
+  SpellMageAnimState,
+  WallThemeId,
+} from '../game/types';
 import type { FloorSurfaceClass } from '../game/mapProps';
-import { getTrapRadiusTiles } from '../game/trapCatalog';
+import {
+  getMageSpellPalette,
+  getTrapRadiusTiles,
+  resolveMageSpellKind,
+  type MageSpellPalette,
+} from '../game/trapCatalog';
 import { BIOME_BOARD_THEMES, getBiomeConnectedWallCanvas, getBoardSpriteVersion } from './boardSprites';
 import { getCastleArchitectureSprite } from './castleArchitectureAtlas';
 
@@ -14,6 +25,10 @@ import trapsDestroyedSheetUrl from '../assets/images/traps_destroyed_sheet_17985
 import trapsDestroyedBSheetUrl from '../assets/images/traps_destroyed_b_1798566645348.jpg';
 import trapsTurretDirsSheetUrl from '../assets/images/traps_turret_dirs_sheet_1798564471070.jpg';
 import roomDoorArchSheetUrl from '../assets/images/room_door_zenithal_1798569473330.jpg';
+import spellMageSheetUrl from '../assets/images/spell_mage_sheet_1798580453864.jpg';
+import spellMageWalkUrl from '../assets/images/spell_mage_walk_4x4_1798584094434.jpg';
+import spellMageActionsUrl from '../assets/images/spell_mage_actions_4x4_1798584095327.jpg';
+import spellMageDeathUrl from '../assets/images/spell_mage_death_2x2_1798584095097.jpg';
 
 export type RealTrapSpriteKey =
   | 'crumble_floor'
@@ -49,7 +64,11 @@ export type RealTrapSpriteKey =
   | 'destroyed_shock'
   | 'destroyed_magnet'
   | 'destroyed_silence'
-  | 'destroyed_spikes';
+  | 'destroyed_spikes'
+  | 'spell_mage_idle'
+  | 'spell_mage_cast'
+  | 'spell_mage_cooldown'
+  | 'destroyed_mage';
 
 export interface TrapTerrainContext {
   surfaceClass?: FloorSurfaceClass;
@@ -131,7 +150,11 @@ type SheetId =
   | 'destroyed'
   | 'destroyedB'
   | 'turretDirs'
-  | 'doorArch';
+  | 'doorArch'
+  | 'mage'
+  | 'mageWalk'
+  | 'mageActions'
+  | 'mageDeath';
 
 interface SpriteAtlasSlot {
   sheet: SheetId;
@@ -150,6 +173,10 @@ const SHEET_URLS: Record<SheetId, string> = {
   destroyedB: trapsDestroyedBSheetUrl,
   turretDirs: trapsTurretDirsSheetUrl,
   doorArch: roomDoorArchSheetUrl,
+  mage: spellMageSheetUrl,
+  mageWalk: spellMageWalkUrl,
+  mageActions: spellMageActionsUrl,
+  mageDeath: spellMageDeathUrl,
 };
 
 const SPRITE_SLOTS: Record<RealTrapSpriteKey, SpriteAtlasSlot> = {
@@ -194,6 +221,11 @@ const SPRITE_SLOTS: Record<RealTrapSpriteKey, SpriteAtlasSlot> = {
   turret_right: { sheet: 'turretDirs', col: 1, row: 0 },
   turret_down: { sheet: 'turretDirs', col: 0, row: 1 },
   turret_left: { sheet: 'turretDirs', col: 1, row: 1 },
+
+  spell_mage_idle: { sheet: 'mage', col: 0, row: 0 },
+  spell_mage_cast: { sheet: 'mage', col: 1, row: 0 },
+  spell_mage_cooldown: { sheet: 'mage', col: 0, row: 1 },
+  destroyed_mage: { sheet: 'mage', col: 1, row: 1 },
 };
 
 const STONE_BORDER_STRIP_KEYS = new Set<RealTrapSpriteKey>([
@@ -652,7 +684,7 @@ function getSlicedSpriteCanvas(key: RealTrapSpriteKey): HTMLCanvasElement | null
     sh = Math.max(8, h - marginY * 2);
     outW = 144;
     outH = 144;
-  } else if (slot.sheet === 'destroyed' || slot.sheet === 'destroyedB') {
+  } else if (slot.sheet === 'destroyed' || slot.sheet === 'destroyedB' || slot.sheet === 'mage') {
     const outerX = Math.max(2, Math.round(halfW * 0.015));
     const outerY = Math.max(2, Math.round(halfH * 0.015));
     const innerX = Math.max(4, Math.round(halfW * 0.045));
@@ -694,7 +726,8 @@ function getSlicedSpriteCanvas(key: RealTrapSpriteKey): HTMLCanvasElement | null
       slot.sheet === 'destroyed' ||
       slot.sheet === 'destroyedB' ||
       slot.sheet === 'turretDirs' ||
-      slot.sheet === 'doorArch'
+      slot.sheet === 'doorArch' ||
+      slot.sheet === 'mage'
     ) {
       stripMagentaChroma(data, outW, outH, true);
     } else {
@@ -750,7 +783,9 @@ function getSlicedSpriteCanvas(key: RealTrapSpriteKey): HTMLCanvasElement | null
 
     ctx.putImageData(imgData, 0, 0);
 
-    if (slot.sheet === 'doorArch') {
+    if (slot.sheet === 'mage') {
+      canvas = trimOpaqueCanvas(canvas);
+    } else if (slot.sheet === 'doorArch') {
       canvas = trimOpaqueCanvas(canvas);
       // Shave outer wall-facing ink borders so columns meet adjacent walls with zero double vertical seam
       const trimSide = Math.max(2, Math.round(canvas.width * 0.02));
@@ -786,6 +821,10 @@ export function preloadAllTrapSprites(): void {
     'destroyedB',
     'turretDirs',
     'doorArch',
+    'mage',
+    'mageWalk',
+    'mageActions',
+    'mageDeath',
   ];
   for (const s of sheets) ensureSheetLoaded(s);
 }
@@ -805,14 +844,77 @@ function directionAngle(dir?: Direction): number {
 }
 
 function getDestroyedTrapSpriteKey(kind: PressureTrapKind): RealTrapSpriteKey {
+  if (kind === 'spell_mage') return 'destroyed_mage';
   if (kind === 'snare_vines') return 'destroyed_vines';
   if (kind === 'turret') return 'destroyed_turret';
   if (kind === 'fog_emitter') return 'destroyed_fog';
-  if (kind === 'shock_tile') return 'destroyed_shock';
+  if (kind === 'shock_tile' || kind === 'swap_portal' || kind === 'rift_portal') return 'destroyed_shock';
   if (kind === 'magnet_field') return 'destroyed_magnet';
   if (kind === 'silence_field') return 'destroyed_silence';
   if (kind === 'spikes') return 'destroyed_spikes';
+  if (kind === 'crumble_floor') return 'crumble_broken';
   return 'destroyed_plate';
+}
+
+/**
+ * Draws a crisp recharging indicator (radial progress ring + mini clock/spark badge)
+ * so traps in cooldown remain unmistakably visible and readable instead of fading out.
+ */
+export function drawTrapCooldownBadge2D(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+  timerMs = 0,
+  cooldownMs = 0,
+  animTimeMs = 0,
+  ringColor = '#38bdf8'
+): void {
+  const hasRatio = cooldownMs > 0 && timerMs >= 0;
+  const progress = hasRatio ? Math.max(0, Math.min(1, 1 - timerMs / cooldownMs)) : 0;
+  const pulse = 0.6 + 0.4 * Math.sin(animTimeMs * 0.01);
+
+  ctx.save();
+  // Perimeter recharge arc around the hardware so cooldown status reads at a glance
+  const outerR = size * 0.36;
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.72)';
+  ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
+  ctx.stroke();
+
+  const arcSpan = hasRatio ? Math.max(0.18, progress) * Math.PI * 2 : Math.PI * 1.35;
+  const startAngle = hasRatio ? -Math.PI * 0.5 : (animTimeMs * 0.003) % (Math.PI * 2);
+  ctx.strokeStyle = progress > 0.82 ? '#fde047' : ringColor;
+  ctx.lineWidth = 2.1;
+  ctx.beginPath();
+  ctx.arc(cx, cy, outerR, startAngle, startAngle + arcSpan);
+  ctx.stroke();
+
+  // Top-right mini clock badge
+  const bx = cx + size * 0.27;
+  const by = cy - size * 0.27;
+  const br = 6.2;
+  ctx.fillStyle = '#090f1d';
+  ctx.strokeStyle = progress > 0.82 ? '#fde047' : `rgba(125, 211, 252, ${(0.72 + 0.28 * pulse).toFixed(2)})`;
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.arc(bx, by, br, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Mini clock hands inside badge
+  ctx.strokeStyle = progress > 0.82 ? '#fde047' : '#e2e8f0';
+  ctx.lineWidth = 1.3;
+  ctx.lineCap = 'round';
+  const handAngle = -Math.PI * 0.5 + progress * Math.PI * 2;
+  ctx.beginPath();
+  ctx.moveTo(bx, by);
+  ctx.lineTo(bx, by - 3.3);
+  ctx.moveTo(bx, by);
+  ctx.lineTo(bx + Math.cos(handAngle) * 3.1, by + Math.sin(handAngle) * 3.1);
+  ctx.stroke();
+  ctx.restore();
 }
 
 export function drawRealTrapSprite2D(
@@ -828,30 +930,46 @@ export function drawRealTrapSprite2D(
     destroyed?: boolean;
     activeState?: boolean;
     terrainContext?: TrapTerrainContext;
+    timerMs?: number;
+    cooldownMs?: number;
+    spellColor?: string;
+    spellKind?: PressureTrapKind;
+    skipRemains?: boolean;
   }
 ): boolean {
-  if (kind === 'boost' || kind === 'spikes' || kind === 'frost') return false;
-
   const cx = px + size * 0.5;
   const cy = py + size * 0.5;
 
   if (opts.destroyed) {
     if (kind === 'decoy_clone') return true;
-    const destroyedKey = getDestroyedTrapSpriteKey(kind);
-    const destroyedSprite = getSlicedSpriteCanvas(destroyedKey);
+    if (kind === 'spell_mage' && opts.skipRemains) return true;
+    const mageRemains =
+      kind === 'spell_mage' ? getMageDeathFrame(3, opts.spellKind) : null;
+    const destroyedSprite = mageRemains ?? getSlicedSpriteCanvas(getDestroyedTrapSpriteKey(kind));
     if (!destroyedSprite) return true;
-    const remnantSize = size * 0.76;
+    const remnantSize = size * 0.78;
+    const aspect = destroyedSprite.width / Math.max(1, destroyedSprite.height);
+    const rw = aspect >= 1 ? remnantSize : remnantSize * aspect;
+    const rh = aspect >= 1 ? remnantSize / aspect : remnantSize;
     ctx.save();
     ctx.imageSmoothingEnabled = false;
-    ctx.fillStyle = 'rgba(15, 12, 10, 0.28)';
+    ctx.fillStyle = 'rgba(15, 12, 10, 0.3)';
     ctx.beginPath();
-    ctx.ellipse(cx, cy + remnantSize * 0.12, remnantSize * 0.42, remnantSize * 0.26, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, cy + rh * 0.14, rw * 0.44, rh * 0.28, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.globalAlpha = 0.92;
-    ctx.drawImage(destroyedSprite, cx - remnantSize * 0.5, cy - remnantSize * 0.5, remnantSize, remnantSize);
+    ctx.globalAlpha = 0.94;
+    ctx.drawImage(destroyedSprite, cx - rw * 0.5, cy - rh * 0.5, rw, rh);
     ctx.restore();
     return true;
   }
+
+  // spell_mage renders entirely in the Y-sorted entity pass with a normal character shadow
+  // (no dotted pedestal rune or cooldown giveaway on the floor).
+  if (kind === 'spell_mage') {
+    return true;
+  }
+
+  if (kind === 'boost' || kind === 'spikes' || kind === 'frost') return false;
 
   let spriteKey: RealTrapSpriteKey = kind;
   let usingDirectionalTurretSprite = false;
@@ -895,7 +1013,7 @@ export function drawRealTrapSprite2D(
     ctx.ellipse(cx, cy + 1.5, rimRadius, rimRadius * 0.88, 0, 0, Math.PI * 2);
     ctx.fill();
     if (phase === 'armed' || phase === 'cooldown') {
-      ctx.strokeStyle = terrainPalette.rim;
+      ctx.strokeStyle = phase === 'cooldown' ? 'rgba(100, 116, 139, 0.72)' : terrainPalette.rim;
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       ctx.arc(cx, cy, rimRadius * 0.96, 0, Math.PI * 2);
@@ -904,16 +1022,16 @@ export function drawRealTrapSprite2D(
     ctx.restore();
   }
 
-  // Phase styling: subtle blend when armed, clear luminous telegraph when warning
+  // Phase styling: keep recharging traps clearly visible with dimmed palette + clock badge (never invisible)
   if (phase === 'cooldown') {
-    ctx.globalAlpha = 0.45;
+    ctx.globalAlpha = 0.95;
   } else if (kind === 'decoy_clone') {
     ctx.globalAlpha = 0.62 + 0.28 * Math.sin(animTimeMs * 0.014);
   } else if (phase === 'warning') {
     const flash = Math.sin(animTimeMs * 0.032) > -0.25;
-    ctx.globalAlpha = flash ? 1 : 0.82;
+    ctx.globalAlpha = flash ? 1 : 0.84;
   } else if (phase === 'armed') {
-    ctx.globalAlpha = isGroundTrigger ? 0.84 : 0.92;
+    ctx.globalAlpha = isGroundTrigger ? 0.9 : 0.96;
   }
 
   let rot = 0;
@@ -936,10 +1054,21 @@ export function drawRealTrapSprite2D(
     scale = kind === 'shock_tile' ? 1.07 : 1.04;
   }
 
+  ctx.save();
   ctx.translate(cx, cy);
   if (rot !== 0) ctx.rotate(rot);
   const drawSize = size * footprintScale * scale;
+  if (phase === 'cooldown' && 'filter' in ctx) {
+    ctx.filter = 'grayscale(0.75) brightness(0.68)';
+  }
   ctx.drawImage(sprite, -drawSize * 0.5, -drawSize * 0.5, drawSize, drawSize);
+  if (phase === 'cooldown') {
+    if ('filter' in ctx) ctx.filter = 'none';
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
+    ctx.beginPath();
+    ctx.arc(0, 0, drawSize * 0.44, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   // Clear luminous arming glow when warning; subtle grounding wash when armed
   if (phase === 'warning') {
@@ -989,6 +1118,437 @@ export function drawRealTrapSprite2D(
       ctx.fill();
     }
   }
+  ctx.restore();
+
+  if (phase === 'cooldown') {
+    drawTrapCooldownBadge2D(ctx, cx, cy, size, opts.timerMs ?? 0, opts.cooldownMs ?? 0, animTimeMs);
+  }
+
+  ctx.restore();
+  return true;
+}
+
+interface RgbColor {
+  r: number;
+  g: number;
+  b: number;
+}
+
+function parseHexRgb(hex: string): RgbColor {
+  const clean = hex.replace('#', '');
+  const full = clean.length === 3
+    ? `${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}`
+    : clean;
+  const num = parseInt(full, 16);
+  return {
+    r: (num >> 16) & 255,
+    g: (num >> 8) & 255,
+    b: num & 255,
+  };
+}
+
+function lerpRgb(a: RgbColor, b: RgbColor, t: number): RgbColor {
+  const k = Math.max(0, Math.min(1, t));
+  return {
+    r: Math.round(a.r + (b.r - a.r) * k),
+    g: Math.round(a.g + (b.g - a.g) * k),
+    b: Math.round(a.b + (b.b - a.b) * k),
+  };
+}
+
+const mageBaseFrameCache = new Map<string, HTMLCanvasElement>();
+const mageSkinFrameCache = new Map<string, HTMLCanvasElement>();
+
+function recolorMageCanvas(source: HTMLCanvasElement, palette: MageSpellPalette): HTMLCanvasElement {
+  const w = source.width;
+  const h = source.height;
+  const out = document.createElement('canvas');
+  out.width = w;
+  out.height = h;
+  const octx = out.getContext('2d');
+  if (!octx) return source;
+  octx.imageSmoothingEnabled = false;
+  octx.drawImage(source, 0, 0);
+
+  const imgData = octx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+
+  const robeDark = parseHexRgb(palette.robeDark);
+  const robeMid = parseHexRgb(palette.robe);
+  const robeLight = parseHexRgb(palette.robeLight);
+  const trimDark = parseHexRgb(palette.trimDark);
+  const trimMid = parseHexRgb(palette.trim);
+  const eyesCol = parseHexRgb(palette.eyes);
+  const orbMid = parseHexRgb(palette.orb);
+  const orbLight = parseHexRgb(palette.orbLight);
+
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] < 20) continue;
+    const r = d[i];
+    const g = d[i + 1];
+    const b = d[i + 2];
+    const maxC = Math.max(r, g, b);
+    if (maxC <= 58) continue; // Keep crisp black outlines and dark hood cavity untouched
+
+    // 1. Bright cyan-aqua magic orb on staff tip
+    if (b >= 130 && g >= 115 && r <= 125 && b - r >= 45 && g - r >= 35) {
+      const t = Math.max(0, Math.min(1, (r + g * 0.5 - 60) / 150));
+      const c = lerpRgb(orbMid, orbLight, t);
+      d[i] = c.r;
+      d[i + 1] = c.g;
+      d[i + 2] = c.b;
+      continue;
+    }
+
+    // 2. Royal indigo-blue robe & pointed hat fabric (preserves wooden brown staff/boots & face skin)
+    if (b > r + 14 && b > g + 20 && b >= 66) {
+      const lum = (r * 0.25 + g * 0.25 + b * 0.5) / 255;
+      const c =
+        lum < 0.44
+          ? lerpRgb(robeDark, robeMid, (lum - 0.16) / 0.28)
+          : lerpRgb(robeMid, robeLight, (lum - 0.44) / 0.34);
+      d[i] = c.r;
+      d[i + 1] = c.g;
+      d[i + 2] = c.b;
+      continue;
+    }
+
+    // 3. Golden-yellow robe trim, hat band & glowing hood eyes (excludes peach skin b>110 & brown wood)
+    if (r >= 180 && g >= 120 && b <= 105 && r - b >= 100 && g - b >= 45) {
+      if (g >= 205 && r >= 235) {
+        d[i] = eyesCol.r;
+        d[i + 1] = eyesCol.g;
+        d[i + 2] = eyesCol.b;
+      } else {
+        const t = Math.max(0, Math.min(1, (g - 120) / 90));
+        const c = lerpRgb(trimDark, trimMid, t);
+        d[i] = c.r;
+        d[i + 1] = c.g;
+        d[i + 2] = c.b;
+      }
+    }
+  }
+
+  octx.putImageData(imgData, 0, 0);
+  return out;
+}
+
+function sliceMageGridCell(
+  sheetId: 'mageWalk' | 'mageActions' | 'mageDeath',
+  cols: number,
+  rows: number,
+  col: number,
+  row: number,
+  insetRatio = 0.015
+): HTMLCanvasElement | null {
+  const baseKey = `${sheetId}:${col}:${row}`;
+  const cached = mageBaseFrameCache.get(baseKey);
+  if (cached) return cached;
+
+  const img = ensureSheetLoaded(sheetId);
+  if (!img || !img.complete || img.naturalWidth === 0) return null;
+
+  const cellW = img.naturalWidth / cols;
+  const cellH = img.naturalHeight / rows;
+  const padX = Math.ceil(img.naturalWidth * insetRatio);
+  const padY = Math.ceil(img.naturalHeight * insetRatio);
+
+  const sx = Math.max(0, Math.floor(col * cellW + (col > 0 ? padX : 0)));
+  const sy = Math.max(0, Math.floor(row * cellH + (row > 0 ? padY : 0)));
+  const sRight = Math.min(img.naturalWidth, Math.floor((col + 1) * cellW - (col < cols - 1 ? padX : 0)));
+  const sBottom = Math.min(img.naturalHeight, Math.floor((row + 1) * cellH - (row < rows - 1 ? padY : 0)));
+  const sw = Math.max(1, sRight - sx);
+  const sh = Math.max(1, sBottom - sy);
+
+  const temp = document.createElement('canvas');
+  temp.width = sw;
+  temp.height = sh;
+  const tctx = temp.getContext('2d');
+  if (!tctx) return null;
+  tctx.imageSmoothingEnabled = false;
+  tctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+
+  const imgData = tctx.getImageData(0, 0, sw, sh);
+  stripMagentaChroma(imgData.data, sw, sh, true);
+  tctx.putImageData(imgData, 0, 0);
+
+  // Strip stray divider lines if any remained at quadrant edges
+  if (sheetId === 'mageDeath') {
+    const dData = tctx.getImageData(0, 0, sw, sh);
+    const dd = dData.data;
+    for (let y = 0; y < sh; y++) {
+      for (let x = 0; x < sw; x++) {
+        const edgeDist = Math.min(x, y, sw - 1 - x, sh - 1 - y);
+        if (edgeDist > 2) continue;
+        const idx = (y * sw + x) * 4;
+        if (dd[idx + 3] > 0 && dd[idx] > 230 && dd[idx + 1] > 230 && dd[idx + 2] > 230) {
+          dd[idx + 3] = 0;
+        }
+      }
+    }
+    tctx.putImageData(dData, 0, 0);
+  }
+
+  const trimmed = trimOpaqueCanvas(temp);
+  mageBaseFrameCache.set(baseKey, trimmed);
+  return trimmed;
+}
+
+function getSkinnedMageCell(
+  sheetId: 'mageWalk' | 'mageActions' | 'mageDeath',
+  cols: number,
+  rows: number,
+  col: number,
+  row: number,
+  spellKind?: PressureTrapKind | null,
+  insetRatio = 0.015
+): HTMLCanvasElement | null {
+  const resolvedKind = resolveMageSpellKind(spellKind);
+  const skinKey = `${resolvedKind}:${sheetId}:${col}:${row}`;
+  const cached = mageSkinFrameCache.get(skinKey);
+  if (cached) return cached;
+
+  const base = sliceMageGridCell(sheetId, cols, rows, col, row, insetRatio);
+  if (!base) return null;
+
+  const palette = getMageSpellPalette(resolvedKind);
+  const recolored = recolorMageCanvas(base, palette);
+  mageSkinFrameCache.set(skinKey, recolored);
+  return recolored;
+}
+
+export function getMageDeathFrame(
+  quadrantIndex: 0 | 1 | 2 | 3,
+  spellKind?: PressureTrapKind | null
+): HTMLCanvasElement | null {
+  const col = quadrantIndex % 2;
+  const row = Math.floor(quadrantIndex / 2);
+  return getSkinnedMageCell('mageDeath', 2, 2, col, row, spellKind, 0.028);
+}
+
+/**
+ * Resolves the exact inspected sprite frame + horizontal flip for the Bomberman-style spell mage:
+ * - Walk sheet (4x4): Row 0=UP, Row 1=DOWN, Row 2=LEFT, Row 3=RIGHT
+ * - Actions sheet (4x4):
+ *   Row 0 (telegraph): col 0=UP, col 1=DOWN, col 2=RIGHT (mirror for LEFT)
+ *   Row 1 (cast):      col 0=UP, col 1=DOWN, col 2=LEFT, col 3=RIGHT
+ *   Row 2 (read book): col 0=UP, col 1=DOWN, col 2=RIGHT, col 3=LEFT
+ *   Row 3 (reactions): col 0=startled hop, col 1=hit X X, col 2=dizzy stumble, col 3=sheepish book
+ * - Death sheet (2x2): 0=airborne X X, 1=sitting X X, 2=flat smoking, 3=hat & broken staff
+ */
+function resolveMageFrame(
+  animState: SpellMageAnimState,
+  dir: Direction,
+  walkCycle: number,
+  deathProgress: number,
+  recoilVariant: 0 | 1 | 2,
+  spellKind?: PressureTrapKind | null
+): { canvas: HTMLCanvasElement; flipX: boolean } | null {
+  const dirToWalkRow = (d: Direction): number => {
+    switch (d) {
+      case 'up':
+        return 0;
+      case 'left':
+        return 2;
+      case 'right':
+        return 3;
+      case 'down':
+      default:
+        return 1;
+    }
+  };
+
+  if (animState === 'dying') {
+    const q: 0 | 1 | 2 = deathProgress < 0.34 ? 0 : deathProgress < 0.68 ? 1 : 2;
+    const c = getMageDeathFrame(q, spellKind);
+    return c ? { canvas: c, flipX: false } : null;
+  }
+  if (animState === 'dead') {
+    const c = getMageDeathFrame(3, spellKind);
+    return c ? { canvas: c, flipX: false } : null;
+  }
+  if (animState === 'telegraph') {
+    const col = dir === 'up' ? 0 : dir === 'down' ? 1 : 2;
+    const flipX = dir === 'left';
+    const c = getSkinnedMageCell('mageActions', 4, 4, col, 0, spellKind);
+    return c ? { canvas: c, flipX } : null;
+  }
+  if (animState === 'cast') {
+    const col = dir === 'up' ? 0 : dir === 'down' ? 1 : dir === 'left' ? 2 : 3;
+    const c = getSkinnedMageCell('mageActions', 4, 4, col, 1, spellKind);
+    return c ? { canvas: c, flipX: false } : null;
+  }
+  if (animState === 'read') {
+    const col = dir === 'up' ? 0 : dir === 'down' ? 1 : dir === 'right' ? 2 : 3;
+    const c = getSkinnedMageCell('mageActions', 4, 4, col, 2, spellKind);
+    return c ? { canvas: c, flipX: false } : null;
+  }
+  if (animState === 'recoil') {
+    const c = getSkinnedMageCell('mageActions', 4, 4, recoilVariant, 3, spellKind);
+    return c ? { canvas: c, flipX: dir === 'left' } : null;
+  }
+  if (animState === 'walk') {
+    const row = dirToWalkRow(dir);
+    const frameIdx = Math.abs(Math.floor(walkCycle * 1.4)) % 4;
+    const c = getSkinnedMageCell('mageWalk', 4, 4, frameIdx, row, spellKind);
+    return c ? { canvas: c, flipX: false } : null;
+  }
+
+  // Idle: calm standing frame matching current direction (sheepish book glance when facing down)
+  if (dir === 'down') {
+    const c = getSkinnedMageCell('mageWalk', 4, 4, 3, 1, spellKind);
+    if (c) return { canvas: c, flipX: false };
+  }
+  const idleRow = dirToWalkRow(dir);
+  const c = getSkinnedMageCell('mageWalk', 4, 4, 1, idleRow, spellKind);
+  return c ? { canvas: c, flipX: false } : null;
+}
+
+/**
+ * Draws the living Bomberman-style apprentice Mage character in the Y-sorted entity pass
+ * with full 4-direction walk cycles, casting/telegraph/reading/recoil/death animations,
+ * and spell-based palette skins — with NO cooldown circle and NO floating gem giveaway.
+ */
+export function drawSpellMageActor2D(
+  ctx: CanvasRenderingContext2D,
+  px: number,
+  py: number,
+  size: number,
+  opts: {
+    phase: PressureTrapPhase;
+    animTimeMs: number;
+    spellKind?: PressureTrapKind;
+    spellColor?: string;
+    dir?: Direction;
+    isMoving?: boolean;
+    walkCycle?: number;
+    animState?: SpellMageAnimState;
+    deathProgress?: number;
+    recoilVariant?: 0 | 1 | 2;
+  }
+): boolean {
+  const dir: Direction = opts.dir ?? 'down';
+  const walkCycle = opts.walkCycle ?? 0;
+  const deathProgress = Math.max(0, Math.min(1, opts.deathProgress ?? 0));
+  const resolvedState: SpellMageAnimState =
+    opts.animState ??
+    (opts.phase === 'warning'
+      ? 'telegraph'
+      : opts.phase === 'triggered'
+        ? 'cast'
+        : opts.isMoving
+          ? 'walk'
+          : opts.phase === 'cooldown'
+            ? 'read'
+            : 'idle');
+
+  const resolvedFrame = resolveMageFrame(
+    resolvedState,
+    dir,
+    walkCycle,
+    deathProgress,
+    opts.recoilVariant ?? 0,
+    opts.spellKind
+  );
+
+  // Graceful fallback to legacy 2x2 sheet only while the new sheets are still decoding
+  let sprite: HTMLCanvasElement | null = resolvedFrame?.canvas ?? null;
+  let flipX = resolvedFrame?.flipX ?? false;
+  if (!sprite) {
+    const legacyKey: RealTrapSpriteKey =
+      opts.phase === 'warning' || opts.phase === 'triggered'
+        ? 'spell_mage_cast'
+        : opts.phase === 'cooldown'
+          ? 'spell_mage_cooldown'
+          : 'spell_mage_idle';
+    sprite = getSlicedSpriteCanvas(legacyKey) ?? getSlicedSpriteCanvas('spell_mage_idle');
+    flipX = dir === 'left';
+  }
+  if (!sprite) return false;
+
+  const cx = px + size * 0.5;
+  const feetY = py + size * 0.88;
+  const isCastOrTelegraph = resolvedState === 'telegraph' || resolvedState === 'cast';
+  const targetH =
+    resolvedState === 'dying'
+      ? size * (deathProgress < 0.34 ? 1.08 : deathProgress < 0.68 ? 0.96 : 0.82)
+      : resolvedState === 'dead'
+        ? size * 0.68
+        : isCastOrTelegraph
+          ? size * 1.12
+          : size * 1.06;
+
+  const aspect = sprite.width / Math.max(1, sprite.height);
+  const drawW = targetH * aspect;
+  const drawH = targetH;
+
+  let bob = 0;
+  let scaleX = 1;
+  let scaleY = 1;
+  if (resolvedState === 'walk') {
+    bob = -Math.abs(Math.sin(walkCycle * 1.4)) * 2.2;
+  } else if (resolvedState === 'telegraph') {
+    bob = -1.5 - Math.abs(Math.sin(opts.animTimeMs * 0.022)) * 2.4;
+  } else if (resolvedState === 'cast') {
+    bob = -2.2;
+    scaleX = 1.05;
+    scaleY = 0.96;
+  } else if (resolvedState === 'read') {
+    bob = Math.sin(opts.animTimeMs * 0.0045) * 0.8;
+  } else if (resolvedState === 'recoil') {
+    bob = -Math.abs(Math.sin(opts.animTimeMs * 0.032)) * 4.5;
+    scaleX = 1.07;
+    scaleY = 0.93;
+  } else if (resolvedState === 'dying' && deathProgress < 0.34) {
+    // Classic Bomberman airborne knockback hop
+    bob = -Math.sin((deathProgress / 0.34) * Math.PI) * 14;
+  } else if (resolvedState === 'idle') {
+    bob = Math.sin(opts.animTimeMs * 0.004) * 1.0;
+  }
+
+  const spellPalette = getMageSpellPalette(opts.spellKind);
+  const glowColor = opts.spellColor ?? spellPalette.orb;
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+
+  // Normal Bomberman character ground shadow (no dotted rune, no cooldown circle)
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+  ctx.beginPath();
+  ctx.ellipse(
+    cx,
+    feetY,
+    drawW * (resolvedState === 'dying' && deathProgress >= 0.68 ? 0.44 : 0.34),
+    size * 0.12,
+    0,
+    0,
+    Math.PI * 2
+  );
+  ctx.fill();
+
+  // Subtle magic aura ONLY during active telegraph/cast (never during cooldown)
+  if (isCastOrTelegraph) {
+    const pulse = 0.55 + 0.45 * Math.sin(opts.animTimeMs * 0.032);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = glowColor;
+    ctx.globalAlpha = 0.2 + 0.16 * pulse;
+    ctx.beginPath();
+    ctx.arc(cx, feetY - drawH * 0.56, size * 0.42, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  ctx.save();
+  ctx.translate(cx, feetY + bob);
+  ctx.scale(flipX ? -scaleX : scaleX, scaleY);
+  if (resolvedState === 'dying' && deathProgress >= 0.34 && deathProgress < 0.68) {
+    ctx.globalAlpha = 0.96;
+  } else if (resolvedState === 'dying' && deathProgress >= 0.68) {
+    ctx.globalAlpha = 0.92;
+  }
+  ctx.drawImage(sprite, -drawW * 0.5, -drawH, drawW, drawH);
+  ctx.restore();
 
   ctx.restore();
   return true;

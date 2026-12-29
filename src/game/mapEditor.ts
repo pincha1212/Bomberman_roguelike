@@ -56,7 +56,12 @@ import {
   type WallThemeId,
 } from './types';
 
-import { isValidPressureTrapKind } from './trapCatalog';
+import {
+  type ActivePressureTrapKind,
+  isValidMageSpellKind,
+  isValidPressureTrapKind,
+  resolveMageSpellKind,
+} from './trapCatalog';
 
 export interface CustomConveyorTile {
   gx: number;
@@ -70,6 +75,7 @@ export interface CustomTrapTile {
   gy: number;
   kind: PressureTrapKind;
   dir?: Direction;
+  mageSpellKind?: ActivePressureTrapKind;
 }
 import {
   MAP_GENERATION_STYLES,
@@ -3089,6 +3095,13 @@ export function normalizeCustomMapData(value: unknown): CustomMapData | null {
           ...(m.dir === 'up' || m.dir === 'down' || m.dir === 'left' || m.dir === 'right'
             ? { dir: m.dir }
             : {}),
+          ...(m.kind === 'spell_mage'
+            ? {
+                mageSpellKind: isValidMageSpellKind(m.mageSpellKind)
+                  ? m.mageSpellKind
+                  : resolveMageSpellKind(undefined),
+              }
+            : {}),
         }))
     : [];
   const defaultRules = normalizeMatchRuleset((c as { defaultRules?: unknown }).defaultRules);
@@ -3178,6 +3191,7 @@ export interface MapEditorCellActionOptions {
   selectedConveyorDir?: Direction;
   selectedConveyorSpeed?: number;
   selectedTrapKind?: PressureTrapKind;
+  selectedMageSpellKind?: ActivePressureTrapKind;
   rotation?: TileRotation;
   autoConnectOrtho?: boolean;
   autoConnectRails?: boolean;
@@ -3531,12 +3545,28 @@ export function applyMapEditorCellAction(
       kind === 'push_plate' || kind === 'turret'
         ? opts.selectedConveyorDir ?? (rotation === 0 ? 'up' : rotation === 1 ? 'right' : rotation === 2 ? 'down' : 'left')
         : undefined;
+    const mageSpellKind: ActivePressureTrapKind | undefined =
+      kind === 'spell_mage' ? resolveMageSpellKind(opts.selectedMageSpellKind) : undefined;
     const prevTraps = current.traps ?? [];
     const existing = prevTraps.find((t) => t.gx === x && t.gy === y);
-    if (existing && existing.kind === kind && existing.dir === dir) return { next: null };
+    if (
+      existing &&
+      existing.kind === kind &&
+      existing.dir === dir &&
+      (existing.mageSpellKind ?? undefined) === mageSpellKind
+    ) {
+      return { next: null };
+    }
+    const nextTrap: CustomTrapTile = {
+      gx: x,
+      gy: y,
+      kind,
+      ...(dir ? { dir } : {}),
+      ...(mageSpellKind ? { mageSpellKind } : {}),
+    };
     const nextTraps: CustomTrapTile[] = [
       ...prevTraps.filter((t) => !(t.gx === x && t.gy === y)),
-      dir ? { gx: x, gy: y, kind, dir } : { gx: x, gy: y, kind },
+      nextTrap,
     ];
     const nextBelts = (current.conveyors ?? []).filter((b) => !(b.gx === x && b.gy === y));
     return {

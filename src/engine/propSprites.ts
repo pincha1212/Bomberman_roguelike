@@ -17,6 +17,10 @@ import postLanternAnimUrl from '../assets/images/post_lantern_anim_strip_1798564
 import propsDestroyedSheetUrl from '../assets/images/props_destroyed_sheet_1798564470112.jpg';
 import propsDestroyedBSheetUrl from '../assets/images/props_destroyed_b_1798566643351.jpg';
 import propsDestroyedCSheetUrl from '../assets/images/props_destroyed_c_1798566643225.jpg';
+import propsSheetEUrl from '../assets/images/props_sheet_e_1798582368667.jpg';
+import propsSheetFUrl from '../assets/images/props_sheet_f_1798582372592.jpg';
+import propsDestroyedDSheetUrl from '../assets/images/props_destroyed_d_1798582370342.jpg';
+import propsDestroyedESheetUrl from '../assets/images/props_destroyed_e_1798582371066.jpg';
 
 export const PROPS_SHEET_A_PATH = 'assets/sprites/props_sheet_a.jpg';
 export const PROPS_SHEET_B_PATH = 'assets/sprites/props_sheet_b.jpg';
@@ -77,7 +81,33 @@ const SHEET_D_LAYOUT: readonly MapPropKind[] = [
   'moss_arch',
 ];
 
-type DestroyedSheetId = 'a' | 'b' | 'c';
+const SHEET_E_LAYOUT: readonly MapPropKind[] = [
+  'coral_reef',
+  'anemone_cluster',
+  'sunken_amphora',
+  'frozen_pine',
+  'frost_pillar',
+  'frozen_barrel',
+  'desert_urn',
+  'sand_obelisk',
+  'desert_agave',
+  'moss_totem',
+];
+
+const SHEET_F_LAYOUT: readonly MapPropKind[] = [
+  'clover_patch',
+  'hollow_log',
+  'magma_crystal',
+  'basalt_spire',
+  'ash_cauldron',
+  'void_crystal',
+  'obsidian_obelisk',
+  'arcane_brazier',
+  'stone_statue',
+  'weapon_rack',
+];
+
+type DestroyedSheetId = 'a' | 'b' | 'c' | 'd' | 'e';
 
 // Maps each floor/low prop kind 1-to-1 to its own matching bomb-destroyed remnant (no cross-object repeats)
 const DESTROYED_REF_BY_PROP: Partial<Record<MapPropKind, { sheet: DestroyedSheetId; slot: number }>> = {
@@ -116,6 +146,30 @@ const DESTROYED_REF_BY_PROP: Partial<Record<MapPropKind, { sheet: DestroyedSheet
   rune_circle: { sheet: 'c', slot: 7 },
   flag_red: { sheet: 'c', slot: 8 },
   flag_blue: { sheet: 'c', slot: 9 },
+
+  // Sheet D (5x2 — matches Sheet E 1-to-1)
+  coral_reef: { sheet: 'd', slot: 0 },
+  anemone_cluster: { sheet: 'd', slot: 1 },
+  sunken_amphora: { sheet: 'd', slot: 2 },
+  frozen_pine: { sheet: 'd', slot: 3 },
+  frost_pillar: { sheet: 'd', slot: 4 },
+  frozen_barrel: { sheet: 'd', slot: 5 },
+  desert_urn: { sheet: 'd', slot: 6 },
+  sand_obelisk: { sheet: 'd', slot: 7 },
+  desert_agave: { sheet: 'd', slot: 8 },
+  moss_totem: { sheet: 'd', slot: 9 },
+
+  // Sheet E (5x2 — matches Sheet F 1-to-1)
+  clover_patch: { sheet: 'e', slot: 0 },
+  hollow_log: { sheet: 'e', slot: 1 },
+  magma_crystal: { sheet: 'e', slot: 2 },
+  basalt_spire: { sheet: 'e', slot: 3 },
+  ash_cauldron: { sheet: 'e', slot: 4 },
+  void_crystal: { sheet: 'e', slot: 5 },
+  obsidian_obelisk: { sheet: 'e', slot: 6 },
+  arcane_brazier: { sheet: 'e', slot: 7 },
+  stone_statue: { sheet: 'e', slot: 8 },
+  weapon_rack: { sheet: 'e', slot: 9 },
 };
 
 /** Proportional visual scale relative to 48px TILE_SIZE (keeps props true to character 30x30 hitbox; stealth plants are oversized for full ambush camouflage). */
@@ -150,6 +204,28 @@ const PROP_VISUAL_SCALE: Partial<Record<MapPropKind, number>> = {
   log: 0.76,
   cracked_slab: 0.8,
   rune_circle: 0.82,
+  // Sheet E
+  coral_reef: 0.76,
+  anemone_cluster: 0.66,
+  sunken_amphora: 0.74,
+  frozen_pine: 0.84,
+  frost_pillar: 0.8,
+  frozen_barrel: 0.74,
+  desert_urn: 0.74,
+  sand_obelisk: 0.8,
+  desert_agave: 0.72,
+  moss_totem: 0.78,
+  // Sheet F
+  clover_patch: 0.68,
+  hollow_log: 0.76,
+  magma_crystal: 0.76,
+  basalt_spire: 0.78,
+  ash_cauldron: 0.76,
+  void_crystal: 0.76,
+  obsidian_obelisk: 0.82,
+  arcane_brazier: 0.78,
+  stone_statue: 0.8,
+  weapon_rack: 0.8,
 };
 
 const TOP_ANCHORED_PROPS = new Set<MapPropKind>([
@@ -165,6 +241,9 @@ const CENTER_ANCHORED_PROPS = new Set<MapPropKind>([
   'lily_pad',
   'moss_rocks',
   'cobble_rubble',
+  'anemone_cluster',
+  'clover_patch',
+  'hollow_log',
   'wall_shield',
   'wall_rune_crack',
   'wall_lava_grate',
@@ -181,6 +260,7 @@ const scorchedSpriteCache = new Map<string, HTMLCanvasElement>();
 const biomeFoliageCache = new Map<string, HTMLCanvasElement>();
 const animFramesCache = new Map<MapPropKind, HTMLCanvasElement[]>();
 const dataUrlCache = new Map<MapPropKind, string>();
+const destroyedDataUrlCache = new Map<MapPropKind, string>();
 let waterRippleFrames: HTMLCanvasElement[] = [];
 let lavaBubbleFrames: HTMLCanvasElement[] = [];
 let emptyFallbackCanvas: HTMLCanvasElement | null = null;
@@ -201,6 +281,7 @@ const ANIM_FRAME_MS: Partial<Record<MapPropKind, number>> = {
 function notifyListeners(): void {
   propSpriteVersion += 1;
   dataUrlCache.clear();
+  destroyedDataUrlCache.clear();
   scorchedSpriteCache.clear();
   biomeFoliageCache.clear();
   for (const fn of listeners) {
@@ -238,11 +319,13 @@ export function subscribePropSpritesReady(listener: () => void): () => void {
  * Strips solid pure magenta (#FF00FF) chroma background from a pixel buffer via
  * border-seeded flood fill + optional enclosed-hole removal + fringe suppression.
  */
+type InteriorMagentaMode = boolean | 'strict';
+
 function stripMagentaChroma(
   data: Uint8ClampedArray,
   w: number,
   h: number,
-  stripInteriorMagenta = false
+  stripInteriorMagenta: InteriorMagentaMode = false
 ): void {
   const visited = new Uint8Array(w * h);
   const queue = new Int32Array(w * h);
@@ -304,7 +387,18 @@ function stripMagentaChroma(
     }
   }
 
-  if (stripInteriorMagenta) {
+  if (stripInteriorMagenta === 'strict') {
+    for (let p = 0; p < w * h; p++) {
+      const idx = p * 4;
+      if (data[idx + 3] === 0) continue;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      if (r >= 228 && b >= 228 && g <= 42 && Math.abs(r - b) <= 32) {
+        data[idx + 3] = 0;
+      }
+    }
+  } else if (stripInteriorMagenta) {
     for (let p = 0; p < w * h; p++) {
       const idx = p * 4;
       if (data[idx + 3] === 0) continue;
@@ -344,7 +438,7 @@ function stripMagentaChroma(
 function bakeSheetIntoProps(
   img: HTMLImageElement,
   layout: readonly MapPropKind[],
-  stripInteriorMagenta = false,
+  stripInteriorMagenta: InteriorMagentaMode = false,
   skipKinds?: ReadonlySet<MapPropKind>
 ): void {
   const sw = img.naturalWidth;
@@ -425,7 +519,11 @@ function bakeSheetIntoProps(
   notifyListeners();
 }
 
-function bakeDestroyedSheet(img: HTMLImageElement, sheetId: DestroyedSheetId): void {
+function bakeDestroyedSheet(
+  img: HTMLImageElement,
+  sheetId: DestroyedSheetId,
+  stripInteriorMagenta: InteriorMagentaMode = true
+): void {
   const sw = img.naturalWidth;
   const sh = img.naturalHeight;
   if (sw <= 0 || sh <= 0) return;
@@ -439,7 +537,7 @@ function bakeDestroyedSheet(img: HTMLImageElement, sheetId: DestroyedSheetId): v
   fCtx.imageSmoothingEnabled = false;
   fCtx.drawImage(img, 0, 0);
   const imgData = fCtx.getImageData(0, 0, sw, sh);
-  stripMagentaChroma(imgData.data, sw, sh, true);
+  stripMagentaChroma(imgData.data, sw, sh, stripInteriorMagenta);
   fCtx.putImageData(imgData, 0, 0);
 
   const cellW = sw / SHEET_COLS;
@@ -627,28 +725,30 @@ export function ensurePropSheetsLoaded(): void {
   const baseUrl = import.meta.env?.BASE_URL ?? '/';
   const skipStaticKinds = new Set<MapPropKind>(['lantern']);
   const specs: Array<{
-    path: string;
+    src: string;
     layout: readonly MapPropKind[];
-    stripInterior?: boolean;
+    stripInterior?: InteriorMagentaMode;
     skipKinds?: ReadonlySet<MapPropKind>;
   }> = [
-    { path: PROPS_SHEET_A_PATH, layout: SHEET_A_LAYOUT },
-    { path: PROPS_SHEET_B_PATH, layout: SHEET_B_LAYOUT, skipKinds: skipStaticKinds },
-    { path: PROPS_SHEET_C_PATH, layout: SHEET_C_LAYOUT, stripInterior: true },
-    { path: PROPS_SHEET_D_PATH, layout: SHEET_D_LAYOUT, stripInterior: true },
+    { src: `${baseUrl}${PROPS_SHEET_A_PATH}`, layout: SHEET_A_LAYOUT },
+    { src: `${baseUrl}${PROPS_SHEET_B_PATH}`, layout: SHEET_B_LAYOUT, skipKinds: skipStaticKinds },
+    { src: `${baseUrl}${PROPS_SHEET_C_PATH}`, layout: SHEET_C_LAYOUT, stripInterior: true },
+    { src: `${baseUrl}${PROPS_SHEET_D_PATH}`, layout: SHEET_D_LAYOUT, stripInterior: true },
+    { src: propsSheetEUrl, layout: SHEET_E_LAYOUT, stripInterior: 'strict' },
+    { src: propsSheetFUrl, layout: SHEET_F_LAYOUT, stripInterior: 'strict' },
   ];
 
   for (const spec of specs) {
     const img = new Image();
     const process = () => {
       try {
-        bakeSheetIntoProps(img, spec.layout, Boolean(spec.stripInterior), spec.skipKinds);
+        bakeSheetIntoProps(img, spec.layout, spec.stripInterior ?? false, spec.skipKinds);
       } catch {
         // Ignore decode failure
       }
     };
     img.onload = process;
-    img.src = `${baseUrl}${spec.path}`;
+    img.src = spec.src;
     if (img.complete && img.naturalWidth > 0) {
       process();
     }
@@ -691,17 +791,19 @@ export function ensurePropSheetsLoaded(): void {
     }
   }
 
-  // Bomb-destroyed prop remnants sheets (3 x 5x2 = 30 unique 1-to-1 destroyed sprites)
-  const destroyedSpecs: Array<{ id: DestroyedSheetId; url: string }> = [
-    { id: 'a', url: propsDestroyedSheetUrl },
-    { id: 'b', url: propsDestroyedBSheetUrl },
-    { id: 'c', url: propsDestroyedCSheetUrl },
+  // Bomb-destroyed prop remnants sheets (5 x 5x2 = 50 unique 1-to-1 destroyed sprites)
+  const destroyedSpecs: Array<{ id: DestroyedSheetId; url: string; stripInterior?: InteriorMagentaMode }> = [
+    { id: 'a', url: propsDestroyedSheetUrl, stripInterior: true },
+    { id: 'b', url: propsDestroyedBSheetUrl, stripInterior: true },
+    { id: 'c', url: propsDestroyedCSheetUrl, stripInterior: true },
+    { id: 'd', url: propsDestroyedDSheetUrl, stripInterior: 'strict' },
+    { id: 'e', url: propsDestroyedESheetUrl, stripInterior: 'strict' },
   ];
   for (const ds of destroyedSpecs) {
     const destroyedImg = new Image();
     const processDestroyed = () => {
       try {
-        bakeDestroyedSheet(destroyedImg, ds.id);
+        bakeDestroyedSheet(destroyedImg, ds.id, ds.stripInterior ?? true);
       } catch {
         // Ignore decode failure
       }
@@ -846,6 +948,21 @@ export function getPropDataUrl(kind: MapPropKind): string {
   }
 }
 
+export function getDestroyedPropDataUrl(kind: MapPropKind): string {
+  ensurePropSheetsLoaded();
+  const existing = destroyedDataUrlCache.get(kind);
+  if (existing) return existing;
+  const sprite = getDestroyedPropSprite(kind);
+  if (!sprite) return '';
+  try {
+    const url = sprite.toDataURL('image/png');
+    destroyedDataUrlCache.set(kind, url);
+    return url;
+  } catch {
+    return '';
+  }
+}
+
 const propGlowCache = new Map<string, HTMLCanvasElement>();
 
 function getCachedPropGlowSprite(glowColor: string): HTMLCanvasElement | null {
@@ -877,6 +994,21 @@ export interface DrawMapPropsOptions {
   runtimeStates?: ReadonlyMap<string, PropRuntimeState>;
   forceBlastPreview?: boolean;
   wallTheme?: WallThemeId;
+  wallThemes?: readonly (readonly (WallThemeId | null)[])[];
+  floorTheme?: WallThemeId;
+  floorThemes?: readonly (readonly (WallThemeId | null)[])[];
+}
+
+function resolvePropRenderBiome(
+  gx: number,
+  gy: number,
+  layer: 'ground' | 'low' | 'wall',
+  options?: DrawMapPropsOptions
+): WallThemeId | undefined {
+  if (layer === 'wall') {
+    return options?.wallThemes?.[gy]?.[gx] ?? options?.wallTheme;
+  }
+  return options?.floorThemes?.[gy]?.[gx] ?? options?.floorTheme ?? options?.wallTheme;
 }
 
 export function drawMapProps2D(
@@ -893,7 +1025,6 @@ export function drawMapProps2D(
 
   const runtimeStates = options?.runtimeStates;
   const forceBlastPreview = Boolean(options?.forceBlastPreview);
-  const wallTheme = options?.wallTheme;
 
   ctx.save();
   ctx.imageSmoothingEnabled = false;
@@ -978,7 +1109,16 @@ export function drawMapProps2D(
       drawY = Math.round(wy + TILE_SIZE - 4 - drawSize);
     }
 
-    if (layer === 'low' && (isSolidPropKind(p.kind) || p.kind === 'stump' || p.kind === 'cactus')) {
+    if (
+      layer === 'low' &&
+      (isSolidPropKind(p.kind) ||
+        p.kind === 'stump' ||
+        p.kind === 'cactus' ||
+        p.kind === 'coral_reef' ||
+        p.kind === 'desert_agave' ||
+        p.kind === 'magma_crystal' ||
+        p.kind === 'void_crystal')
+    ) {
       const shadowRx = p.kind === 'lantern' ? drawSize * 0.22 : drawSize * 0.36;
       const shadowRy = drawSize * 0.12;
       ctx.save();
@@ -1010,8 +1150,9 @@ export function drawMapProps2D(
       rustleAngle = Math.sin(progress * Math.PI * 3.5) * 0.16 * Math.min(1, progress) * st.rustleDir;
     }
 
-    const biomeSprite = getBiomeFoliageSprite(p.kind, sprite, wallTheme);
-    const activeSprite = damageState === 'scorched' ? getScorchedSprite(p.kind, biomeSprite, wallTheme) : biomeSprite;
+    const cellBiome = resolvePropRenderBiome(p.gx, p.gy, layer, options);
+    const biomeSprite = getBiomeFoliageSprite(p.kind, sprite, cellBiome);
+    const activeSprite = damageState === 'scorched' ? getScorchedSprite(p.kind, biomeSprite, cellBiome) : biomeSprite;
 
     ctx.save();
     if (flipX || ambientSway !== 0 || rustleAngle !== 0) {
@@ -1061,7 +1202,6 @@ export function drawStealthCanopy2D(
   ensurePropSheetsLoaded();
 
   const runtimeStates = options?.runtimeStates;
-  const wallTheme = options?.wallTheme;
   const clipTopRatio = 0.06;
 
   ctx.save();
@@ -1080,8 +1220,9 @@ export function drawStealthCanopy2D(
 
     const baseSprite = spriteCache.get(p.kind);
     if (!baseSprite) continue;
-    const sprite = getBiomeFoliageSprite(p.kind, baseSprite, wallTheme);
-    const activeSprite = st?.damageState === 'scorched' ? getScorchedSprite(p.kind, sprite, wallTheme) : sprite;
+    const cellBiome = resolvePropRenderBiome(p.gx, p.gy, 'low', options);
+    const sprite = getBiomeFoliageSprite(p.kind, baseSprite, cellBiome);
+    const activeSprite = st?.damageState === 'scorched' ? getScorchedSprite(p.kind, sprite, cellBiome) : sprite;
 
     const scale = PROP_VISUAL_SCALE[p.kind] ?? 1.24;
     const drawSize = Math.round(TILE_SIZE * scale);
@@ -1136,7 +1277,10 @@ export function drawContextualWallDecorations2D(
   animTimeMs: number,
   accessibleMask?: Uint8Array | null,
   accessibleGridW = 0,
-  wallTheme?: WallThemeId
+  wallTheme?: WallThemeId,
+  floorTheme?: WallThemeId,
+  floorThemes?: readonly (readonly (WallThemeId | null)[])[],
+  wallThemes?: readonly (readonly (WallThemeId | null)[])[]
 ): void {
   if (!attachments || attachments.length === 0) return;
   ensurePropSheetsLoaded();
@@ -1158,7 +1302,11 @@ export function drawContextualWallDecorations2D(
         ? animFrames[Math.floor((animTimeMs / frameMs + att.gx * 1.7 + att.gy * 2.9) % animFrames.length)]
         : spriteCache.get(att.kind);
     if (!baseSprite) continue;
-    const sprite = getBiomeFoliageSprite(att.kind, baseSprite, wallTheme);
+    const cellBiome =
+      att.slot === 'shore_water' || att.slot === 'shore_lava'
+        ? (floorThemes?.[att.gy]?.[att.gx] ?? floorTheme ?? wallTheme)
+        : (wallThemes?.[att.gy]?.[att.gx] ?? wallTheme);
+    const sprite = getBiomeFoliageSprite(att.kind, baseSprite, cellBiome);
 
     const wx = att.gx * TILE_SIZE;
     const wy = att.gy * TILE_SIZE;

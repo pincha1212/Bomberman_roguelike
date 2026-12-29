@@ -2,30 +2,43 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   ALL_PRESSURE_TRAP_KINDS,
+  DEFAULT_MAGE_SPELL_KIND,
+  MAGE_DEATH_ANIM_MS,
+  MAGE_RECOIL_ANIM_MS,
+  MAGE_SPELL_KINDS,
   NEW_TACTICAL_TRAP_KINDS,
   PRESSURE_TRAP_META,
+  computeMageCastDir,
+  computeMageVariableCooldownMs,
   findPairedSwapPortal,
+  getMageSpellPalette,
   getPeriodicTrapStartTimerMs,
   getTrapDangerSet,
   getTrapProjectileDangerSet,
   getTrapRadiusPx,
   getTrapRadiusTiles,
   getUnpairedSwapPortalCount,
+  isDeployablePressureTrapKind,
   isEntitySilencedByTrap,
   isEntityTrappedBySnare,
   isInsideLocalFogTrap,
   isInsideSilenceField,
+  isTrapAlliedToMonsters,
+  isValidMageSpellKind,
   isValidPressureTrapKind,
   pickDecoyDisguise,
+  pickMageRandomCastTile,
   pickRiftDestinationTile,
   resolveCardinalBombAttractionStep,
   resolveGravityWellForce,
   resolveIceSlideBombDir,
+  resolveMageSpellKind,
   resolveMagnetBombPull,
   resolveTurntableBombDir,
   resolveTurntableDir,
   shouldBotDeployEquippedTrap,
   stepDecoyCloneMotion,
+  stepSpellMageMotion,
   stepTrapProjectile,
 } from './trapCatalog';
 import { generateArenaMechanics } from './arenaMechanics';
@@ -42,9 +55,9 @@ function makeOpenGrid(w: number, h: number): TileType[][] {
   );
 }
 
-test('catalog contains all 14 non-lethal tactical traps plus 3 legacy traps (including spikes) and rejects unknown/lethal traps', () => {
-  assert.equal(NEW_TACTICAL_TRAP_KINDS.length, 14);
-  assert.equal(ALL_PRESSURE_TRAP_KINDS.length, 17);
+test('catalog contains all 15 non-lethal tactical traps plus 3 legacy traps (including spell_mage and spikes) and rejects unknown/lethal traps', () => {
+  assert.equal(NEW_TACTICAL_TRAP_KINDS.length, 15);
+  assert.equal(ALL_PRESSURE_TRAP_KINDS.length, 18);
   for (const kind of ALL_PRESSURE_TRAP_KINDS) {
     assert.equal(isValidPressureTrapKind(kind), true);
     const meta = PRESSURE_TRAP_META[kind];
@@ -596,16 +609,8 @@ test('resolveCardinalBombAttractionStep routes strictly vertically/horizontally 
   assert.equal(blocked.active, false);
 });
 
-test('tactical apparatus traps are destructible by bombs and solid props block turret sightlines', () => {
-  for (const kind of [
-    'turret',
-    'fog_emitter',
-    'shock_tile',
-    'magnet_field',
-    'silence_field',
-    'snare_vines',
-    'decoy_clone',
-  ] as const) {
+test('ALL traps are destructible by bombs and solid props block turret sightlines', () => {
+  for (const kind of ALL_PRESSURE_TRAP_KINDS) {
     assert.equal(
       PRESSURE_TRAP_META[kind].destructibleByBomb,
       true,
@@ -631,4 +636,225 @@ test('tactical apparatus traps are destructible by bombs and solid props block t
   assert.equal(danger.has('6,3'), false);
 });
 
+test('spell_mage is strictly a board trap, allied with monsters, and casts random valid spell zones nearby', () => {
+  assert.equal(isValidPressureTrapKind('spell_mage'), true);
+  assert.equal(isDeployablePressureTrapKind('spell_mage'), false);
+  assert.equal(isDeployablePressureTrapKind('snare_vines'), true);
+
+  // Bots never deploy spell_mage as an equipped trap
+  const botDecision = shouldBotDeployEquippedTrap({
+    trapKind: 'spell_mage',
+    charges: 1,
+    silenced: false,
+    inDanger: false,
+    spawnGraceActive: false,
+    tileEmpty: true,
+    tileOccupied: false,
+    botGx: 3,
+    botGy: 3,
+    hostiles: [{ x: 4, y: 3 }],
+    isRetreating: false,
+    isCtfCarrier: false,
+    currentDir: 'right',
+    tiles: makeOpenGrid(10, 7),
+  });
+  assert.equal(botDecision.deploy, false);
+
+  // Allied with monsters: true for spell_mage and conjured ephemeral spell zones
+  const mageTrap: PressureTrap = {
+    id: 'mage-1',
+    floorLevel: 0,
+    gx: 5,
+    gy: 5,
+    kind: 'spell_mage',
+    mageSpellKind: 'silence_field',
+    phase: 'armed',
+    timerMs: 1200,
+  };
+  const conjuredTrap: PressureTrap = {
+    id: 'mspell-1',
+    floorLevel: 0,
+    gx: 6,
+    gy: 5,
+    kind: 'silence_field',
+    ephemeralFromMageId: 'mage-1',
+    ephemeralTtlMs: 5000,
+    mageAlliedToMonsters: true,
+    phase: 'triggered',
+    timerMs: 2400,
+  };
+  const neutralTrap: PressureTrap = {
+    id: 'neutral-1',
+    floorLevel: 0,
+    gx: 3,
+    gy: 3,
+    kind: 'silence_field',
+    phase: 'triggered',
+    timerMs: 2400,
+  };
+  assert.equal(isTrapAlliedToMonsters(mageTrap), true);
+  assert.equal(isTrapAlliedToMonsters(conjuredTrap), true);
+  assert.equal(isTrapAlliedToMonsters(neutralTrap), false);
+
+  // Mage initial spell validation & fallback
+  assert.ok(MAGE_SPELL_KINDS.length >= 6);
+  for (const sk of MAGE_SPELL_KINDS) {
+    assert.equal(isValidMageSpellKind(sk), true);
+    assert.equal(resolveMageSpellKind(sk), sk);
+  }
+  assert.equal(isValidMageSpellKind('spell_mage'), false);
+  assert.equal(isValidMageSpellKind('swap_portal'), false);
+  assert.equal(resolveMageSpellKind('spell_mage'), DEFAULT_MAGE_SPELL_KIND);
+  assert.equal(resolveMageSpellKind(undefined), DEFAULT_MAGE_SPELL_KIND);
+
+  // Random nearby cast tile picks open walkable tiles in [1..4] Manhattan distance and excludes mage tile/ineligible tiles
+  const grid = makeOpenGrid(11, 11);
+  grid[5][6] = TileType.WALL;
+  for (let i = 0; i < 15; i++) {
+    const picked = pickMageRandomCastTile({
+      mageGx: 5,
+      mageGy: 5,
+      tiles: grid,
+      isTileEligible: (x, y) => !(x === 4 && y === 5),
+      minDistTiles: 1,
+      maxDistTiles: 4,
+      rng: () => (i * 0.067) % 1,
+    });
+    assert.ok(picked);
+    assert.equal(grid[picked.y][picked.x], TileType.EMPTY);
+    assert.equal(picked.x === 4 && picked.y === 5, false);
+    const chebDist = Math.max(Math.abs(picked.x - 5), Math.abs(picked.y - 5));
+    assert.ok(chebDist >= 1 && chebDist <= 4, `Expected Chebyshev cast distance in 1..4, got ${chebDist}`);
+  }
+});
+
+test('stepSpellMageMotion wanders calmly while recharging/reading and halts during warning/triggered cast', () => {
+  const tiles = makeOpenGrid(9, 7);
+  tiles[3][4] = TileType.WALL;
+  const mage: PressureTrap = {
+    id: 'mage-walk',
+    floorLevel: 0,
+    gx: 3,
+    gy: 3,
+    x: 3.5 * TILE_SIZE,
+    y: 3.5 * TILE_SIZE,
+    dir: 'right',
+    kind: 'spell_mage',
+    mageSpellKind: 'fog_emitter',
+    phase: 'cooldown',
+    timerMs: 3600,
+    decoyTurnMs: 1200,
+    decoyPauseMs: 0,
+  };
+
+  // Blocked to the right by wall at (4,3) -> chooses another open direction instead of clipping wall
+  stepSpellMageMotion({
+    trap: mage,
+    dtSec: 0.4,
+    dtMs: 400,
+    canStepTile: (nx, ny) => tiles[ny]?.[nx] === TileType.EMPTY,
+    rng: () => 0.4,
+  });
+  assert.notEqual(mage.dir, 'right');
+  assert.equal(tiles[mage.gy]?.[mage.gx], TileType.EMPTY);
+
+  // Walks smoothly down while recharging/reading and advances walkCycle
+  mage.dir = 'down';
+  mage.decoyTurnMs = 1500;
+  const startY = mage.y ?? 0;
+  stepSpellMageMotion({
+    trap: mage,
+    dtSec: 0.5,
+    dtMs: 500,
+    canStepTile: (nx, ny) => tiles[ny]?.[nx] === TileType.EMPTY,
+    rng: () => 0.6,
+  });
+  assert.ok((mage.y ?? 0) > startY);
+  assert.equal(mage.decoyIsMoving, true);
+  assert.ok((mage.decoyWalkCycle ?? 0) > 0);
+
+  // Halts immediately when entering warning/casting phase
+  mage.phase = 'warning';
+  const castY = mage.y ?? 0;
+  stepSpellMageMotion({
+    trap: mage,
+    dtSec: 0.25,
+    dtMs: 250,
+    canStepTile: (nx, ny) => tiles[ny]?.[nx] === TileType.EMPTY,
+    rng: () => 0.6,
+  });
+  assert.equal(mage.y, castY);
+  assert.equal(mage.decoyIsMoving, false);
+});
+
+test('spell_mage exposes distinct skin palettes, directional cast facing, variable cooldown, and full Bomberman anim states', () => {
+  // All 8 valid mage spells have distinct robe palettes (including Frost vs Rift)
+  const robeColors = new Set<string>();
+  for (const kind of MAGE_SPELL_KINDS) {
+    const pal = getMageSpellPalette(kind);
+    assert.match(pal.robe, /^#[0-9a-f]{6}$/i);
+    assert.match(pal.trim, /^#[0-9a-f]{6}$/i);
+    assert.match(pal.orb, /^#[0-9a-f]{6}$/i);
+    robeColors.add(pal.robe);
+  }
+  assert.equal(robeColors.size, MAGE_SPELL_KINDS.length);
+  assert.notEqual(getMageSpellPalette('frost').robe, getMageSpellPalette('rift_portal').robe);
+
+  // Cardinal facing toward random target tile
+  assert.equal(computeMageCastDir(5, 5, 8, 5), 'right');
+  assert.equal(computeMageCastDir(5, 5, 2, 5), 'left');
+  assert.equal(computeMageCastDir(5, 5, 5, 9), 'down');
+  assert.equal(computeMageCastDir(5, 5, 5, 1), 'up');
+
+  // Variable cooldown jitter ±18%
+  assert.equal(computeMageVariableCooldownMs(4000, () => 0), Math.round(4000 * 0.82));
+  assert.equal(computeMageVariableCooldownMs(4000, () => 1), Math.round(4000 * 1.18));
+  assert.equal(computeMageVariableCooldownMs(4000, () => 0.5), 4000);
+
+  // Full animation state progression: walk -> telegraph -> cast -> recoil -> read -> dying -> dead
+  const tiles = makeOpenGrid(9, 7);
+  const mage: PressureTrap = {
+    id: 'mage-anim',
+    floorLevel: 0,
+    gx: 4,
+    gy: 3,
+    x: 4.5 * TILE_SIZE,
+    y: 3.5 * TILE_SIZE,
+    dir: 'down',
+    kind: 'spell_mage',
+    mageSpellKind: 'rift_portal',
+    phase: 'armed',
+    timerMs: 2000,
+    decoyTurnMs: 1200,
+    decoyPauseMs: 0,
+  };
+  stepSpellMageMotion({ trap: mage, dtSec: 0.2, dtMs: 200, canStepTile: (x, y) => tiles[y]?.[x] === TileType.EMPTY, rng: () => 0.5 });
+  assert.equal(mage.mageAnimState, 'walk');
+
+  mage.phase = 'warning';
+  mage.mageCastDir = 'left';
+  stepSpellMageMotion({ trap: mage, dtSec: 0.1, dtMs: 100, canStepTile: () => true });
+  assert.equal(mage.mageAnimState, 'telegraph');
+  assert.equal(mage.dir, 'left');
+
+  mage.phase = 'triggered';
+  stepSpellMageMotion({ trap: mage, dtSec: 0.1, dtMs: 100, canStepTile: () => true });
+  assert.equal(mage.mageAnimState, 'cast');
+
+  mage.phase = 'cooldown';
+  mage.mageAnimState = 'recoil';
+  mage.mageAnimTimerMs = MAGE_RECOIL_ANIM_MS;
+  stepSpellMageMotion({ trap: mage, dtSec: 0.1, dtMs: 100, canStepTile: () => true });
+  assert.equal(mage.mageAnimState, 'recoil');
+  stepSpellMageMotion({ trap: mage, dtSec: 0.25, dtMs: 250, canStepTile: () => true });
+  assert.equal(mage.mageAnimState, 'read');
+
+  mage.destroyed = true;
+  mage.mageDeathTimerMs = MAGE_DEATH_ANIM_MS;
+  stepSpellMageMotion({ trap: mage, dtSec: 0.05, dtMs: 50, canStepTile: () => true });
+  assert.equal(mage.mageAnimState, 'dying');
+  mage.mageDeathTimerMs = 0;
+  stepSpellMageMotion({ trap: mage, dtSec: 0.05, dtMs: 50, canStepTile: () => true });
+  assert.equal(mage.mageAnimState, 'dead');
+});
 

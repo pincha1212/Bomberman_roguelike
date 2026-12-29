@@ -106,6 +106,7 @@ import {
   ROOM_COMPOSITION_OPTIONS,
   ROOM_CONNECTOR_OPTIONS,
   type CustomMapData,
+  type CustomTrapTile,
   type EditorDrawShape,
   type EditorSymmetryMode,
   type MapEditLayerScope,
@@ -130,10 +131,15 @@ import {
 } from '../game/types';
 import {
   ALL_PRESSURE_TRAP_KINDS,
+  DEFAULT_MAGE_SPELL_KIND,
+  MAGE_SPELL_KINDS,
   PRESSURE_TRAP_META,
   TRAP_CATEGORY_LABELS,
+  getMageSpellPalette,
   getTrapMetaSafe,
   getUnpairedSwapPortalCount,
+  resolveMageSpellKind,
+  type ActivePressureTrapKind,
   type TrapCategory,
 } from '../game/trapCatalog';
 import {
@@ -148,6 +154,7 @@ import {
   type PropDensityLevel,
 } from '../game/mapProps';
 import {
+  getDestroyedPropDataUrl,
   getPropDataUrl,
   getPropSpriteVersion,
   subscribePropSpritesReady,
@@ -295,6 +302,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({
   const [selectedConveyorDir, setSelectedConveyorDir] = useState<Direction>('right');
   const [selectedConveyorSpeed, setSelectedConveyorSpeed] = useState<number>(112);
   const [selectedTrapKind, setSelectedTrapKind] = useState<PressureTrapKind>('boost');
+  const [selectedMageSpellKind, setSelectedMageSpellKind] = useState<ActivePressureTrapKind>(DEFAULT_MAGE_SPELL_KIND);
   const [selectedTrapCategory, setSelectedTrapCategory] = useState<TrapCategory | 'all'>('all');
   const [selectedPropCategory, setSelectedPropCategory] = useState<MapPropCategory | 'all'>('all');
   const [propBrushSize, setPropBrushSize] = useState<1 | 3 | 5>(1);
@@ -420,6 +428,10 @@ export const MapEditor: React.FC<MapEditorProps> = ({
       selectedRail,
       selectedFloorKey,
       selectedFloorTheme,
+      selectedTrapKind,
+      selectedMageSpellKind,
+      selectedConveyorDir,
+      selectedConveyorSpeed,
       rotation,
       autoConnectOrtho,
       autoConnectRails,
@@ -433,10 +445,14 @@ export const MapEditor: React.FC<MapEditorProps> = ({
       mode,
       preserveRailings,
       rotation,
+      selectedConveyorDir,
+      selectedConveyorSpeed,
       selectedFloorKey,
       selectedFloorTheme,
+      selectedMageSpellKind,
       selectedRail,
       selectedTile,
+      selectedTrapKind,
       selectedWallTheme,
     ]
   );
@@ -959,7 +975,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({
   }, [map.conveyors]);
 
   const trapMap = useMemo(() => {
-    const lookup = new Map<string, { gx: number; gy: number; kind: PressureTrapKind }>();
+    const lookup = new Map<string, CustomTrapTile>();
     for (const t of map.traps ?? []) {
       lookup.set(`${t.gx},${t.gy}`, t);
     }
@@ -971,6 +987,16 @@ export const MapEditor: React.FC<MapEditorProps> = ({
     const urls = new Map<MapPropKind, string>();
     for (const kind of MAP_PROP_ORDER) {
       urls.set(kind, getPropDataUrl(kind));
+    }
+    return urls;
+  }, [propSpriteVer]);
+
+  const destroyedPropUrls = useMemo(() => {
+    void propSpriteVer;
+    const urls = new Map<MapPropKind, string>();
+    for (const kind of MAP_PROP_ORDER) {
+      const destroyed = getDestroyedPropDataUrl(kind);
+      if (destroyed) urls.set(kind, destroyed);
     }
     return urls;
   }, [propSpriteVer]);
@@ -1003,6 +1029,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({
       selectedConveyorDir,
       selectedConveyorSpeed,
       selectedTrapKind,
+      selectedMageSpellKind,
       rotation,
       autoConnectOrtho,
       autoConnectRails,
@@ -2547,12 +2574,15 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                 />
               </label>
 
-              {/* Scrollable 40-sprite pixel art grid */}
+              {/* Scrollable 60-sprite pixel art grid */}
               <div className="grid max-h-52 grid-cols-5 gap-1 overflow-y-auto pr-0.5">
                 {MAP_PROP_ORDER.filter((k) => {
                   const def = MAP_PROPS_CATALOG[k];
                   if (selectedPropCategory !== 'all' && def.category !== selectedPropCategory) return false;
-                  if (propBiomeOnly && !def.biomes.includes(map.wallTheme ?? 'stone')) return false;
+                  const targetBiome = def.wallMountable
+                    ? (map.wallTheme ?? 'stone')
+                    : (map.floorTheme ?? map.wallTheme ?? 'stone');
+                  if (propBiomeOnly && !def.biomes.includes(targetBiome)) return false;
                   return true;
                 }).map((kind) => {
                   const def = MAP_PROPS_CATALOG[kind];
@@ -3178,11 +3208,45 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                 const meta = getTrapMetaSafe(selectedTrapKind);
                 if (!meta) return null;
                 return (
-                  <div className="mb-1.5 rounded border border-slate-700/80 bg-slate-950/70 px-2 py-1 text-[8.5px] leading-tight text-slate-300">
+                  <div className="mb-1.5 rounded border border-slate-700/80 bg-slate-950/70 px-2 py-1.5 text-[8.5px] leading-tight text-slate-300">
                     <span className="font-black text-white">{meta.label}:</span>{' '}
                     {meta.counterplay}
                     {meta.directional && (
                       <span className="block text-cyan-300">Usa las flechas de dirección de cinta para orientarla.</span>
+                    )}
+                    {selectedTrapKind === 'spell_mage' && (
+                      <div className="mt-1.5 border-t border-slate-800 pt-1.5">
+                        <div className="mb-1 font-black uppercase tracking-wider text-violet-300">
+                          Conjuro y skin del Mago
+                        </div>
+                        <div className="grid grid-cols-4 gap-1">
+                          {MAGE_SPELL_KINDS.map((spellKind) => {
+                            const sm = PRESSURE_TRAP_META[spellKind];
+                            const pal = getMageSpellPalette(spellKind);
+                            const activeSpell = selectedMageSpellKind === spellKind;
+                            return (
+                              <button
+                                key={spellKind}
+                                type="button"
+                                onClick={() => setSelectedMageSpellKind(spellKind)}
+                                title={`${sm.label} — túnica temática`}
+                                className={
+                                  'flex items-center gap-1 rounded border px-1 py-0.5 text-[8px] font-bold transition ' +
+                                  (activeSpell
+                                    ? sm.badgeClass
+                                    : 'border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800')
+                                }
+                              >
+                                <span
+                                  className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border"
+                                  style={{ backgroundColor: pal.robe, borderColor: pal.trim }}
+                                />
+                                <span className="truncate">{sm.shortLabel}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     )}
                   </div>
                 );
@@ -3617,11 +3681,22 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                           if (!trap) return null;
                           const isBoost = trap.kind === 'boost';
                           const isFrost = trap.kind === 'frost';
+                          const isMage = trap.kind === 'spell_mage';
                           const meta = getTrapMetaSafe(trap.kind);
+                          const mageSpellMeta = isMage
+                            ? getTrapMetaSafe(resolveMageSpellKind(trap.mageSpellKind))
+                            : null;
+                          const magePalette = isMage
+                            ? getMageSpellPalette(trap.mageSpellKind)
+                            : null;
                           return (
                             <span
                               aria-hidden="true"
-                              title={meta?.label ?? trap.kind}
+                              title={
+                                isMage && mageSpellMeta
+                                  ? `${meta?.label ?? trap.kind} (${mageSpellMeta.label})`
+                                  : meta?.label ?? trap.kind
+                              }
                               className={
                                 'pointer-events-none absolute inset-[2px] flex items-center justify-center rounded-[3px] border text-[8px] font-black text-white ' +
                                 (isBoost
@@ -3631,25 +3706,32 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                                     : 'border-white/60 bg-slate-950/65')
                               }
                               style={
-                                !isBoost && !isFrost && meta
-                                  ? { borderColor: meta.color, color: meta.color }
-                                  : undefined
+                                isMage && magePalette
+                                  ? {
+                                      backgroundColor: magePalette.robe,
+                                      borderColor: magePalette.trim,
+                                      color: magePalette.eyes,
+                                    }
+                                  : !isBoost && !isFrost && meta
+                                    ? { borderColor: mageSpellMeta?.color ?? meta.color, color: mageSpellMeta?.color ?? meta.color }
+                                    : undefined
                               }
                             >
-                              {isBoost ? '✦' : isFrost ? '❄' : (meta?.shortLabel ?? '?').slice(0, 2).toUpperCase()}
+                              {isBoost ? '✦' : isFrost ? '❄' : isMage ? 'MG' : (meta?.shortLabel ?? '?').slice(0, 2).toUpperCase()}
                             </span>
                           );
                         })()}
                         {!cellVoid && (() => {
                           const cellProp = propMap.get(`${x},${y}`);
                           if (!cellProp || MAP_PROPS_CATALOG[cellProp.kind]?.layer === 'wall') return null;
-                          const pUrl = propUrls.get(cellProp.kind);
-                          if (!pUrl) return null;
                           const def = MAP_PROPS_CATALOG[cellProp.kind];
                           const isDestroyedPreview =
                             previewBlastState &&
-                            (def.blastReaction === 'burn' || def.blastReaction === 'splinter') &&
-                            (x * 31 + y * 17) % 10 < 4;
+                            (def.solid || def.stealth || def.blastReaction === 'burn' || def.blastReaction === 'splinter') &&
+                            (x * 31 + y * 17) % 10 < 5;
+                          const destroyedUrl = isDestroyedPreview ? destroyedPropUrls.get(cellProp.kind) : undefined;
+                          const pUrl = destroyedUrl || propUrls.get(cellProp.kind);
+                          if (!pUrl) return null;
                           return (
                             <img
                               src={pUrl}
@@ -3659,10 +3741,11 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                               className="pointer-events-none absolute inset-0 h-full w-full object-contain"
                               style={{
                                 imageRendering: 'pixelated',
-                                opacity: isDestroyedPreview ? 0.25 : 1,
-                                filter: previewBlastState
-                                  ? 'brightness(0.58) saturate(0.45) sepia(0.35)'
-                                  : undefined,
+                                opacity: isDestroyedPreview ? (destroyedUrl ? 0.92 : 0.25) : 1,
+                                filter:
+                                  previewBlastState && !destroyedUrl
+                                    ? 'brightness(0.58) saturate(0.45) sepia(0.35)'
+                                    : undefined,
                               }}
                             />
                           );

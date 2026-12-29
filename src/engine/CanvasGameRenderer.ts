@@ -71,9 +71,11 @@ import {
 } from '../game/types';
 import {
   drawRoomDoorSprite2D,
+  drawSpellMageActor2D,
   drawTrapProjectileSprite2D,
   preloadAllTrapSprites,
 } from './trapSpriteAtlas';
+import { MAGE_DEATH_ANIM_MS, getTrapMetaSafe, resolveMageSpellKind } from '../game/trapCatalog';
 import {
   drawBlockTile2D,
   drawBomb2D,
@@ -1978,12 +1980,29 @@ export class CanvasGameRenderer {
 
     // 3a.2 Derived contextual wall-face, corner & shoreline attachments (zero storage cost)
     if (contextualDecorations.length > 0) {
-      drawContextualWallDecorations2D(ctx, contextualDecorations, animTimeMs, accessMask, gridW, wallTheme);
+      drawContextualWallDecorations2D(
+        ctx,
+        contextualDecorations,
+        animTimeMs,
+        accessMask,
+        gridW,
+        wallTheme,
+        floorTheme,
+        floorThemes,
+        wallThemes
+      );
     }
 
     // 3a.25 Ground-level, wall-mounted, & standing low biome props (rendered below bombs, enemies, bosses & darkness visor)
     if (mapProps.length > 0) {
-      const propOpts = { runtimeStates: propRuntimeStates, forceBlastPreview, wallTheme };
+      const propOpts = {
+        runtimeStates: propRuntimeStates,
+        forceBlastPreview,
+        wallTheme,
+        wallThemes,
+        floorTheme,
+        floorThemes,
+      };
       drawMapProps2D(ctx, mapProps, 'ground', animTimeMs, accessMask, gridW, propOpts);
       drawMapProps2D(ctx, mapProps, 'wall', animTimeMs, accessMask, gridW, propOpts);
       drawMapProps2D(ctx, mapProps, 'low', animTimeMs, accessMask, gridW, propOpts);
@@ -2971,8 +2990,66 @@ export class CanvasGameRenderer {
     if (phase !== 'title') {
       const decoyActors: PlayerState[] = [];
       const friendlyDecoyMap = new Map<string, PressureTrap>();
+      const spellMageMap = new Map<string, PressureTrap>();
       for (const trap of traps) {
-        if (trap.destroyed || trap.kind !== 'decoy_clone' || !trap.decoyCharacterId) continue;
+        const isDyingMage = trap.kind === 'spell_mage' && trap.destroyed && (trap.mageDeathTimerMs ?? 0) > 0;
+        if (trap.destroyed && !isDyingMage) continue;
+        if (trap.kind === 'spell_mage') {
+          const mageFloor = (trap.floorLevel ?? 0) as 0 | 1;
+          if (mageFloor !== playerFloorLevel) continue;
+          const mageId = `mage:${trap.id}`;
+          spellMageMap.set(mageId, trap);
+          const mageCx = typeof trap.x === 'number' ? trap.x : (trap.gx + 0.5) * TILE_SIZE;
+          const mageCy = typeof trap.y === 'number' ? trap.y : (trap.gy + 0.5) * TILE_SIZE;
+          decoyActors.push({
+            id: mageId,
+            characterId: 'classic',
+            skinId: 'original',
+            team: 'none',
+            controlSlot: 'ai',
+            isBot: true,
+            floorLevel: mageFloor,
+            x: mageCx - TILE_SIZE * 0.5,
+            y: mageCy - TILE_SIZE * 0.5,
+            width: TILE_SIZE,
+            height: TILE_SIZE,
+            dir: trap.dir ?? 'down',
+            isMoving: Boolean(trap.decoyIsMoving),
+            walkCycle: trap.decoyWalkCycle ?? 0,
+            speed: 0,
+            maxBombs: 0,
+            bombRange: 0,
+            health: 1,
+            maxHealth: 1,
+            hasShield: false,
+            mount: null,
+            pet: null,
+            capabilities: [],
+            dashEnergy: 0,
+            maxDashEnergy: 0,
+            isDashing: false,
+            dashTimerMs: 0,
+            isJumping: false,
+            jumpProgress: 0,
+            jumpDurationMs: 0,
+            jumpStartPx: 0,
+            jumpStartPy: 0,
+            jumpTargetPx: 0,
+            jumpTargetPy: 0,
+            dashGhostTrails: [],
+            isInvincible: false,
+            invincibleTimerMs: 0,
+            hitFlashMs: 0,
+            squashX: 1,
+            squashY: 1,
+            carryingBombId: null,
+            godMode: false,
+            visionLevel: 0,
+            visionAngle: 0,
+          });
+          continue;
+        }
+        if (trap.kind !== 'decoy_clone' || !trap.decoyCharacterId) continue;
         const decoyId = `decoy:${trap.id}`;
         const isFriendly = isDecoyTrapFriendlyToObserver(gameMode, primaryViewPlayer, trap);
         if (isFriendly) {
@@ -3036,6 +3113,7 @@ export class CanvasGameRenderer {
       for (const bp of sortedPlayers) {
         if (bp.isDead && !bp.isDowned && (bp.defeatTimerMs ?? 0) <= 0) continue;
         const friendlyDecoy = bp.id ? friendlyDecoyMap.get(bp.id) ?? null : null;
+        const spellMageTrap = bp.id ? spellMageMap.get(bp.id) ?? null : null;
         const bomberFloor = (bp.floorLevel ?? 0) as 0 | 1;
         const bomberOffsetX = floorOffsetXFor(bomberFloor);
         const bomberOffsetY = bomberFloor === 1
@@ -3090,6 +3168,43 @@ export class CanvasGameRenderer {
           ctx.save();
           ctx.translate(bomberOffsetX, bomberOffsetY);
           ctx.globalAlpha = alphaVal;
+
+          if (spellMageTrap) {
+            const spellKind = resolveMageSpellKind(spellMageTrap.mageSpellKind);
+            const spellMeta = getTrapMetaSafe(spellKind);
+            const magePx =
+              typeof spellMageTrap.x === 'number'
+                ? spellMageTrap.x - TILE_SIZE * 0.5
+                : spellMageTrap.gx * TILE_SIZE;
+            const magePy =
+              typeof spellMageTrap.y === 'number'
+                ? spellMageTrap.y - TILE_SIZE * 0.5
+                : spellMageTrap.gy * TILE_SIZE;
+            const isDying = Boolean(spellMageTrap.destroyed && (spellMageTrap.mageDeathTimerMs ?? 0) > 0);
+            const deathProgress = isDying
+              ? Math.max(0, Math.min(1, 1 - (spellMageTrap.mageDeathTimerMs ?? 0) / MAGE_DEATH_ANIM_MS))
+              : 0;
+            drawSpellMageActor2D(
+              ctx,
+              magePx,
+              magePy,
+              TILE_SIZE,
+              {
+                phase: spellMageTrap.phase,
+                animTimeMs,
+                spellKind,
+                spellColor: spellMeta?.color ?? '#a78bfa',
+                dir: spellMageTrap.dir,
+                isMoving: spellMageTrap.decoyIsMoving,
+                walkCycle: spellMageTrap.decoyWalkCycle,
+                animState: isDying ? 'dying' : spellMageTrap.mageAnimState,
+                deathProgress,
+                recoilVariant: spellMageTrap.mageRecoilVariant,
+              }
+            );
+            ctx.restore();
+            return;
+          }
 
           if (friendlyDecoy) {
             const teamColor =
@@ -3287,6 +3402,9 @@ export class CanvasGameRenderer {
       drawStealthCanopy2D(ctx, mapProps, animTimeMs, accessMask, gridW, {
         runtimeStates: propRuntimeStates,
         wallTheme,
+        wallThemes,
+        floorTheme,
+        floorThemes,
       });
     }
 

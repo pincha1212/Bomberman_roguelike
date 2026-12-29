@@ -136,3 +136,25 @@ test('Firestore serializer and share codes round-trip global floorTheme and per-
   assert.equal(legacyDecoded.floorThemes, undefined);
 });
 
+test('Firestore, share codes, and JSON round-trip spell_mage trap with its initial mageSpellKind', () => {
+  const original = makeSampleMap();
+  original.traps = [
+    { gx: 5, gy: 5, kind: 'spell_mage', mageSpellKind: 'silence_field' },
+    { gx: 9, gy: 7, kind: 'turret', dir: 'left' },
+  ];
+
+  const fsEncoded = encodeCustomMapForFirestore(original);
+  const fsDecoded = decodeCustomMapFromFirestore(fsEncoded, original.name);
+  assert.ok(fsDecoded);
+  assert.equal(fsDecoded.traps?.length, 2);
+  assert.deepEqual(fsDecoded.traps?.[0], { gx: 5, gy: 5, kind: 'spell_mage', mageSpellKind: 'silence_field' });
+
+  const shareDecoded = decodeMapShareCode(encodeMapShareCode(original));
+  assert.ok(shareDecoded);
+  assert.deepEqual(shareDecoded.traps?.[0], { gx: 5, gy: 5, kind: 'spell_mage', mageSpellKind: 'silence_field' });
+
+  const jsonDecoded = importMapFromJson(exportMapToJson(original));
+  assert.ok(jsonDecoded);
+  assert.deepEqual(jsonDecoded.traps?.[0], { gx: 5, gy: 5, kind: 'spell_mage', mageSpellKind: 'silence_field' });
+});
+

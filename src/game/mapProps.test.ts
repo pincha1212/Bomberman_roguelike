@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BIOME_DECORATION_PROFILES,
   MAP_PROP_ORDER,
   MAP_PROPS_CATALOG,
   MAX_COMBAT_DECALS,
@@ -51,8 +52,8 @@ function makeSimpleArena(width = 15, height = 13) {
   };
 }
 
-test('MAP_PROPS_CATALOG exposes exactly 40 valid biome props with blast reactions', () => {
-  assert.equal(MAP_PROP_ORDER.length, 40);
+test('MAP_PROPS_CATALOG exposes exactly 60 valid biome props with blast reactions and coherent profiles', () => {
+  assert.equal(MAP_PROP_ORDER.length, 60);
   for (const kind of MAP_PROP_ORDER) {
     assert.equal(isMapPropKind(kind), true);
     const def = MAP_PROPS_CATALOG[kind];
@@ -61,6 +62,34 @@ test('MAP_PROPS_CATALOG exposes exactly 40 valid biome props with blast reaction
     assert.ok(def.blastReaction);
   }
   assert.equal(isMapPropKind('invalid_prop'), false);
+
+  const allBiomes = ['stone', 'ice', 'volcanic', 'moss', 'coral', 'obsidian', 'sandstone'] as const;
+  for (const biome of allBiomes) {
+    const prof = BIOME_DECORATION_PROFILES[biome];
+    assert.ok(prof.floraGround.length >= 2, `${biome}: expected floraGround entries`);
+    assert.ok(prof.ruinGround.length >= 3, `${biome}: expected ruinGround entries`);
+    assert.ok(prof.wallAnchoredProps.length >= 2, `${biome}: expected wallAnchoredProps entries`);
+    assert.ok(prof.floorLights.length >= 2, `${biome}: expected floorLights entries`);
+    const referenced = [
+      ...prof.floraGround,
+      ...prof.ruinGround,
+      ...prof.shoreWaterLand,
+      ...prof.shoreLavaLand,
+      ...prof.wallAnchoredProps,
+      ...prof.supplyProps,
+      ...prof.floorLights,
+      ...prof.wallOrnaments,
+      ...prof.wallLights,
+      ...prof.cornerProps,
+    ];
+    for (const kind of referenced) {
+      assert.equal(
+        MAP_PROPS_CATALOG[kind].biomes.includes(biome),
+        true,
+        `${biome}: BIOME_DECORATION_PROFILES references ${kind} which does not include ${biome}`
+      );
+    }
+  }
 });
 
 test('autoDecorateMap respects wallMountable, water lilypads, voids, lava, rails, and spawns', () => {
@@ -402,6 +431,133 @@ test('solid props block until destroyed by blast and autoDecorateMap protects 3x
     const solidAtGate = props.find((p) => p.gx === 6 && p.gy === 3 && isSolidPropKind(p.kind));
     assert.equal(solidAtGate, undefined, `Solid prop should not seal corridor gate at (6,3)`);
   }
+
+  // All 13 newly added solid biome props also mark solid and unblock upon blast destruction
+  const newSolids = [
+    'sunken_amphora',
+    'frozen_pine',
+    'frost_pillar',
+    'frozen_barrel',
+    'desert_urn',
+    'sand_obelisk',
+    'moss_totem',
+    'basalt_spire',
+    'ash_cauldron',
+    'obsidian_obelisk',
+    'arcane_brazier',
+    'stone_statue',
+    'weapon_rack',
+  ] as const;
+  for (const kind of newSolids) {
+    assert.equal(isSolidPropKind(kind), true, `${kind} should be marked solid`);
+  }
+  const newStates = createPropRuntimeStates([
+    { gx: 2, gy: 2, kind: 'frozen_pine', variant: 0 },
+    { gx: 3, gy: 2, kind: 'sand_obelisk', variant: 0 },
+    { gx: 4, gy: 2, kind: 'ash_cauldron', variant: 0 },
+  ]);
+  assert.equal(getSolidPropBlockedKeys(newStates).size, 3);
+  reactPropsToBlast(newStates, [{ gx: 2, gy: 2 }, { gx: 3, gy: 2 }], 48, 'ice');
+  assert.deepEqual([...getSolidPropBlockedKeys(newStates)], ['4,2']);
 });
+
+test('autoDecorateMap and contextual shorelines follow floorTheme and per-cell floorThemes independently of wallTheme', () => {
+  const arena = makeSimpleArena(21, 15);
+  // Dungeon-style cobble/terrace floor keys paired with a different floor biome
+  for (let y = 1; y < arena.height - 1; y += 1) {
+    for (let x = 1; x < arena.width - 1; x += 1) {
+      if (arena.tiles[y][x] === TileType.EMPTY && !arena.floorTiles[y][x]) {
+        arena.floorTiles[y][x] = x % 2 === 0 ? 'pathFill_7' : 'pathFill_11';
+      }
+    }
+  }
+
+  for (const floorBiome of ['coral', 'ice', 'sandstone', 'volcanic', 'obsidian'] as const) {
+    const props = autoDecorateMap(
+      { ...arena, wallTheme: 'stone', floorTheme: floorBiome },
+      909,
+      { density: 'high', layerScope: 'all' }
+    );
+    const groundAndLow = props.filter((p) => !MAP_PROPS_CATALOG[p.kind].wallMountable);
+    assert.ok(groundAndLow.length >= 4, `${floorBiome}: expected floor props on cobble/terrace surface`);
+    for (const p of groundAndLow) {
+      assert.equal(
+        MAP_PROPS_CATALOG[p.kind].biomes.includes(floorBiome),
+        true,
+        `${floorBiome}: floor prop ${p.kind} did not match floorTheme`
+      );
+    }
+    const wallOnly = props.filter((p) => MAP_PROPS_CATALOG[p.kind].wallMountable);
+    for (const p of wallOnly) {
+      assert.equal(
+        MAP_PROPS_CATALOG[p.kind].biomes.includes('stone'),
+        true,
+        `${floorBiome}: wall prop ${p.kind} did not match wallTheme=stone`
+      );
+    }
+  }
+
+  // Split floorThemes (left = coral, right = ice) under neutral stone walls
+  const splitFloorThemes = Array.from({ length: arena.height }, () =>
+    Array.from({ length: arena.width }, (_, x) => (x < 10 ? ('coral' as const) : ('ice' as const)))
+  );
+  const splitProps = autoDecorateMap(
+    { ...arena, wallTheme: 'stone', floorTheme: 'stone', floorThemes: splitFloorThemes },
+    515,
+    { density: 'high', layerScope: 'all' }
+  );
+  for (const p of splitProps) {
+    const def = MAP_PROPS_CATALOG[p.kind];
+    if (def.wallMountable) continue;
+    const expectedFloorBiome = p.gx < 10 ? 'coral' : 'ice';
+    assert.equal(
+      def.biomes.includes(expectedFloorBiome),
+      true,
+      `Split floor prop ${p.kind} at (${p.gx},${p.gy}) should belong to ${expectedFloorBiome}`
+    );
+  }
+
+  // Contextual shoreline attachments should follow floorTheme (volcanic lava_vent + no moss lily_pad on ice)
+  const shoreArena = makeSimpleArena(21, 15);
+  for (let x = 1; x <= 18; x += 2) {
+    shoreArena.floorTiles[3][x] = 'lava_0';
+    shoreArena.floorTiles[7][x] = 'water_0';
+  }
+  const iceFloorCtx = computeContextualWallDecorations({
+    tiles: shoreArena.tiles,
+    voidMask: shoreArena.voidMask,
+    floorTiles: shoreArena.floorTiles,
+    wallTheme: 'moss',
+    floorTheme: 'ice',
+  });
+  assert.equal(
+    iceFloorCtx.some((a) => a.slot === 'shore_water'),
+    false,
+    'ice floorTheme should suppress lily_pad shore attachments even when wallTheme is moss'
+  );
+  const mossFloorCtx = computeContextualWallDecorations({
+    tiles: shoreArena.tiles,
+    voidMask: shoreArena.voidMask,
+    floorTiles: shoreArena.floorTiles,
+    wallTheme: 'ice',
+    floorTheme: 'moss',
+  });
+  assert.ok(
+    mossFloorCtx.some((a) => a.slot === 'shore_water' && a.kind === 'lily_pad'),
+    'moss floorTheme should emit lily_pad shore attachments even when wallTheme is ice'
+  );
+  const volcanicFloorCtx = computeContextualWallDecorations({
+    tiles: shoreArena.tiles,
+    voidMask: shoreArena.voidMask,
+    floorTiles: shoreArena.floorTiles,
+    wallTheme: 'stone',
+    floorTheme: 'volcanic',
+  });
+  assert.ok(
+    volcanicFloorCtx.some((a) => a.slot === 'shore_lava' && a.kind === 'lava_vent'),
+    'volcanic floorTheme should emit lava_vent shore attachments even when wallTheme is stone'
+  );
+});
+
 
 

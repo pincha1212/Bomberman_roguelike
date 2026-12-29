@@ -867,13 +867,76 @@ export function mountMinecartOnRail(params: {
   return cart;
 }
 
+export interface BotMinecartRideProgress {
+  elapsedMs: number;
+  bestDist?: number;
+  stallMs: number;
+  recentTiles: string[];
+}
+
+export function shouldBotBoardMinecart(params: {
+  rail: RailSegment;
+  railMap: ReadonlyMap<string, RailSegment>;
+  targetTile: GridPoint | null;
+  targetKind?: string;
+  hasDownedAlly?: boolean;
+  dangerTiles?: ReadonlySet<string>;
+}): boolean {
+  const { rail, railMap, targetTile, targetKind, hasDownedAlly, dangerTiles } = params;
+  if (hasDownedAlly || targetKind === 'rescue') return false;
+  if (!targetTile) return false;
+  if (rail.connections.length === 0) return false;
+
+  const curKey = railKey(rail.gx, rail.gy);
+  if (dangerTiles?.has(curKey)) return false;
+
+  const curDist = Math.abs(rail.gx - targetTile.x) + Math.abs(rail.gy - targetTile.y);
+  if (curDist <= 4) return false;
+
+  // Explore connected rail component (bounded BFS) to verify the track isn't a tiny stub
+  // and actually brings the bot closer to targetTile.
+  const visited = new Set<string>([curKey]);
+  const queue: Array<{ gx: number; gy: number; dist: number }> = [
+    { gx: rail.gx, gy: rail.gy, dist: curDist },
+  ];
+  let bestRailDist = curDist;
+  for (let head = 0; head < queue.length && visited.size < 28; head++) {
+    const node = queue[head];
+    const seg = railMap.get(railKey(node.gx, node.gy));
+    if (!seg) continue;
+    for (const conn of seg.connections) {
+      const cv = DIR_VECTORS[conn];
+      const nx = node.gx + cv.dx;
+      const ny = node.gy + cv.dy;
+      const nKey = railKey(nx, ny);
+      if (visited.has(nKey)) continue;
+      const nextSeg = railMap.get(nKey);
+      if (!nextSeg) continue;
+      visited.add(nKey);
+      const d = Math.abs(nx - targetTile.x) + Math.abs(ny - targetTile.y);
+      if (d < bestRailDist) bestRailDist = d;
+      queue.push({ gx: nx, gy: ny, dist: d });
+    }
+  }
+
+  if (visited.size < 3) return false;
+  return bestRailDist <= curDist - 2;
+}
+
 export function getBotMinecartInput(params: {
   cart: MinecartEntity;
   railMap: ReadonlyMap<string, RailSegment>;
   targetTile: GridPoint | null;
   dangerTiles: ReadonlySet<string>;
-}): { desiredDir: Direction | null; shouldDismount: boolean } {
-  const { cart, railMap, targetTile, dangerTiles } = params;
+  forceDismount?: boolean;
+  dtMs?: number;
+  rideProgress?: BotMinecartRideProgress;
+}): {
+  desiredDir: Direction | null;
+  shouldDismount: boolean;
+  exitReason?: 'off_rail' | 'forced' | 'arrived' | 'danger' | 'loop' | 'stall' | 'diverging' | 'timeout';
+} {
+  const { cart, railMap, targetTile, dangerTiles, forceDismount, dtMs = 0, rideProgress } = params;
   if (cart.isAirborne) {
     return { desiredDir: cart.dir, shouldDismount: false };
   }
@@ -882,25 +945,92 @@ export function getBotMinecartInput(params: {
   const gy = Math.floor((cart.y + cart.height / 2) / TILE_SIZE);
   const rail = railMap.get(railKey(gx, gy));
   if (!rail) {
-    return { desiredDir: null, shouldDismount: true };
+    return { desiredDir: null, shouldDismount: true, exitReason: 'off_rail' };
   }
 
-  // Only consider dismounting on ground level when not above a viaduct
+  const curKey = railKey(gx, gy);
+  const curOnSafeGround = cart.elevation === 0 && !dangerTiles.has(curKey);
   const vec = DIR_VECTORS[cart.dir];
   const nextGx = gx + vec.dx;
   const nextGy = gy + vec.dy;
-  const curKey = railKey(gx, gy);
   const nextKey = railKey(nextGx, nextGy);
+  const distToTarget = targetTile ? Math.abs(gx - targetTile.x) + Math.abs(gy - targetTile.y) : Infinity;
 
-  if (cart.elevation === 0 && targetTile) {
-    const distToTarget = Math.abs(gx - targetTile.x) + Math.abs(gy - targetTile.y);
-    // Dismount when arrived adjacent to target if current tile is safe
-    if (distToTarget <= 1 && !dangerTiles.has(curKey)) {
-      return { desiredDir: null, shouldDismount: true };
+  if (rideProgress) {
+    rideProgress.elapsedMs += dtMs;
+    const recent = rideProgress.recentTiles;
+    const tileChanged = recent[0] !== curKey;
+    if (tileChanged) {
+      recent.unshift(curKey);
+      if (recent.length > 8) recent.length = 8;
     }
-    // Dismount to dodge imminent danger ahead if standing on safe ground tile
-    if (dangerTiles.has(nextKey) && !dangerTiles.has(curKey) && cart.speedPxPerSec < 120) {
-      return { desiredDir: OPPOSITE_DIR[cart.dir], shouldDismount: true };
+
+    if (targetTile) {
+      if (rideProgress.bestDist === undefined || distToTarget < rideProgress.bestDist) {
+        rideProgress.bestDist = distToTarget;
+        rideProgress.stallMs = 0;
+      } else {
+        rideProgress.stallMs += dtMs;
+      }
+    } else {
+      rideProgress.stallMs += dtMs;
+    }
+
+    if (cart.speedPxPerSec < 16) {
+      rideProgress.stallMs += dtMs * 1.4;
+    }
+  }
+
+  if (curOnSafeGround) {
+    // Immediate dismount when rescuing downed allies or otherwise forced off rails
+    if (forceDismount) {
+      return { desiredDir: null, shouldDismount: true, exitReason: 'forced' };
+    }
+
+    if (targetTile) {
+      // Dismount smoothly 1-2 tiles away so bots walk straight onto target without overshooting
+      if (distToTarget <= 2) {
+        return { desiredDir: null, shouldDismount: true, exitReason: 'arrived' };
+      }
+      // If target is close (<= 6 tiles) and every rail branch moves farther away, dismount and walk directly
+      if (distToTarget <= 6 && rail.connections.length > 0) {
+        const minNeighborDist = rail.connections.reduce((best, conn) => {
+          const cv = DIR_VECTORS[conn];
+          return Math.min(best, Math.abs(gx + cv.dx - targetTile.x) + Math.abs(gy + cv.dy - targetTile.y));
+        }, Infinity);
+        if (minNeighborDist > distToTarget) {
+          return { desiredDir: null, shouldDismount: true, exitReason: 'diverging' };
+        }
+      }
+    }
+
+    // Dodge imminent danger ahead if standing on safe ground tile
+    if (dangerTiles.has(nextKey) && cart.speedPxPerSec < 140) {
+      return { desiredDir: OPPOSITE_DIR[cart.dir], shouldDismount: true, exitReason: 'danger' };
+    }
+
+    // Anti-loop & stall detection: quickly exit minecart if oscillating, circling, stalled, or diverging
+    if (rideProgress) {
+      const recent = rideProgress.recentTiles;
+      const isBounceLoop = recent.length >= 3 && recent[0] === recent[2];
+      const curVisits = recent.filter((k) => k === curKey).length;
+      if (isBounceLoop || curVisits >= 3) {
+        return { desiredDir: null, shouldDismount: true, exitReason: 'loop' };
+      }
+      if (
+        targetTile &&
+        rideProgress.bestDist !== undefined &&
+        distToTarget >= rideProgress.bestDist + 2 &&
+        rideProgress.elapsedMs >= 650
+      ) {
+        return { desiredDir: null, shouldDismount: true, exitReason: 'diverging' };
+      }
+      if (rideProgress.stallMs >= 1350 || (cart.speedPxPerSec < 16 && rideProgress.elapsedMs >= 500)) {
+        return { desiredDir: null, shouldDismount: true, exitReason: 'stall' };
+      }
+      if (rideProgress.elapsedMs >= 4200) {
+        return { desiredDir: null, shouldDismount: true, exitReason: 'timeout' };
+      }
     }
   }
 
@@ -908,7 +1038,7 @@ export function getBotMinecartInput(params: {
     return { desiredDir: cart.dir, shouldDismount: false };
   }
 
-  // Pick valid rail connection that reduces distance toward targetTile without heading straight into danger
+  // Evaluate each outgoing rail branch up to 3 rail steps ahead to avoid corner oscillation
   let bestDir: Direction = cart.dir;
   let bestScore = Infinity;
   for (const conn of rail.connections) {
@@ -916,10 +1046,44 @@ export function getBotMinecartInput(params: {
     const cx = gx + cv.dx;
     const cy = gy + cv.dy;
     const cKey = railKey(cx, cy);
-    const manhattan = Math.abs(cx - targetTile.x) + Math.abs(cy - targetTile.y);
-    const dangerPenalty = dangerTiles.has(cKey) && cart.elevation === 0 ? 18 : 0;
-    const reversePenalty = conn === OPPOSITE_DIR[cart.dir] ? 1.5 : 0;
-    const score = manhattan + dangerPenalty + reversePenalty;
+
+    let lookX = cx;
+    let lookY = cy;
+    let prevDir: Direction = conn;
+    let branchMinDist = Math.abs(cx - targetTile.x) + Math.abs(cy - targetTile.y);
+    let branchDanger = dangerTiles.has(cKey) && cart.elevation === 0 ? 18 : 0;
+
+    for (let step = 0; step < 2; step++) {
+      const nextSeg = railMap.get(railKey(lookX, lookY));
+      if (!nextSeg || nextSeg.connections.length === 0) break;
+      const forwardOpts = nextSeg.connections.filter((d) => d !== OPPOSITE_DIR[prevDir]);
+      const pickList = forwardOpts.length > 0 ? forwardOpts : nextSeg.connections;
+      let chosenNext: Direction = pickList[0];
+      let chosenScore = Infinity;
+      for (const opt of pickList) {
+        const ov = DIR_VECTORS[opt];
+        const ox = lookX + ov.dx;
+        const oy = lookY + ov.dy;
+        const od = Math.abs(ox - targetTile.x) + Math.abs(oy - targetTile.y);
+        if (od < chosenScore) {
+          chosenScore = od;
+          chosenNext = opt;
+        }
+      }
+      const nv = DIR_VECTORS[chosenNext];
+      lookX += nv.dx;
+      lookY += nv.dy;
+      prevDir = chosenNext;
+      const d = Math.abs(lookX - targetTile.x) + Math.abs(lookY - targetTile.y);
+      if (d < branchMinDist) branchMinDist = d;
+      if (dangerTiles.has(railKey(lookX, lookY)) && cart.elevation === 0) {
+        branchDanger += 6;
+      }
+    }
+
+    const reversePenalty = conn === OPPOSITE_DIR[cart.dir] ? 2.6 : 0;
+    const revisitPenalty = rideProgress?.recentTiles.includes(cKey) ? 2.2 : 0;
+    const score = branchMinDist + branchDanger + reversePenalty + revisitPenalty;
     if (score < bestScore) {
       bestScore = score;
       bestDir = conn;

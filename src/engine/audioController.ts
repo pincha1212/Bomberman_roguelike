@@ -148,6 +148,14 @@ export type SfxKind =
   | 'exit'
   | 'click'
   | 'dash'
+  | 'wallBump'
+  | 'trapTrigger'
+  | 'trapCast'
+  | 'trapBreak'
+  | 'flagGrab'
+  | 'flagReturn'
+  | 'flagDrop'
+  | 'flagScore'
   | 'enemyKill'
   | 'bossHit'
   | 'bossRoar'
@@ -178,6 +186,9 @@ class RetroAudioEngine {
   private nextNoteTime = 0;
   private previewDebounceTimer: number | null = null;
   private lastBossCrushSfxMs = 0;
+  private lastWallBumpSfxMs = 0;
+  private lastTrapCastSfxMs = 0;
+  private lastTrapBreakSfxMs = 0;
   private currentBiomeTheme: WallThemeId = 'stone';
   private isBossMusic = false;
 
@@ -568,6 +579,53 @@ class RetroAudioEngine {
     }
   }
 
+  private playNoteSequence(
+    notes: ReadonlyArray<{ freq: number; endFreq?: number; delay: number; dur: number; amp: number; wave: OscillatorType }>
+  ): void {
+    const ctx = this.init();
+    if (!ctx || !this.sfxGain) return;
+    try {
+      const now = ctx.currentTime;
+      for (const n of notes) {
+        const t = now + n.delay;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = n.wave;
+        osc.frequency.setValueAtTime(n.freq, t);
+        if (n.endFreq !== undefined) {
+          osc.frequency.exponentialRampToValueAtTime(Math.max(28, n.endFreq), t + n.dur);
+        }
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.exponentialRampToValueAtTime(n.amp, t + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + n.dur);
+        osc.connect(gain);
+        gain.connect(this.sfxGain);
+        osc.start(t);
+        osc.stop(t + n.dur + 0.015);
+      }
+    } catch {
+      // ignore Web Audio glitches
+    }
+  }
+
+  public playWallBumpSfx(isDashing = false): void {
+    if (this.muted || this.sfxVolume <= 0) return;
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (nowPerf - this.lastWallBumpSfxMs < 95) return;
+    this.lastWallBumpSfxMs = nowPerf;
+    const pitch = (isDashing ? 1.12 : 0.96) * (0.94 + Math.random() * 0.12);
+    this.playNoteSequence([
+      {
+        freq: 102 * pitch,
+        endFreq: 52,
+        delay: 0,
+        dur: isDashing ? 0.075 : 0.055,
+        amp: isDashing ? 0.058 : 0.042,
+        wave: 'triangle',
+      },
+    ]);
+  }
+
   public playSfx(kind: SfxKind): void {
     if (this.muted || this.sfxVolume <= 0) return;
     if (kind === 'boom') {
@@ -578,6 +636,62 @@ class RetroAudioEngine {
       this.playBombPlaceSfx('classic');
       return;
     }
+    if (kind === 'wallBump') {
+      this.playWallBumpSfx(false);
+      return;
+    }
+    if (kind === 'trapCast') {
+      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (nowPerf - this.lastTrapCastSfxMs < 140) return;
+      this.lastTrapCastSfxMs = nowPerf;
+      const jitter = 0.94 + Math.random() * 0.12;
+      this.playNoteSequence([
+        { freq: 480 * jitter, endFreq: 660 * jitter, delay: 0, dur: 0.065, amp: 0.042, wave: 'sine' },
+        { freq: 720 * jitter, endFreq: 920 * jitter, delay: 0.045, dur: 0.075, amp: 0.036, wave: 'triangle' },
+      ]);
+      return;
+    }
+    if (kind === 'trapBreak') {
+      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (nowPerf - this.lastTrapBreakSfxMs < 90) return;
+      this.lastTrapBreakSfxMs = nowPerf;
+      const jitter = 0.92 + Math.random() * 0.16;
+      this.playNoteSequence([
+        { freq: 240 * jitter, endFreq: 86, delay: 0, dur: 0.1, amp: 0.052, wave: 'triangle' },
+        { freq: 390 * jitter, endFreq: 140, delay: 0.02, dur: 0.075, amp: 0.035, wave: 'square' },
+      ]);
+      return;
+    }
+    if (kind === 'flagGrab') {
+      this.playNoteSequence([
+        { freq: 523.25, delay: 0, dur: 0.075, amp: 0.058, wave: 'triangle' },
+        { freq: 659.25, endFreq: 783.99, delay: 0.055, dur: 0.11, amp: 0.062, wave: 'triangle' },
+      ]);
+      return;
+    }
+    if (kind === 'flagReturn') {
+      this.playNoteSequence([
+        { freq: 587.33, delay: 0, dur: 0.07, amp: 0.052, wave: 'triangle' },
+        { freq: 880, delay: 0.055, dur: 0.12, amp: 0.058, wave: 'sine' },
+      ]);
+      return;
+    }
+    if (kind === 'flagDrop') {
+      this.playNoteSequence([
+        { freq: 440, endFreq: 349.23, delay: 0, dur: 0.08, amp: 0.052, wave: 'triangle' },
+        { freq: 293.66, endFreq: 220, delay: 0.065, dur: 0.12, amp: 0.048, wave: 'triangle' },
+      ]);
+      return;
+    }
+    if (kind === 'flagScore') {
+      this.playNoteSequence([
+        { freq: 523.25, delay: 0, dur: 0.08, amp: 0.06, wave: 'triangle' },
+        { freq: 659.25, delay: 0.07, dur: 0.08, amp: 0.062, wave: 'triangle' },
+        { freq: 1046.5, endFreq: 1174.66, delay: 0.14, dur: 0.2, amp: 0.07, wave: 'triangle' },
+      ]);
+      return;
+    }
+
     const ctx = this.init();
     if (!ctx || !this.sfxGain) return;
 
@@ -589,6 +703,14 @@ class RetroAudioEngine {
       exit: [360, 0.34, 'triangle', 0.07],
       click: [260, 0.05, 'square', 0.04],
       dash: [420, 0.1, 'sine', 0.05],
+      wallBump: [96, 0.06, 'triangle', 0.042],
+      trapTrigger: [330, 0.075, 'triangle', 0.046],
+      trapCast: [540, 0.11, 'sine', 0.042],
+      trapBreak: [220, 0.1, 'triangle', 0.05],
+      flagGrab: [560, 0.12, 'triangle', 0.06],
+      flagReturn: [620, 0.13, 'triangle', 0.06],
+      flagDrop: [340, 0.14, 'triangle', 0.05],
+      flagScore: [780, 0.2, 'triangle', 0.07],
       enemyKill: [460, 0.09, 'square', 0.06],
       bossHit: [220, 0.12, 'square', 0.07],
       bossRoar: [52, 0.45, 'sawtooth', 0.09],

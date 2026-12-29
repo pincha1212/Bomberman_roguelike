@@ -29,7 +29,8 @@ export type NewTacticalTrapKind =
   | 'snare_vines'
   | 'decoy_clone'
   | 'silence_field'
-  | 'rift_portal';
+  | 'rift_portal'
+  | 'spell_mage';
 
 export type ActivePressureTrapKind = LegacyNonLethalTrapKind | NewTacticalTrapKind;
 
@@ -54,6 +55,7 @@ export const NEW_TACTICAL_TRAP_KINDS: readonly NewTacticalTrapKind[] = [
   'decoy_clone',
   'silence_field',
   'rift_portal',
+  'spell_mage',
 ] as const;
 
 export const ALL_PRESSURE_TRAP_KINDS: readonly ActivePressureTrapKind[] = [
@@ -63,8 +65,168 @@ export const ALL_PRESSURE_TRAP_KINDS: readonly ActivePressureTrapKind[] = [
 
 const VALID_TRAP_KIND_SET = new Set<string>(ALL_PRESSURE_TRAP_KINDS);
 
+export const MAGE_SPELL_KINDS: readonly ActivePressureTrapKind[] = [
+  'snare_vines',
+  'frost',
+  'shock_tile',
+  'silence_field',
+  'fog_emitter',
+  'gravity_well',
+  'crumble_floor',
+  'rift_portal',
+] as const;
+
+export const DEFAULT_MAGE_SPELL_KIND: ActivePressureTrapKind = 'snare_vines';
+
+export const MAGE_DEATH_ANIM_MS = 750;
+export const MAGE_RECOIL_ANIM_MS = 280;
+
+export interface MageSpellPalette {
+  robeDark: string;
+  robe: string;
+  robeLight: string;
+  trimDark: string;
+  trim: string;
+  eyes: string;
+  orb: string;
+  orbLight: string;
+}
+
+export const MAGE_SPELL_PALETTES: Record<string, MageSpellPalette> = {
+  snare_vines: {
+    robeDark: '#14502b',
+    robe: '#228044',
+    robeLight: '#4ade80',
+    trimDark: '#759436',
+    trim: '#b4d464',
+    eyes: '#fef08a',
+    orb: '#4ade80',
+    orbLight: '#bbf7d0',
+  },
+  frost: {
+    robeDark: '#1c4f82',
+    robe: '#2f7ec4',
+    robeLight: '#7dd3fc',
+    trimDark: '#93c5fd',
+    trim: '#e0f2fe',
+    eyes: '#e0f2fe',
+    orb: '#38bdf8',
+    orbLight: '#f0f9ff',
+  },
+  shock_tile: {
+    robeDark: '#152447',
+    robe: '#243b6b',
+    robeLight: '#466ab0',
+    trimDark: '#ca8a04',
+    trim: '#facc15',
+    eyes: '#fef08a',
+    orb: '#fde047',
+    orbLight: '#fef9c3',
+  },
+  silence_field: {
+    robeDark: '#39154f',
+    robe: '#5b2578',
+    robeLight: '#9333ea',
+    trimDark: '#c026d3',
+    trim: '#f0abfc',
+    eyes: '#f5d0fe',
+    orb: '#e879f9',
+    orbLight: '#fdf4ff',
+  },
+  fog_emitter: {
+    robeDark: '#283344',
+    robe: '#475569',
+    robeLight: '#7e8fa6',
+    trimDark: '#64748b',
+    trim: '#cbd5e1',
+    eyes: '#e2e8f0',
+    orb: '#cbd5e1',
+    orbLight: '#f8fafc',
+  },
+  gravity_well: {
+    robeDark: '#2e1065',
+    robe: '#4c1d95',
+    robeLight: '#7c3aed',
+    trimDark: '#7e22ce',
+    trim: '#c4b5fd',
+    eyes: '#e9d5ff',
+    orb: '#a855f7',
+    orbLight: '#f3e8ff',
+  },
+  crumble_floor: {
+    robeDark: '#542f12',
+    robe: '#854d22',
+    robeLight: '#b46e32',
+    trimDark: '#b45309',
+    trim: '#f5b841',
+    eyes: '#fde68a',
+    orb: '#f59e0b',
+    orbLight: '#fef3c7',
+  },
+  rift_portal: {
+    robeDark: '#0c0e28',
+    robe: '#171a42',
+    robeLight: '#313878',
+    trimDark: '#0891b2',
+    trim: '#22d3ee',
+    eyes: '#67e8f9',
+    orb: '#38bdf8',
+    orbLight: '#cffafe',
+  },
+};
+
+export function getMageSpellPalette(spellKind?: PressureTrapKind | null): MageSpellPalette {
+  const resolved = resolveMageSpellKind(spellKind);
+  return MAGE_SPELL_PALETTES[resolved] ?? MAGE_SPELL_PALETTES[DEFAULT_MAGE_SPELL_KIND];
+}
+
+export function computeMageCastDir(
+  mageGx: number,
+  mageGy: number,
+  targetGx: number,
+  targetGy: number
+): Direction {
+  const dx = targetGx - mageGx;
+  const dy = targetGy - mageGy;
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    return dx >= 0 ? 'right' : 'left';
+  }
+  return dy >= 0 ? 'down' : 'up';
+}
+
+/** Organic ±18% cooldown jitter so the apprentice mage never casts like a predictable metronome. */
+export function computeMageVariableCooldownMs(
+  baseCooldownMs: number,
+  rng: () => number = Math.random
+): number {
+  const base = Math.max(800, baseCooldownMs);
+  const jitterFactor = 0.82 + Math.max(0, Math.min(1, rng())) * 0.36;
+  return Math.round(base * jitterFactor);
+}
+
+const MAGE_SPELL_KIND_SET = new Set<string>(MAGE_SPELL_KINDS);
+
 export function isValidPressureTrapKind(value: unknown): value is ActivePressureTrapKind {
   return typeof value === 'string' && VALID_TRAP_KIND_SET.has(value);
+}
+
+export function isValidMageSpellKind(value: unknown): value is ActivePressureTrapKind {
+  return typeof value === 'string' && MAGE_SPELL_KIND_SET.has(value);
+}
+
+export function resolveMageSpellKind(value: unknown): ActivePressureTrapKind {
+  return isValidMageSpellKind(value) ? value : DEFAULT_MAGE_SPELL_KIND;
+}
+
+/** Board-only character traps (such as spell_mage) cannot be carried or deployed as player items. */
+export function isDeployablePressureTrapKind(value: unknown): value is ActivePressureTrapKind {
+  return isValidPressureTrapKind(value) && value !== 'spell_mage';
+}
+
+export function isTrapAlliedToMonsters(
+  trap: Pick<PressureTrap, 'kind' | 'mageAlliedToMonsters'>
+): boolean {
+  return trap.kind === 'spell_mage' || Boolean(trap.mageAlliedToMonsters);
 }
 
 export function isNewTacticalTrapKind(value: PressureTrapKind): value is NewTacticalTrapKind {
@@ -113,8 +275,8 @@ export const PRESSURE_TRAP_META: Record<ActivePressureTrapKind, TrapMeta> = {
     activeMs: 360,
     cooldownMs: 2200,
     neutralizeForBot: false,
-    destructibleByBomb: false,
-    counterplay: 'Aprovecha el impulso o lanza bombas sobre ella.',
+    destructibleByBomb: true,
+    counterplay: 'Aprovecha el impulso o destrúyela con una bomba.',
   },
   frost: {
     kind: 'frost',
@@ -127,8 +289,8 @@ export const PRESSURE_TRAP_META: Record<ActivePressureTrapKind, TrapMeta> = {
     activeMs: 380,
     cooldownMs: 2400,
     neutralizeForBot: false,
-    destructibleByBomb: false,
-    counterplay: 'Alarga mechas de bombas; aturde enemigos cercanos.',
+    destructibleByBomb: true,
+    counterplay: 'Alarga mechas de bombas; una explosión la rompe.',
   },
   spikes: {
     kind: 'spikes',
@@ -141,8 +303,8 @@ export const PRESSURE_TRAP_META: Record<ActivePressureTrapKind, TrapMeta> = {
     activeMs: 380,
     cooldownMs: 2400,
     neutralizeForBot: true,
-    destructibleByBomb: false,
-    counterplay: 'Tropieza sin matar y acelera mechas; una bomba crio los sella.',
+    destructibleByBomb: true,
+    counterplay: 'Tropieza sin matar y acelera mechas; una bomba los destruye.',
   },
   crumble_floor: {
     kind: 'crumble_floor',
@@ -155,8 +317,8 @@ export const PRESSURE_TRAP_META: Record<ActivePressureTrapKind, TrapMeta> = {
     activeMs: 1800,
     cooldownMs: 3800,
     neutralizeForBot: true,
-    destructibleByBomb: false,
-    counterplay: 'Agrieta el suelo y ralentiza al pisar; tropiezo breve.',
+    destructibleByBomb: true,
+    counterplay: 'Agrieta el suelo y ralentiza al pisar; una explosión lo destruye.',
   },
   push_plate: {
     kind: 'push_plate',
@@ -169,9 +331,9 @@ export const PRESSURE_TRAP_META: Record<ActivePressureTrapKind, TrapMeta> = {
     activeMs: 220,
     cooldownMs: 1100,
     neutralizeForBot: false,
-    destructibleByBomb: false,
+    destructibleByBomb: true,
     directional: true,
-    counterplay: 'Desplaza bombas y personajes de forma segura.',
+    counterplay: 'Desplaza bombas y personajes; destrúyela con una bomba.',
   },
   shock_tile: {
     kind: 'shock_tile',
@@ -199,10 +361,10 @@ export const PRESSURE_TRAP_META: Record<ActivePressureTrapKind, TrapMeta> = {
     activeMs: 2200,
     cooldownMs: 1800,
     neutralizeForBot: false,
-    destructibleByBomb: false,
+    destructibleByBomb: true,
     periodic: true,
     radiusTiles: 2.5,
-    counterplay: 'Alterna atracción y repulsión suave sin dañar.',
+    counterplay: 'Alterna atracción y repulsión suave sin dañar; una bomba lo destruye.',
   },
   turntable: {
     kind: 'turntable',
@@ -215,8 +377,8 @@ export const PRESSURE_TRAP_META: Record<ActivePressureTrapKind, TrapMeta> = {
     activeMs: 260,
     cooldownMs: 650,
     neutralizeForBot: false,
-    destructibleByBomb: false,
-    counterplay: 'Gira tu dirección o desvía bombas colocadas.',
+    destructibleByBomb: true,
+    counterplay: 'Gira tu dirección o desvía bombas; una explosión la rompe.',
   },
   swap_portal: {
     kind: 'swap_portal',
@@ -229,9 +391,9 @@ export const PRESSURE_TRAP_META: Record<ActivePressureTrapKind, TrapMeta> = {
     activeMs: 280,
     cooldownMs: 2800,
     neutralizeForBot: false,
-    destructibleByBomb: false,
+    destructibleByBomb: true,
     paired: true,
-    counterplay: 'Intercambia tu posición con el portal hermano.',
+    counterplay: 'Intercambia tu posición con el portal hermano; una bomba lo destruye.',
   },
   ice_slide: {
     kind: 'ice_slide',
@@ -244,8 +406,8 @@ export const PRESSURE_TRAP_META: Record<ActivePressureTrapKind, TrapMeta> = {
     activeMs: 150,
     cooldownMs: 80,
     neutralizeForBot: false,
-    destructibleByBomb: false,
-    counterplay: 'Te desliza hasta salir del hielo.',
+    destructibleByBomb: true,
+    counterplay: 'Te desliza hasta salir del hielo; una bomba derrite la placa.',
   },
   fog_emitter: {
     kind: 'fog_emitter',
@@ -350,8 +512,24 @@ export const PRESSURE_TRAP_META: Record<ActivePressureTrapKind, TrapMeta> = {
     activeMs: 320,
     cooldownMs: 3800,
     neutralizeForBot: false,
-    destructibleByBomb: false,
-    counterplay: 'Teletransporta a un punto seguro del mismo tablero.',
+    destructibleByBomb: true,
+    counterplay: 'Teletransporta a un punto seguro; una explosión la cierra.',
+  },
+  spell_mage: {
+    kind: 'spell_mage',
+    label: 'Mago conjurador',
+    shortLabel: 'Mago',
+    category: 'active',
+    color: '#a78bfa',
+    badgeClass: 'border-violet-300 bg-violet-600/25 text-violet-100',
+    telegraphMs: 950,
+    activeMs: 420,
+    cooldownMs: 4200,
+    neutralizeForBot: false,
+    destructibleByBomb: true,
+    periodic: true,
+    radiusTiles: 4,
+    counterplay: 'Aliado de monstruos: conjura zonas de su hechizo al azar cerca. Puedes eliminarlo con una bomba.',
   },
 };
 
@@ -557,7 +735,7 @@ export function shouldBotDeployEquippedTrap(
   if (
     charges <= 0 ||
     !trapKind ||
-    !isValidPressureTrapKind(trapKind) ||
+    !isDeployablePressureTrapKind(trapKind) ||
     silenced ||
     inDanger ||
     spawnGraceActive ||
@@ -860,6 +1038,197 @@ export function stepDecoyCloneMotion(params: {
   trap.decoyPauseMs = 0;
 }
 
+/**
+ * Advances a spell_mage trap as a calm wandering book-reader:
+ * - Halts and raises its staff during warning/triggered casting phases.
+ * - Gently strolls across open tiles and periodically pauses to read its spellbook while recharging/armed.
+ */
+export function stepSpellMageMotion(params: {
+  trap: PressureTrap;
+  dtSec: number;
+  dtMs: number;
+  canStepTile: (gx: number, gy: number) => boolean;
+  canCrossEdge?: (gx: number, gy: number, dir: Direction) => boolean;
+  speedPxPerSec?: number;
+  rng?: () => number;
+}): void {
+  const {
+    trap,
+    dtSec,
+    dtMs,
+    canStepTile,
+    canCrossEdge,
+    speedPxPerSec = trap.phase === 'cooldown' ? 34 : 42,
+    rng = Math.random,
+  } = params;
+  if (trap.kind !== 'spell_mage') return;
+
+  if (trap.destroyed) {
+    trap.decoyIsMoving = false;
+    trap.mageAnimState = (trap.mageDeathTimerMs ?? 0) > 0 ? 'dying' : 'dead';
+    return;
+  }
+
+  const half = TILE_SIZE * 0.5;
+  let cx = typeof trap.x === 'number' ? trap.x : (trap.gx + 0.5) * TILE_SIZE;
+  let cy = typeof trap.y === 'number' ? trap.y : (trap.gy + 0.5) * TILE_SIZE;
+  const gx = Math.floor(cx / TILE_SIZE);
+  const gy = Math.floor(cy / TILE_SIZE);
+
+  // Stop walking while telegraphing or releasing a spell; orient toward cast target
+  if (trap.phase === 'warning' || trap.phase === 'triggered') {
+    trap.x = cx;
+    trap.y = cy;
+    trap.gx = gx;
+    trap.gy = gy;
+    if (trap.mageCastDir) trap.dir = trap.mageCastDir;
+    trap.decoyIsMoving = false;
+    trap.mageAnimState = trap.phase === 'warning' ? 'telegraph' : 'cast';
+    return;
+  }
+
+  // Brief apprentice recoil / surprise hop right after casting a practice spell
+  if (trap.mageAnimState === 'recoil' && (trap.mageAnimTimerMs ?? 0) > 0) {
+    const nextTimer = Math.max(0, (trap.mageAnimTimerMs ?? 0) - dtMs);
+    trap.mageAnimTimerMs = nextTimer;
+    trap.x = cx;
+    trap.y = cy;
+    trap.gx = gx;
+    trap.gy = gy;
+    trap.decoyIsMoving = false;
+    if (nextTimer <= 0) {
+      trap.mageAnimState = 'read';
+      trap.decoyPauseMs = Math.max(trap.decoyPauseMs ?? 0, 320);
+    }
+    return;
+  }
+
+  const canEnter = (dir: Direction): boolean => {
+    const dx = dir === 'left' ? -1 : dir === 'right' ? 1 : 0;
+    const dy = dir === 'up' ? -1 : dir === 'down' ? 1 : 0;
+    if (canCrossEdge && !canCrossEdge(gx, gy, dir)) return false;
+    return canStepTile(gx + dx, gy + dy);
+  };
+
+  let pauseMs = trap.decoyPauseMs ?? 0;
+  let turnMs = (trap.decoyTurnMs ?? 0) - dtMs;
+  let dir: Direction = trap.dir ?? ALL_DIRS[Math.floor(rng() * ALL_DIRS.length) % ALL_DIRS.length];
+
+  if (pauseMs > 0) {
+    pauseMs = Math.max(0, pauseMs - dtMs);
+    trap.x = cx;
+    trap.y = cy;
+    trap.gx = gx;
+    trap.gy = gy;
+    trap.dir = dir;
+    trap.decoyPauseMs = pauseMs;
+    trap.decoyTurnMs = Math.max(0, turnMs);
+    trap.decoyIsMoving = false;
+    trap.mageAnimState = 'read';
+    return;
+  }
+
+  const pickNextDir = (avoidDir?: Direction): Direction | null => {
+    const valid = ALL_DIRS.filter((d) => canEnter(d));
+    if (valid.length === 0) return null;
+    const preferred = avoidDir && valid.length > 1 ? valid.filter((d) => d !== avoidDir) : valid;
+    const idx = Math.max(0, Math.min(preferred.length - 1, Math.floor(rng() * preferred.length)));
+    return preferred[idx];
+  };
+
+  if (turnMs <= 0) {
+    // Pause occasionally to focus on reading the open spellbook while recharging
+    const pauseChance = trap.phase === 'cooldown' ? 0.36 : 0.16;
+    if (rng() < pauseChance) {
+      trap.decoyPauseMs = trap.phase === 'cooldown' ? 420 + Math.floor(rng() * 520) : 220 + Math.floor(rng() * 260);
+      trap.decoyTurnMs = 700 + Math.floor(rng() * 850);
+      trap.decoyIsMoving = false;
+      trap.mageAnimState = 'read';
+      trap.x = cx;
+      trap.y = cy;
+      trap.gx = gx;
+      trap.gy = gy;
+      trap.dir = dir;
+      return;
+    }
+    const next = pickNextDir(rng() < 0.65 ? dir : undefined);
+    if (next) dir = next;
+    turnMs = 650 + Math.floor(rng() * 950);
+  }
+
+  const dx = dir === 'left' ? -1 : dir === 'right' ? 1 : 0;
+  const dy = dir === 'up' ? -1 : dir === 'down' ? 1 : 0;
+  const step = speedPxPerSec * Math.max(0, dtSec);
+  const tileCenterX = (gx + 0.5) * TILE_SIZE;
+  const tileCenterY = (gy + 0.5) * TILE_SIZE;
+
+  const willExitCenter =
+    (dx > 0 && cx + step > tileCenterX) ||
+    (dx < 0 && cx - step < tileCenterX) ||
+    (dy > 0 && cy + step > tileCenterY) ||
+    (dy < 0 && cy - step < tileCenterY);
+
+  if (willExitCenter && !canEnter(dir)) {
+    const fallback = pickNextDir(dir);
+    if (!fallback) {
+      trap.x = tileCenterX;
+      trap.y = tileCenterY;
+      trap.gx = gx;
+      trap.gy = gy;
+      trap.dir = dir;
+      trap.decoyTurnMs = 420;
+      trap.decoyPauseMs = 360;
+      trap.decoyIsMoving = false;
+      trap.mageAnimState = 'read';
+      return;
+    }
+    dir = fallback;
+    turnMs = 600 + Math.floor(rng() * 800);
+    trap.x = tileCenterX;
+    trap.y = tileCenterY;
+    trap.gx = gx;
+    trap.gy = gy;
+    trap.dir = dir;
+    trap.decoyTurnMs = turnMs;
+    trap.decoyPauseMs = 0;
+    trap.decoyIsMoving = false;
+    trap.mageAnimState = 'idle';
+    return;
+  }
+
+  cx += dx * step;
+  cy += dy * step;
+  if (dx !== 0) {
+    cy += (tileCenterY - cy) * Math.min(1, dtSec * 10);
+  } else if (dy !== 0) {
+    cx += (tileCenterX - cx) * Math.min(1, dtSec * 10);
+  }
+
+  cx = Math.max(half, cx);
+  cy = Math.max(half, cy);
+  const nextGx = Math.floor(cx / TILE_SIZE);
+  const nextGy = Math.floor(cy / TILE_SIZE);
+  if (!canStepTile(nextGx, nextGy)) {
+    cx = tileCenterX;
+    cy = tileCenterY;
+    trap.decoyIsMoving = false;
+    trap.decoyTurnMs = 160;
+    trap.mageAnimState = 'idle';
+  } else {
+    trap.gx = nextGx;
+    trap.gy = nextGy;
+    trap.decoyIsMoving = true;
+    trap.decoyWalkCycle = (trap.decoyWalkCycle ?? 0) + dtSec * 6.5;
+    trap.mageAnimState = 'walk';
+  }
+
+  trap.x = cx;
+  trap.y = cy;
+  trap.dir = dir;
+  trap.decoyTurnMs = turnMs;
+  trap.decoyPauseMs = 0;
+}
+
 export function rotateDirectionCW(dir: Direction): Direction {
   switch (dir) {
     case 'up':
@@ -956,6 +1325,52 @@ export function pickRiftDestinationTile(params: {
   }
   if (safe.length === 0) return null;
   return safe[Math.floor(rng() * safe.length) % safe.length];
+}
+
+/**
+ * Picks a random walkable tile near a spell_mage (strictly random, never aimed at players or monsters)
+ * so the mage drops temporary nuisance zones for Bombermans to navigate or destroy.
+ */
+export function pickMageRandomCastTile(params: {
+  mageGx: number;
+  mageGy: number;
+  tiles: readonly (readonly TileType[])[];
+  isTileEligible?: (gx: number, gy: number) => boolean;
+  minDistTiles?: number;
+  maxDistTiles?: number;
+  rng?: () => number;
+}): GridPoint | null {
+  const {
+    mageGx,
+    mageGy,
+    tiles,
+    isTileEligible,
+    minDistTiles = 1,
+    maxDistTiles = 4,
+    rng = Math.random,
+  } = params;
+  const h = tiles.length;
+  const w = tiles[0]?.length ?? 0;
+  if (w < 3 || h < 3) return null;
+
+  const minX = Math.max(1, mageGx - maxDistTiles);
+  const maxX = Math.min(w - 2, mageGx + maxDistTiles);
+  const minY = Math.max(1, mageGy - maxDistTiles);
+  const maxY = Math.min(h - 2, mageGy + maxDistTiles);
+
+  const candidates: GridPoint[] = [];
+  for (let y = minY; y <= maxY; y++) {
+    for (let x = minX; x <= maxX; x++) {
+      if (x === mageGx && y === mageGy) continue;
+      const cheb = Math.max(Math.abs(x - mageGx), Math.abs(y - mageGy));
+      if (cheb < minDistTiles || cheb > maxDistTiles) continue;
+      if (tiles[y]?.[x] !== 0) continue;
+      if (isTileEligible && !isTileEligible(x, y)) continue;
+      candidates.push({ x, y });
+    }
+  }
+  if (candidates.length === 0) return null;
+  return candidates[Math.floor(rng() * candidates.length) % candidates.length];
 }
 
 export function resolveGravityWellForce(params: {

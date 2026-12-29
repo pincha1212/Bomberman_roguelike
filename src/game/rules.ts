@@ -708,7 +708,8 @@ export function computeExplosionCells(
   tiles: TileType[][],
   originGx: number,
   originGy: number,
-  range: number
+  range: number,
+  options: { solidPropKeys?: ReadonlySet<string> } = {}
 ): ExplosionCell[] {
   const height = tiles.length;
   const width = tiles[0]?.length ?? 0;
@@ -731,7 +732,7 @@ export function computeExplosionCells(
 
       cells.push({ gx, gy, isCenter: false, dir });
 
-      if (tile === TileType.BLOCK) {
+      if (tile === TileType.BLOCK || options.solidPropKeys?.has(`${gx},${gy}`)) {
         break;
       }
     }
@@ -750,6 +751,7 @@ export function canOccupyTile(
     bombs?: BombEntity[];
     ignoreBombIds?: Set<string>;
     blockedTileKeys?: ReadonlySet<string>;
+    solidPropKeys?: ReadonlySet<string>;
   } = {}
 ): boolean {
   const height = tiles.length;
@@ -757,8 +759,11 @@ export function canOccupyTile(
   if (gx < 0 || gy < 0 || gx >= width || gy >= height) return false;
   const tile = tiles[gy][gx];
   if (tile === TileType.WALL) return false;
-  if (!options.canFly && !options.ignoreBlocks && tile === TileType.BLOCK) return false;
-  if (options.blockedTileKeys?.has(`${gx},${gy}`)) return false;
+  const key = `${gx},${gy}`;
+  if (!options.canFly && !options.ignoreBlocks && (tile === TileType.BLOCK || options.solidPropKeys?.has(key))) {
+    return false;
+  }
+  if (options.blockedTileKeys?.has(key)) return false;
   if (!options.canFly && options.bombs) {
     const blockingBomb = options.bombs.find(
       (b) =>
@@ -787,6 +792,7 @@ export function canOccupyRect(
     insetPx?: number;
     barrierInsetPx?: number;
     blockedTileKeys?: ReadonlySet<string>;
+    solidPropKeys?: ReadonlySet<string>;
     blockedRects?: readonly MovementBlockingRect[];
   } = {}
 ): boolean {
@@ -1006,6 +1012,7 @@ function moveSingleSubStep(params: {
   barrierInsetPx?: number;
   blockedRects?: readonly MovementBlockingRect[];
   blockedTileKeys?: ReadonlySet<string>;
+  solidPropKeys?: ReadonlySet<string>;
 }): { x: number; y: number; moved: boolean; slidCorner: boolean; hitBomb: BombEntity | null; hitBombDir: Direction | null } {
   const {
     tiles,
@@ -1021,10 +1028,11 @@ function moveSingleSubStep(params: {
     ignoreBlocks,
     barrierInsetPx = 0,
     blockedTileKeys,
+    solidPropKeys,
   } = params;
   const { x, y } = params;
   const blockedRects = params.blockedRects ?? [];
-  const opts = { canFly: false, ignoreBlocks, bombs, ignoreBombIds, insetPx, barrierInsetPx, blockedTileKeys };
+  const opts = { canFly: false, ignoreBlocks, bombs, ignoreBombIds, insetPx, barrierInsetPx, blockedTileKeys, solidPropKeys };
   const canOccupyPosition = (candidateX: number, candidateY: number): boolean => {
     if (!canOccupyRect(tiles, candidateX, candidateY, width, height, opts)) return false;
     const bx = candidateX + barrierInsetPx;
@@ -1231,6 +1239,7 @@ export function movePlayerWithCornerAssist(params: {
   barrierInsetPx?: number;
   blockedRects?: readonly MovementBlockingRect[];
   blockedTileKeys?: ReadonlySet<string>;
+  solidPropKeys?: ReadonlySet<string>;
 }): { x: number; y: number; moved: boolean; slidCorner?: boolean; hitBomb: BombEntity | null; hitBombDir: Direction | null } {
   const { tiles, width, height, stepPx, assistMarginPx, bombs, ignoreBombIds } = params;
   let { x, y, dx, dy } = params;
@@ -1278,6 +1287,7 @@ export function movePlayerWithCornerAssist(params: {
       barrierInsetPx: params.barrierInsetPx,
       blockedRects: params.blockedRects,
       blockedTileKeys: params.blockedTileKeys,
+      solidPropKeys: params.solidPropKeys,
     });
     x = res.x;
     y = res.y;
@@ -1951,6 +1961,7 @@ export function chooseEnemyDirection(
   rng: () => number = Math.random,
   options: {
     blockedTileKeys?: ReadonlySet<string>;
+    solidPropKeys?: ReadonlySet<string>;
     canCrossEdge?: (gx: number, gy: number, dir: Direction) => boolean;
   } = {}
 ): Direction {
@@ -1977,6 +1988,7 @@ export function chooseEnemyDirection(
         canFly: enemy.canFly,
         bombs,
         blockedTileKeys: options.blockedTileKeys,
+        solidPropKeys: options.solidPropKeys,
       }) &&
       (enemy.canFly || !options.canCrossEdge || options.canCrossEdge(gx, gy, d.dir))
   );

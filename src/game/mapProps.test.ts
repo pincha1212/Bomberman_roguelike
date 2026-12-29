@@ -7,7 +7,9 @@ import {
   autoDecorateMap,
   computeContextualWallDecorations,
   createPropRuntimeStates,
+  getSolidPropBlockedKeys,
   isMapPropKind,
+  isSolidPropKind,
   pushCombatDecal,
   reactPropsToBlast,
   rustlePropsNearEntity,
@@ -198,10 +200,11 @@ test('reactive prop state machine rustles, reacts to blasts, and caps decals rin
     ],
     48
   );
-  // Stealth vegetation is removed by the first direct explosion.
+  // Stealth vegetation and solid destructible props (crate_small, lantern, etc.) are destroyed by direct blasts.
   assert.equal(states.get('3,3')?.damageState, 'destroyed');
   assert.equal(states.get('4,3')?.damageState, 'destroyed');
-  assert.ok((states.get('5,3')?.extinguishTimerMs ?? 0) > 0);
+  assert.equal(states.get('5,3')?.damageState, 'destroyed');
+  assert.equal(states.get('5,3')?.extinguishTimerMs, 0);
   assert.equal(reaction.bursts.length, 3);
   assert.equal(reaction.decals.length, 2);
   assert.ok(reaction.decals.every((d) => d.kind !== 'scorch' && d.kind !== 'slag_crack'));
@@ -366,6 +369,38 @@ test('autoDecorateMap avoids wedging moss_rocks into tight wall-water-road pinch
     const props = autoDecorateMap(arena, seed, { density: 'dense', layerScope: 'ground' });
     const pinchedRock = props.find((p) => p.gx === 6 && p.gy === 4 && p.kind === 'moss_rocks');
     assert.equal(pinchedRock, undefined, `seed=${seed}: moss_rocks wedged into water+wall+dirt pinch at (6,4)`);
+  }
+});
+
+test('solid props block until destroyed by blast and autoDecorateMap protects 3x3 choke points', () => {
+  for (const kind of ['crate_small', 'barrel_deco', 'lantern', 'brazier', 'pillar_broken'] as const) {
+    assert.equal(isSolidPropKind(kind), true, `${kind} should be marked solid`);
+  }
+  assert.equal(isSolidPropKind('flowers'), false);
+  assert.equal(isSolidPropKind('bush'), false);
+
+  const states = createPropRuntimeStates([
+    { gx: 2, gy: 2, kind: 'barrel_deco', variant: 0 },
+    { gx: 3, gy: 2, kind: 'brazier', variant: 0 },
+    { gx: 4, gy: 2, kind: 'pillar_broken', variant: 0 },
+    { gx: 5, gy: 2, kind: 'flowers', variant: 0 },
+  ]);
+  const blockedBefore = getSolidPropBlockedKeys(states);
+  assert.deepEqual([...blockedBefore].sort(), ['2,2', '3,2', '4,2']);
+
+  reactPropsToBlast(states, [{ gx: 2, gy: 2 }, { gx: 3, gy: 2 }], 48, 'stone');
+  const blockedAfter = getSolidPropBlockedKeys(states);
+  assert.deepEqual([...blockedAfter], ['4,2']);
+
+  // Single open tile next to another solid blocker cannot trap or seal a 1-tile corridor
+  const arena = makeSimpleArena(13, 11);
+  arena.tiles[3][5] = TileType.WALL;
+  arena.tiles[3][7] = TileType.WALL;
+  arena.tiles[4][6] = TileType.WALL;
+  for (let seed = 1; seed <= 8; seed += 1) {
+    const props = autoDecorateMap(arena, seed, { density: 'high', layerScope: 'ground' });
+    const solidAtGate = props.find((p) => p.gx === 6 && p.gy === 3 && isSolidPropKind(p.kind));
+    assert.equal(solidAtGate, undefined, `Solid prop should not seal corridor gate at (6,3)`);
   }
 });
 

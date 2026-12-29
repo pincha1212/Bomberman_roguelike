@@ -320,4 +320,25 @@ test('elemental bomb synergies, geyser boost range, and chain slow-mo scaling wo
   assert.ok(d4.bonusScore > d1.bonusScore);
 });
 
+test('solidPropKeys halt classic bomb arms on hit and pierce bombs punch through 1 solid prop', () => {
+  const grid = makeOpenGrid(9);
+  const solidProps = new Set(['5,4', '6,4']);
+
+  const classicCells = computeBombExplosionCells(grid, 4, 4, 3, 'classic', {
+    solidPropKeys: solidProps,
+  });
+  const classicSet = new Set(classicCells.map((c) => `${c.gx},${c.gy}`));
+  assert.equal(classicSet.has('5,4'), true, 'Hits first solid prop at (5,4)');
+  assert.equal(classicSet.has('6,4'), false, 'Stops after hitting first solid prop');
+  assert.equal(classicSet.has('7,4'), false);
+
+  const pierceCells = computeBombExplosionCells(grid, 4, 4, 3, 'pierce', {
+    solidPropKeys: solidProps,
+  });
+  const pierceSet = new Set(pierceCells.map((c) => `${c.gx},${c.gy}`));
+  assert.equal(pierceSet.has('5,4'), true);
+  assert.equal(pierceSet.has('6,4'), true, 'Pierce bomb punches through first solid prop to second');
+  assert.equal(pierceSet.has('7,4'), false, 'Stops after second solid prop');
+});
+
 

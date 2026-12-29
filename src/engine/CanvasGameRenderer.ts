@@ -19,6 +19,12 @@ import {
 import { getPetEffectiveBonuses } from '../game/pets';
 import { CLASSIC_ARENA_PALETTE, getWorldBiomeByTheme } from '../game/powerups';
 import { resolveEffectiveFloorTheme } from '../game/floorBiomePalette';
+import { resolveRoomDoorOrientation } from '../game/roomDoors';
+import {
+  getNearestStealthObserverDistanceTiles,
+  resolveStealthVisibility,
+  type StealthObserverPoint,
+} from '../game/stealthVisibility';
 import {
   getBiomeWeatherConfig,
   getBiomeWeatherParticleCount,
@@ -145,6 +151,8 @@ import {
   getWaterRippleFrames,
 } from './propSprites';
 import {
+  classifyFloorSurface,
+  getSolidPropBlockedKeys,
   getStealthVegetationStateAt,
   type CombatDecal,
   type ContextualWallAttachment,
@@ -276,6 +284,7 @@ export class CanvasGameRenderer {
   private cachedWallThemesRef: (WallThemeId | null)[][] | undefined = undefined;
   private cachedFloorTheme: WallThemeId = 'stone';
   private cachedFloorThemesRef: (WallThemeId | null)[][] | undefined = undefined;
+  private cachedRoomDoorsCount = -1;
   private cachedGridW = 0;
   private cachedGridH = 0;
   private cachedBgGrad: CanvasGradient | null = null;
@@ -523,7 +532,8 @@ export class CanvasGameRenderer {
     wallThemes?: (WallThemeId | null)[][],
     edgeStairs?: (number | null)[][],
     floorTheme?: WallThemeId,
-    floorThemes?: (WallThemeId | null)[][]
+    floorThemes?: (WallThemeId | null)[][],
+    roomDoors?: ReadonlySet<string>
   ): void {
     const tCtx = this.terrainCtx;
     const gridH = tiles.length;
@@ -812,9 +822,9 @@ export class CanvasGameRenderer {
         if (!bridgedVoid && tileType === TileType.WALL) {
           drawAtTileRotation2D(tCtx, tx * TILE_SIZE, ty * TILE_SIZE, tileRotations?.[ty]?.[tx] ?? 0, (px, py) => {
             if (castleLayout) drawCastleWallTile2D(tCtx, tx, ty, px, py, tiles, castleLayout);
-            else drawWallTile2D(tCtx, tx, ty, px, py, CLASSIC_ARENA_PALETTE, tiles, cellTheme);
+            else drawWallTile2D(tCtx, tx, ty, px, py, CLASSIC_ARENA_PALETTE, tiles, cellTheme, roomDoors);
           });
-        } else if (tileType === TileType.BLOCK) {
+        } else if (tileType === TileType.BLOCK && !roomDoors?.has(`${tx},${ty}`)) {
           drawAtTileRotation2D(tCtx, tx * TILE_SIZE, ty * TILE_SIZE, tileRotations?.[ty]?.[tx] ?? 0, (px, py) => {
             if (castleLayout) drawCastleBlockTile2D(tCtx, px, py, tx, ty, mapSalt);
             else drawBlockTile2D(tCtx, px, py, CLASSIC_ARENA_PALETTE, tx, ty, mapSalt, cellTheme);
@@ -1135,7 +1145,8 @@ export class CanvasGameRenderer {
     wallThemes?: (WallThemeId | null)[][],
     edgeStairs?: (number | null)[][],
     floorTheme?: WallThemeId,
-    floorThemes?: (WallThemeId | null)[][]
+    floorThemes?: (WallThemeId | null)[][],
+    roomDoors?: ReadonlySet<string>
   ): void {
     const gridH = tiles.length;
     const gridW = tiles[0]?.length ?? 0;
@@ -1154,6 +1165,7 @@ export class CanvasGameRenderer {
     const castleSpriteVersion = getCastleSpriteVersion();
     const floorSpriteVersion = getCombinedFloorTilesetVersion();
     const castleVariant = castleLayout?.variant ?? 0;
+    const roomDoorsCount = roomDoors?.size ?? 0;
     if (
       this.cachedTerrainRevision === gridRevision &&
       this.cachedTerrainSpriteVersion === spriteVersion &&
@@ -1165,6 +1177,7 @@ export class CanvasGameRenderer {
       this.cachedWallThemesRef === wallThemes &&
       this.cachedFloorTheme === effectiveMapFloorTheme &&
       this.cachedFloorThemesRef === floorThemes &&
+      this.cachedRoomDoorsCount === roomDoorsCount &&
       this.cachedGridW === gridW &&
       this.cachedGridH === gridH
     ) {
@@ -1181,6 +1194,7 @@ export class CanvasGameRenderer {
     this.cachedWallThemesRef = wallThemes;
     this.cachedFloorTheme = effectiveMapFloorTheme;
     this.cachedFloorThemesRef = floorThemes;
+    this.cachedRoomDoorsCount = roomDoorsCount;
     this.cachedGridW = gridW;
     this.cachedGridH = gridH;
     this.rebuildLiquidCellsCache(gridW, gridH, voidMask, floorSprites, platformOverlays);
@@ -1504,9 +1518,9 @@ export class CanvasGameRenderer {
         if (!bridgedVoid && tile === TileType.WALL) {
           drawAtTileRotation2D(tCtx, gx * TILE_SIZE, gy * TILE_SIZE, tileRotations?.[gy]?.[gx] ?? 0, (px, py) => {
             if (castleLayout) drawCastleWallTile2D(tCtx, gx, gy, px, py, tiles, castleLayout);
-            else drawWallTile2D(tCtx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, tiles, cellTheme);
+            else drawWallTile2D(tCtx, gx, gy, px, py, CLASSIC_ARENA_PALETTE, tiles, cellTheme, roomDoors);
           });
-        } else if (tile === TileType.BLOCK) {
+        } else if (tile === TileType.BLOCK && !roomDoors?.has(`${gx},${gy}`)) {
           drawAtTileRotation2D(tCtx, gx * TILE_SIZE, gy * TILE_SIZE, tileRotations?.[gy]?.[gx] ?? 0, (px, py) => {
             if (castleLayout) drawCastleBlockTile2D(tCtx, px, py, gx, gy, mapSalt);
             else drawBlockTile2D(tCtx, px, py, CLASSIC_ARENA_PALETTE, gx, gy, mapSalt, cellTheme);
@@ -1718,7 +1732,7 @@ export class CanvasGameRenderer {
     const worldH = gridH * TILE_SIZE;
 
     const spectatorTargetId = battleRoyale?.spectatorTargetId ?? null;
-    this.ensureTerrainCache(tiles, gridRevision, mapSalt, dirtTiles, wallTheme, castleLayout, tileRotations, floorSprites, floorRotations, voidMask, platformOverlays, wallThemes, edgeStairs, floorTheme, floorThemes);
+    this.ensureTerrainCache(tiles, gridRevision, mapSalt, dirtTiles, wallTheme, castleLayout, tileRotations, floorSprites, floorRotations, voidMask, platformOverlays, wallThemes, edgeStairs, floorTheme, floorThemes, roomDoors);
     this.updateParticles(dtSec);
     const { topInset } = this.updateCamera2D(
       phase,
@@ -1827,6 +1841,7 @@ export class CanvasGameRenderer {
     this.smoothedVisorRadius += (playerVis.softCircleRadiusPx - this.smoothedVisorRadius) * visorLerp;
 
     const observers: VisionObserver[] = [];
+    const stealthObservers: StealthObserverPoint[] = [];
     for (const p of allPlayers) {
       if (p.isDead && !p.isDowned) continue;
       const isSameBoard = (p.floorLevel ?? 0) === playerFloorLevel;
@@ -1845,14 +1860,24 @@ export class CanvasGameRenderer {
           }
         : pVisRaw;
       const softR = isPrimary ? this.smoothedVisorRadius : pVis.softCircleRadiusPx;
+      const obsX = p.x + p.width / 2 + floorOffsetXFor((p.floorLevel ?? 0) as 0 | 1);
+      const obsY = p.y + p.height / 2 + (
+        (p.floorLevel ?? 0) === 1 ? floorOffsetYFor(1) : -(p.accessVisualOffsetPx ?? 0)
+      );
       observers.push({
-        x: p.x + p.width / 2 + floorOffsetXFor((p.floorLevel ?? 0) as 0 | 1),
-        y: p.y + p.height / 2 + (
-          (p.floorLevel ?? 0) === 1 ? floorOffsetYFor(1) : -(p.accessVisualOffsetPx ?? 0)
-        ),
+        x: obsX,
+        y: obsY,
         fullRadiusPx: pVis.rangePx,
         fadeRadiusPx: softR + 72,
       });
+
+      if ((p.floorLevel ?? 0) === 0 && propRuntimeStates) {
+        const ogx = Math.floor((p.x + p.width * 0.5) / TILE_SIZE);
+        const ogy = Math.floor((p.y + p.height * 0.5) / TILE_SIZE);
+        if (getStealthVegetationStateAt(propRuntimeStates, ogx, ogy)) {
+          stealthObservers.push({ x: obsX, y: obsY });
+        }
+      }
     }
     if (observers.length === 0) {
       observers.push({
@@ -1862,6 +1887,11 @@ export class CanvasGameRenderer {
         fadeRadiusPx: this.smoothedVisorRadius + 72,
       });
     }
+    const observerInStealth = stealthObservers.length > 0;
+    const stealthOverlayDraws: Array<() => void> = [];
+    const stealthBeastPeeks: Array<() => void> = [];
+    const getNearestStealthObsDistTiles = (wx: number, wy: number): number =>
+      getNearestStealthObserverDistanceTiles(wx, wy, stealthObservers, TILE_SIZE);
 
     const accessInfo = isPlayingVision
       ? this.resolveAccessibleMask(
@@ -2005,21 +2035,66 @@ export class CanvasGameRenderer {
         const dx = Number(key.slice(0, comma));
         const dy = Number(key.slice(comma + 1));
         if (!Number.isInteger(dx) || !Number.isInteger(dy)) return;
-        if (tiles[dy]?.[dx] !== TileType.BLOCK) return;
+        if (tiles[dy]?.[dx] === TileType.WALL) return;
         if (accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, dx, dy)) return;
-        drawRoomDoorSprite2D(ctx, dx * TILE_SIZE, dy * TILE_SIZE, TILE_SIZE);
+        const isOpen = tiles[dy]?.[dx] !== TileType.BLOCK;
+        const orientation = resolveRoomDoorOrientation(tiles, dx, dy);
+        const doorTheme = castleLayout ? 'castle' : (wallThemes?.[dy]?.[dx] ?? wallTheme);
+        drawRoomDoorSprite2D(ctx, dx * TILE_SIZE, dy * TILE_SIZE, TILE_SIZE, {
+          orientation,
+          isOpen,
+          wallTheme: doorTheme,
+          pass: 'base',
+        });
       });
     }
     for (const trap of traps) {
-      if (trap.destroyed) continue;
+      if (trap.destroyed && trap.kind === 'decoy_clone') continue;
       if (trap.kind === 'decoy_clone' && trap.decoyCharacterId) continue;
       const trapFloor = (trap.floorLevel ?? 0) as 0 | 1;
       if (trapFloor !== playerFloorLevel) continue;
       if (trapFloor === 0 && accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, trap.gx, trap.gy)) continue;
-      ctx.save();
-      ctx.translate(floorOffsetXFor(trapFloor), floorOffsetYFor(trapFloor));
-      drawPressureTrap2D(ctx, trap, animTimeMs);
-      ctx.restore();
+      const trapTerrainContext =
+        trapFloor === 0
+          ? {
+              surfaceClass: classifyFloorSurface(
+                floorSprites?.[trap.gy]?.[trap.gx],
+                platformOverlays?.[trap.gy]?.[trap.gx]
+              ),
+              floorTheme: floorThemes?.[trap.gy]?.[trap.gx] ?? floorTheme ?? wallTheme,
+            }
+          : { floorTheme: wallTheme };
+      const trapStealthCover =
+        !forceBlastPreview && trapFloor === 0 && propRuntimeStates
+          ? getStealthVegetationStateAt(propRuntimeStates, trap.gx, trap.gy)
+          : null;
+      const trapOx = floorOffsetXFor(trapFloor);
+      const trapOy = floorOffsetYFor(trapFloor);
+      if (trapStealthCover) {
+        const trapVis = resolveStealthVisibility({
+          subject: 'hazard',
+          observerInStealth,
+          nearestStealthObserverDistTiles: getNearestStealthObsDistTiles(
+            (trap.gx + 0.5) * TILE_SIZE + trapOx,
+            (trap.gy + 0.5) * TILE_SIZE + trapOy
+          ),
+        });
+        const drawTrap = trap;
+        const trapAlpha = trapVis.mode === 'clear' ? 1 : trapVis.silhouetteAlpha;
+        const tCtx = trapTerrainContext;
+        stealthOverlayDraws.push(() => {
+          ctx.save();
+          ctx.translate(trapOx, trapOy);
+          ctx.globalAlpha = trapAlpha;
+          drawPressureTrap2D(ctx, drawTrap, animTimeMs, tCtx);
+          ctx.restore();
+        });
+      } else {
+        ctx.save();
+        ctx.translate(trapOx, trapOy);
+        drawPressureTrap2D(ctx, trap, animTimeMs, trapTerrainContext);
+        ctx.restore();
+      }
     }
     if (trapProjectiles.length > 0) {
       for (const proj of trapProjectiles) {
@@ -2216,36 +2291,84 @@ export class CanvasGameRenderer {
       }
     }
 
+    const solidPropKeys = getSolidPropBlockedKeys(propRuntimeStates);
+
     // 5a. Floor danger telegraphs sit beneath bombs and entities (only shown for ally bombs, not enemy bombs)
     for (const entry of visibleBombsForDraw) {
       const isAllyBomb = isBombTelegraphVisibleTo(gameMode, player, entry.bomb);
       if (!isAllyBomb) continue; // Do not show danger telegraphs for enemy or opposing bombs
 
-      if (entry.alpha < 0.995) {
-        ctx.save();
-        ctx.globalAlpha = entry.alpha;
-        ctx.translate(floorOffsetXFor(entry.floorLevel), floorOffsetYFor(entry.floorLevel));
-        drawBombTelegraph2D(ctx, entry.bomb, floorTilesFor(entry.floorLevel), animTimeMs);
-        ctx.restore();
+      const telegraphSolidProps = entry.floorLevel === 0 ? solidPropKeys : undefined;
+      const bgx = Math.floor(entry.bomb.px / TILE_SIZE);
+      const bgy = Math.floor(entry.bomb.py / TILE_SIZE);
+      const bombStealthCover =
+        !forceBlastPreview && entry.floorLevel === 0 && propRuntimeStates
+          ? getStealthVegetationStateAt(propRuntimeStates, bgx, bgy)
+          : null;
+      const bOx = floorOffsetXFor(entry.floorLevel);
+      const bOy = floorOffsetYFor(entry.floorLevel);
+
+      if (bombStealthCover) {
+        const bVis = resolveStealthVisibility({
+          subject: 'hazard',
+          observerInStealth,
+          nearestStealthObserverDistTiles: getNearestStealthObsDistTiles(
+            entry.bomb.px + bOx,
+            entry.bomb.py + bOy
+          ),
+        });
+        const tAlpha = entry.alpha * (bVis.mode === 'clear' ? 1 : bVis.silhouetteAlpha);
+        const tBomb = entry.bomb;
+        const tTiles = floorTilesFor(entry.floorLevel);
+        stealthOverlayDraws.push(() => {
+          ctx.save();
+          ctx.globalAlpha = tAlpha;
+          ctx.translate(bOx, bOy);
+          drawBombTelegraph2D(ctx, tBomb, tTiles, animTimeMs, telegraphSolidProps);
+          ctx.restore();
+        });
       } else {
         ctx.save();
-        ctx.translate(floorOffsetXFor(entry.floorLevel), floorOffsetYFor(entry.floorLevel));
-        drawBombTelegraph2D(ctx, entry.bomb, floorTilesFor(entry.floorLevel), animTimeMs);
+        if (entry.alpha < 0.995) ctx.globalAlpha = entry.alpha;
+        ctx.translate(bOx, bOy);
+        drawBombTelegraph2D(ctx, entry.bomb, floorTilesFor(entry.floorLevel), animTimeMs, telegraphSolidProps);
         ctx.restore();
       }
     }
 
     // 5b. Bomb sprites
     for (const entry of visibleBombsForDraw) {
-      if (entry.alpha < 0.995) {
-        ctx.save();
-        ctx.globalAlpha = entry.alpha;
-        ctx.translate(floorOffsetXFor(entry.floorLevel), floorOffsetYFor(entry.floorLevel));
-        drawBomb2D(ctx, entry.bomb, player, animTimeMs);
-        ctx.restore();
+      const bgx = Math.floor(entry.bomb.px / TILE_SIZE);
+      const bgy = Math.floor(entry.bomb.py / TILE_SIZE);
+      const bombStealthCover =
+        !forceBlastPreview && entry.floorLevel === 0 && propRuntimeStates
+          ? getStealthVegetationStateAt(propRuntimeStates, bgx, bgy)
+          : null;
+      const bOx = floorOffsetXFor(entry.floorLevel);
+      const bOy = floorOffsetYFor(entry.floorLevel);
+
+      if (bombStealthCover) {
+        const bVis = resolveStealthVisibility({
+          subject: 'hazard',
+          observerInStealth,
+          nearestStealthObserverDistTiles: getNearestStealthObsDistTiles(
+            entry.bomb.px + bOx,
+            entry.bomb.py + bOy
+          ),
+        });
+        const drawAlpha = entry.alpha * (bVis.mode === 'clear' ? 1 : bVis.silhouetteAlpha);
+        const sBomb = entry.bomb;
+        stealthOverlayDraws.push(() => {
+          ctx.save();
+          ctx.globalAlpha = drawAlpha;
+          ctx.translate(bOx, bOy);
+          drawBomb2D(ctx, sBomb, player, animTimeMs);
+          ctx.restore();
+        });
       } else {
         ctx.save();
-        ctx.translate(floorOffsetXFor(entry.floorLevel), floorOffsetYFor(entry.floorLevel));
+        if (entry.alpha < 0.995) ctx.globalAlpha = entry.alpha;
+        ctx.translate(bOx, bOy);
         drawBomb2D(ctx, entry.bomb, player, animTimeMs);
         ctx.restore();
       }
@@ -2263,10 +2386,84 @@ export class CanvasGameRenderer {
       }
       const expOriginX = exp.originPx ?? ((exp.cells[0]?.gx ?? 0) + 0.5) * TILE_SIZE;
       const expOriginY = exp.originPy ?? ((exp.cells[0]?.gy ?? 0) + 0.5) * TILE_SIZE;
-      ctx.save();
-      ctx.translate(floorOffsetXFor(expFloor), floorOffsetYAt(expFloor, expOriginX, expOriginY));
-      drawExplosion2D(ctx, exp);
-      ctx.restore();
+      const expOx = floorOffsetXFor(expFloor);
+      const expOy = floorOffsetYAt(expFloor, expOriginX, expOriginY);
+
+      if (!forceBlastPreview && expFloor === 0 && propRuntimeStates) {
+        const normalCells: typeof exp.cells = [];
+        const stealthClearCells: typeof exp.cells = [];
+        const stealthDimCells: typeof exp.cells = [];
+        let dimAlpha = 0.22;
+
+        for (let ci = 0; ci < exp.cells.length; ci++) {
+          const cell = exp.cells[ci];
+          const cov = getStealthVegetationStateAt(propRuntimeStates, cell.gx, cell.gy);
+          if (!cov) {
+            normalCells.push(cell);
+          } else {
+            const cVis = resolveStealthVisibility({
+              subject: 'hazard',
+              observerInStealth,
+              nearestStealthObserverDistTiles: getNearestStealthObsDistTiles(
+                (cell.gx + 0.5) * TILE_SIZE + expOx,
+                (cell.gy + 0.5) * TILE_SIZE + expOy
+              ),
+            });
+            if (cVis.mode === 'clear') {
+              stealthClearCells.push(cell);
+            } else {
+              dimAlpha = cVis.silhouetteAlpha;
+              stealthDimCells.push(cell);
+            }
+          }
+        }
+
+        const originGx = Math.floor(expOriginX / TILE_SIZE);
+        const originGy = Math.floor(expOriginY / TILE_SIZE);
+        const originInStealth = Boolean(getStealthVegetationStateAt(propRuntimeStates, originGx, originGy));
+
+        if (normalCells.length > 0) {
+          ctx.save();
+          ctx.translate(expOx, expOy);
+          drawExplosion2D(ctx, originInStealth ? { ...exp, cells: normalCells, originPx: undefined, originPy: undefined } : { ...exp, cells: normalCells });
+          ctx.restore();
+        }
+        if (stealthDimCells.length > 0) {
+          const dimExp = {
+            ...exp,
+            cells: stealthDimCells,
+            originPx: originInStealth ? exp.originPx : undefined,
+            originPy: originInStealth ? exp.originPy : undefined,
+          };
+          const a = dimAlpha;
+          stealthOverlayDraws.push(() => {
+            ctx.save();
+            ctx.translate(expOx, expOy);
+            ctx.globalAlpha = a;
+            drawExplosion2D(ctx, dimExp);
+            ctx.restore();
+          });
+        }
+        if (stealthClearCells.length > 0) {
+          const clearExp = {
+            ...exp,
+            cells: stealthClearCells,
+            originPx: originInStealth ? exp.originPx : undefined,
+            originPy: originInStealth ? exp.originPy : undefined,
+          };
+          stealthOverlayDraws.push(() => {
+            ctx.save();
+            ctx.translate(expOx, expOy);
+            drawExplosion2D(ctx, clearExp);
+            ctx.restore();
+          });
+        }
+      } else {
+        ctx.save();
+        ctx.translate(expOx, expOy);
+        drawExplosion2D(ctx, exp);
+        ctx.restore();
+      }
     }
 
     let visibleEnemyCount = 0;
@@ -2291,6 +2488,13 @@ export class CanvasGameRenderer {
         culledEntitiesCount += 1;
         continue;
       }
+      const enemyGx = Math.floor((enemy.x + enemy.width * 0.5) / TILE_SIZE);
+      const enemyGy = Math.floor((enemy.y + enemy.height * 0.5) / TILE_SIZE);
+      const enemyStealthCover =
+        !forceBlastPreview && enemyFloor === 0 && propRuntimeStates
+          ? getStealthVegetationStateAt(propRuntimeStates, enemyGx, enemyGy)
+          : null;
+
       const targetAlpha = !isPlayingVision
         ? 1
         : computeEntityPriorityAlpha({
@@ -2307,6 +2511,50 @@ export class CanvasGameRenderer {
         ? 1
         : this.resolveSmoothedAlpha(`enemy:${enemy.id}`, targetAlpha, dtSec, seenVisKeys);
       if (alpha <= 0.02) continue;
+
+      if (enemyStealthCover) {
+        const eVis = resolveStealthVisibility({
+          subject: enemy.isMiniBoss ? 'boss_or_miniboss' : 'monster',
+          observerInStealth,
+          nearestStealthObserverDistTiles: getNearestStealthObsDistTiles(
+            enemy.x + enemy.width * 0.5 + enemyOffsetX,
+            enemy.y + enemy.height * 0.5 + enemyOffsetY
+          ),
+          targetRustling: enemyStealthCover.rustleTimerMs > 0,
+        });
+
+        if (eVis.mode === 'hidden' && !eVis.showBeastCrest) continue;
+        visibleEnemyCount += 1;
+
+        const drawEnemyRef = enemy;
+        const pOx = enemyOffsetX;
+        const pOy = enemyOffsetY;
+        if (eVis.mode === 'silhouette' && alpha * eVis.silhouetteAlpha > 0.02) {
+          const silAlpha = alpha * eVis.silhouetteAlpha;
+          stealthOverlayDraws.push(() => {
+            ctx.save();
+            ctx.translate(pOx, pOy);
+            ctx.globalAlpha = silAlpha;
+            drawEnemy2D(ctx, drawEnemyRef, animTimeMs);
+            ctx.restore();
+          });
+        }
+        if (eVis.showBeastCrest) {
+          const crestAlpha = alpha * eVis.crestAlpha;
+          stealthBeastPeeks.push(() => {
+            ctx.save();
+            ctx.translate(pOx, pOy);
+            ctx.beginPath();
+            ctx.rect(drawEnemyRef.x - 16, drawEnemyRef.y - 26, drawEnemyRef.width + 32, drawEnemyRef.height * 0.48 + 20);
+            ctx.clip();
+            ctx.globalAlpha = crestAlpha;
+            drawEnemy2D(ctx, drawEnemyRef, animTimeMs);
+            ctx.restore();
+          });
+        }
+        continue;
+      }
+
       visibleEnemyCount += 1;
 
       ctx.save();
@@ -2315,7 +2563,7 @@ export class CanvasGameRenderer {
       drawEnemy2D(ctx, enemy, animTimeMs);
       ctx.restore();
 
-      if (lightBudget.enableRimTint && dynamicLights.length > 0) {
+      if (lightBudget.enableRimTint && dynamicLights.length > 0 && !enemyStealthCover) {
         const ex = enemy.x + enemy.width * 0.5 + enemyOffsetX;
         const ey = enemy.y + enemy.height * 0.5 + enemyOffsetY;
         const { illumination, dominantColor } = computeLightIlluminationAt(ex, ey, dynamicLights);
@@ -2356,7 +2604,46 @@ export class CanvasGameRenderer {
           : this.resolveSmoothedAlpha(`boss:${boss.id}`, targetAlpha, dtSec, seenVisKeys);
         if (alpha > 0.02) {
           visibleEnemyCount += 1;
-          if (alpha < 0.995) {
+          const bossGx = Math.floor((boss.x + boss.width * 0.5) / TILE_SIZE);
+          const bossGy = Math.floor((boss.y + boss.height * 0.65) / TILE_SIZE);
+          const bossStealthCover =
+            !forceBlastPreview && propRuntimeStates
+              ? getStealthVegetationStateAt(propRuntimeStates, bossGx, bossGy)
+              : null;
+
+          if (bossStealthCover) {
+            const bVis = resolveStealthVisibility({
+              subject: 'boss_or_miniboss',
+              observerInStealth,
+              nearestStealthObserverDistTiles: getNearestStealthObsDistTiles(
+                boss.x + boss.width * 0.5,
+                boss.y + boss.height * 0.5
+              ),
+              targetRustling: bossStealthCover.rustleTimerMs > 0,
+            });
+            const peekBoss = boss;
+            if (bVis.mode === 'silhouette' && alpha * bVis.silhouetteAlpha > 0.02) {
+              const silAlpha = alpha * bVis.silhouetteAlpha;
+              stealthOverlayDraws.push(() => {
+                ctx.save();
+                ctx.globalAlpha = silAlpha;
+                drawBoss2D(ctx, peekBoss, animTimeMs);
+                ctx.restore();
+              });
+            }
+            if (bVis.showBeastCrest) {
+              const crestAlpha = alpha * bVis.crestAlpha;
+              stealthBeastPeeks.push(() => {
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(peekBoss.x - 24, peekBoss.y - 36, peekBoss.width + 48, peekBoss.height * 0.52 + 28);
+                ctx.clip();
+                ctx.globalAlpha = crestAlpha;
+                drawBoss2D(ctx, peekBoss, animTimeMs);
+                ctx.restore();
+              });
+            }
+          } else if (alpha < 0.995) {
             ctx.save();
             ctx.globalAlpha = alpha;
             drawBoss2D(ctx, boss, animTimeMs);
@@ -2789,27 +3076,20 @@ export class CanvasGameRenderer {
           );
         }
 
-        const pCenterGx = Math.floor((bp.x + bp.width * 0.5) / TILE_SIZE);
-        const pCenterGy = Math.floor((bp.y + bp.height * 0.5) / TILE_SIZE);
+        const pCenterX = bp.x + bp.width * 0.5;
+        const pCenterY = bp.y + bp.height * 0.5;
+        const pCenterGx = Math.floor(pCenterX / TILE_SIZE);
+        const pCenterGy = Math.floor(pCenterY / TILE_SIZE);
         const stealthCover =
-          bomberFloor === 0 && propRuntimeStates
+          !forceBlastPreview && bomberFloor === 0 && propRuntimeStates
             ? getStealthVegetationStateAt(propRuntimeStates, pCenterGx, pCenterGy)
             : null;
-        if (stealthCover) {
-          if (isPrimaryOrAlly) {
-            pAlpha *= 0.84;
-          } else {
-            // Rivals are softly concealed inside foliage; rustling leaves betray moving players
-            pAlpha *= stealthCover.rustleTimerMs > 0 ? 0.44 : 0.18;
-          }
-        }
-
-        if (pAlpha <= 0.02) continue;
-
-        if (!bp.ridingMinecartId) {
+        const ridingBeast = Boolean(bp.mount === 'beast' && bp.pet && bp.pet.status === 'healthy' && bp.pet.mounted);
+        const renderPlayerVisuals = (alphaVal: number) => {
+          if (bp.ridingMinecartId || alphaVal <= 0.02) return;
           ctx.save();
           ctx.translate(bomberOffsetX, bomberOffsetY);
-          ctx.globalAlpha = pAlpha;
+          ctx.globalAlpha = alphaVal;
 
           if (friendlyDecoy) {
             const teamColor =
@@ -2829,7 +3109,7 @@ export class CanvasGameRenderer {
               teamColor
             );
             ctx.restore();
-            continue;
+            return;
           }
 
           const showLoosePet = Boolean(bp.pet && (!bp.pet.mounted || bp.pet.status === 'injured'));
@@ -2882,7 +3162,45 @@ export class CanvasGameRenderer {
           }
 
           ctx.restore();
+        };
+
+        if (stealthCover) {
+          const pVis = resolveStealthVisibility({
+            subject: isPrimaryOrAlly ? 'self_or_ally' : 'rival_player',
+            observerInStealth,
+            nearestStealthObserverDistTiles: getNearestStealthObsDistTiles(
+              pCenterX + bomberOffsetX,
+              pCenterY + bomberOffsetY
+            ),
+            targetRustling: stealthCover.rustleTimerMs > 0,
+          });
+
+          if (ridingBeast && bp.pet && pAlpha > 0.02) {
+            const peekPet = bp.pet;
+            const pOx = bomberOffsetX;
+            const pOy = bomberOffsetY;
+            const beastPeekAlpha = pAlpha * 0.90;
+            stealthBeastPeeks.push(() => {
+              ctx.save();
+              ctx.translate(pOx, pOy);
+              ctx.beginPath();
+              ctx.rect(peekPet.x - 10, peekPet.y - 22, 52, 24);
+              ctx.clip();
+              ctx.globalAlpha = beastPeekAlpha;
+              drawCompanionPet2D(ctx, peekPet, animTimeMs);
+              ctx.restore();
+            });
+          }
+
+          if (pVis.mode === 'silhouette' && pAlpha * pVis.silhouetteAlpha > 0.02) {
+            const silAlpha = pAlpha * pVis.silhouetteAlpha;
+            stealthOverlayDraws.push(() => renderPlayerVisuals(silAlpha));
+          }
+          continue;
         }
+
+        if (pAlpha <= 0.02) continue;
+        renderPlayerVisuals(pAlpha);
 
         if (lightBudget.enableRimTint && dynamicLights.length > 0) {
           const bcx = bp.x + bp.width * 0.5 + bomberOffsetX;
@@ -2919,6 +3237,44 @@ export class CanvasGameRenderer {
               rh: 32,
             });
         if (mAlpha <= 0.02) continue;
+        const mGx = Math.floor((mount.x + 16) / TILE_SIZE);
+        const mGy = Math.floor((mount.y + 16) / TILE_SIZE);
+        const mountStealthCover =
+          !forceBlastPreview && propRuntimeStates
+            ? getStealthVegetationStateAt(propRuntimeStates, mGx, mGy)
+            : null;
+        if (mountStealthCover) {
+          const mVis = resolveStealthVisibility({
+            subject: 'mount_loose',
+            observerInStealth,
+            nearestStealthObserverDistTiles: getNearestStealthObsDistTiles(mount.x + 16, mount.y + 16),
+            targetRustling: mountStealthCover.rustleTimerMs > 0,
+          });
+          const peekMount = mount;
+          if (mVis.mode === 'silhouette' && mAlpha * mVis.silhouetteAlpha > 0.02) {
+            const silAlpha = mAlpha * mVis.silhouetteAlpha;
+            stealthOverlayDraws.push(() => {
+              ctx.save();
+              ctx.globalAlpha = silAlpha;
+              drawCompanionPet2D(ctx, peekMount, animTimeMs);
+              ctx.restore();
+            });
+          }
+          if (mVis.showBeastCrest) {
+            const crestAlpha = mAlpha * mVis.crestAlpha;
+            stealthBeastPeeks.push(() => {
+              ctx.save();
+              ctx.beginPath();
+              ctx.rect(peekMount.x - 10, peekMount.y - 20, 52, 24);
+              ctx.clip();
+              ctx.globalAlpha = crestAlpha;
+              drawCompanionPet2D(ctx, peekMount, animTimeMs);
+              ctx.restore();
+            });
+          }
+          continue;
+        }
+
         ctx.save();
         ctx.globalAlpha = mAlpha;
         drawCompanionPet2D(ctx, mount, animTimeMs);
@@ -2926,12 +3282,26 @@ export class CanvasGameRenderer {
       }
     }
 
-    // 12a. Front stealth vegetation canopy (clipped bottom ~64% so enemy tops peek out & bosses tower above)
+    // 12a. Front stealth vegetation canopy (always 100% opaque — never faded)
     if (mapProps.length > 0 && !forceBlastPreview) {
       drawStealthCanopy2D(ctx, mapProps, animTimeMs, accessMask, gridW, {
         runtimeStates: propRuntimeStates,
         wallTheme,
       });
+    }
+
+    // 12a.1 Faint silhouettes & revealed hazards over solid vegetation
+    if (stealthOverlayDraws.length > 0 && !forceBlastPreview) {
+      for (let i = 0; i < stealthOverlayDraws.length; i++) {
+        stealthOverlayDraws[i]();
+      }
+    }
+
+    // 12a.2 Top-crest peeks for bosses, mini-bosses & mounts inside tall vegetation (always visible)
+    if (stealthBeastPeeks.length > 0 && !forceBlastPreview) {
+      for (let i = 0; i < stealthBeastPeeks.length; i++) {
+        stealthBeastPeeks[i]();
+      }
     }
 
     // 12b. Elevated pass-under viaduct bridge spans + elevated/airborne Minecarts
@@ -2951,6 +3321,27 @@ export class CanvasGameRenderer {
     }
     const elevatedCarts = minecarts.filter((cart) => cart.hp > 0 && (cart.elevation > 0 || cart.isAirborne));
     for (const cart of elevatedCarts) drawCartOnItsBoard(cart);
+
+    // 12b.2 Overhead stone arch lintel caps for blasted-open room doors so players pass cleanly under the arch
+    if (roomDoors && roomDoors.size > 0) {
+      roomDoors.forEach((key) => {
+        const comma = key.indexOf(',');
+        if (comma < 0) return;
+        const dx = Number(key.slice(0, comma));
+        const dy = Number(key.slice(comma + 1));
+        if (!Number.isInteger(dx) || !Number.isInteger(dy)) return;
+        if (tiles[dy]?.[dx] === TileType.BLOCK || tiles[dy]?.[dx] === TileType.WALL) return;
+        if (accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, dx, dy)) return;
+        const orientation = resolveRoomDoorOrientation(tiles, dx, dy);
+        const doorTheme = castleLayout ? 'castle' : (wallThemes?.[dy]?.[dx] ?? wallTheme);
+        drawRoomDoorSprite2D(ctx, dx * TILE_SIZE, dy * TILE_SIZE, TILE_SIZE, {
+          orientation,
+          isOpen: true,
+          wallTheme: doorTheme,
+          pass: 'lintel',
+        });
+      });
+    }
 
     // 12c. Solid 100% opaque #000000 fog-of-war over ALL inaccessible corridors & unreached perimeter apron
     // Drawn AFTER all terrain, radial darkness gradients, dynamic light bounce, and entities so zero difuminado or glow leaks.

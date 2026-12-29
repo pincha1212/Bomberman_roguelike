@@ -18,7 +18,11 @@ import charIgnisDeathUrl from '../assets/images/char_ignis_death_v2_179855642748
 import charVoltDeathUrl from '../assets/images/char_volt_death_v2_1798556431415.jpg';
 import charTitanDeathUrl from '../assets/images/char_titan_death_v2_1798556428389.jpg';
 import { drawCastleArrowTile2D } from './castleCourtyardSprites';
-import { drawRealTrapSprite2D } from './trapSpriteAtlas';
+import {
+  drawRealTrapSprite2D,
+  getTrapTerrainPalette,
+  type TrapTerrainContext,
+} from './trapSpriteAtlas';
 import { computeBossPhasePulse, getBossPhaseVisualProfile } from '../game/bossVisuals';
 import { SKULL_CURSE_META } from '../game/classicMechanics';
 import {
@@ -993,8 +997,18 @@ if (typeof Image !== 'undefined') {
       rowPicks: [
         [0, 1, 2, 3].map((c) => ({ srcRow: 0, srcCol: c })),
         [0, 1, 2, 3].map((c) => ({ srcRow: 1, srcCol: c })),
-        [0, 1, 2, 3].map((c) => ({ srcRow: 3, srcCol: c, flipX: true })),
-        [0, 1, 2, 3].map((c) => ({ srcRow: 3, srcCol: c })),
+        [
+          { srcRow: 2, srcCol: 1, flipX: true },
+          { srcRow: 3, srcCol: 1, flipX: true },
+          { srcRow: 3, srcCol: 2, flipX: true },
+          { srcRow: 3, srcCol: 3, flipX: true },
+        ],
+        [
+          { srcRow: 2, srcCol: 1 },
+          { srcRow: 3, srcCol: 1 },
+          { srcRow: 3, srcCol: 2 },
+          { srcRow: 3, srcCol: 3 },
+        ],
       ],
     },
     {
@@ -1008,13 +1022,13 @@ if (typeof Image !== 'undefined') {
           { srcRow: 2, srcCol: 1, flipX: true },
           { srcRow: 2, srcCol: 2, flipX: true },
           { srcRow: 2, srcCol: 3, flipX: true },
-          { srcRow: 3, srcCol: 0, flipX: true },
+          { srcRow: 3, srcCol: 1, flipX: true },
         ],
         [
           { srcRow: 2, srcCol: 1 },
           { srcRow: 2, srcCol: 2 },
           { srcRow: 2, srcCol: 3 },
-          { srcRow: 3, srcCol: 0 },
+          { srcRow: 3, srcCol: 1 },
         ],
       ],
     },
@@ -3299,9 +3313,10 @@ export function drawWallTile2D(
   py: number,
   _pal: BaseArenaPalette = CLASSIC_ARENA_PALETTE,
   tiles?: TileType[][],
-  wallTheme: WallThemeId = 'stone'
+  wallTheme: WallThemeId = 'stone',
+  roomDoors?: ReadonlySet<string>
 ): void {
-  drawModernWallTile2D(ctx, gx, gy, px, py, tiles, wallTheme);
+  drawModernWallTile2D(ctx, gx, gy, px, py, tiles, wallTheme, roomDoors);
 }
 
 export function drawBlockTile2D(
@@ -3658,7 +3673,8 @@ export function drawBombTelegraph2D(
   ctx: CanvasRenderingContext2D,
   bomb: BombEntity,
   tiles: TileType[][],
-  timeMs: number
+  timeMs: number,
+  solidPropKeys?: ReadonlySet<string>
 ): void {
   if (bomb.state === 'CARRIED' || bomb.state === 'THROWN') return;
   const variant: BombVariantId = bomb.variant ?? 'classic';
@@ -3671,7 +3687,9 @@ export function drawBombTelegraph2D(
     bomb.owner === 'player' && !bomb.isSubMunition
       ? getEffectiveBombRange(bomb.range, variant)
       : bomb.range;
-  const cells = computeBombExplosionCells(tiles, bomb.gx, bomb.gy, effectiveRange, variant);
+  const cells = computeBombExplosionCells(tiles, bomb.gx, bomb.gy, effectiveRange, variant, {
+    solidPropKeys,
+  });
 
   const urgency = bomb.isSubMunition ? 0.8 : Math.min(1, (0.36 - fuseRatio) / 0.36);
   const pulse = 0.5 + 0.5 * Math.sin(timeMs * (0.018 + urgency * 0.018));
@@ -3679,19 +3697,20 @@ export function drawBombTelegraph2D(
   const strokeAlpha = 0.34 + pulse * 0.42;
 
   ctx.save();
+  const baseAlpha = ctx.globalAlpha;
   for (const c of cells) {
     const x0 = c.gx * TILE_SIZE + 4;
     const y0 = c.gy * TILE_SIZE + 4;
     const size = TILE_SIZE - 8;
 
     ctx.fillStyle = spec.outerFire;
-    ctx.globalAlpha = fillAlpha;
+    ctx.globalAlpha = baseAlpha * fillAlpha;
     drawRoundedRect(ctx, x0, y0, size, size, 6);
     ctx.fill();
 
     // Crisp corner brackets so tiles stay readable underneath
     ctx.strokeStyle = spec.midFire;
-    ctx.globalAlpha = strokeAlpha;
+    ctx.globalAlpha = baseAlpha * strokeAlpha;
     ctx.lineWidth = 2;
     const b = 8;
     ctx.beginPath();
@@ -3718,6 +3737,7 @@ export function drawBomb2D(
   player: PlayerState,
   timeMs: number
 ): void {
+  const BOMB_VISUAL_SCALE = 0.74;
   const variant: BombVariantId = bomb.variant ?? 'classic';
   const spec = BOMB_VARIANTS[variant] ?? BOMB_VARIANTS.classic;
   const subScale = bomb.isSubMunition ? 0.64 : 1;
@@ -3748,7 +3768,7 @@ export function drawBomb2D(
         player.y +
         player.height / 2 -
         jumpLiftPx +
-        (layout ? layout.carriedBombOffsetY - 4 : -37) -
+        (layout ? layout.carriedBombOffsetY - 1 : -33) -
         carryBob -
         grabHoist;
       liftY = 0;
@@ -3769,9 +3789,9 @@ export function drawBomb2D(
   if (bomb.state !== 'CARRIED') {
     ctx.fillStyle = 'rgba(0, 0, 0, 0.44)';
     const maxLift = bomb.maxArcHeight ?? 36;
-    const shScale = Math.max(0.32, 1 - liftY / Math.max(65, maxLift * 1.5)) * subScale;
+    const shScale = Math.max(0.32, 1 - liftY / Math.max(65, maxLift * 1.5)) * subScale * BOMB_VISUAL_SCALE;
     ctx.beginPath();
-    ctx.ellipse(drawX, drawY + 17 * subScale, 17 * shScale, 6 * shScale, 0, 0, Math.PI * 2);
+    ctx.ellipse(drawX, drawY + 17 * BOMB_VISUAL_SCALE * subScale, 17 * shScale, 6 * shScale, 0, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -3780,22 +3800,22 @@ export function drawBomb2D(
   // Variant ground aura under the bomb for instant tactical identification
   if (variant !== 'classic' || isCritical) {
     const auraPulse = 0.78 + 0.22 * Math.sin(timeMs * (isCritical ? 0.022 : 0.008));
-    const auraR = 21 * scale * auraPulse;
-    const grad = ctx.createRadialGradient(drawX, centerY + 3, 2, drawX, centerY + 3, auraR);
+    const auraR = 21 * BOMB_VISUAL_SCALE * scale * auraPulse;
+    const grad = ctx.createRadialGradient(drawX, centerY + 2, 1.5, drawX, centerY + 2, auraR);
     grad.addColorStop(0, variant === 'classic' ? 'rgba(249, 115, 22, 0.38)' : `${spec.accentColor}55`);
     grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.arc(drawX, centerY + 3, auraR, 0, Math.PI * 2);
+    ctx.arc(drawX, centerY + 2, auraR, 0, Math.PI * 2);
     ctx.fill();
   }
 
   // Subtle lightweight energy ring for geyser-supercharged (+1 range) or chain-triggered bombs
   if (bomb.geyserBoosted) {
     const spin = timeMs * 0.007;
-    const ringR = 21.5 * scale + Math.sin(timeMs * 0.015) * 1.2;
+    const ringR = 21.5 * BOMB_VISUAL_SCALE * scale + Math.sin(timeMs * 0.015) * (1.2 * BOMB_VISUAL_SCALE);
     ctx.strokeStyle = 'rgba(56, 189, 248, 0.92)';
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = 1.8;
     ctx.beginPath();
     ctx.arc(drawX, centerY, ringR, spin, spin + Math.PI * 0.9);
     ctx.stroke();
@@ -3805,18 +3825,18 @@ export function drawBomb2D(
     ctx.stroke();
   }
   if (bomb.chainTriggered) {
-    const pulseR = 23.5 * scale + Math.sin(timeMs * 0.04) * 1.8;
+    const pulseR = 23.5 * BOMB_VISUAL_SCALE * scale + Math.sin(timeMs * 0.04) * (1.8 * BOMB_VISUAL_SCALE);
     ctx.strokeStyle = 'rgba(253, 224, 71, 0.88)';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.7;
     ctx.beginPath();
     ctx.arc(drawX, centerY, pulseR, 0, Math.PI * 2);
     ctx.stroke();
   }
   if (bomb.isRubber && (bomb.rubberBouncesLeft ?? 0) > 0) {
     const spin = timeMs * 0.008;
-    const rubberR = 19.2 * scale + Math.sin(timeMs * 0.02) * 0.9;
+    const rubberR = 19.2 * BOMB_VISUAL_SCALE * scale + Math.sin(timeMs * 0.02) * (0.9 * BOMB_VISUAL_SCALE);
     ctx.strokeStyle = 'rgba(232, 121, 249, 0.92)';
-    ctx.lineWidth = 2.1;
+    ctx.lineWidth = 1.8;
     ctx.beginPath();
     ctx.arc(drawX, centerY, rubberR, spin, spin + Math.PI * 0.65);
     ctx.stroke();
@@ -3828,8 +3848,8 @@ export function drawBomb2D(
   const pulseSpeed = isCritical ? 0.026 : bomb.manualTrigger ? 0.007 : 0.011;
   const pulseAmp = isCritical ? 0.085 : 0.032;
   const pulse = 1 + Math.sin(timeMs * pulseSpeed) * pulseAmp;
-  const scaleX = scale * pulse;
-  const scaleY = scale * (2 - pulse);
+  const scaleX = scale * BOMB_VISUAL_SCALE * pulse;
+  const scaleY = scale * BOMB_VISUAL_SCALE * (2 - pulse);
 
   let rotAngle = 0;
   if (bomb.state === 'SLIDING') {
@@ -4001,7 +4021,7 @@ export function drawBomb2D(
   // Animated dynamic sparks & fuse glow at fuse tip (not for manual remote waiting unless sliding)
   if (!bomb.manualTrigger) {
     const sparkFreq = isCritical ? 0.032 : 0.016;
-    const sparkSize = (isCritical ? 4.8 : 3.4) * subScale * (0.82 + 0.25 * Math.sin(timeMs * sparkFreq));
+    const sparkSize = (isCritical ? 4.8 : 3.4) * subScale * BOMB_VISUAL_SCALE * (0.82 + 0.25 * Math.sin(timeMs * sparkFreq));
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     ctx.fillStyle = spec.outerFire;
@@ -4014,15 +4034,16 @@ export function drawBomb2D(
     ctx.fill();
 
     // 3 orbiting micro-sparks
+    const microSize = 2.4 * BOMB_VISUAL_SCALE;
     for (let sIdx = 0; sIdx < 3; sIdx++) {
       const ang = timeMs * 0.015 + sIdx * ((Math.PI * 2) / 3);
-      const dist = (4.2 + Math.sin(timeMs * 0.024 + sIdx) * 2.2) * subScale;
+      const dist = (4.2 + Math.sin(timeMs * 0.024 + sIdx) * 2.2) * subScale * BOMB_VISUAL_SCALE;
       ctx.fillStyle = sIdx === 0 ? '#ffffff' : spec.midFire;
       ctx.fillRect(
-        sparkWorldX + Math.cos(ang) * dist - 1.2,
-        sparkWorldY + Math.sin(ang) * dist - 1.2,
-        2.4,
-        2.4
+        sparkWorldX + Math.cos(ang) * dist - microSize * 0.5,
+        sparkWorldY + Math.sin(ang) * dist - microSize * 0.5,
+        microSize,
+        microSize
       );
     }
     ctx.restore();
@@ -4031,10 +4052,10 @@ export function drawBomb2D(
     const ringPhase = (timeMs % 1100) / 1100;
     ctx.save();
     ctx.strokeStyle = '#34d399';
-    ctx.globalAlpha = (1 - ringPhase) * 0.55;
-    ctx.lineWidth = 1.6;
+    ctx.globalAlpha *= (1 - ringPhase) * 0.55;
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.arc(drawX, centerY, 10 + ringPhase * 15, 0, Math.PI * 2);
+    ctx.arc(drawX, centerY, (10 + ringPhase * 15) * BOMB_VISUAL_SCALE, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
   }
@@ -4053,6 +4074,7 @@ export function drawExplosion2D(ctx: CanvasRenderingContext2D, exp: ExplosionEnt
   const beamScale = Math.sin(Math.min(1, progress * 1.15) * Math.PI * 0.88) * 0.44 + 0.58 * t;
 
   ctx.save();
+  const baseAlpha = ctx.globalAlpha;
 
   // Stage 1: Initial expanding additive shockwave ring from origin
   if (progress < 0.52 && exp.originPx !== undefined && exp.originPy !== undefined) {
@@ -4061,7 +4083,7 @@ export function drawExplosion2D(ctx: CanvasRenderingContext2D, exp: ExplosionEnt
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     ctx.strokeStyle = midColor;
-    ctx.globalAlpha = (1 - ringP) * 0.58;
+    ctx.globalAlpha = baseAlpha * (1 - ringP) * 0.58;
     ctx.lineWidth = Math.max(1.5, 5.5 * (1 - ringP));
     ctx.beginPath();
     ctx.arc(exp.originPx, exp.originPy, radius, 0, Math.PI * 2);
@@ -4079,13 +4101,13 @@ export function drawExplosion2D(ctx: CanvasRenderingContext2D, exp: ExplosionEnt
     const py = cell.gy * TILE_SIZE;
     const cx = px + TILE_SIZE / 2;
     const cy = py + TILE_SIZE / 2;
-    ctx.globalAlpha = Math.min(1, 0.25 + t * 0.85);
+    ctx.globalAlpha = baseAlpha * Math.min(1, 0.25 + t * 0.85);
 
     if (cell.isCenter) {
       const r = 24 * beamScale;
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      ctx.globalAlpha = Math.min(0.45, t * 0.55);
+      ctx.globalAlpha = baseAlpha * Math.min(0.45, t * 0.55);
       ctx.fillStyle = outerColor;
       ctx.beginPath();
       ctx.arc(cx, cy, r * 1.28, 0, Math.PI * 2);
@@ -4192,7 +4214,7 @@ export function drawExplosion2D(ctx: CanvasRenderingContext2D, exp: ExplosionEnt
     if (progress > 0.72) {
       const smokeA = (1 - t) * 0.28;
       ctx.fillStyle = variant === 'cryo' ? 'rgba(224, 242, 254, 0.4)' : 'rgba(51, 65, 85, 0.5)';
-      ctx.globalAlpha = smokeA;
+      ctx.globalAlpha = baseAlpha * smokeA;
       ctx.beginPath();
       ctx.arc(cx + Math.sin(cx + progress * 8) * 3, cy - (progress - 0.72) * 18, 12, 0, Math.PI * 2);
       ctx.fill();
@@ -6511,7 +6533,8 @@ export function drawConveyorBelt2D(
 export function drawPressureTrap2D(
   ctx: CanvasRenderingContext2D,
   trap: PressureTrap,
-  animTimeMs: number
+  animTimeMs: number,
+  terrainContext?: TrapTerrainContext
 ): void {
   const px = trap.gx * TILE_SIZE;
   const py = trap.gy * TILE_SIZE;
@@ -6523,36 +6546,43 @@ export function drawPressureTrap2D(
       dir: trap.dir,
       destroyed: trap.destroyed,
       activeState: trap.activeState,
+      terrainContext,
     });
     return;
   }
 
+  const terrainPalette = getTrapTerrainPalette(terrainContext);
+  const cx = px + TILE_SIZE / 2;
+  const cy = py + TILE_SIZE / 2;
+
   if (trap.kind === 'boost') {
-    const cx = px + TILE_SIZE / 2;
-    const cy = py + TILE_SIZE / 2;
+    const pad = 6;
+    const plateSize = TILE_SIZE - pad * 2;
     ctx.save();
     if (trap.phase === 'cooldown') {
-      ctx.globalAlpha = 0.55;
+      ctx.globalAlpha *= 0.5;
+    } else if (trap.phase === 'armed') {
+      ctx.globalAlpha *= 0.86;
     }
-    // Crisp metallic plate base with emerald rim (zero shadowBlur)
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(px + 3, py + 3, TILE_SIZE - 6, TILE_SIZE - 6);
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(px + 5, py + 5, TILE_SIZE - 10, TILE_SIZE - 10);
+
+    // Terrain-matched recessed bevel under proportional 36px plate
+    ctx.fillStyle = terrainPalette.shadow;
+    ctx.fillRect(px + pad - 1, py + pad - 1, plateSize + 2, plateSize + 2);
+    ctx.fillStyle = '#182234';
+    ctx.fillRect(px + pad, py + pad, plateSize, plateSize);
     ctx.strokeStyle =
       trap.phase === 'triggered'
         ? '#fde047'
         : trap.phase === 'warning'
-          ? '#6ee7b7'
+          ? '#a7f3d0'
           : trap.phase === 'cooldown'
             ? '#475569'
-            : '#10b981';
-    ctx.lineWidth = trap.phase === 'triggered' ? 2.5 : 1.8;
-    ctx.strokeRect(px + 5, py + 5, TILE_SIZE - 10, TILE_SIZE - 10);
+            : terrainPalette.rim;
+    ctx.lineWidth = trap.phase === 'triggered' || trap.phase === 'warning' ? 2.2 : 1.6;
+    ctx.strokeRect(px + pad, py + pad, plateSize, plateSize);
 
-    // 4 clearly separated outward-pointing pulsing emerald/gold chevron arrows
     const phaseRate = trap.phase === 'warning' ? 0.024 : trap.phase === 'triggered' ? 0.04 : 0.006;
-    const shift = trap.phase === 'cooldown' ? 0 : Math.sin(animTimeMs * phaseRate) * 1.6;
+    const shift = trap.phase === 'cooldown' ? 0 : Math.sin(animTimeMs * phaseRate) * 1.4;
     const arrowColor =
       trap.phase === 'triggered'
         ? '#fde047'
@@ -6562,32 +6592,38 @@ export function drawPressureTrap2D(
             ? '#64748b'
             : '#34d399';
     ctx.strokeStyle = arrowColor;
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = 2;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     for (let i = 0; i < 4; i++) {
       ctx.save();
       ctx.translate(cx, cy);
       ctx.rotate((i * Math.PI) / 2);
-      const yTip = -14.5 - shift;
+      const yTip = -12.2 - shift;
       ctx.beginPath();
-      ctx.moveTo(-4.5, yTip + 4.2);
+      ctx.moveTo(-4, yTip + 3.8);
       ctx.lineTo(0, yTip);
-      ctx.lineTo(4.5, yTip + 4.2);
+      ctx.lineTo(4, yTip + 3.8);
       ctx.stroke();
       ctx.restore();
     }
 
-    // Center energy core ring + dot
     ctx.strokeStyle = arrowColor;
     ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.arc(cx, cy, trap.phase === 'triggered' ? 6.8 : 5.4, 0, Math.PI * 2);
+    ctx.arc(cx, cy, trap.phase === 'triggered' ? 6 : 4.8, 0, Math.PI * 2);
     ctx.stroke();
     ctx.fillStyle = arrowColor;
     ctx.beginPath();
-    ctx.arc(cx, cy, trap.phase === 'triggered' ? 3.8 : 2.6, 0, Math.PI * 2);
+    ctx.arc(cx, cy, trap.phase === 'triggered' ? 3.4 : 2.2, 0, Math.PI * 2);
     ctx.fill();
+
+    if (trap.phase === 'warning') {
+      const pulse = 0.55 + 0.45 * Math.sin(animTimeMs * 0.028);
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = `rgba(110, 231, 183, ${(0.18 + 0.16 * pulse).toFixed(3)})`;
+      ctx.fillRect(px + pad, py + pad, plateSize, plateSize);
+    }
     ctx.restore();
     return;
   }
@@ -6605,21 +6641,41 @@ export function drawPressureTrap2D(
   const sprite = sprites[phaseKey] ?? sprites.idle;
   if (!sprite) return;
 
+  const pad = 5;
+  const drawSize = TILE_SIZE - pad * 2;
   ctx.save();
   ctx.imageSmoothingEnabled = false;
-  if (trap.phase === 'cooldown') {
-    ctx.globalAlpha = 0.72;
-  }
-  ctx.drawImage(sprite, px + 1, py + 1, TILE_SIZE - 2, TILE_SIZE - 2);
 
-  // Subtle warning pulse highlight on top of the real sprite plate
-  if (trap.phase === 'warning') {
-    const pulse = 0.14 + 0.18 * (0.5 + 0.5 * Math.sin(animTimeMs * 0.024));
+  // Terrain-matched recessed bevel so trap plates sit flush inside any floor
+  ctx.fillStyle = terrainPalette.shadow;
+  ctx.fillRect(px + pad - 1, py + pad - 1, drawSize + 2, drawSize + 2);
+
+  if (trap.phase === 'cooldown') {
+    ctx.globalAlpha = 0.65;
+  } else if (trap.phase === 'armed') {
+    ctx.globalAlpha = 0.85;
+  }
+  ctx.drawImage(sprite, px + pad, py + pad, drawSize, drawSize);
+
+  if (trap.phase === 'armed') {
+    ctx.strokeStyle = terrainPalette.rim;
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(px + pad, py + pad, drawSize, drawSize);
+    ctx.fillStyle = terrainPalette.wash;
+    ctx.fillRect(px + pad, py + pad, drawSize, drawSize);
+  } else if (trap.phase === 'warning') {
+    const pulse = 0.55 + 0.45 * Math.sin(animTimeMs * 0.028);
     ctx.globalCompositeOperation = 'lighter';
     ctx.fillStyle = isFrost
-      ? `rgba(56, 189, 248, ${pulse.toFixed(3)})`
-      : `rgba(244, 63, 94, ${pulse.toFixed(3)})`;
-    ctx.fillRect(px + 5, py + 5, TILE_SIZE - 10, TILE_SIZE - 10);
+      ? `rgba(125, 211, 252, ${(0.22 + 0.22 * pulse).toFixed(3)})`
+      : `rgba(253, 224, 71, ${(0.22 + 0.22 * pulse).toFixed(3)})`;
+    ctx.fillRect(px + pad, py + pad, drawSize, drawSize);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.strokeStyle = isFrost
+      ? `rgba(186, 230, 253, ${(0.8 + 0.2 * pulse).toFixed(3)})`
+      : `rgba(254, 240, 138, ${(0.8 + 0.2 * pulse).toFixed(3)})`;
+    ctx.lineWidth = 2.2;
+    ctx.strokeRect(px + pad - 1, py + pad - 1, drawSize + 2, drawSize + 2);
   }
   ctx.restore();
 }

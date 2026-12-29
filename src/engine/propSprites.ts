@@ -1,5 +1,6 @@
 import {
   MAP_PROPS_CATALOG,
+  isSolidPropKind,
   isStealthVegetationKind,
   type CombatDecal,
   type ContextualWallAttachment,
@@ -11,8 +12,11 @@ import { TILE_SIZE, type WallThemeId } from '../game/types';
 import {
   ANIM_BRAZIER_LAVA_PATH,
   ANIM_FLAGS_SHEET_PATH,
-  ANIM_LANTERN_STRIP_PATH,
 } from './spriteManifest';
+import postLanternAnimUrl from '../assets/images/post_lantern_anim_strip_1798564468908.jpg';
+import propsDestroyedSheetUrl from '../assets/images/props_destroyed_sheet_1798564470112.jpg';
+import propsDestroyedBSheetUrl from '../assets/images/props_destroyed_b_1798566643351.jpg';
+import propsDestroyedCSheetUrl from '../assets/images/props_destroyed_c_1798566643225.jpg';
 
 export const PROPS_SHEET_A_PATH = 'assets/sprites/props_sheet_a.jpg';
 export const PROPS_SHEET_B_PATH = 'assets/sprites/props_sheet_b.jpg';
@@ -73,6 +77,81 @@ const SHEET_D_LAYOUT: readonly MapPropKind[] = [
   'moss_arch',
 ];
 
+type DestroyedSheetId = 'a' | 'b' | 'c';
+
+// Maps each floor/low prop kind 1-to-1 to its own matching bomb-destroyed remnant (no cross-object repeats)
+const DESTROYED_REF_BY_PROP: Partial<Record<MapPropKind, { sheet: DestroyedSheetId; slot: number }>> = {
+  // Sheet A (original 5x2)
+  barrel_deco: { sheet: 'a', slot: 0 },
+  crate_small: { sheet: 'a', slot: 1 },
+  lantern: { sheet: 'a', slot: 2 },
+  brazier: { sheet: 'a', slot: 3 },
+  pillar_broken: { sheet: 'a', slot: 4 },
+  bush: { sheet: 'a', slot: 5 },
+  flowers: { sheet: 'a', slot: 6 },
+  stump: { sheet: 'a', slot: 7 },
+  crystal: { sheet: 'a', slot: 8 },
+  banner: { sheet: 'a', slot: 9 },
+
+  // Sheet B (5x2)
+  log: { sheet: 'b', slot: 0 },
+  mine_sign: { sheet: 'b', slot: 1 },
+  cactus: { sheet: 'b', slot: 2 },
+  mushroom: { sheet: 'b', slot: 3 },
+  bone_pile: { sheet: 'b', slot: 4 },
+  coral_shell: { sheet: 'b', slot: 5 },
+  sand_skull: { sheet: 'b', slot: 6 },
+  snow_drift: { sheet: 'b', slot: 7 },
+  ice_shard: { sheet: 'b', slot: 8 },
+  lava_vent: { sheet: 'b', slot: 9 },
+
+  // Sheet C (5x2)
+  fern_cluster: { sheet: 'c', slot: 0 },
+  reeds: { sheet: 'c', slot: 1 },
+  lily_pad: { sheet: 'c', slot: 2 },
+  charred_stump: { sheet: 'c', slot: 3 },
+  cracked_slab: { sheet: 'c', slot: 4 },
+  moss_rocks: { sheet: 'c', slot: 5 },
+  cobble_rubble: { sheet: 'c', slot: 6 },
+  rune_circle: { sheet: 'c', slot: 7 },
+  flag_red: { sheet: 'c', slot: 8 },
+  flag_blue: { sheet: 'c', slot: 9 },
+};
+
+/** Proportional visual scale relative to 48px TILE_SIZE (keeps props true to character 30x30 hitbox; stealth plants are oversized for full ambush camouflage). */
+const PROP_VISUAL_SCALE: Partial<Record<MapPropKind, number>> = {
+  lantern: 0.92,
+  pillar_broken: 0.78,
+  brazier: 0.74,
+  barrel_deco: 0.72,
+  crate_small: 0.72,
+  stump: 0.74,
+  charred_stump: 0.74,
+  cactus: 0.78,
+  crystal: 0.74,
+  ice_shard: 0.72,
+  mine_sign: 0.76,
+  banner: 0.82,
+  flag_red: 0.8,
+  flag_blue: 0.8,
+  bush: 1.24,
+  fern_cluster: 1.26,
+  reeds: 1.28,
+  flowers: 0.58,
+  mushroom: 0.54,
+  coral_shell: 0.56,
+  bone_pile: 0.62,
+  sand_skull: 0.56,
+  snow_drift: 0.68,
+  cobble_rubble: 0.66,
+  moss_rocks: 0.68,
+  lava_vent: 0.66,
+  lily_pad: 0.52,
+  log: 0.76,
+  cracked_slab: 0.8,
+  rune_circle: 0.82,
+};
+
 const TOP_ANCHORED_PROPS = new Set<MapPropKind>([
   'wall_vine',
   'wall_icicle',
@@ -97,6 +176,7 @@ const SHEET_ROWS = 2;
 const PROP_BAKED_SIZE = 64;
 
 const spriteCache = new Map<MapPropKind, HTMLCanvasElement>();
+const destroyedSlotCache = new Map<string, HTMLCanvasElement>();
 const scorchedSpriteCache = new Map<string, HTMLCanvasElement>();
 const biomeFoliageCache = new Map<string, HTMLCanvasElement>();
 const animFramesCache = new Map<MapPropKind, HTMLCanvasElement[]>();
@@ -224,8 +304,6 @@ function stripMagentaChroma(
     }
   }
 
-  // Optional pass to remove pure #FF00FF trapped inside closed rings/vines/rubble gaps.
-  // Conservative green ceiling keeps soft pink lotus petals & lavender runes untouched.
   if (stripInteriorMagenta) {
     for (let p = 0; p < w * h; p++) {
       const idx = p * 4;
@@ -239,7 +317,6 @@ function stripMagentaChroma(
     }
   }
 
-  // Light magenta fringe despill on pixels touching cleared background
   for (let y = 1; y < h - 1; y++) {
     for (let x = 1; x < w - 1; x++) {
       const p = y * w + x;
@@ -267,7 +344,8 @@ function stripMagentaChroma(
 function bakeSheetIntoProps(
   img: HTMLImageElement,
   layout: readonly MapPropKind[],
-  stripInteriorMagenta = false
+  stripInteriorMagenta = false,
+  skipKinds?: ReadonlySet<MapPropKind>
 ): void {
   const sw = img.naturalWidth;
   const sh = img.naturalHeight;
@@ -291,6 +369,7 @@ function bakeSheetIntoProps(
 
   for (let i = 0; i < layout.length; i++) {
     const kind = layout[i];
+    if (skipKinds?.has(kind)) continue;
     const col = i % SHEET_COLS;
     const row = Math.floor(i / SHEET_COLS);
     const rx0 = Math.floor(col * cellW);
@@ -298,7 +377,6 @@ function bakeSheetIntoProps(
     const rx1 = Math.min(sw, Math.ceil((col + 1) * cellW));
     const ry1 = Math.min(sh, Math.ceil((row + 1) * cellH));
 
-    // Tight opaque bounding box per cell
     let minX = rx1;
     let minY = ry1;
     let maxX = rx0 - 1;
@@ -347,12 +425,81 @@ function bakeSheetIntoProps(
   notifyListeners();
 }
 
+function bakeDestroyedSheet(img: HTMLImageElement, sheetId: DestroyedSheetId): void {
+  const sw = img.naturalWidth;
+  const sh = img.naturalHeight;
+  if (sw <= 0 || sh <= 0) return;
+
+  const fullCanvas = document.createElement('canvas');
+  fullCanvas.width = sw;
+  fullCanvas.height = sh;
+  const fCtx = fullCanvas.getContext('2d');
+  if (!fCtx) return;
+
+  fCtx.imageSmoothingEnabled = false;
+  fCtx.drawImage(img, 0, 0);
+  const imgData = fCtx.getImageData(0, 0, sw, sh);
+  stripMagentaChroma(imgData.data, sw, sh, true);
+  fCtx.putImageData(imgData, 0, 0);
+
+  const cellW = sw / SHEET_COLS;
+  const cellH = sh / SHEET_ROWS;
+  const insetX = Math.max(2, Math.round(cellW * 0.02));
+  const insetY = Math.max(2, Math.round(cellH * 0.02));
+  const data = imgData.data;
+
+  for (let i = 0; i < SHEET_COLS * SHEET_ROWS; i++) {
+    const col = i % SHEET_COLS;
+    const row = Math.floor(i / SHEET_COLS);
+    const rx0 = Math.floor(col * cellW) + insetX;
+    const ry0 = Math.floor(row * cellH) + insetY;
+    const rx1 = Math.min(sw, Math.ceil((col + 1) * cellW) - insetX);
+    const ry1 = Math.min(sh, Math.ceil((row + 1) * cellH) - insetY);
+
+    let minX = rx1;
+    let minY = ry1;
+    let maxX = rx0 - 1;
+    let maxY = ry0 - 1;
+    for (let y = ry0; y < ry1; y++) {
+      for (let x = rx0; x < rx1; x++) {
+        if (data[(y * sw + x) * 4 + 3] >= 24) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < minX || maxY < minY) continue;
+
+    const bw = maxX - minX + 1;
+    const bh = maxY - minY + 1;
+    const pad = 4;
+    const scale = Math.min((PROP_BAKED_SIZE - pad * 2) / bw, (PROP_BAKED_SIZE - pad * 2) / bh);
+    const dw = Math.max(1, Math.round(bw * scale));
+    const dh = Math.max(1, Math.round(bh * scale));
+
+    const baked = document.createElement('canvas');
+    baked.width = PROP_BAKED_SIZE;
+    baked.height = PROP_BAKED_SIZE;
+    const bCtx = baked.getContext('2d');
+    if (!bCtx) continue;
+    bCtx.imageSmoothingEnabled = false;
+    const dx = Math.round((PROP_BAKED_SIZE - dw) / 2);
+    const dy = Math.round((PROP_BAKED_SIZE - dh) / 2);
+    bCtx.drawImage(fullCanvas, minX, minY, bw, bh, dx, dy, dw, dh);
+    destroyedSlotCache.set(`${sheetId}:${i}`, baked);
+  }
+  notifyListeners();
+}
+
 function bakeAnimatedRows(
   img: HTMLImageElement,
   cols: number,
   rows: number,
   stripInteriorMagenta: boolean,
-  onRowReady: (rowIndex: number, frames: HTMLCanvasElement[]) => void
+  onRowReady: (rowIndex: number, frames: HTMLCanvasElement[]) => void,
+  cellInsetRatio = 0
 ): void {
   const sw = img.naturalWidth;
   const sh = img.naturalHeight;
@@ -372,10 +519,11 @@ function bakeAnimatedRows(
 
   const cellW = sw / cols;
   const cellH = sh / rows;
+  const insetX = cellInsetRatio > 0 ? Math.max(1, Math.round(cellW * cellInsetRatio)) : 0;
+  const insetY = cellInsetRatio > 0 ? Math.max(1, Math.round(cellH * cellInsetRatio)) : 0;
   const data = imgData.data;
 
   for (let r = 0; r < rows; r++) {
-    // Shared row bounding box keeps multi-frame flames/flags/ripples solidly anchored without jitter
     let rowMinX = sw;
     let rowMinY = sh;
     let rowMaxX = 0;
@@ -385,14 +533,16 @@ function bakeAnimatedRows(
     for (let c = 0; c < cols; c++) {
       const rx0 = Math.floor(c * cellW);
       const ry0 = Math.floor(r * cellH);
-      const rx1 = Math.min(sw, Math.ceil((c + 1) * cellW));
-      const ry1 = Math.min(sh, Math.ceil((r + 1) * cellH));
-      let minX = rx1;
-      let minY = ry1;
-      let maxX = rx0 - 1;
-      let maxY = ry0 - 1;
-      for (let y = ry0; y < ry1; y++) {
-        for (let x = rx0; x < rx1; x++) {
+      const sx0 = rx0 + insetX;
+      const sy0 = ry0 + insetY;
+      const sx1 = Math.min(sw, Math.ceil((c + 1) * cellW) - insetX);
+      const sy1 = Math.min(sh, Math.ceil((r + 1) * cellH) - insetY);
+      let minX = sx1;
+      let minY = sy1;
+      let maxX = sx0 - 1;
+      let maxY = sy0 - 1;
+      for (let y = sy0; y < sy1; y++) {
+        for (let x = sx0; x < sx1; x++) {
           if (data[(y * sw + x) * 4 + 3] >= 24) {
             if (x < minX) minX = x;
             if (x > maxX) maxX = x;
@@ -452,14 +602,22 @@ function bakeAnimatedStrip(
   rowLayouts: readonly (MapPropKind | null)[],
   cols: number,
   rows: number,
-  stripInteriorMagenta = false
+  stripInteriorMagenta = false,
+  cellInsetRatio = 0
 ): void {
-  bakeAnimatedRows(img, cols, rows, stripInteriorMagenta, (r, frames) => {
-    const kind = rowLayouts[r];
-    if (!kind) return;
-    animFramesCache.set(kind, frames);
-    spriteCache.set(kind, frames[0]);
-  });
+  bakeAnimatedRows(
+    img,
+    cols,
+    rows,
+    stripInteriorMagenta,
+    (r, frames) => {
+      const kind = rowLayouts[r];
+      if (!kind) return;
+      animFramesCache.set(kind, frames);
+      spriteCache.set(kind, frames[0]);
+    },
+    cellInsetRatio
+  );
 }
 
 export function ensurePropSheetsLoaded(): void {
@@ -467,9 +625,15 @@ export function ensurePropSheetsLoaded(): void {
   loadStarted = true;
 
   const baseUrl = import.meta.env?.BASE_URL ?? '/';
-  const specs: Array<{ path: string; layout: readonly MapPropKind[]; stripInterior?: boolean }> = [
+  const skipStaticKinds = new Set<MapPropKind>(['lantern']);
+  const specs: Array<{
+    path: string;
+    layout: readonly MapPropKind[];
+    stripInterior?: boolean;
+    skipKinds?: ReadonlySet<MapPropKind>;
+  }> = [
     { path: PROPS_SHEET_A_PATH, layout: SHEET_A_LAYOUT },
-    { path: PROPS_SHEET_B_PATH, layout: SHEET_B_LAYOUT },
+    { path: PROPS_SHEET_B_PATH, layout: SHEET_B_LAYOUT, skipKinds: skipStaticKinds },
     { path: PROPS_SHEET_C_PATH, layout: SHEET_C_LAYOUT, stripInterior: true },
     { path: PROPS_SHEET_D_PATH, layout: SHEET_D_LAYOUT, stripInterior: true },
   ];
@@ -478,7 +642,7 @@ export function ensurePropSheetsLoaded(): void {
     const img = new Image();
     const process = () => {
       try {
-        bakeSheetIntoProps(img, spec.layout, Boolean(spec.stripInterior));
+        bakeSheetIntoProps(img, spec.layout, Boolean(spec.stripInterior), spec.skipKinds);
       } catch {
         // Ignore decode failure
       }
@@ -491,31 +655,61 @@ export function ensurePropSheetsLoaded(): void {
   }
 
   const animSpecs: Array<{
-    path: string;
+    src: string;
     rows: readonly (MapPropKind | null)[];
     cols: number;
     rowCount: number;
     stripInterior?: boolean;
+    cellInsetRatio?: number;
   }> = [
-    { path: ANIM_BRAZIER_LAVA_PATH, rows: ['brazier', 'lava_vent'], cols: 4, rowCount: 2 },
-    { path: ANIM_LANTERN_STRIP_PATH, rows: ['lantern'], cols: 4, rowCount: 1 },
-    { path: ANIM_FLAGS_SHEET_PATH, rows: ['flag_red', 'flag_blue'], cols: 4, rowCount: 2 },
-    { path: ANIM_DECO_TORCHES_PATH, rows: ['wall_torch', 'crystal'], cols: 4, rowCount: 2, stripInterior: true },
+    { src: `${baseUrl}${ANIM_BRAZIER_LAVA_PATH}`, rows: ['brazier', 'lava_vent'], cols: 4, rowCount: 2 },
+    { src: postLanternAnimUrl, rows: ['lantern'], cols: 4, rowCount: 1, stripInterior: true, cellInsetRatio: 0.02 },
+    { src: `${baseUrl}${ANIM_FLAGS_SHEET_PATH}`, rows: ['flag_red', 'flag_blue'], cols: 4, rowCount: 2 },
+    { src: `${baseUrl}${ANIM_DECO_TORCHES_PATH}`, rows: ['wall_torch', 'crystal'], cols: 4, rowCount: 2, stripInterior: true },
   ];
 
   for (const spec of animSpecs) {
     const img = new Image();
     const process = () => {
       try {
-        bakeAnimatedStrip(img, spec.rows, spec.cols, spec.rowCount, Boolean(spec.stripInterior));
+        bakeAnimatedStrip(
+          img,
+          spec.rows,
+          spec.cols,
+          spec.rowCount,
+          Boolean(spec.stripInterior),
+          spec.cellInsetRatio ?? 0
+        );
       } catch {
         // Ignore decode failure
       }
     };
     img.onload = process;
-    img.src = `${baseUrl}${spec.path}`;
+    img.src = spec.src;
     if (img.complete && img.naturalWidth > 0) {
       process();
+    }
+  }
+
+  // Bomb-destroyed prop remnants sheets (3 x 5x2 = 30 unique 1-to-1 destroyed sprites)
+  const destroyedSpecs: Array<{ id: DestroyedSheetId; url: string }> = [
+    { id: 'a', url: propsDestroyedSheetUrl },
+    { id: 'b', url: propsDestroyedBSheetUrl },
+    { id: 'c', url: propsDestroyedCSheetUrl },
+  ];
+  for (const ds of destroyedSpecs) {
+    const destroyedImg = new Image();
+    const processDestroyed = () => {
+      try {
+        bakeDestroyedSheet(destroyedImg, ds.id);
+      } catch {
+        // Ignore decode failure
+      }
+    };
+    destroyedImg.onload = processDestroyed;
+    destroyedImg.src = ds.url;
+    if (destroyedImg.complete && destroyedImg.naturalWidth > 0) {
+      processDestroyed();
     }
   }
 
@@ -553,8 +747,14 @@ export function getPropSprite(kind: MapPropKind, wallTheme?: WallThemeId): HTMLC
   return emptyFallbackCanvas;
 }
 
+function getDestroyedPropSprite(kind: MapPropKind): HTMLCanvasElement | null {
+  const ref = DESTROYED_REF_BY_PROP[kind];
+  if (!ref) return null;
+  return destroyedSlotCache.get(`${ref.sheet}:${ref.slot}`) ?? null;
+}
+
 const BIOME_FOLIAGE_TINT: Record<WallThemeId, { r: number; g: number; b: number; overlay: string; overlayAlpha: number } | null> = {
-  moss: null, // Native emerald foliage matches moss biome directly
+  moss: null,
   stone: { r: 0.86, g: 0.94, b: 0.82, overlay: '#475569', overlayAlpha: 0.16 },
   ice: { r: 0.72, g: 0.92, b: 1.18, overlay: '#bae6fd', overlayAlpha: 0.34 },
   sandstone: { r: 1.12, g: 0.95, b: 0.62, overlay: '#d97706', overlayAlpha: 0.24 },
@@ -620,7 +820,6 @@ function getScorchedSprite(
     if (!oCtx) return source;
     oCtx.imageSmoothingEnabled = false;
     oCtx.drawImage(source, 0, 0);
-    // Tint opaque pixels with warm soot/char once on offscreen canvas (zero per-frame CPU filter)
     oCtx.globalCompositeOperation = 'source-atop';
     oCtx.fillStyle = 'rgba(28, 22, 18, 0.56)';
     oCtx.fillRect(0, 0, out.width, out.height);
@@ -716,13 +915,29 @@ export function drawMapProps2D(
           : 'scorched')
       : (st?.damageState ?? 'intact');
 
-    if (damageState === 'destroyed') {
-      // Leave bare real floor sprite visible instead of drawing boxy Canvas remnants
-      continue;
-    }
-
     const wx = p.gx * TILE_SIZE;
     const wy = p.gy * TILE_SIZE;
+
+    if (damageState === 'destroyed') {
+      if (layer === 'wall') continue;
+      const destroyedSprite = getDestroyedPropSprite(p.kind);
+      if (!destroyedSprite) continue;
+      const remSize = Math.round(TILE_SIZE * (isSolidPropKind(p.kind) ? 0.72 : 0.64));
+      const rx = Math.round(wx + (TILE_SIZE - remSize) * 0.5);
+      const ry = Math.round(wy + (TILE_SIZE - remSize) * 0.54);
+      const flipRem = (p.variant ?? 0) % 2 === 1;
+      ctx.save();
+      ctx.globalAlpha = 0.9;
+      if (flipRem) {
+        ctx.translate(wx + TILE_SIZE * 0.5, ry + remSize * 0.5);
+        ctx.scale(-1, 1);
+        ctx.drawImage(destroyedSprite, -remSize * 0.5, -remSize * 0.5, remSize, remSize);
+      } else {
+        ctx.drawImage(destroyedSprite, rx, ry, remSize, remSize);
+      }
+      ctx.restore();
+      continue;
+    }
 
     const animFrames = animFramesCache.get(p.kind);
     const frameMs = ANIM_FRAME_MS[p.kind];
@@ -740,7 +955,7 @@ export function drawMapProps2D(
         const pulse = 0.86 + 0.14 * Math.sin(animTimeMs * 0.005 + p.gx * 1.7 + p.gy * 2.3);
         const r = def.glowRadiusPx * pulse * (damageState === 'scorched' ? 0.65 : 1);
         const cx = wx + TILE_SIZE * 0.5;
-        const cy = wy + (layer === 'wall' ? TILE_SIZE * 0.52 : TILE_SIZE * 0.48);
+        const cy = wy + (p.kind === 'lantern' ? TILE_SIZE * 0.28 : layer === 'wall' ? TILE_SIZE * 0.52 : TILE_SIZE * 0.48);
         ctx.save();
         ctx.globalCompositeOperation = 'lighter';
         ctx.drawImage(glowCanvas, cx - r, cy - r, r * 2, r * 2);
@@ -748,8 +963,32 @@ export function drawMapProps2D(
       }
     }
 
-    const pad = p.kind === 'lily_pad' ? 12 : layer === 'ground' ? 2 : layer === 'wall' ? 3 : -1;
-    const drawSize = TILE_SIZE - pad * 2;
+    const defaultScale = layer === 'ground' ? 0.78 : layer === 'wall' ? 0.86 : 0.82;
+    const scale = PROP_VISUAL_SCALE[p.kind] ?? defaultScale;
+    const drawSize = Math.round(TILE_SIZE * scale);
+    const drawX = Math.round(wx + (TILE_SIZE - drawSize) * 0.5);
+    let drawY: number;
+    if (layer === 'wall') {
+      const yOffset = TOP_ANCHORED_PROPS.has(p.kind) ? 3 : 2;
+      drawY = Math.round(wy + (TILE_SIZE - drawSize) * 0.5 + yOffset);
+    } else if (CENTER_ANCHORED_PROPS.has(p.kind) || layer === 'ground') {
+      drawY = Math.round(wy + (TILE_SIZE - drawSize) * 0.5);
+    } else {
+      // Standing low props (crates, barrels, lamp posts, braziers, pillars) anchor cleanly at bottom of tile
+      drawY = Math.round(wy + TILE_SIZE - 4 - drawSize);
+    }
+
+    if (layer === 'low' && (isSolidPropKind(p.kind) || p.kind === 'stump' || p.kind === 'cactus')) {
+      const shadowRx = p.kind === 'lantern' ? drawSize * 0.22 : drawSize * 0.36;
+      const shadowRy = drawSize * 0.12;
+      ctx.save();
+      ctx.fillStyle = 'rgba(8, 12, 20, 0.28)';
+      ctx.beginPath();
+      ctx.ellipse(wx + TILE_SIZE * 0.5, wy + TILE_SIZE - 5, shadowRx, shadowRy, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
     const flipX =
       (p.variant ?? 0) % 2 === 1 &&
       p.kind !== 'mine_sign' &&
@@ -771,7 +1010,6 @@ export function drawMapProps2D(
       rustleAngle = Math.sin(progress * Math.PI * 3.5) * 0.16 * Math.min(1, progress) * st.rustleDir;
     }
 
-    const yOffset = layer === 'wall' ? (TOP_ANCHORED_PROPS.has(p.kind) ? 3 : 2) : 0;
     const biomeSprite = getBiomeFoliageSprite(p.kind, sprite, wallTheme);
     const activeSprite = damageState === 'scorched' ? getScorchedSprite(p.kind, biomeSprite, wallTheme) : biomeSprite;
 
@@ -786,21 +1024,20 @@ export function drawMapProps2D(
       ctx.drawImage(
         activeSprite,
         -drawSize / 2,
-        wy + pad + yOffset - pivotY,
+        drawY - pivotY,
         drawSize,
         drawSize
       );
     } else {
-      ctx.drawImage(activeSprite, wx + pad, wy + pad + yOffset, drawSize, drawSize);
+      ctx.drawImage(activeSprite, drawX, drawY, drawSize, drawSize);
     }
     ctx.restore();
 
-    // Subtle additive sprite flash on blast impact (uses the real sprite, not a rectangle)
     if (st && st.flashTimerMs > 0) {
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
       ctx.globalAlpha = Math.min(0.55, st.flashTimerMs / 210);
-      ctx.drawImage(activeSprite, wx + pad, wy + pad + yOffset, drawSize, drawSize);
+      ctx.drawImage(activeSprite, drawX, drawY, drawSize, drawSize);
       ctx.restore();
     }
   }
@@ -810,10 +1047,7 @@ export function drawMapProps2D(
 
 /**
  * Draws the front overlapping canopy pass for intact walkable stealth vegetation
- * (`bush`, `fern_cluster`, `reeds`) AFTER entities so depth reads naturally:
- * - Clipped strictly to the lower ~64% of the tile so standard enemies keep their head/eyes peeking out.
- * - Giant bosses tower visibly above the foliage completely unobstructed.
- * - Rustles and parts smoothly whenever any player, enemy, or boss moves inside.
+ * (`bush`, `fern_cluster`, `reeds`) AFTER entities so depth reads naturally.
  */
 export function drawStealthCanopy2D(
   ctx: CanvasRenderingContext2D,
@@ -828,10 +1062,7 @@ export function drawStealthCanopy2D(
 
   const runtimeStates = options?.runtimeStates;
   const wallTheme = options?.wallTheme;
-  const pad = -1;
-  const drawSize = TILE_SIZE - pad * 2;
-  // Cover lower ~64% of the tile so top ~36% of players/enemies stays peeking above the foliage
-  const clipTopRatio = 0.36;
+  const clipTopRatio = 0.06;
 
   ctx.save();
   ctx.imageSmoothingEnabled = false;
@@ -852,34 +1083,43 @@ export function drawStealthCanopy2D(
     const sprite = getBiomeFoliageSprite(p.kind, baseSprite, wallTheme);
     const activeSprite = st?.damageState === 'scorched' ? getScorchedSprite(p.kind, sprite, wallTheme) : sprite;
 
+    const scale = PROP_VISUAL_SCALE[p.kind] ?? 1.24;
+    const drawSize = Math.round(TILE_SIZE * scale);
     const wx = p.gx * TILE_SIZE;
     const wy = p.gy * TILE_SIZE;
+    const drawY = Math.round(wy + TILE_SIZE + 2 - drawSize);
     const flipX = (p.variant ?? 0) % 2 === 1;
 
-    // Gentle living breeze + sharper telltale tremor when an entity moves inside
-    const breeze = Math.sin(animTimeMs * 0.0028 + p.gx * 1.3 + p.gy * 0.9) * 0.7;
+    // Empty stealth plants stay completely still and 100% opaque — ONLY occupied plants rustle!
     let rustleAngle = 0;
-    let rustleShiftX = breeze;
-    let rustleAlpha = 0.92;
+    let rustleShiftX = 0;
+    const rustleAlpha = 1;
     if (st && st.rustleTimerMs > 0) {
       const progress = Math.min(1, st.rustleTimerMs / 380);
       const shake = Math.sin(progress * Math.PI * 5.2) * progress;
       rustleAngle = shake * 0.14 * st.rustleDir;
-      rustleShiftX += shake * 2.6 * st.rustleDir;
-      rustleAlpha = 0.98;
+      rustleShiftX = shake * 2.8 * st.rustleDir;
     }
+
+    const overhangX = Math.max(8, Math.ceil((drawSize - TILE_SIZE) * 0.5) + 4);
+    const overhangTop = Math.max(8, drawSize - TILE_SIZE + 4);
 
     ctx.save();
     ctx.beginPath();
-    ctx.rect(wx - 4, wy + TILE_SIZE * clipTopRatio, TILE_SIZE + 8, TILE_SIZE * (1 - clipTopRatio) + 4);
+    ctx.rect(
+      wx - overhangX,
+      wy - overhangTop + TILE_SIZE * clipTopRatio,
+      TILE_SIZE + overhangX * 2,
+      drawSize + 8
+    );
     ctx.clip();
 
     ctx.globalAlpha = rustleAlpha;
-    const pivotY = wy + TILE_SIZE * 0.88;
+    const pivotY = wy + TILE_SIZE * 0.9;
     ctx.translate(wx + TILE_SIZE / 2 + rustleShiftX, pivotY);
     if (rustleAngle !== 0) ctx.rotate(rustleAngle);
     if (flipX) ctx.scale(-1, 1);
-    ctx.drawImage(activeSprite, -drawSize / 2, wy + pad - pivotY, drawSize, drawSize);
+    ctx.drawImage(activeSprite, -drawSize / 2, drawY - pivotY, drawSize, drawSize);
     ctx.restore();
   }
 
@@ -933,14 +1173,13 @@ export function drawContextualWallDecorations2D(
     }
 
     if (att.slot === 'shore_lava') {
-      const sz = 28;
+      const sz = 26;
       ctx.globalAlpha = 0.72 + 0.16 * Math.sin(animTimeMs * 0.004 + att.gx + att.gy);
       ctx.drawImage(sprite, wx + (TILE_SIZE - sz) / 2, wy + (TILE_SIZE - sz) / 2, sz, sz);
       ctx.globalAlpha = 1;
       continue;
     }
 
-    // Wall-face & inner-corner attachments
     const flipX = att.slot === 'corner_nw' || (att.slot === 'south_face' && att.variant % 2 === 1 && att.kind !== 'wall_lava_grate');
     const pad = att.kind === 'corner_cobweb' ? 4 : 6;
     const sz = TILE_SIZE - pad * 2;
@@ -961,10 +1200,6 @@ export function drawContextualWallDecorations2D(
   ctx.restore();
 }
 
-/**
- * Combat decals API preserved for compatibility. Avoids raw rectangular Canvas
- * primitives over real pixel-art terrain until dedicated decal sprites are added.
- */
 export function drawCombatDecals2D(
   _ctx: CanvasRenderingContext2D,
   _decals: readonly CombatDecal[] | undefined,
@@ -998,5 +1233,4 @@ export function drawAnimatedPropSprite2D(
   return true;
 }
 
-// Kick off eager preload in browser environments
 ensurePropSheetsLoaded();

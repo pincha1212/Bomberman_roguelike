@@ -77,6 +77,10 @@ export function registerBiomeWallAtlas(
   bumpBoardSpriteVersion();
 }
 
+export function getBiomeConnectedWallCanvas(theme: WallThemeId): HTMLCanvasElement | null {
+  return biomeWallAtlases[theme]?.connectedVariants[0] ?? null;
+}
+
 function tileHash(gx: number, gy: number, salt = 0): number {
   let h = (gx * 374761393 + gy * 668265263 + salt * 1442695041) | 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177);
@@ -1349,7 +1353,8 @@ export function drawModernWallTile2D(
   px: number,
   py: number,
   tiles?: TileType[][],
-  wallTheme: WallThemeId = 'stone'
+  wallTheme: WallThemeId = 'stone',
+  roomDoors?: ReadonlySet<string>
 ): void {
   const s = TILE_SIZE;
   const x0 = Math.round(px);
@@ -1376,16 +1381,34 @@ export function drawModernWallTile2D(
   const hasSE = tiles ? tiles[gy + 1]?.[gx + 1] === TileType.WALL : false;
   const hasSW = tiles ? tiles[gy + 1]?.[gx - 1] === TileType.WALL : false;
   const hasNW = tiles ? tiles[gy - 1]?.[gx - 1] === TileType.WALL : false;
-  const mask = (hasN ? 1 : 0) | (hasE ? 2 : 0) | (hasS ? 4 : 0) | (hasW ? 8 : 0);
+
+  const hasAlignedDoor = (tx: number, ty: number, axis: 'h' | 'v'): boolean => {
+    if (!roomDoors || !tiles || !roomDoors.has(`${tx},${ty}`)) return false;
+    if (tiles[ty]?.[tx] === TileType.WALL) return false;
+    if (axis === 'h') {
+      return tiles[ty]?.[tx - 1] === TileType.WALL && tiles[ty]?.[tx + 1] === TileType.WALL;
+    }
+    return tiles[ty - 1]?.[tx] === TileType.WALL && tiles[ty + 1]?.[tx] === TileType.WALL;
+  };
+  const doorN = hasAlignedDoor(gx, gy - 1, 'v');
+  const doorS = hasAlignedDoor(gx, gy + 1, 'v');
+  const doorE = hasAlignedDoor(gx + 1, gy, 'h');
+  const doorW = hasAlignedDoor(gx - 1, gy, 'h');
+
+  const connN = hasN || doorN;
+  const connE = hasE || doorE;
+  const connS = hasS || doorS;
+  const connW = hasW || doorW;
+  const mask = (connN ? 1 : 0) | (connE ? 2 : 0) | (connS ? 4 : 0) | (connW ? 8 : 0);
 
   // 2.5D vertical split: top cap + shaded south wall facade when bottom borders open ground
-  const frontFaceH = !hasS ? 14 : 0;
+  const frontFaceH = !connS ? 14 : 0;
   const capH = s - frontFaceH;
 
   // Ground contact shadow beneath exposed south faces
-  if (!hasS) {
+  if (!connS) {
     ctx.fillStyle = 'rgba(4, 7, 15, 0.36)';
-    ctx.fillRect(x0 + (hasW ? 0 : 2), y0 + s - 1, s - (hasW ? 0 : 2) - (hasE ? 0 : 2), 5);
+    ctx.fillRect(x0 + (connW ? 0 : 2), y0 + s - 1, s - (connW ? 0 : 2) - (connE ? 0 : 2), 5);
   }
 
   const atlas = biomeWallAtlases[wallTheme];
@@ -1462,7 +1485,7 @@ export function drawModernWallTile2D(
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(tex, 0, 0, tex.width, capSrcH, x0, y0, s, capH);
 
-    if (!hasS) {
+    if (!connS) {
       const southArr = atlas.southFaceVariants;
       const southTex = southArr && southArr.length > 0 ? southArr[seed % southArr.length] : null;
       if (southTex) {
@@ -1495,7 +1518,7 @@ export function drawModernWallTile2D(
     ctx.restore();
   } else {
     drawBrickMasonryTexture(ctx, x0, y0, s, capH, pal, seed, false);
-    if (!hasS) {
+    if (!connS) {
       drawBrickMasonryTexture(ctx, x0, y0 + capH, s, frontFaceH, pal, seed + 3, true);
       ctx.fillStyle = pal.wallLipHighlight;
       ctx.fillRect(x0, y0 + capH - 2, s, 2);
@@ -1544,32 +1567,31 @@ export function drawModernWallTile2D(
 
   // Outer silhouettes & directional 2.5D bevels strictly on exposed edges
   const b = 2;
-  if (!hasN) {
-    const lx = hasW ? 0 : b;
-    const rx = hasE ? 0 : b;
+  if (!connN) {
+    const lx = connW ? 0 : b;
+    const rx = connE ? 0 : b;
     ctx.fillStyle = pal.wallTopBevel;
     ctx.fillRect(x0 + lx, y0 + b, s - lx - rx, 2.5);
     ctx.fillStyle = OUTLINE;
     ctx.fillRect(x0, y0, s, b);
   }
-  if (!hasS) {
+  if (!connS) {
     ctx.fillStyle = OUTLINE;
     ctx.fillRect(x0, y0 + s - b, s, b);
   }
-  if (!hasW) {
-    const ty = hasN ? 0 : b;
-    const by = hasS ? 0 : b;
+  if (!connW) {
+    const ty = connN ? 0 : b;
     ctx.fillStyle = pal.wallTopBevel;
     ctx.globalAlpha = 0.65;
-    ctx.fillRect(x0 + b, y0 + ty, 2, capH - ty - (hasS ? 0 : 1));
+    ctx.fillRect(x0 + b, y0 + ty, 2, capH - ty - (connS ? 0 : 1));
     ctx.globalAlpha = 1;
     ctx.fillStyle = OUTLINE;
     ctx.fillRect(x0, y0, b, s);
   }
-  if (!hasE) {
+  if (!connE) {
     ctx.fillStyle = pal.wallFrontB;
     ctx.globalAlpha = 0.55;
-    ctx.fillRect(x0 + s - b - 2, y0 + (hasN ? 0 : b), 2, s - (hasN ? 0 : b) - (hasS ? 0 : b));
+    ctx.fillRect(x0 + s - b - 2, y0 + (connN ? 0 : b), 2, s - (connN ? 0 : b) - (connS ? 0 : b));
     ctx.globalAlpha = 1;
     ctx.fillStyle = OUTLINE;
     ctx.fillRect(x0 + s - b, y0, b, s);

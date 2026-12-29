@@ -184,9 +184,9 @@ export const PRESSURE_TRAP_META: Record<ActivePressureTrapKind, TrapMeta> = {
     activeMs: 450,
     cooldownMs: 3600,
     neutralizeForBot: true,
-    destructibleByBomb: false,
+    destructibleByBomb: true,
     periodic: true,
-    counterplay: 'EMP breve: paraliza poco, silencia 2s y acelera bombas.',
+    counterplay: 'EMP breve: paraliza poco, silencia 2s y acelera bombas; una explosión la destruye.',
   },
   gravity_well: {
     kind: 'gravity_well',
@@ -258,10 +258,10 @@ export const PRESSURE_TRAP_META: Record<ActivePressureTrapKind, TrapMeta> = {
     activeMs: 3600,
     cooldownMs: 3000,
     neutralizeForBot: false,
-    destructibleByBomb: false,
+    destructibleByBomb: true,
     periodic: true,
     radiusTiles: 3.2,
-    counterplay: 'Reduce visión local temporalmente.',
+    counterplay: 'Reduce visión local temporalmente; una explosión dispersa la niebla y lo destruye.',
   },
   turret: {
     kind: 'turret',
@@ -274,10 +274,10 @@ export const PRESSURE_TRAP_META: Record<ActivePressureTrapKind, TrapMeta> = {
     activeMs: 260,
     cooldownMs: 3000,
     neutralizeForBot: true,
-    destructibleByBomb: false,
+    destructibleByBomb: true,
     directional: true,
     periodic: true,
-    counterplay: 'Dispara un pulso EMP que paraliza y empuja bombas.',
+    counterplay: 'Dispara pulso EMP; una explosión la destruye o bomba remota la desvía.',
   },
   magnet_field: {
     kind: 'magnet_field',
@@ -290,10 +290,10 @@ export const PRESSURE_TRAP_META: Record<ActivePressureTrapKind, TrapMeta> = {
     activeMs: 2400,
     cooldownMs: 1800,
     neutralizeForBot: false,
-    destructibleByBomb: false,
+    destructibleByBomb: true,
     periodic: true,
     radiusTiles: 3.1,
-    counterplay: 'Atrae bombas cercanas; no daña al jugador.',
+    counterplay: 'Atrae bombas cercanas sin dañar; destrúyelo con una explosión.',
   },
   snare_vines: {
     kind: 'snare_vines',
@@ -334,10 +334,10 @@ export const PRESSURE_TRAP_META: Record<ActivePressureTrapKind, TrapMeta> = {
     activeMs: 2800,
     cooldownMs: 2400,
     neutralizeForBot: false,
-    destructibleByBomb: false,
+    destructibleByBomb: true,
     periodic: true,
     radiusTiles: 2.4,
-    counterplay: 'Anula habilidades especiales y dash dentro del radio.',
+    counterplay: 'Anula habilidades especiales y dash dentro del radio; destrúyelo con una bomba.',
   },
   rift_portal: {
     kind: 'rift_portal',
@@ -425,7 +425,8 @@ export function getTrapDangerSet(
   traps: readonly PressureTrap[],
   floorLevel: FloorLevel = 0,
   tiles?: readonly (readonly TileType[])[],
-  shouldAvoidTrap?: (trap: PressureTrap) => boolean
+  shouldAvoidTrap?: (trap: PressureTrap) => boolean,
+  solidPropKeys?: ReadonlySet<string>
 ): Set<string> {
   const out = new Set<string>();
   for (const t of traps) {
@@ -449,9 +450,8 @@ export function getTrapDangerSet(
         for (let step = 1; step <= maxSteps; step++) {
           const tx = t.gx + dx * step;
           const ty = t.gy + dy * step;
-          if (tiles) {
-            if (tiles[ty]?.[tx] !== 0) break;
-          }
+          if (tiles && tiles[ty]?.[tx] !== 0) break;
+          if (solidPropKeys?.has(`${tx},${ty}`)) break;
           out.add(`${tx},${ty}`);
         }
       }
@@ -483,7 +483,8 @@ export function getTrapProjectileDangerSet(
   floorLevel: FloorLevel = 0,
   tiles?: readonly (readonly TileType[])[],
   shouldAvoidProjectile?: (proj: TrapProjectileLike) => boolean,
-  maxLookaheadTiles = 6
+  maxLookaheadTiles = 6,
+  solidPropKeys?: ReadonlySet<string>
 ): Set<string> {
   const out = new Set<string>();
   for (const proj of projectiles) {
@@ -510,6 +511,7 @@ export function getTrapProjectileDangerSet(
       const tx = Math.floor(cx / TILE_SIZE);
       const ty = Math.floor(cy / TILE_SIZE);
       if (tiles && tiles[ty]?.[tx] !== 0) break;
+      if (solidPropKeys?.has(`${tx},${ty}`)) break;
       out.add(`${tx},${ty}`);
     }
   }
@@ -1281,8 +1283,9 @@ export function stepTrapProjectile(params: {
   lifeMs: number;
   dtSec: number;
   tiles: readonly (readonly TileType[])[];
+  solidPropKeys?: ReadonlySet<string>;
 }): { x: number; y: number; lifeMs: number; hitWall: boolean; expired: boolean } {
-  const { x, y, vx, vy, lifeMs, dtSec, tiles } = params;
+  const { x, y, vx, vy, lifeMs, dtSec, tiles, solidPropKeys } = params;
   const nx = x + vx * dtSec;
   const ny = y + vy * dtSec;
   const nextLife = lifeMs - dtSec * 1000;
@@ -1291,7 +1294,12 @@ export function stepTrapProjectile(params: {
   const h = tiles.length;
   const w = tiles[0]?.length ?? 0;
   const hitWall =
-    gx <= 0 || gy <= 0 || gx >= w - 1 || gy >= h - 1 || tiles[gy]?.[gx] !== 0;
+    gx <= 0 ||
+    gy <= 0 ||
+    gx >= w - 1 ||
+    gy >= h - 1 ||
+    tiles[gy]?.[gx] !== 0 ||
+    Boolean(solidPropKeys?.has(`${gx},${gy}`));
   return { x: nx, y: ny, lifeMs: nextLife, hitWall, expired: nextLife <= 0 };
 }
 

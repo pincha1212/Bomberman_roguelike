@@ -774,7 +774,8 @@ export function pickBoostTrapDirection(
   gx: number,
   gy: number,
   preferredDir?: Direction | null,
-  targetTiles: readonly GridPoint[] = []
+  targetTiles: readonly GridPoint[] = [],
+  solidPropKeys?: ReadonlySet<string>
 ): Direction | null {
   const dirs: Direction[] = preferredDir
     ? [
@@ -790,7 +791,7 @@ export function pickBoostTrapDirection(
     const { dx, dy } = directionToVector(dir);
     const nx = gx + dx;
     const ny = gy + dy;
-    if (tiles[ny]?.[nx] !== TileType.EMPTY) continue;
+    if (tiles[ny]?.[nx] !== TileType.EMPTY || solidPropKeys?.has(`${nx},${ny}`)) continue;
 
     let score = dir === preferredDir ? 2 : 1;
     for (let step = 1; step <= 6; step++) {
@@ -802,7 +803,7 @@ export function pickBoostTrapDirection(
         score += Math.max(4, 10 - step);
         break;
       }
-      if (t === TileType.BLOCK) {
+      if (t === TileType.BLOCK || solidPropKeys?.has(`${tx},${ty}`)) {
         score += Math.max(1, 5 - Math.floor(step / 2));
         break;
       }

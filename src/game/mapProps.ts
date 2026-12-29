@@ -102,6 +102,8 @@ export interface MapPropDef {
   wallMountable?: boolean;
   /** Allows placement on water tiles (e.g., lily pads). */
   waterAllowed?: boolean;
+  /** Blocks entity/bomb movement and stops explosion arms like a destructible block until destroyed. */
+  solid?: boolean;
 }
 
 export interface PropRuntimeState {
@@ -272,8 +274,9 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     category: 'ruins',
     layer: 'low',
     biomes: ['stone', 'sandstone', 'obsidian'],
-    blastReaction: 'scorch',
+    blastReaction: 'shatter',
     decalOnBlast: 'scorch',
+    solid: true,
   },
   cracked_slab: {
     kind: 'cracked_slab',
@@ -319,10 +322,11 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     layer: 'low',
     biomes: ['stone', 'moss', 'ice', 'sandstone'],
     glowColor: '#fbbf24',
-    glowRadiusPx: 82,
+    glowRadiusPx: 74,
     blastReaction: 'extinguish',
     decalOnBlast: 'scorch',
     rustles: true,
+    solid: true,
   },
   brazier: {
     kind: 'brazier',
@@ -331,9 +335,10 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     layer: 'low',
     biomes: ['volcanic', 'obsidian', 'stone', 'sandstone'],
     glowColor: '#fb923c',
-    glowRadiusPx: 92,
-    blastReaction: 'scorch',
+    glowRadiusPx: 86,
+    blastReaction: 'shatter',
     decalOnBlast: 'slag_crack',
+    solid: true,
   },
   crystal: {
     kind: 'crystal',
@@ -375,6 +380,7 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     biomes: ['stone', 'moss', 'coral', 'sandstone'],
     blastReaction: 'splinter',
     decalOnBlast: 'splinters',
+    solid: true,
   },
   crate_small: {
     kind: 'crate_small',
@@ -384,6 +390,7 @@ export const MAP_PROPS_CATALOG: Record<MapPropKind, MapPropDef> = {
     biomes: ['stone', 'sandstone', 'ice', 'moss'],
     blastReaction: 'splinter',
     decalOnBlast: 'splinters',
+    solid: true,
   },
   flag_red: {
     kind: 'flag_red',
@@ -642,6 +649,32 @@ export function isMapPropKind(v: unknown): v is MapPropKind {
 
 export function getMapPropDef(kind: MapPropKind): MapPropDef {
   return MAP_PROPS_CATALOG[kind];
+}
+
+export const SOLID_PROP_KINDS: readonly MapPropKind[] = [
+  'crate_small',
+  'barrel_deco',
+  'lantern',
+  'brazier',
+  'pillar_broken',
+] as const;
+
+export function isSolidPropKind(kind: MapPropKind | undefined | null): boolean {
+  if (!kind) return false;
+  return Boolean(MAP_PROPS_CATALOG[kind]?.solid);
+}
+
+export function getSolidPropBlockedKeys(
+  states: ReadonlyMap<string, PropRuntimeState> | undefined | null
+): Set<string> {
+  const blocked = new Set<string>();
+  if (!states || states.size === 0) return blocked;
+  for (const [key, st] of states) {
+    if (st.damageState !== 'destroyed' && isSolidPropKind(st.kind)) {
+      blocked.add(key);
+    }
+  }
+  return blocked;
 }
 
 export const STEALTH_VEGETATION_KINDS: readonly MapPropKind[] = ['bush', 'fern_cluster', 'reeds'] as const;
@@ -1429,6 +1462,45 @@ export function autoDecorateMap(
     .filter((p) => MAP_PROPS_CATALOG[p.kind].layer === 'wall' && MAP_PROPS_CATALOG[p.kind].category !== 'light')
     .map((p) => ({ x: p.gx, y: p.gy }));
 
+  const solidPropKeys = new Set<string>();
+  for (const p of props) {
+    if (isSolidPropKind(p.kind)) solidPropKeys.add(`${p.gx},${p.gy}`);
+  }
+
+  const isLocalStepOpenForSolidCheck = (nx: number, ny: number): boolean => {
+    if (nx <= 0 || ny <= 0 || nx >= width - 1 || ny >= height - 1) return false;
+    if (voidMask[ny]?.[nx]) return false;
+    if (tiles[ny]?.[nx] !== 0) return false;
+    if (solidPropKeys.has(`${nx},${ny}`)) return false;
+    if (isHazardousFloorKey(floorTiles[ny]?.[nx] ?? null, platformOverlays?.[ny]?.[nx] ?? null)) return false;
+    return true;
+  };
+
+  // Ensures placing an impassable solid prop at (gx, gy) never pinches corridors or splits adjacent walkable neighbors
+  const wouldSolidPropChokeLocalPath = (gx: number, gy: number): boolean => {
+    const cardinalOpen = CARDINAL_DIRS
+      .map(([dx, dy]) => ({ x: gx + dx, y: gy + dy }))
+      .filter((pt) => isLocalStepOpenForSolidCheck(pt.x, pt.y));
+    if (cardinalOpen.length < 2) return true;
+    const start = cardinalOpen[0];
+    const visited = new Set<string>([`${start.x},${start.y}`]);
+    const queue: GridPoint[] = [start];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const [dx, dy] of CARDINAL_DIRS) {
+        const nx = cur.x + dx;
+        const ny = cur.y + dy;
+        if (nx === gx && ny === gy) continue;
+        if (Math.abs(nx - gx) > 1 || Math.abs(ny - gy) > 1) continue;
+        const k = `${nx},${ny}`;
+        if (visited.has(k) || !isLocalStepOpenForSolidCheck(nx, ny)) continue;
+        visited.add(k);
+        queue.push({ x: nx, y: ny });
+      }
+    }
+    return !cardinalOpen.every((pt) => visited.has(`${pt.x},${pt.y}`));
+  };
+
   const canPlaceAtSpacing = (list: readonly GridPoint[], gx: number, gy: number, minDist: number): boolean =>
     list.every((lp) => Math.abs(lp.x - gx) + Math.abs(lp.y - gy) >= minDist);
 
@@ -1436,7 +1508,13 @@ export function autoDecorateMap(
     if (props.length >= MAX_MAP_PROPS) return false;
     const key = `${gx},${gy}`;
     if (used.has(key)) return false;
+    if (isSolidPropKind(kind)) {
+      if (blocked.has(key) || isNearSpawn(gx, gy) || wouldSolidPropChokeLocalPath(gx, gy)) {
+        return false;
+      }
+    }
     used.add(key);
+    if (isSolidPropKind(kind)) solidPropKeys.add(key);
     props.push({
       gx,
       gy,
@@ -2091,13 +2169,17 @@ export function reactPropsToBlast(
     if (def.stealth) {
       // Stealth vegetation clears completely on first explosion to expose concealed units & open sightlines
       st.damageState = 'destroyed';
+    } else if (def.solid) {
+      // Solid destructible obstacles (crates, barrels, lamp posts, braziers, broken pillars) shatter on first direct blast
+      st.damageState = 'destroyed';
+      st.extinguishTimerMs = 0;
     } else if (def.blastReaction === 'extinguish') {
       st.damageState = 'scorched';
       st.extinguishTimerMs = 6500;
     } else if (def.blastReaction === 'burn' || def.blastReaction === 'splinter' || def.blastReaction === 'shatter') {
       st.damageState = wasIntact ? 'scorched' : 'destroyed';
-      // Fragile organic & wooden props shatter/burn cleanly on first direct hit
-      if (st.kind === 'flowers' || st.kind === 'crate_small' || st.kind === 'barrel_deco' || st.kind === 'ice_shard' || st.kind === 'snow_drift' || st.kind === 'corner_cobweb') {
+      // Fragile organic props shatter/burn cleanly on first direct hit
+      if (st.kind === 'flowers' || st.kind === 'ice_shard' || st.kind === 'snow_drift' || st.kind === 'corner_cobweb') {
         st.damageState = 'destroyed';
       }
     } else if (def.blastReaction === 'scorch') {

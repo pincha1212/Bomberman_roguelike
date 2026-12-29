@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="48" viewBox="0 0 192 48" shape-rendering="crispEdges">
+<defs>
+ <clipPath id="tile"><rect width="48" height="48"/></clipPath>
+</defs>
+<!-- Meadow -->
+<g clip-path="url(#tile)">
+ <rect width="48" height="48" fill="#397b3d"/>
+ <path fill="#438344" d="M0 4h12v5H0zM19 1h8v4h-8zM33 7h15v5H33zM3 20h9v4H3zM25 18h12v5H25zM7 34h15v5H7zM31 30h11v5H31zM21 42h7v4h-7z"/>
+ <path fill="#2e6d37" d="M13 12h6v4h-6zM39 17h7v4h-7zM15 28h5v4h-5zM2 42h7v3H2zM27 7h4v3h-4z"/>
+ <g fill="#285f32"><path d="M5 9h5v2H5zM7 7h2v6H7zM33 25h6v2h-6zM35 23h2v6h-2zM20 36h5v2h-5zM22 34h2v6h-2z"/></g>
+ <g fill="#91b45c"><path d="M8 8h2v2H8zM36 24h2v2h-2zM23 35h2v2h-2z"/></g>
+ <g fill="#d8c98a"><path d="M16 6h2v2h-2zM42 39h2v2h-2zM3 29h2v2H3z"/></g>
+ <g fill="#775b39"><path d="M27 13h2v2h-2zM11 40h2v2h-2zM44 14h2v2h-2z"/></g>
+ <path fill="#5b984b" d="M0 0h48v2H0zM0 0h2v48H0z"/>
+</g>
+<!-- Boulder -->
+<g transform="translate(48 0)">
+ <ellipse cx="24" cy="41" rx="20" ry="5" fill="#142d20" opacity=".55"/>
+ <path fill="#314b47" d="M7 29V19l7-10 9-5 10 2 9 9 3 11-4 9-9 6-16-1-8-6z"/>
+ <path fill="#748a7d" d="M9 27V19l7-8 8-4 8 2 8 8 2 9-6 8-11 4-10-3z"/>
+ <path fill="#b3c0aa" d="M9 20l7-9 8-4 8 2-7 8-8 8-8 3z"/>
+ <path fill="#87998c" d="M24 7l8 2 8 8 2 9-10-3-8-8z"/>
+ <path fill="#61786d" d="M9 27l8-3 8-8 7 7 3 9-11 8-10-3z"/>
+ <path fill="#435b55" d="M32 23l10 3-4 9-9 5-7-2z"/>
+ <path fill="#d0d0b3" d="M13 18l5-6 6-3-5 7-4 5z"/>
+ <path fill="#9eae9c" d="M12 28l6-3 4-3-3 6-5 3z"/>
+</g>
+<!-- Tree stump -->
+<g transform="translate(96 0)">
+ <ellipse cx="24" cy="42" rx="20" ry="5" fill="#142d20" opacity=".55"/>
+ <path fill="#4d2d1c" d="M8 16l5-5h22l5 6-3 22H11z"/>
+ <path fill="#8a572f" d="M11 17h27l-3 19H13z"/>
+ <path fill="#c28a4b" d="M10 16l6-5h17l6 6-5 5H15z"/>
+ <ellipse cx="24" cy="15" rx="16" ry="10" fill="#56341f"/>
+ <ellipse cx="24" cy="14" rx="13" ry="8" fill="#d0a16a"/>
+ <ellipse cx="24" cy="14" rx="9" ry="6" fill="#a97542"/>
+ <ellipse cx="24" cy="14" rx="5" ry="3" fill="#e0bd83"/>
+ <ellipse cx="24" cy="14" rx="2" ry="2" fill="#79502e"/>
+ <path fill="#58351f" d="M12 23h2v12h-2zM33 23h2v12h-2z"/>
+ <path fill="#c18a4d" d="M18 25h2v8h-2z"/>
+</g>
+<!-- Wooden crate -->
+<g transform="translate(144 0)">
+ <ellipse cx="24" cy="42" rx="20" ry="4" fill="#142d20" opacity=".5"/>
+ <rect x="4" y="3" width="40" height="41" rx="2" fill="#342116"/>
+ <rect x="7" y="6" width="34" height="34" fill="#8a4d25"/>
+ <rect x="9" y="8" width="30" height="9" fill="#bd7b3c"/>
+ <rect x="9" y="19" width="30" height="9" fill="#a86430"/>
+ <rect x="9" y="30" width="30" height="8" fill="#92552a"/>
+ <path fill="#63391f" d="M9 17h30v2H9zM9 28h30v2H9z"/>
+ <path fill="#d29a55" d="M8 7h4v32H8z"/>
+ <path fill="#6d3d20" d="M36 7h4v32h-4z"/>
+ <path fill="#e0a35b" d="M15 11h7v1h-7zM16 33h9v1h-9z"/>
+ <path fill="#6c3c21" d="M18 22h11v1H18z"/>
+ <g fill="#e5c58a"><rect x="8" y="7" width="3" height="3"/><rect x="37" y="7" width="3" height="3"/><rect x="8" y="36" width="3" height="3"/><rect x="37" y="36" width="3" height="3"/></g>
+ <g fill="#59402b"><rect x="9" y="8" width="1" height="1"/><rect x="38" y="8" width="1" height="1"/><rect x="9" y="37" width="1" height="1"/><rect x="38" y="37" width="1" height="1"/></g>
+</g>
+</svg>

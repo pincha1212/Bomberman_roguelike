@@ -22,6 +22,7 @@ import {
   computeContextualWallDecorations,
   createPropRuntimeStates,
   generateStealthVegetationPatchProps,
+  getSolidPropBlockedKeys,
   getStealthVegetationStateAt,
   pushCombatDecal,
   reactPropsToBlast,
@@ -34,11 +35,13 @@ import {
 } from '../game/mapProps';
 import type { AnyFloorTileKey } from './floorSpriteRegistry';
 import {
+  isBridgeFloorKey,
   isHazardousFloorKey,
   isLavaSurfaceKey,
   isWaterSurfaceKey,
   type OrthoTileKey,
 } from './orthogonalAutotileAtlas';
+import { isRealWallDoorway } from '../game/roomDoors';
 import { resolveEffectiveFloorTheme } from '../game/floorBiomePalette';
 import { CHARACTER_ORDER, getBotRosterExcluding, getCharacterDef } from '../game/characters';
 import { ExplosionAfterglow } from '../game/lighting';
@@ -491,8 +494,26 @@ export class GameSimulation {
   private arenaBiomeChoice: ArenaBiomeChoice = 'auto';
   private activeMapProps: MapProp[] = [];
   private propRuntimeStates = new Map<string, PropRuntimeState>();
+  private solidPropBlockedKeys = new Set<string>();
   private combatDecals: CombatDecal[] = [];
   private contextualDecorations: ContextualWallAttachment[] = [];
+
+  private getFloor0SolidPropKeys(floorLevel: FloorLevel = 0): ReadonlySet<string> | undefined {
+    return floorLevel === 0 && this.solidPropBlockedKeys.size > 0
+      ? this.solidPropBlockedKeys
+      : undefined;
+  }
+
+  private getBlockedKeysWithSolidProps(
+    base: ReadonlySet<string>,
+    floorLevel: FloorLevel = 0
+  ): ReadonlySet<string> {
+    if (floorLevel !== 0 || this.solidPropBlockedKeys.size === 0) return base;
+    if (base.size === 0) return this.solidPropBlockedKeys;
+    const merged = new Set(base);
+    for (const k of this.solidPropBlockedKeys) merged.add(k);
+    return merged;
+  }
   private activeRuleset: MatchRulesetConfig | null = null;
   private lastConfiguredRuleset: MatchRulesetConfig | null = null;
   private castleLayout: CastleCourtyardLayout | null = null;
@@ -865,6 +886,7 @@ export class GameSimulation {
     this.initialObjectiveCount = 0;
     this.activeMapProps = [];
     this.propRuntimeStates = new Map();
+    this.solidPropBlockedKeys = new Set();
     this.combatDecals = [];
     this.contextualDecorations = [];
     this.activeRuleset = null;
@@ -1473,7 +1495,7 @@ export class GameSimulation {
             vec.dx,
             vec.dy,
             3,
-            this.hazardBlockedKeys
+            this.getBlockedKeysWithSolidProps(this.hazardBlockedKeys, floorLevel)
           );
           carried.floorLevel = floorLevel;
           carried.state = 'THROWN';
@@ -1651,6 +1673,7 @@ export class GameSimulation {
     if (floorTiles[gy]?.[gx] !== TileType.EMPTY) return false;
     if (floorLevel === 0 && this.voidMask[gy]?.[gx]) return false;
     if (this.hazardBlockedKeys.has(`${gx},${gy}`)) return false;
+    if (floorLevel === 0 && this.solidPropBlockedKeys.has(`${gx},${gy}`)) return false;
     if (
       this.traps.some(
         (t) => !t.destroyed && (t.floorLevel ?? 0) === floorLevel && t.gx === gx && t.gy === gy
@@ -1810,7 +1833,7 @@ export class GameSimulation {
       maxCount: available,
       tiles: floorTiles,
       occupiedBombKeys: occupiedKeys,
-      blockedKeys: this.hazardBlockedKeys,
+      blockedKeys: this.getBlockedKeysWithSolidProps(this.hazardBlockedKeys, floorLevel),
     });
     if (placements.length === 0) return 0;
 
@@ -1969,7 +1992,7 @@ export class GameSimulation {
           vec.dx,
           vec.dy,
           bonuses.leapMaxTiles,
-          this.hazardBlockedKeys
+          this.getBlockedKeysWithSolidProps(this.hazardBlockedKeys, floorLevel)
         );
         p.isJumping = true;
         p.jumpProgress = 0;
@@ -2013,6 +2036,7 @@ export class GameSimulation {
             canOccupyTile(floorTiles, b.gx + vec.dx, b.gy + vec.dy, {
               bombs: floorBombs,
               blockedTileKeys: this.hazardBlockedKeys,
+              solidPropKeys: this.getFloor0SolidPropKeys(floorLevel),
             })
           ) {
             b.state = 'SLIDING';
@@ -2134,7 +2158,7 @@ export class GameSimulation {
             vec.dx,
             vec.dy,
             throwDist,
-            this.hazardBlockedKeys
+            this.getBlockedKeysWithSolidProps(this.hazardBlockedKeys, floorLevel)
           );
           nearestBomb.floorLevel = floorLevel;
           nearestBomb.state = 'THROWN';
@@ -2326,6 +2350,12 @@ export class GameSimulation {
 
     let generatedCtfBases: CtfBaseLayout | null = null;
     let generatedCtfLayout: CtfMapLayoutDef | null = null;
+    const usingConnectedRooms = isBattleRoyale
+      ? true
+      : arenaGen
+        ? !this.currentIsBoss && arenaGen.connectedRooms
+        : !isPvpMode && !isSurvival && !this.currentIsBoss && (level % 4 === 2 || level % 4 === 3);
+
     const generated = isCtfMode
       ? (() => {
           const ctfGen = generateCtfMap({
@@ -2342,11 +2372,7 @@ export class GameSimulation {
           level,
           isBoss: this.currentIsBoss,
           playerCount: modeDef.maxPlayers,
-          connectedRooms: isBattleRoyale
-            ? true
-            : arenaGen
-              ? !this.currentIsBoss && arenaGen.connectedRooms
-              : !isPvpMode && !isSurvival && !this.currentIsBoss && (level % 4 === 2 || level % 4 === 3),
+          connectedRooms: usingConnectedRooms,
           roomComposition: arenaGen?.roomComposition,
           wallTheme: biome.wallTheme,
         });
@@ -2714,22 +2740,7 @@ export class GameSimulation {
     }
     this.trapProjectiles = [];
     this.bushRustleAlertCooldownMs.clear();
-    // Detect doorway choke-point blocks between walls for breakable wooden room doors
     this.roomDoors.clear();
-    if (!isCtfMode && (isBr || generated.width >= 21)) {
-      for (let gy = 2; gy < generated.height - 2; gy++) {
-        for (let gx = 2; gx < generated.width - 2; gx++) {
-          if (this.tiles[gy]?.[gx] !== TileType.BLOCK) continue;
-          const wallLR = this.tiles[gy]?.[gx - 1] === TileType.WALL && this.tiles[gy]?.[gx + 1] === TileType.WALL;
-          const wallUD = this.tiles[gy - 1]?.[gx] === TileType.WALL && this.tiles[gy + 1]?.[gx] === TileType.WALL;
-          const openUD = this.tiles[gy - 1]?.[gx] === TileType.EMPTY && this.tiles[gy + 1]?.[gx] === TileType.EMPTY;
-          const openLR = this.tiles[gy]?.[gx - 1] === TileType.EMPTY && this.tiles[gy]?.[gx + 1] === TileType.EMPTY;
-          if ((wallLR && openUD) || (wallUD && openLR)) {
-            this.roomDoors.add(`${gx},${gy}`);
-          }
-        }
-      }
-    }
     this.bossTelegraphs = [];
     this.conveyorCarryStates.clear();
     this.conveyorSparkCooldownMs.clear();
@@ -2755,6 +2766,59 @@ export class GameSimulation {
     // Minecarts now appear strictly as mounts summoned with [E] while standing on rails.
     this.minecarts = [];
 
+    // Detect real wall-integrated doorways after rails and mechanics are finalized so doors only
+    // sit inside continuous room walls (never between isolated 1x1 checkerboard pillars),
+    // and keep frequency strictly minimal so doors stay rare and well separated.
+    if (!isCtfMode && (isBr || usingConnectedRooms || generated.width >= 21)) {
+      const doorBanKeys = new Set<string>(this.hazardBlockedKeys);
+      for (const sz of this.levelPlayerSpawnZones) doorBanKeys.add(`${sz.x},${sz.y}`);
+      for (const spPt of spawns) doorBanKeys.add(`${spPt.x},${spPt.y}`);
+      for (const esp of generated.enemySpawns ?? []) doorBanKeys.add(`${esp.gx},${esp.gy}`);
+      for (const it of this.items) doorBanKeys.add(`${it.gx},${it.gy}`);
+      for (const t of this.trampolines) doorBanKeys.add(`${t.gx},${t.gy}`);
+      for (const b of this.conveyors) doorBanKeys.add(`${b.gx},${b.gy}`);
+      for (const tr of this.traps) doorBanKeys.add(`${tr.gx},${tr.gy}`);
+
+      const candidates: Array<{ gx: number; gy: number; isBlock: boolean; score: number }> = [];
+      for (let gy = 2; gy < generated.height - 2; gy++) {
+        for (let gx = 2; gx < generated.width - 2; gx++) {
+          if (!isRealWallDoorway(this.tiles, gx, gy, this.voidMask)) continue;
+          const k = `${gx},${gy}`;
+          const tile = this.tiles[gy]?.[gx];
+          const isBridgeOrStairs =
+            isBridgeFloorKey(this.floorSprites[gy]?.[gx] ?? null) ||
+            isBridgeFloorKey(this.platformOverlays[gy]?.[gx] ?? null) ||
+            Boolean(this.edgeStairs[gy]?.[gx]);
+          if (isBridgeOrStairs) continue;
+          if (tile === TileType.BLOCK) {
+            candidates.push({ gx, gy, isBlock: true, score: ((gx * 73 + gy * 137 + level * 29) & 1023) });
+          } else if (tile === TileType.EMPTY && (usingConnectedRooms || isBr)) {
+            if (!this.railMap.has(k) && !doorBanKeys.has(k)) {
+              candidates.push({ gx, gy, isBlock: false, score: 2048 + ((gx * 73 + gy * 137 + level * 29) & 1023) });
+            }
+          }
+        }
+      }
+
+      candidates.sort((a, b) => a.score - b.score);
+      const maxDoors = generated.width >= 29 ? 2 : 1;
+      const minDoorSpacing = 8;
+      const chosen: Array<{ gx: number; gy: number }> = [];
+
+      for (const c of candidates) {
+        if (chosen.length >= maxDoors) break;
+        const tooClose = chosen.some(
+          (prev) => Math.abs(prev.gx - c.gx) + Math.abs(prev.gy - c.gy) < minDoorSpacing
+        );
+        if (tooClose) continue;
+        if (!c.isBlock) {
+          this.tiles[c.gy][c.gx] = TileType.BLOCK;
+        }
+        this.roomDoors.add(`${c.gx},${c.gy}`);
+        chosen.push({ gx: c.gx, gy: c.gy });
+      }
+    }
+
     // Populate contextual biome decorations (custom map props or automatic spatial pass),
     // reactive states, combat decals ring, and derived wall/corner/shoreline attachments.
     const decoBlockedCells: GridPoint[] = [];
@@ -2762,6 +2826,10 @@ export class GameSimulation {
     for (const b of this.conveyors) decoBlockedCells.push({ x: b.gx, y: b.gy });
     for (const tr of this.traps) decoBlockedCells.push({ x: tr.gx, y: tr.gy });
     for (const it of this.items) decoBlockedCells.push({ x: it.gx, y: it.gy });
+    for (const dk of this.roomDoors) {
+      const [dx, dy] = dk.split(',').map(Number);
+      if (Number.isFinite(dx) && Number.isFinite(dy)) decoBlockedCells.push({ x: dx, y: dy });
+    }
 
     if (!activeMap?.props || activeMap.props.length === 0) {
       let seedNum = level * 7919;
@@ -2811,6 +2879,7 @@ export class GameSimulation {
     }
     this.combatDecals = [];
     this.propRuntimeStates = createPropRuntimeStates(this.activeMapProps);
+    this.solidPropBlockedKeys = getSolidPropBlockedKeys(this.propRuntimeStates);
     this.contextualDecorations = computeContextualWallDecorations({
       tiles: this.tiles,
       voidMask: this.voidMask,
@@ -2837,7 +2906,7 @@ export class GameSimulation {
           { x: midX, y: midY + 1 },
         ];
         const spot = skullCandidates.find(
-          (c) => this.tiles[c.y]?.[c.x] === TileType.EMPTY
+          (c) => this.tiles[c.y]?.[c.x] === TileType.EMPTY && !this.solidPropBlockedKeys.has(`${c.x},${c.y}`)
         );
         if (spot) {
           this.items.push({
@@ -2879,6 +2948,7 @@ export class GameSimulation {
         const size = isMiniBoss ? 32 : 30;
         const hp = Math.round((isMiniBoss ? base.hp + Math.floor((level - 1) / 4) : base.hp) * (isMiniBoss ? coopMult : 1));
         const enemySpawnBlocked = new Set(reservedSpawnTiles);
+        for (const sKey of this.solidPropBlockedKeys) enemySpawnBlocked.add(sKey);
         if (!base.canFly) {
           for (const hKey of this.hazardBlockedKeys) enemySpawnBlocked.add(hKey);
         }
@@ -2944,6 +3014,7 @@ export class GameSimulation {
         const echoSize = 32;
         const echoBlocked = new Set(reservedSpawnTiles);
         for (const hKey of this.hazardBlockedKeys) echoBlocked.add(hKey);
+        for (const sKey of this.solidPropBlockedKeys) echoBlocked.add(sKey);
         const desiredGx = Math.max(1, Math.min((this.tiles[0]?.length ?? 3) - 2, echoSnap.gx));
         const desiredGy = Math.max(1, Math.min(this.tiles.length - 2, echoSnap.gy));
         const safeEchoSpawn = findSafeEntitySpawnTile(
@@ -3008,7 +3079,7 @@ export class GameSimulation {
           { x: Math.floor(generated.width / 2), y: Math.floor(generated.height / 2) },
           TILE_SIZE,
           TILE_SIZE,
-          { canFly: false, blockedTiles: this.hazardBlockedKeys }
+          { canFly: false, blockedTiles: this.getBlockedKeysWithSolidProps(this.hazardBlockedKeys, 0) }
         );
         const centerGx = bossFallback?.x ?? Math.floor(generated.width / 2);
         const centerGy = bossFallback?.y ?? Math.floor(generated.height / 2);
@@ -3376,13 +3447,23 @@ export class GameSimulation {
     this.elapsedMs += dtMs;
     this.updateFloaters(dtMs);
     if (this.propRuntimeStates.size > 0) {
+      // Rustle ONLY plants where a Bomberman, monster, boss, or loose beast is standing/moving
+      for (const p of this.players) {
+        if (p.isDead || p.isDowned || p.isJumping || (p.floorLevel ?? 0) !== 0) continue;
+        const pgx = Math.floor((p.x + p.width * 0.5) / TILE_SIZE);
+        const pgy = Math.floor((p.y + p.height * 0.5) / TILE_SIZE);
+        rustlePropsNearEntity(this.propRuntimeStates, pgx, pgy, p.dir ?? 'right');
+      }
+      for (const m of this.brLooseMounts) {
+        const mgx = Math.floor((m.x + 16) / TILE_SIZE);
+        const mgy = Math.floor((m.y + 16) / TILE_SIZE);
+        rustlePropsNearEntity(this.propRuntimeStates, mgx, mgy, m.dir ?? 'right');
+      }
       for (const e of this.enemies) {
         if (e.dying || (e.floorLevel ?? 0) !== 0) continue;
-        if (e.speed > 0) {
-          const egx = Math.floor((e.x + e.width * 0.5) / TILE_SIZE);
-          const egy = Math.floor((e.y + e.height * 0.5) / TILE_SIZE);
-          rustlePropsNearEntity(this.propRuntimeStates, egx, egy, e.dir ?? 'right');
-        }
+        const egx = Math.floor((e.x + e.width * 0.5) / TILE_SIZE);
+        const egy = Math.floor((e.y + e.height * 0.5) / TILE_SIZE);
+        rustlePropsNearEntity(this.propRuntimeStates, egx, egy, e.dir ?? 'right');
       }
       if (this.boss && !this.boss.defeated) {
         const b = this.boss;
@@ -3737,6 +3818,7 @@ export class GameSimulation {
     for (const key of this.getDangerousTileSet()) blockedSpawnTiles.add(key);
     for (const key of this.levelPlayerSpawnBlockedTiles) blockedSpawnTiles.add(key);
     for (const key of this.hazardBlockedKeys) blockedSpawnTiles.add(key);
+    for (const key of this.solidPropBlockedKeys) blockedSpawnTiles.add(key);
 
     const farEnoughFromSquad = (gx: number, gy: number): boolean =>
       livingPlayers.every((candidate) => {
@@ -3833,7 +3915,7 @@ export class GameSimulation {
         { x: Math.floor(gridW / 2), y: Math.floor(gridH / 2) },
         TILE_SIZE,
         TILE_SIZE,
-        { canFly: false, blockedTiles: this.hazardBlockedKeys }
+        { canFly: false, blockedTiles: this.getBlockedKeysWithSolidProps(this.hazardBlockedKeys, 0) }
       );
       const centerPx = (bossFallback?.x ?? Math.floor(gridW / 2)) * TILE_SIZE;
       const centerPy = (bossFallback?.y ?? Math.floor(gridH / 2)) * TILE_SIZE;
@@ -4083,9 +4165,10 @@ export class GameSimulation {
     // Autonomous 4-way cardinal follow mode behind owner (dismounted [E] or Injured state)
     const effective = this.getPlayerEffectiveMoveStats(p);
     const ownerSpeedPxPerSec = effective.speed * TILE_SIZE * 1.15;
+    const ownerFloor = (p.floorLevel ?? 0) as FloorLevel;
     stepPetFollowMovement({
       pet,
-      tiles: this.getTilesForFloorLevel((p.floorLevel ?? 0) as FloorLevel),
+      tiles: this.getTilesForFloorLevel(ownerFloor),
       ownerX: p.x,
       ownerY: p.y,
       ownerWidth: p.width,
@@ -4094,6 +4177,7 @@ export class GameSimulation {
       ownerSpeedPxPerSec,
       dtSec,
       lastOwnerTile: ownerTileEntry.prev,
+      solidPropKeys: this.getFloor0SolidPropKeys(ownerFloor),
     });
 
     // Risk Mechanic: if INJURED pet is caught in explosion or enemy contact after grace i-frames, it is LOST!
@@ -4469,7 +4553,8 @@ export class GameSimulation {
       return;
     }
 
-    const effectiveMoveDir: Direction | null = p.iceSlideDir ?? primaryDir;
+    const prevIceSlideDir = p.iceSlideDir ?? null;
+    const effectiveMoveDir: Direction | null = prevIceSlideDir ?? primaryDir;
     if (effectiveMoveDir) p.dir = effectiveMoveDir;
     p.visionAngle = stepAngleToward(p.visionAngle, directionToAngle(p.dir), dtSec * 20);
 
@@ -4519,6 +4604,7 @@ export class GameSimulation {
           ? barrierRects
           : botEnemyBlockers;
     const moveVec = effectiveMoveDir ? DIR_VECTOR[effectiveMoveDir] : { dx: 0, dy: 0 };
+    const floorSolidProps = this.getFloor0SolidPropKeys(activeFloorLevel);
     let res = movePlayerWithCornerAssist({
       tiles: movementTiles,
       x: p.x,
@@ -4535,6 +4621,7 @@ export class GameSimulation {
       barrierInsetPx: 1.5,
       blockedRects: combinedBlockedRects,
       blockedTileKeys: this.hazardBlockedKeys,
+      solidPropKeys: floorSolidProps,
     });
 
     if (!res.moved && !res.hitBomb && fallbackDir) {
@@ -4555,11 +4642,43 @@ export class GameSimulation {
         barrierInsetPx: 1.5,
         blockedRects: combinedBlockedRects,
         blockedTileKeys: this.hazardBlockedKeys,
+        solidPropKeys: floorSolidProps,
       });
       if (fbRes.moved || fbRes.hitBomb) {
         res = fbRes;
         p.dir = fallbackDir;
         p.visionAngle = stepAngleToward(p.visionAngle, directionToAngle(p.dir), dtSec * 20);
+      }
+    }
+
+    // If sliding on ice hits a wall or corner, immediately break the slide and allow steering away
+    if (prevIceSlideDir && !res.moved) {
+      p.iceSlideDir = null;
+      if (primaryDir && primaryDir !== prevIceSlideDir) {
+        const escVec = DIR_VECTOR[primaryDir];
+        const escRes = movePlayerWithCornerAssist({
+          tiles: movementTiles,
+          x: p.x,
+          y: p.y,
+          width: p.width,
+          height: p.height,
+          dx: escVec.dx,
+          dy: escVec.dy,
+          stepPx,
+          assistMarginPx,
+          bombs: activeBombs,
+          ignoreBombIds,
+          insetPx: 2,
+          barrierInsetPx: 1.5,
+          blockedRects: combinedBlockedRects,
+          blockedTileKeys: this.hazardBlockedKeys,
+          solidPropKeys: floorSolidProps,
+        });
+        if (escRes.moved || escRes.hitBomb) {
+          res = escRes;
+          p.dir = primaryDir;
+          p.visionAngle = stepAngleToward(p.visionAngle, directionToAngle(p.dir), dtSec * 20);
+        }
       }
     }
 
@@ -4583,7 +4702,19 @@ export class GameSimulation {
     const liftLerp = Math.min(1, dtSec * 14);
     const nextLiftPx = prevLiftPx + (targetLiftPx - prevLiftPx) * liftLerp;
     p.accessVisualOffsetPx = Math.abs(nextLiftPx) < 0.05 && targetLiftPx === 0 ? 0 : nextLiftPx;
-    p.isMoving = res.moved && Boolean(primaryDir);
+    p.isMoving = res.moved && Boolean(primaryDir || p.iceSlideDir);
+
+    // Always clear iceSlideDir when stopped or off ice (never hide inside if (p.isMoving))
+    if (p.iceSlideDir) {
+      const curGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
+      const curGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+      const stillOnIce = this.traps.some(
+        (tr) => !tr.destroyed && tr.kind === 'ice_slide' && areOnSameFloor(tr.floorLevel, activeFloorLevel) && tr.gx === curGx && tr.gy === curGy
+      );
+      if (!res.moved || !stillOnIce) {
+        p.iceSlideDir = null;
+      }
+    }
 
     const stepDustCd = Math.max(0, (this.playerStepDustCooldownMs.get(ownerTag) ?? 0) - dtMs);
     const cornerSparkCd = Math.max(0, (this.playerCornerSparkCooldownMs.get(ownerTag) ?? 0) - dtMs);
@@ -4617,31 +4748,7 @@ export class GameSimulation {
         if (fxFloor === 0 && this.propRuntimeStates.size > 0) {
           const stepGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
           const stepGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
-          const rustled = rustlePropsNearEntity(this.propRuntimeStates, stepGx, stepGy, p.dir);
-          // Subtle tactical leaf-ripple alert when a rival moves nearby foliage
-          if (rustled && p !== this.player && !this.player.isDead) {
-            const pCx = p.x + p.width * 0.5;
-            const pCy = p.y + p.height * 0.5;
-            const distToLocal = Math.hypot(
-              pCx - (this.player.x + this.player.width * 0.5),
-              pCy - (this.player.y + this.player.height * 0.5)
-            );
-            const cd = this.bushRustleAlertCooldownMs.get(ownerTag) ?? 0;
-            if (distToLocal <= TILE_SIZE * 7.5 && distToLocal >= TILE_SIZE * 0.8 && cd <= 0) {
-              this.bushRustleAlertCooldownMs.set(ownerTag, 900);
-              this.renderer.spawnRingPx(pCx, pCy, 'rgba(163,230,53,0.85)', 36, 0.42, fxFloor);
-            }
-          }
-        }
-      }
-      if (p.iceSlideDir) {
-        const curGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
-        const curGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
-        const stillOnIce = this.traps.some(
-          (tr) => !tr.destroyed && tr.kind === 'ice_slide' && areOnSameFloor(tr.floorLevel, fxFloor) && tr.gx === curGx && tr.gy === curGy
-        );
-        if (!res.moved || !stillOnIce) {
-          p.iceSlideDir = null;
+          rustlePropsNearEntity(this.propRuntimeStates, stepGx, stepGy, p.dir);
         }
       }
       if (res.slidCorner && cornerSparkCd <= 0) {
@@ -4676,6 +4783,7 @@ export class GameSimulation {
         canOccupyTile(movementTiles, nextGx, nextGy, {
           bombs: activeBombs,
           blockedTileKeys: this.hazardBlockedKeys,
+          solidPropKeys: this.getFloor0SolidPropKeys(activeFloorLevel),
         })
       ) {
         b.state = 'SLIDING';
@@ -4695,6 +4803,7 @@ export class GameSimulation {
   private getDangerousTileSet(floorLevel: FloorLevel = 0): Set<string> {
     const danger = new Set<string>();
     const floorTiles = this.getTilesForFloorLevel(floorLevel);
+    const solidPropKeys = this.getFloor0SolidPropKeys(floorLevel);
     for (const b of this.bombs) {
       if (!areOnSameFloor(b.floorLevel, floorLevel) || b.state === 'CARRIED') continue;
       const cells = computeBombExplosionCells(
@@ -4702,7 +4811,8 @@ export class GameSimulation {
         b.gx,
         b.gy,
         b.range,
-        b.variant ?? 'classic'
+        b.variant ?? 'classic',
+        { solidPropKeys }
       );
       for (const c of cells) danger.add(`${c.gx},${c.gy}`);
     }
@@ -4724,9 +4834,16 @@ export class GameSimulation {
         danger.add(`${fb.gx},${fb.gy}`);
       }
     }
-    const trapDangers = getTrapDangerSet(this.traps, floorLevel, floorTiles);
+    const trapDangers = getTrapDangerSet(this.traps, floorLevel, floorTiles, undefined, solidPropKeys);
     trapDangers.forEach((k) => danger.add(k));
-    const projDangers = getTrapProjectileDangerSet(this.trapProjectiles, floorLevel, floorTiles);
+    const projDangers = getTrapProjectileDangerSet(
+      this.trapProjectiles,
+      floorLevel,
+      floorTiles,
+      undefined,
+      6,
+      solidPropKeys
+    );
     projDangers.forEach((k) => danger.add(k));
     return danger;
   }
@@ -4734,6 +4851,7 @@ export class GameSimulation {
   private getBotPerceivedDangerSet(floorLevel: FloorLevel, bot: PlayerState): Set<string> {
     const danger = new Set<string>();
     const floorTiles = this.getTilesForFloorLevel(floorLevel);
+    const solidPropKeys = this.getFloor0SolidPropKeys(floorLevel);
     const botOwnerTag = bot.id || 'bot';
     for (const b of this.bombs) {
       if (!areOnSameFloor(b.floorLevel, floorLevel) || b.state === 'CARRIED') continue;
@@ -4761,7 +4879,8 @@ export class GameSimulation {
         b.gx,
         b.gy,
         b.range,
-        b.variant ?? 'classic'
+        b.variant ?? 'classic',
+        { solidPropKeys }
       );
       for (const c of cells) danger.add(`${c.gx},${c.gy}`);
     }
@@ -4805,7 +4924,7 @@ export class GameSimulation {
         friendlyFireOverride: this.activeRuleset?.friendlyFire,
       });
     };
-    const trapDangers = getTrapDangerSet(this.traps, floorLevel, floorTiles, canTrapHarmBot);
+    const trapDangers = getTrapDangerSet(this.traps, floorLevel, floorTiles, canTrapHarmBot, solidPropKeys);
     trapDangers.forEach((k) => danger.add(k));
     const projDangers = getTrapProjectileDangerSet(
       this.trapProjectiles,
@@ -4814,7 +4933,9 @@ export class GameSimulation {
       (proj) => {
         const ownerTrap = this.traps.find((t) => t.id === proj.ownerTrapId);
         return ownerTrap ? canTrapHarmBot(ownerTrap) : true;
-      }
+      },
+      6,
+      solidPropKeys
     );
     projDangers.forEach((k) => danger.add(k));
     return danger;
@@ -4999,10 +5120,12 @@ export class GameSimulation {
 
     const canStep = (tx: number, ty: number): boolean => {
       const tile = botTiles[ty]?.[tx];
+      const key = `${tx},${ty}`;
       if (
         tile !== TileType.EMPTY ||
-        enemyBlockedTiles.has(`${tx},${ty}`) ||
-        this.hazardBlockedKeys.has(`${tx},${ty}`)
+        enemyBlockedTiles.has(key) ||
+        this.hazardBlockedKeys.has(key) ||
+        (botFloorLevel === 0 && this.solidPropBlockedKeys.has(key))
       ) return false;
       const blockingBomb = botBombs.some(
         (bomb) =>
@@ -5267,7 +5390,8 @@ export class GameSimulation {
             firingX,
             firingY,
             effectiveStats.bombRange,
-            activeBombVariant
+            activeBombVariant,
+            { solidPropKeys: this.getFloor0SolidPropKeys(botFloorLevel) }
           ).some((cell) => cell.gx === hostileX && cell.gy === hostileY);
           if (!blastReachesTarget) continue;
 
@@ -6018,7 +6142,12 @@ export class GameSimulation {
       if (activeBombs < effective.maxBombs) {
         const nearBlock = dirs.some((direction) => {
           const vector = DIR_VECTOR[direction];
-          return botTiles[gy + vector.dy]?.[gx + vector.dx] === TileType.BLOCK;
+          const nx = gx + vector.dx;
+          const ny = gy + vector.dy;
+          return (
+            botTiles[ny]?.[nx] === TileType.BLOCK ||
+            (botFloorLevel === 0 && this.solidPropBlockedKeys.has(`${nx},${ny}`))
+          );
         });
         const nearDestructibleHostileTrap = this.traps.some((trap) => {
           if (trap.destroyed || (trap.floorLevel ?? 0) !== botFloorLevel) return false;
@@ -6041,7 +6170,14 @@ export class GameSimulation {
           return Math.abs(trap.gx - gx) + Math.abs(trap.gy - gy) <= 1;
         });
         const activeVariant = bot.activeBombVariant ?? 'classic';
-        const predictedBlast = computeBombExplosionCells(botTiles, gx, gy, effective.bombRange, activeVariant);
+        const predictedBlast = computeBombExplosionCells(
+          botTiles,
+          gx,
+          gy,
+          effective.bombRange,
+          activeVariant,
+          { solidPropKeys: this.getFloor0SolidPropKeys(botFloorLevel) }
+        );
         const wouldThreatenDownedAlly = downedAllies.some((ally) => {
           const ax = Math.floor((ally.x + ally.width / 2) / TILE_SIZE);
           const ay = Math.floor((ally.y + ally.height / 2) / TILE_SIZE);
@@ -6155,7 +6291,8 @@ export class GameSimulation {
           (t) => (t.floorLevel ?? 0) === botFloorLevel && t.gx === gx && t.gy === gy
         ) ||
         (botFloorLevel === 0 && Boolean(this.voidMask[gy]?.[gx])) ||
-        this.hazardBlockedKeys.has(currentKey);
+        this.hazardBlockedKeys.has(currentKey) ||
+        (botFloorLevel === 0 && this.solidPropBlockedKeys.has(currentKey));
       const deployPlan = shouldBotDeployEquippedTrap({
         trapKind: bot.equippedTrapKind,
         charges: bot.equippedTrapCharges ?? 0,
@@ -6674,7 +6811,8 @@ export class GameSimulation {
     if (
       bombTiles[gy]?.[gx] === TileType.WALL ||
       bombTiles[gy]?.[gx] === TileType.BLOCK ||
-      this.hazardBlockedKeys.has(`${gx},${gy}`)
+      this.hazardBlockedKeys.has(`${gx},${gy}`) ||
+      (floorLevel === 0 && this.solidPropBlockedKeys.has(`${gx},${gy}`))
     ) {
       return null;
     }
@@ -6917,7 +7055,8 @@ export class GameSimulation {
         const blockedByTile =
           blockedByBarrier ||
           bombTiles[leadGy]?.[leadGx] !== TileType.EMPTY ||
-          this.hazardBlockedKeys.has(`${leadGx},${leadGy}`);
+          this.hazardBlockedKeys.has(`${leadGx},${leadGy}`) ||
+          (bombFloorLevel === 0 && this.solidPropBlockedKeys.has(`${leadGx},${leadGy}`));
         const blockedByBomb = this.bombs.some(
           (other) => other.id !== b.id && (other.floorLevel ?? 0) === bombFloorLevel && other.gx === leadGx && other.gy === leadGy
         );
@@ -6969,7 +7108,7 @@ export class GameSimulation {
           tiles: floorTiles,
           otherBombs: floorBombs,
           dtSec,
-          blockedTileKeys: this.hazardBlockedKeys,
+          blockedTileKeys: this.getBlockedKeysWithSolidProps(this.hazardBlockedKeys, bombFloorLevel),
         });
         if (pushRes.moved || pushRes.carryDir !== b.conveyorCarryDir) {
           const tileChanged = pushRes.gx !== b.gx || pushRes.gy !== b.gy;
@@ -7035,7 +7174,9 @@ export class GameSimulation {
     const floorLevel = (bomb.floorLevel ?? 0) as FloorLevel;
     const explosionTiles = this.getTilesForFloorLevel(floorLevel);
     const floorBombs = this.bombs.filter((candidate) => (candidate.floorLevel ?? 0) === floorLevel);
-    const cells = computeBombExplosionCells(explosionTiles, bomb.gx, bomb.gy, effectiveRange, variant);
+    const cells = computeBombExplosionCells(explosionTiles, bomb.gx, bomb.gy, effectiveRange, variant, {
+      solidPropKeys: this.getFloor0SolidPropKeys(floorLevel),
+    });
     const expDuration = bomb.isSubMunition ? 300 : spec.explosionDurationMs;
 
     const exp: ExplosionEntity = {
@@ -7109,6 +7250,7 @@ export class GameSimulation {
 
     if (floorLevel === 0) {
       const reaction = reactPropsToBlast(this.propRuntimeStates, cells, TILE_SIZE, this.wallTheme);
+      this.solidPropBlockedKeys = getSolidPropBlockedKeys(this.propRuntimeStates);
       for (const decal of reaction.decals) {
         pushCombatDecal(this.combatDecals, decal);
       }
@@ -7160,19 +7302,27 @@ export class GameSimulation {
         if (floorLevel === 0 && cell.gx < (this.tiles[0]?.length ?? 0)) {
           this.tiles[cell.gy][cell.gx] = TileType.EMPTY;
         }
-        this.blocksBroken += 1;
+        const isRoomDoor = floorLevel === 0 && this.roomDoors.has(`${cell.gx},${cell.gy}`);
         dirtyTile = true;
         this.addScoreForPlayer(blockScorer, 20);
-        const cellTheme = this.wallThemes[cell.gy]?.[cell.gx] ?? this.wallTheme;
-        this.renderer.spawnBurstPx(
-          (cell.gx + 0.5) * TILE_SIZE,
-          (cell.gy + 0.5) * TILE_SIZE,
-          getDestructibleParticleColor(cell.gx, cell.gy, this.mapVisualSalt, cellTheme),
-          12,
-          0.95,
-          floorLevel
-        );
-        this.maybeSpawnDropFromBlock(cell.gx, cell.gy, floorLevel);
+        const cx = (cell.gx + 0.5) * TILE_SIZE;
+        const cy = (cell.gy + 0.5) * TILE_SIZE;
+        if (isRoomDoor) {
+          this.renderer.spawnBurstPx(cx, cy, '#b45309', 14, 1.05, floorLevel);
+          this.spawnFloater('¡PUERTA ABIERTA!', cx, cy - 18, '#fbbf24', floorLevel);
+        } else {
+          this.blocksBroken += 1;
+          const cellTheme = this.wallThemes[cell.gy]?.[cell.gx] ?? this.wallTheme;
+          this.renderer.spawnBurstPx(
+            cx,
+            cy,
+            getDestructibleParticleColor(cell.gx, cell.gy, this.mapVisualSalt, cellTheme),
+            12,
+            0.95,
+            floorLevel
+          );
+          this.maybeSpawnDropFromBlock(cell.gx, cell.gy, floorLevel);
+        }
       }
       if (dirtyTile) {
         changedTiles.push({ x: cell.gx, y: cell.gy });
@@ -7199,7 +7349,8 @@ export class GameSimulation {
             this.wallThemes,
             this.edgeStairs,
             this.floorTheme,
-            this.floorThemes
+            this.floorThemes,
+            this.roomDoors
           );
         }
       } else {
@@ -7209,7 +7360,15 @@ export class GameSimulation {
 
     // Cluster bomb spawns fast bouncing sub-munitions into nearby empty tiles
     if (variant === 'cluster' && !bomb.isSubMunition && bomb.owner === 'player') {
-      const targets = findClusterScatterTiles(explosionTiles, bomb.gx, bomb.gy, floorBombs, spec.clusterCount);
+      const targets = findClusterScatterTiles(
+        explosionTiles,
+        bomb.gx,
+        bomb.gy,
+        floorBombs,
+        spec.clusterCount,
+        Math.random,
+        this.getFloor0SolidPropKeys(floorLevel)
+      );
       for (let idxSub = 0; idxSub < targets.length; idxSub++) {
         const pt = targets[idxSub];
         this.bombs.push({
@@ -7377,6 +7536,7 @@ export class GameSimulation {
       if (!cellKeys.has(`${trap.gx},${trap.gy}`)) continue;
       const meta = getTrapMetaSafe(trap.kind);
       if (!meta?.destructibleByBomb) continue;
+      if (trap.kind === 'turret' && variant === 'remote') continue;
       const tcx = (trap.gx + 0.5) * TILE_SIZE;
       const tcy = (trap.gy + 0.5) * TILE_SIZE;
       if (trap.kind === 'snare_vines') {
@@ -7404,6 +7564,32 @@ export class GameSimulation {
         this.renderer.spawnBurstPx(dcx, dcy, meta.color, 18, 1.15, floorLevel);
         this.renderer.spawnRingPx(dcx, dcy, '#e879f9', 54, 0.32, floorLevel);
         this.spawnFloater('¡ERA UN CLON!', dcx, dcy - 18, '#e879f9', floorLevel);
+      } else if (
+        trap.kind === 'turret' ||
+        trap.kind === 'fog_emitter' ||
+        trap.kind === 'shock_tile' ||
+        trap.kind === 'magnet_field' ||
+        trap.kind === 'silence_field'
+      ) {
+        trap.destroyed = true;
+        trap.phase = 'cooldown';
+        trap.timerMs = 0;
+        this.renderer.spawnBurstPx(tcx, tcy, meta.color, 14, 1.0, floorLevel);
+        this.renderer.spawnRingPx(tcx, tcy, meta.color, 46, 0.28, floorLevel);
+        this.spawnFloater('¡DESTRUIDA!', tcx, tcy - 16, meta.color, floorLevel);
+        if (trap.kind === 'fog_emitter') {
+          for (const p of this.players) {
+            if (areOnSameFloor(p.floorLevel, floorLevel) && Math.hypot(p.x + p.width / 2 - tcx, p.y + p.height / 2 - tcy) <= TILE_SIZE * 3.5) {
+              p.fogDebuffMs = 0;
+            }
+          }
+        } else if (trap.kind === 'silence_field') {
+          for (const p of this.players) {
+            if (areOnSameFloor(p.floorLevel, floorLevel) && Math.hypot(p.x + p.width / 2 - tcx, p.y + p.height / 2 - tcy) <= TILE_SIZE * 3.5) {
+              p.silencedTimerMs = 0;
+            }
+          }
+        }
       }
     }
 
@@ -7414,6 +7600,7 @@ export class GameSimulation {
   private maybeSpawnDropFromBlock(gx: number, gy: number, floorLevel: FloorLevel = 0): void {
     if (this.gameMode === 'ctf4v4') return;
     if (this.hazardBlockedKeys.has(`${gx},${gy}`) || this.voidMask[gy]?.[gx]) return;
+    if (floorLevel === 0 && this.solidPropBlockedKeys.has(`${gx},${gy}`)) return;
     if (this.items.some((it) => (it.floorLevel ?? 0) === floorLevel && it.gx === gx && it.gy === gy)) return;
 
     const isBr = this.gameMode === 'battleroyale';
@@ -7729,6 +7916,7 @@ export class GameSimulation {
         for (const key of this.woodStairsBlockedKeys) minecartWalls.add(key);
         if (!e.canFly) {
           for (const key of this.hazardBlockedKeys) minecartWalls.add(key);
+          for (const key of this.solidPropBlockedKeys) minecartWalls.add(key);
         }
       }
       e.hitFlashMs = Math.max(0, e.hitFlashMs - dtMs);
@@ -7899,7 +8087,7 @@ export class GameSimulation {
             vec.dx,
             vec.dy,
             2,
-            this.hazardBlockedKeys
+            this.getBlockedKeysWithSolidProps(this.hazardBlockedKeys, enemyFloorLevel)
           );
           if (
             (dest.x !== egx || dest.y !== egy) &&
@@ -7984,7 +8172,11 @@ export class GameSimulation {
             this.getTilesForFloorLevel((e.floorLevel ?? 0) as FloorLevel),
             frontGx + vec.dx,
             frontGy + vec.dy,
-            { bombs: enemyBombs, blockedTileKeys: this.hazardBlockedKeys }
+            {
+              bombs: enemyBombs,
+              blockedTileKeys: this.hazardBlockedKeys,
+              solidPropKeys: this.getFloor0SolidPropKeys(enemyFloorLevel),
+            }
           )
         ) {
           frontBomb.state = 'SLIDING';
@@ -8208,7 +8400,9 @@ export class GameSimulation {
         if (this.tiles[gy]?.[gx] === TileType.BLOCK) {
           this.tiles[gy][gx] = TileType.EMPTY;
           smashed.push({ x: gx, y: gy });
-          this.maybeSpawnDropFromBlock(gx, gy, 0);
+          if (!this.roomDoors.has(`${gx},${gy}`)) {
+            this.maybeSpawnDropFromBlock(gx, gy, 0);
+          }
         }
       }
     }
@@ -8234,7 +8428,8 @@ export class GameSimulation {
         this.wallThemes,
         this.edgeStairs,
         this.floorTheme,
-        this.floorThemes
+        this.floorThemes,
+        this.roomDoors
       );
       if (emitFx) {
         const cellTheme = this.wallThemes[pt.y]?.[pt.x] ?? this.wallTheme;
@@ -8275,7 +8470,9 @@ export class GameSimulation {
         if (zone.breaksBlocks && this.tiles[cell.y]?.[cell.x] === TileType.BLOCK) {
           this.tiles[cell.y][cell.x] = TileType.EMPTY;
           changedTiles.push({ x: cell.x, y: cell.y });
-          this.maybeSpawnDropFromBlock(cell.x, cell.y, 0);
+          if (!this.roomDoors.has(`${cell.x},${cell.y}`)) {
+            this.maybeSpawnDropFromBlock(cell.x, cell.y, 0);
+          }
         }
       }
       if (zone.delaysBombsMs && zone.delaysBombsMs > 0) {
@@ -8319,7 +8516,8 @@ export class GameSimulation {
           this.wallThemes,
           this.edgeStairs,
           this.floorTheme,
-          this.floorThemes
+          this.floorThemes,
+          this.roomDoors
         );
       }
     }
@@ -9724,8 +9922,27 @@ export class GameSimulation {
           this.brCollapse.fallingBlocks.splice(i, 1);
           if (this.tiles[fb.gy]?.[fb.gx] !== undefined) {
             this.tiles[fb.gy][fb.gx] = TileType.WALL;
+            this.roomDoors.delete(`${fb.gx},${fb.gy}`);
             this.gridRevision += 1;
-            this.renderer.updateTerrainTile(fb.gx, fb.gy, this.tiles, this.mapVisualSalt, this.dirtTiles, this.wallTheme);
+            this.renderer.updateTerrainTile(
+              fb.gx,
+              fb.gy,
+              this.tiles,
+              this.mapVisualSalt,
+              this.dirtTiles,
+              this.wallTheme,
+              this.castleLayout,
+              this.tileRotations,
+              this.floorSprites,
+              this.floorRotations,
+              this.voidMask,
+              this.platformOverlays,
+              this.wallThemes,
+              this.edgeStairs,
+              this.floorTheme,
+              this.floorThemes,
+              this.roomDoors
+            );
             this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.12);
             for (const bp of this.players) {
               if (bp.isDead || bp.isDowned || bp.isJumping) continue;
@@ -9747,7 +9964,10 @@ export class GameSimulation {
     // 3. Periodic Airdrops (mixes standard Airdrop & Tactical Crate)
     br.nextAirdropMs -= dtMs;
     if (br.nextAirdropMs <= 0 && br.supplyDrops.filter((d) => d.kind !== 'golden_chest' && d.state !== 'opened').length < 3) {
-      const avoid = new Set<string>(br.supplyDrops.map((d) => `${d.gx},${d.gy}`));
+      const avoid = this.getBlockedKeysWithSolidProps(
+        new Set<string>(br.supplyDrops.map((d) => `${d.gx},${d.gy}`)),
+        0
+      );
       const spot = pickSafeArenaTile({ tiles: this.tiles, storm: br.storm, avoidKeys: avoid, preferCenterBias: 0.72 });
       if (spot) {
         const isTactical = Math.random() < 0.35;
@@ -9780,7 +10000,12 @@ export class GameSimulation {
         br.activeEvent.meteorCooldownMs -= dtMs;
         if (br.activeEvent.meteorCooldownMs <= 0) {
           br.activeEvent.meteorCooldownMs = BR_METEOR_INTERVAL_MS;
-          const spot = pickSafeArenaTile({ tiles: this.tiles, storm: br.storm, preferCenterBias: 0.9 });
+          const spot = pickSafeArenaTile({
+            tiles: this.tiles,
+            storm: br.storm,
+            avoidKeys: this.getFloor0SolidPropKeys(0),
+            preferCenterBias: 0.9,
+          });
           if (spot) {
             br.meteors.push({
               id: `meteor_${br.nextMeteorId++}`,
@@ -9832,7 +10057,10 @@ export class GameSimulation {
         });
 
         if (nextKind === 'golden_chest') {
-          const avoid = new Set<string>(br.supplyDrops.map((d) => `${d.gx},${d.gy}`));
+          const avoid = this.getBlockedKeysWithSolidProps(
+            new Set<string>(br.supplyDrops.map((d) => `${d.gx},${d.gy}`)),
+            0
+          );
           const spot = pickSafeArenaTile({ tiles: this.tiles, storm: br.storm, avoidKeys: avoid, preferCenterBias: 0.55 });
           if (spot) {
             br.supplyDrops.push({
@@ -9849,6 +10077,7 @@ export class GameSimulation {
           }
         } else if (nextKind === 'supply_rain') {
           const avoid = new Set<string>(br.supplyDrops.map((d) => `${d.gx},${d.gy}`));
+          for (const k of this.solidPropBlockedKeys) avoid.add(k);
           for (let k = 0; k < 3; k++) {
             const spot = pickSafeArenaTile({ tiles: this.tiles, storm: br.storm, avoidKeys: avoid, preferCenterBias: 0.8 });
             if (!spot) break;
@@ -9978,7 +10207,9 @@ export class GameSimulation {
       m.timerMs -= dtMs;
       if (m.timerMs <= 0) {
         br.meteors.splice(i, 1);
-        const cells = computeBombExplosionCells(this.tiles, m.gx, m.gy, m.blastRange, 'classic');
+        const cells = computeBombExplosionCells(this.tiles, m.gx, m.gy, m.blastRange, 'classic', {
+          solidPropKeys: this.getFloor0SolidPropKeys(0),
+        });
         this.explosions.push({
           id: `exp_meteor_${this.nextIdCounter++}`,
           owner: 'enemy',
@@ -10004,7 +10235,25 @@ export class GameSimulation {
           if (this.tiles[c.gy]?.[c.gx] === TileType.BLOCK) {
             this.tiles[c.gy][c.gx] = TileType.EMPTY;
             this.gridRevision += 1;
-            this.renderer.updateTerrainTile(c.gx, c.gy, this.tiles, this.mapVisualSalt, this.dirtTiles, this.wallTheme);
+            this.renderer.updateTerrainTile(
+              c.gx,
+              c.gy,
+              this.tiles,
+              this.mapVisualSalt,
+              this.dirtTiles,
+              this.wallTheme,
+              this.castleLayout,
+              this.tileRotations,
+              this.floorSprites,
+              this.floorRotations,
+              this.voidMask,
+              this.platformOverlays,
+              this.wallThemes,
+              this.edgeStairs,
+              this.floorTheme,
+              this.floorThemes,
+              this.roomDoors
+            );
           }
           for (const bp of alivePlayers) {
             if (bp.isDead || bp.isJumping) continue;
@@ -10065,7 +10314,11 @@ export class GameSimulation {
         const v = DIR_VECTOR[dir];
         const nx = gx + v.dx;
         const ny = gy + v.dy;
-        return this.tiles[ny]?.[nx] === TileType.EMPTY && !this.voidMask[ny]?.[nx];
+        return (
+          this.tiles[ny]?.[nx] === TileType.EMPTY &&
+          !this.voidMask[ny]?.[nx] &&
+          !this.solidPropBlockedKeys.has(`${nx},${ny}`)
+        );
       };
 
       const vCur = DIR_VECTOR[m.dir];
@@ -10075,10 +10328,11 @@ export class GameSimulation {
       const aheadGy = Math.floor((nextY + 16 + vCur.dy * 10) / TILE_SIZE);
       const blockedAhead =
         this.tiles[aheadGy]?.[aheadGx] !== TileType.EMPTY ||
-        Boolean(this.voidMask[aheadGy]?.[aheadGx]);
+        Boolean(this.voidMask[aheadGy]?.[aheadGx]) ||
+        this.solidPropBlockedKeys.has(`${aheadGx},${aheadGy}`);
       const stormAhead = Boolean(storm && isTileOutsideSafeCircle(storm, aheadGx, aheadGy));
 
-      if (blockedAhead || stormAhead || Math.random() < dtSec * 1.1) {
+      if (blockedAhead || stormAhead) {
         const validDirs = dirs.filter(canMoveTo);
         if (validDirs.length > 0) {
           let bestDir = validDirs[0];
@@ -10095,8 +10349,9 @@ export class GameSimulation {
               nearestPlayerDist = Math.min(nearestPlayerDist, Math.hypot(nx - bpx, ny - bpy));
             }
             const stormPenalty = storm && isTileOutsideSafeCircle(storm, nx, ny) ? -25 : 0;
+            const nonReverseBonus = d === OPPOSITE_DIR[m.dir] ? -0.6 : 0.6;
             const sameDirBonus = d === m.dir ? 1.2 : 0;
-            const score = nearestPlayerDist + stormPenalty + sameDirBonus + Math.random() * 0.8;
+            const score = nearestPlayerDist + stormPenalty + sameDirBonus + nonReverseBonus + Math.random() * 0.4;
             if (score > bestScore) {
               bestScore = score;
               bestDir = d;
@@ -10311,6 +10566,7 @@ export class GameSimulation {
             canOccupyRect(floorTiles, nx, ny, p.width, p.height, {
               insetPx: 2,
               blockedTileKeys: this.hazardBlockedKeys,
+              solidPropKeys: this.getFloor0SolidPropKeys(floorLevel),
               blockedRects:
                 floorLevel === 0
                   ? this.terrainBarriers.getNearbyBarrierRects(nx, ny, p.width, p.height, 8)
@@ -10362,6 +10618,7 @@ export class GameSimulation {
             canOccupyRect(floorTiles, nx, ny, e.width, e.height, {
               insetPx: 2,
               blockedTileKeys: this.hazardBlockedKeys,
+              solidPropKeys: this.getFloor0SolidPropKeys(floorLevel),
               blockedRects:
                 floorLevel === 0
                   ? this.terrainBarriers.getNearbyBarrierRects(nx, ny, e.width, e.height, 8)
@@ -10444,7 +10701,14 @@ export class GameSimulation {
               .map((e) => ({ x: Math.floor((e.x + e.width / 2) / TILE_SIZE), y: Math.floor((e.y + e.height / 2) / TILE_SIZE) }));
             for (const b of bombsOn) {
               const ownerPlayer = b.ownerPlayerId ? this.players.find((pl) => pl.id === b.ownerPlayerId) : null;
-              const launchDir = pickBoostTrapDirection(floorTiles, trap.gx, trap.gy, ownerPlayer?.dir ?? null, enemyTargets);
+              const launchDir = pickBoostTrapDirection(
+                floorTiles,
+                trap.gx,
+                trap.gy,
+                ownerPlayer?.dir ?? null,
+                enemyTargets,
+                this.getFloor0SolidPropKeys(floorLevel)
+              );
               if (launchDir) {
                 const vec = directionToVector(launchDir);
                 b.state = 'SLIDING';
@@ -10546,7 +10810,8 @@ export class GameSimulation {
           canStepTile: (nx, ny) =>
             floorTiles[ny]?.[nx] === TileType.EMPTY &&
             !(floorLevel === 0 && this.voidMask[ny]?.[nx]) &&
-            !this.hazardBlockedKeys.has(`${nx},${ny}`),
+            !this.hazardBlockedKeys.has(`${nx},${ny}`) &&
+            !(floorLevel === 0 && this.solidPropBlockedKeys.has(`${nx},${ny}`)),
           canCrossEdge: (cgx, cgy, dir) =>
             floorLevel !== 0 || this.terrainBarriers.canCrossEdge(cgx, cgy, dir),
         });
@@ -10572,7 +10837,7 @@ export class GameSimulation {
       // Instant sliding tile: ice_slide
       if (trap.kind === 'ice_slide') {
         for (const p of playersOn) {
-          if (!p.iceSlideDir) p.iceSlideDir = p.dir;
+          if (!p.iceSlideDir && p.isMoving) p.iceSlideDir = p.dir;
         }
         for (const b of bombsOn) {
           const ownerPlayer = b.ownerPlayerId
@@ -10708,6 +10973,7 @@ export class GameSimulation {
                 bombs: floorBombs,
                 ignoreBombIds,
                 blockedTileKeys: this.hazardBlockedKeys,
+                solidPropKeys: this.getFloor0SolidPropKeys(floorLevel),
               });
               if (canMove && !inVoid && !dangerSet.has(`${ngX},${ngY}`) && safeFromStorm) {
                 p.x = nx;
@@ -10723,6 +10989,7 @@ export class GameSimulation {
               const canMove = canOccupyRect(floorTiles, nx, ny, e.width, e.height, {
                 bombs: floorBombs,
                 blockedTileKeys: this.hazardBlockedKeys,
+                solidPropKeys: this.getFloor0SolidPropKeys(floorLevel),
               });
               if (canMove && !inVoid) {
                 e.x = nx;
@@ -11006,6 +11273,7 @@ export class GameSimulation {
               bombs: floorBombs,
               ignoreBombIds,
               blockedTileKeys: this.hazardBlockedKeys,
+              solidPropKeys: this.getFloor0SolidPropKeys(floorLevel),
             });
             if (canMove && !inVoid && !barrierBlocked) {
               p.x = nx;
@@ -11030,6 +11298,7 @@ export class GameSimulation {
               canOccupyRect(floorTiles, nx, ny, e.width, e.height, {
                 bombs: floorBombs,
                 blockedTileKeys: this.hazardBlockedKeys,
+                solidPropKeys: this.getFloor0SolidPropKeys(floorLevel),
               })
             ) {
               e.x = nx;
@@ -11048,6 +11317,7 @@ export class GameSimulation {
               canStepTile: (tx, ty) =>
                 floorTiles[ty]?.[tx] === TileType.EMPTY &&
                 !this.hazardBlockedKeys.has(`${tx},${ty}`) &&
+                !(floorLevel === 0 && this.solidPropBlockedKeys.has(`${tx},${ty}`)) &&
                 !(floorLevel === 0 && this.voidMask[ty]?.[tx]) &&
                 !floorBombs.some(
                   (o) =>
@@ -11080,6 +11350,7 @@ export class GameSimulation {
               canStepTile: (tx, ty) =>
                 floorTiles[ty]?.[tx] === TileType.EMPTY &&
                 !this.hazardBlockedKeys.has(`${tx},${ty}`) &&
+                !(floorLevel === 0 && this.solidPropBlockedKeys.has(`${tx},${ty}`)) &&
                 !(floorLevel === 0 && this.voidMask[ty]?.[tx]) &&
                 !magFloorBombs.some(
                   (o) =>
@@ -11133,6 +11404,7 @@ export class GameSimulation {
           lifeMs: proj.lifeMs,
           dtSec,
           tiles: floorTiles,
+          solidPropKeys: this.getFloor0SolidPropKeys(floorLevel),
         });
         if (step.hitWall || step.expired) {
           if (step.hitWall) {
@@ -11256,7 +11528,7 @@ export class GameSimulation {
       geyser.gx,
       geyser.gy,
       Math.random,
-      this.hazardBlockedKeys
+      this.getBlockedKeysWithSolidProps(this.hazardBlockedKeys, floorLevel)
     );
 
     if (!dest) {
@@ -11425,7 +11697,7 @@ export class GameSimulation {
               dirVec.dx,
               dirVec.dy,
               3,
-              this.hazardBlockedKeys
+              this.getBlockedKeysWithSolidProps(this.hazardBlockedKeys, floorLevel)
             );
             bp.isJumping = true;
             bp.jumpProgress = 0;
@@ -11460,7 +11732,7 @@ export class GameSimulation {
               pVec.dx,
               pVec.dy,
               3,
-              this.hazardBlockedKeys
+              this.getBlockedKeysWithSolidProps(this.hazardBlockedKeys, floorLevel)
             );
             enemy.isJumping = true;
             enemy.jumpProgress = 0;

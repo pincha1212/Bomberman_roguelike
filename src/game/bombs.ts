@@ -347,11 +347,13 @@ export function computeBombExplosionCells(
   originGx: number,
   originGy: number,
   range: number,
-  variant: BombVariantId = 'classic'
+  variant: BombVariantId = 'classic',
+  options: { solidPropKeys?: ReadonlySet<string> } = {}
 ): ExplosionCell[] {
   const height = tiles.length;
   const width = tiles[0]?.length ?? 0;
   const spec = BOMB_VARIANTS[variant] ?? BOMB_VARIANTS.classic;
+  const solidPropKeys = options.solidPropKeys;
   const cells: ExplosionCell[] = [{ gx: originGx, gy: originGy, isCenter: true }];
   const seen = new Set<string>([`${originGx},${originGy}`]);
 
@@ -363,7 +365,7 @@ export function computeBombExplosionCells(
   };
 
   if (spec.cryoNova) {
-    // 3x3 Cryo Nova around center (stops at solid WALL, hits soft BLOCKs on perimeter)
+    // 3x3 Cryo Nova around center (stops at solid WALL, hits soft BLOCKs/solid props on perimeter)
     for (let dy = -1; dy <= 1; dy++) {
       for (let dx = -1; dx <= 1; dx++) {
         if (dx === 0 && dy === 0) continue;
@@ -400,7 +402,8 @@ export function computeBombExplosionCells(
       const cell: ExplosionCell = { gx, gy, isCenter: false, dir, isTip: false };
       armCells.push(cell);
 
-      if (tile === TileType.BLOCK) {
+      const isSolidProp = Boolean(solidPropKeys?.has(`${gx},${gy}`));
+      if (tile === TileType.BLOCK || isSolidProp) {
         if (blocksPierced < spec.pierceBlocks) {
           blocksPierced += 1;
           continue;
@@ -425,7 +428,8 @@ export function findClusterScatterTiles(
   originGy: number,
   bombs: BombEntity[],
   count = 4,
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  solidPropKeys?: ReadonlySet<string>
 ): GridPoint[] {
   const height = tiles.length;
   const width = tiles[0]?.length ?? 0;
@@ -458,7 +462,7 @@ export function findClusterScatterTiles(
     const gy = originGy + oy;
     if (gx <= 0 || gy <= 0 || gx >= width - 1 || gy >= height - 1) continue;
     if (tiles[gy]?.[gx] !== TileType.EMPTY) continue;
-    if (occupied.has(`${gx},${gy}`)) continue;
+    if (occupied.has(`${gx},${gy}`) || solidPropKeys?.has(`${gx},${gy}`)) continue;
     const dist = Math.abs(ox) + Math.abs(oy);
     if (dist === 2 || dist === 3) {
       primary.push({ x: gx, y: gy });

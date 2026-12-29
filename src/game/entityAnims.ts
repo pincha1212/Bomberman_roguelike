@@ -480,18 +480,17 @@ export function computeBeastAnimFrame(params: {
       offsetY: -bounce * (isDashing ? 4.2 : 2.8),
       scaleX: 1 + (1 - bounce) * (isDashing ? 0.09 : 0.05),
       scaleY: 1 - (1 - bounce) * (isDashing ? 0.07 : 0.04),
-      rotRad: sideLean * (isDashing ? 0.095 : 0.045) + strideWave * (sideLean === 0 ? 0.035 : 0.025),
+      rotRad: sideLean * (isDashing ? 0.085 : 0.035) + strideWave * (sideLean === 0 ? 0.014 : 0.012),
     };
   }
 
-  // Living idle animation: subtle breathing cycle + gentle tail/head shift
-  const breath = Math.sin(timeMs * 0.0055);
-  const idleFrame = Math.floor(timeMs / 950) % 4 === 2 ? 1 : 0;
+  // Calm idle animation: steady stance on frame 0 with gentle breathing (no wandering leg/facing flips)
+  const breath = Math.sin(timeMs * 0.005);
   return {
-    frameIndex: idleFrame,
-    offsetY: breath * 0.65,
-    scaleX: 1 + breath * 0.022,
-    scaleY: 1 - breath * 0.024,
+    frameIndex: 0,
+    offsetY: breath * 0.5,
+    scaleX: 1 + breath * 0.018,
+    scaleY: 1 - breath * 0.02,
     rotRad: 0,
   };
 }

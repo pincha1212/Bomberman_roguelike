@@ -5,6 +5,7 @@ import {
   buildCollapseRingTiles,
   canBossOccupyRect,
   canBossWalkDirect,
+  canOccupyRect,
   chooseEnemyDirection,
   computeExplosionCells,
   doesRectOverlapTile,
@@ -1365,4 +1366,41 @@ test('doesRectOverlapTile keeps escape paths open while inside bomb tile and mak
   });
   assert.equal(fleeUpAfterExit.moved, true);
   assert.ok(fleeUpAfterExit.y < partialY);
+});
+
+test('solidPropKeys block grounded movement and spawns while flyers pass over them', () => {
+  const grid = makeOpenGrid(9);
+  const solidProps = new Set(['4,4']);
+
+  const groundedMove = movePlayerWithCornerAssist({
+    tiles: grid,
+    x: 2 * TILE_SIZE + 9,
+    y: 4 * TILE_SIZE + 9,
+    width: 30,
+    height: 30,
+    dx: 1,
+    dy: 0,
+    stepPx: 140,
+    assistMarginPx: 6,
+    bombs: [],
+    ignoreBombIds: new Set(),
+    solidPropKeys: solidProps,
+  });
+  assert.ok(groundedMove.x + 30 <= 4 * TILE_SIZE + 2, 'Grounded entity cannot enter solid prop tile (4,4)');
+
+  assert.equal(
+    canOccupyRect(grid, 4 * TILE_SIZE + 9, 4 * TILE_SIZE + 9, 30, 30, {
+      canFly: false,
+      solidPropKeys: solidProps,
+    }),
+    false
+  );
+  assert.equal(
+    canOccupyRect(grid, 4 * TILE_SIZE + 9, 4 * TILE_SIZE + 9, 30, 30, {
+      canFly: true,
+      solidPropKeys: solidProps,
+    }),
+    true,
+    'Flying entity passes overhead solid prop tile'
+  );
 });

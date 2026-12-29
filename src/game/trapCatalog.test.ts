@@ -596,4 +596,39 @@ test('resolveCardinalBombAttractionStep routes strictly vertically/horizontally 
   assert.equal(blocked.active, false);
 });
 
+test('tactical apparatus traps are destructible by bombs and solid props block turret sightlines', () => {
+  for (const kind of [
+    'turret',
+    'fog_emitter',
+    'shock_tile',
+    'magnet_field',
+    'silence_field',
+    'snare_vines',
+    'decoy_clone',
+  ] as const) {
+    assert.equal(
+      PRESSURE_TRAP_META[kind].destructibleByBomb,
+      true,
+      `Expected ${kind} to be destructible by bombs`
+    );
+  }
+
+  const tiles = makeOpenGrid(10, 7);
+  const turret: PressureTrap = {
+    id: 'tur-prop-los',
+    floorLevel: 0,
+    gx: 2,
+    gy: 3,
+    dir: 'right',
+    kind: 'turret',
+    phase: 'warning',
+    timerMs: 400,
+  };
+  const danger = getTrapDangerSet([turret], 0, tiles, undefined, new Set(['5,3']));
+  assert.equal(danger.has('3,3'), true);
+  assert.equal(danger.has('4,3'), true);
+  assert.equal(danger.has('5,3'), false);
+  assert.equal(danger.has('6,3'), false);
+});
+
 

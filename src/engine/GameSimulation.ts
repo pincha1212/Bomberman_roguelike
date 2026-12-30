@@ -255,6 +255,7 @@ import {
   ESCORT_DEFENDER_FINAL_STRETCH_EXTRA_MS,
   ESCORT_DEFENDER_RESPAWN_DELAY_MS,
   ESCORT_KING_MAX_HP,
+  ESCORT_KING_SPEED,
   ESCORT_RESPAWN_DELAY_MS,
   ESCORT_RESPAWN_INVULN_MS,
   ESCORT_TRANSITION_MS,
@@ -3058,10 +3059,11 @@ export class GameSimulation {
         if (isKing && this.escortKing) {
           bp.maxHealth = ESCORT_KING_MAX_HP;
           bp.health = ESCORT_KING_MAX_HP;
-          bp.hasShield = true;
+          bp.hasShield = false;
+          bp.speed = Math.min(bp.speed, ESCORT_KING_SPEED);
           bp.bombRange = Math.min(7, bp.bombRange + 1);
           bp.isInvincible = true;
-          bp.invincibleTimerMs = 2000;
+          bp.invincibleTimerMs = 900;
           this.escortKing.hp = ESCORT_KING_MAX_HP;
           this.escortKing.alive = true;
         } else {
@@ -5081,6 +5083,9 @@ export class GameSimulation {
     }
     if ((p.crumbleSlowTimerMs ?? 0) > 0) {
       speed = Math.max(1.2, +(speed * 0.5).toFixed(2));
+    }
+    if (this.gameMode === 'escort4v4' && this.escortAct === 5 && p.isEscortKing) {
+      speed = Math.min(speed, ESCORT_KING_SPEED);
     }
     return {
       ...base,
@@ -8956,7 +8961,10 @@ export class GameSimulation {
       }
       const pgx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
       const pgy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
-      if (cellKeys.has(`${pgx},${pgy}`)) {
+      const touchedBlast = bp.isEscortKing
+        ? this.isRectTouchingCells(bp.x + 8, bp.y + 8, bp.width - 16, bp.height - 16, cellKeys)
+        : cellKeys.has(`${pgx},${pgy}`);
+      if (touchedBlast) {
         const hitKey = `player:${bp.id ?? 'p1'}`;
         if (!hits.has(hitKey)) {
           hits.add(hitKey);
@@ -10763,8 +10771,8 @@ export class GameSimulation {
       this.spawnFloater(`¡EL REY ♥${p.health}/${p.maxHealth}!`, p.x + p.width / 2, p.y - 18, '#fbbf24');
     }
     p.isInvincible = true;
-    p.invincibleTimerMs = 1250;
-    p.hitFlashMs = 240;
+    p.invincibleTimerMs = p.isEscortKing ? 600 : 1250;
+    p.hitFlashMs = p.isEscortKing ? 280 : 240;
     this.hitstopMs = 55;
     this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.58);
     this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, '#f87171', 18, 1.1);

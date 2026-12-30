@@ -8,6 +8,7 @@ import {
   ESCORT_CARAVAN_MAX_HP,
   ESCORT_CARAVAN_STALL_MS,
   ESCORT_KING_MAX_HP,
+  ESCORT_KING_SPEED,
   ESCORT_RAIL_ACT_TIME_MS,
   ESCORT_SWITCH_ACTIVATE_MS,
   generateEscortActMap,
@@ -22,6 +23,7 @@ import {
   type EscortBotPlannerInput,
   type EscortWarStatEntry,
 } from './escort';
+import { CTF_CLASSES } from './ctf';
 import { TILE_SIZE, TileType, type EscortActNumber, type PlayerState } from './types';
 
 function makeActor(
@@ -663,4 +665,18 @@ test('Act V stays sealed by destructible crates and hides the Miner King until d
     assert.equal(d.preferBombBlocks, true, `attacker ${id} must breach crates while searching`);
   }
 });
+
+test('Act V arena is larger than Act IV and King speed matches Sentinels', () => {
+  const map4 = generateEscortActMap({ act: 4, seed: 'size-act4' });
+  const map5 = generateEscortActMap({ act: 5, seed: 'size-act5' });
+  const w4 = map4.tiles[0].length;
+  const h4 = map4.tiles.length;
+  const w5 = map5.tiles[0].length;
+  const h5 = map5.tiles.length;
+
+  assert.ok(w5 >= 31 && h5 >= 19, `expected Act V board >= 31x19, got ${w5}x${h5}`);
+  assert.ok(w5 > w4 && h5 > h4, `expected Act V (${w5}x${h5}) larger than Act IV (${w4}x${h4})`);
+  assert.equal(ESCORT_KING_SPEED, CTF_CLASSES.sentinel.speed);
+});
+
 

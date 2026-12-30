@@ -36,9 +36,10 @@ export const ESCORT_CARAVAN_BASE_SPEED_PX = 28;
 export const ESCORT_SWITCH_ACTIVATE_MS = 4500;
 export const ESCORT_SWITCH_RADIUS_TILES = 1.6;
 export const ESCORT_KING_MAX_HP = 4;
+export const ESCORT_KING_SPEED = 2.35;
 export const ESCORT_RAIL_ACT_TIME_MS = 145_000;
 export const ESCORT_ACT4_TIME_MS = 65_000;
-export const ESCORT_ACT5_TIME_MS = 70_000;
+export const ESCORT_ACT5_TIME_MS = 90_000;
 
 export interface EscortActDef {
   act: EscortActNumber;
@@ -114,8 +115,8 @@ export const ESCORT_ACT_DEFS: Record<EscortActNumber, EscortActDef> = {
     escortObjective: 'Protegé o eliminá al Rey. El Rey no reaparece.',
     defenderObjective: 'Protegé o eliminá al Rey. El Rey no reaparece.',
     durationMs: ESCORT_ACT5_TIME_MS,
-    width: 23,
-    height: 15,
+    width: 31,
+    height: 19,
     wallTheme: 'obsidian',
     hasCaravan: false,
     hasSwitch: false,
@@ -562,18 +563,18 @@ export function generateEscortActMap(params: {
       { x: cx, y: height - 4 }
     );
   } else {
-    // Act V: El Rey Minero — Dense destructible crate labyrinth hiding the King & subjects!
+    // Act V: El Rey Minero — Expanded 31x19 crate labyrinth hiding the King & subjects!
     alphaSpawns = [
-      { x: 2, y: midY - 2 },
-      { x: 2, y: midY + 2 },
-      { x: 3, y: midY - 1 },
-      { x: 3, y: midY + 1 },
+      { x: 2, y: midY - 3 },
+      { x: 2, y: midY + 3 },
+      { x: 4, y: midY - 1 },
+      { x: 4, y: midY + 1 },
     ];
     betaSpawns = [
-      { x: width - 3, y: midY - 2 },
-      { x: width - 3, y: midY + 2 },
-      { x: width - 4, y: midY - 1 },
-      { x: width - 4, y: midY + 1 },
+      { x: width - 3, y: midY - 3 },
+      { x: width - 3, y: midY + 3 },
+      { x: width - 5, y: midY - 1 },
+      { x: width - 5, y: midY + 1 },
     ];
     // Carve comfortable interior pockets around both squads so nobody spawns trapped or forced into corners
     for (const sp of [...alphaSpawns, ...betaSpawns]) {
@@ -583,37 +584,43 @@ export function generateEscortActMap(params: {
     }
     const cx = Math.floor(width / 2);
     // Open symmetric interior ambush chambers inside each half (sealed from the middle!)
-    for (let y = midY - 2; y <= midY + 2; y++) {
-      for (let x = 2; x <= 4; x++) reserve(x, y);
-      for (let x = width - 5; x <= width - 3; x++) reserve(x, y);
+    for (let y = midY - 3; y <= midY + 3; y++) {
+      for (let x = 2; x <= 5; x++) reserve(x, y);
+      for (let x = width - 6; x <= width - 3; x++) reserve(x, y);
     }
 
-    // Symmetrical stone bastion pillars framing corridors
+    // Symmetrical obsidian bastion pillars framing wider corridors across the 31x19 citadel
     const thronePillars: Array<[number, number]> = [
-      [cx - 4, 3], [cx + 4, 3],
-      [cx - 4, height - 4], [cx + 4, height - 4],
-      [cx - 2, midY - 2], [cx + 2, midY - 2],
-      [cx - 2, midY + 2], [cx + 2, midY + 2],
+      [cx - 8, 3], [cx + 8, 3],
+      [cx - 8, height - 4], [cx + 8, height - 4],
+      [cx - 5, 5], [cx + 5, 5],
+      [cx - 5, height - 6], [cx + 5, height - 6],
+      [cx - 4, midY], [cx + 4, midY],
+      [cx - 2, midY - 3], [cx + 2, midY - 3],
+      [cx - 2, midY + 3], [cx + 2, midY + 3],
+      [cx, 3], [cx, height - 4],
       [cx, midY],
     ];
     for (const [px, py] of thronePillars) setWall(px, py);
 
     // Dense sealing wall of destructible crates dividing both halves (no free open corridor!)
     for (let y = 1; y <= height - 2; y++) {
-      for (let x = 5; x <= width - 6; x++) {
+      for (let x = 6; x <= width - 7; x++) {
         if (tiles[y][x] !== TileType.EMPTY || reservedOpen.has(`${x},${y}`)) continue;
-        // Solid double barrier columns right down the center guarantee attackers must bomb through
+        // Solid triple barrier columns right down the center guarantee attackers must bomb through
         const isCenterSeal = Math.abs(x - cx) <= 2;
-        if (isCenterSeal || rng() < 0.78) {
+        if (isCenterSeal || rng() < 0.76) {
           setBlock(x, y);
         }
       }
     }
     mageSpawnPoints.push(
-      { x: cx - 5, y: 2 },
-      { x: cx + 5, y: 2 },
-      { x: cx - 5, y: height - 3 },
-      { x: cx + 5, y: height - 3 }
+      { x: cx - 7, y: 2 },
+      { x: cx + 7, y: 2 },
+      { x: cx - 7, y: height - 3 },
+      { x: cx + 7, y: height - 3 },
+      { x: cx, y: 5 },
+      { x: cx, y: height - 6 }
     );
   }
 
@@ -1628,15 +1635,23 @@ export function resolveEscortSquadDirectives(input: EscortBotPlannerInput): Map<
           // Attacking team does NOT know where the King is hiding!
           // Spread out and breach destructible crates across rotating sectors to uncover the ambush.
           const waveShift = Math.floor(actElapsedMs / 6500);
-          const scanRows = [2, midY - 2, midY, midY + 2, mapHeight - 3];
+          const scanRows = [
+            2,
+            Math.max(3, midY - 4),
+            midY - 2,
+            midY,
+            midY + 2,
+            Math.min(mapHeight - 4, midY + 4),
+            mapHeight - 3,
+          ];
           const midX = Math.floor(mapWidth / 2);
           for (let i = 0; i < aliveBots.length; i++) {
             const b = aliveBots[i];
             if (!b.id) continue;
-            const row = scanRows[(i + waveShift) % scanRows.length];
+            const row = scanRows[(i * 2 + waveShift) % scanRows.length];
             const advanceX = Math.min(
-              mapWidth - 4,
-              Math.max(3, midX + ((i % 2 === 0 ? 1 : -1) * (2 + (waveShift % 3))))
+              mapWidth - 5,
+              Math.max(4, midX + ((i % 2 === 0 ? 1 : -1) * (3 + (waveShift % 4))))
             );
             setDir(b.id, {
               role: 'king_hunter',

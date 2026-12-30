@@ -2028,22 +2028,51 @@ export class CanvasGameRenderer {
       });
     }
 
-    // 3a.25 Ground-level, wall-mounted, & standing low biome props (rendered below bombs, enemies, bosses & darkness visor)
-    if (mapProps.length > 0) {
-      const propOpts = {
-        runtimeStates: propRuntimeStates,
-        forceBlastPreview,
-        wallTheme,
-        wallThemes,
-        floorTheme,
-        floorThemes,
-      };
+    const propOpts =
+      mapProps.length > 0
+        ? {
+            runtimeStates: propRuntimeStates,
+            forceBlastPreview,
+            wallTheme,
+            wallThemes,
+            floorTheme,
+            floorThemes,
+          }
+        : null;
+
+    // 3a.25 Ground-level & wall-mounted biome props (under rails & standing objects)
+    if (propOpts) {
       drawMapProps2D(ctx, mapProps, 'ground', animTimeMs, accessMask, gridW, propOpts);
       drawMapProps2D(ctx, mapProps, 'wall', animTimeMs, accessMask, gridW, propOpts);
-      drawMapProps2D(ctx, mapProps, 'low', animTimeMs, accessMask, gridW, propOpts);
     }
 
-    // 3a.26 Standing stable fences, gate-post lanterns, troughs, hay bales, tool racks & saddle stands
+    // 3a.3 Ground rails & pass-under lanes sit flush on the floor, beneath destructible blocks & standing props
+    if (rails.length > 0) {
+      drawGroundRailPass2D(ctx, rails, animTimeMs, Boolean(castleLayout), accessMask, gridW);
+      const redrawnRailBlocks = new Set<string>();
+      for (const rail of rails) {
+        for (const by of [rail.gy, rail.gy + 1]) {
+          const bx = rail.gx;
+          if (by < 0 || by >= gridH) continue;
+          const bKey = `${bx},${by}`;
+          if (redrawnRailBlocks.has(bKey)) continue;
+          if (accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, bx, by)) continue;
+          if (tiles[by]?.[bx] === TileType.BLOCK && !roomDoors?.has(bKey)) {
+            redrawnRailBlocks.add(bKey);
+            const cellTheme = wallThemes?.[by]?.[bx] ?? wallTheme;
+            drawAtTileRotation2D(ctx, bx * TILE_SIZE, by * TILE_SIZE, tileRotations?.[by]?.[bx] ?? 0, (px, py) => {
+              if (castleLayout) drawCastleBlockTile2D(ctx, px, py, bx, by, mapSalt);
+              else drawBlockTile2D(ctx, px, py, CLASSIC_ARENA_PALETTE, bx, by, mapSalt, cellTheme);
+            });
+          }
+        }
+      }
+    }
+
+    // 3a.35 Standing low biome props & stable props render above ground rails
+    if (propOpts) {
+      drawMapProps2D(ctx, mapProps, 'low', animTimeMs, accessMask, gridW, propOpts);
+    }
     if (stables && stables.length > 0) {
       drawStablesLayer2D(ctx, stables, 'low', {
         runtimeStates: stablePropStates,
@@ -2058,7 +2087,7 @@ export class CanvasGameRenderer {
       });
     }
 
-    // 3a.3 CTF 4v4 Team Base Pedestals & Zones
+    // 3a.4 CTF 4v4 Team Base Pedestals & Zones
     if (ctf && phase !== 'title') {
       const drawBasePad = (gx: number, gy: number, team: 'alpha' | 'beta') => {
         const cx = (gx + 0.5) * TILE_SIZE;
@@ -2089,7 +2118,7 @@ export class CanvasGameRenderer {
       drawBasePad(ctf.bases.beta.x, ctf.bases.beta.y, 'beta');
     }
 
-    // 3a.4 Escolta 4v4 ground objectives (Act II switch pad, caravan aura)
+    // 3a.5 Escolta 4v4 ground objectives (Act II switch pad, caravan aura)
     if (escort && phase !== 'title') {
       if (escort.checkpointSwitch) {
         drawEscortSwitchPad2D(ctx, escort.checkpointSwitch, escort.route, animTimeMs);
@@ -2099,10 +2128,7 @@ export class CanvasGameRenderer {
       }
     }
 
-    // 3b. Ground rails, pass-under lanes, conveyor belts, pressure traps, and Trampolines (culled in standby zones)
-    if (rails.length > 0) {
-      drawGroundRailPass2D(ctx, rails, animTimeMs, Boolean(castleLayout), accessMask, gridW);
-    }
+    // 3b. Conveyor belts, room doors, pressure traps, and Trampolines (culled in standby zones)
     for (const belt of conveyors) {
       if (accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, belt.gx, belt.gy)) continue;
       drawConveyorBelt2D(ctx, belt, animTimeMs, Boolean(castleLayout));
@@ -3311,20 +3337,28 @@ export class CanvasGameRenderer {
             isEscortKingActor &&
             Boolean(escort?.king) &&
             (escort!.king!.team === input.player.team || Boolean(escort?.kingDiscovered));
+          const kingBlinkedOut = Boolean(
+            bp.isInvincible &&
+              !bp.isDashing &&
+              !bp.isJumping &&
+              !bp.isDowned &&
+              Math.floor(animTimeMs / 75) % 2 === 1
+          );
           if (kingVisibleAsRoyal && escort?.king) {
+            const kcx = bp.x + bp.width * 0.5;
+            const kfoot = bp.y + bp.height;
+            ctx.save();
+            ctx.translate(kcx, kfoot);
+            ctx.scale(1.07, 1.07);
+            ctx.translate(-kcx, -kfoot);
             drawEscortKingBack2D(
               ctx,
               bp,
               escort.king.team,
               escort.actElapsedMs ?? 9999,
-              animTimeMs
+              animTimeMs,
+              kingBlinkedOut
             );
-            const kcx = bp.x + bp.width * 0.5;
-            const kfoot = bp.y + bp.height;
-            ctx.save();
-            ctx.translate(kcx, kfoot);
-            ctx.scale(1.14, 1.14);
-            ctx.translate(-kcx, -kfoot);
           }
 
           if (showLoosePet && bp.pet && bp.pet.y < bp.y) {
@@ -3338,6 +3372,15 @@ export class CanvasGameRenderer {
           }
 
           if (kingVisibleAsRoyal && escort?.king) {
+            drawEscortKingOverlay2D(
+              ctx,
+              bp,
+              escort.king.team,
+              escort.king.hp,
+              escort.king.maxHp,
+              animTimeMs,
+              kingBlinkedOut
+            );
             ctx.restore();
           }
 
@@ -3377,10 +3420,6 @@ export class CanvasGameRenderer {
                 carriedTeam === 'alpha' ? 0.4 : 2.1
               );
             }
-          }
-
-          if (kingVisibleAsRoyal && escort?.king) {
-            drawEscortKingOverlay2D(ctx, bp, escort.king.hp, escort.king.maxHp, animTimeMs);
           }
 
           ctx.restore();

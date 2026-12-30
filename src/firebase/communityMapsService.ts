@@ -15,7 +15,7 @@ import {
   writeBatch,
   type QueryConstraint,
 } from 'firebase/firestore';
-import { auth, db } from './config';
+import { auth, getDb } from './config';
 import { handleFirestoreError, OperationType } from './firestoreErrors';
 import type { CustomMapData } from '../game/mapEditor';
 import {
@@ -98,6 +98,7 @@ export async function publishCommunityMap(
   }
   const cleanDesc = input.description.trim().slice(0, 180);
   const geometry = encodeCustomMapForFirestore({ ...input.map, name: cleanName });
+  const db = await getDb();
   const mapRef = doc(collection(db, COMMUNITY_MAPS_COLLECTION));
   const path = `${COMMUNITY_MAPS_COLLECTION}/${mapRef.id}`;
 
@@ -160,6 +161,7 @@ export async function listCommunityMaps(options?: {
   constraints.push(limit(maxResults));
 
   try {
+    const db = await getDb();
     const snap = await getDocs(query(collection(db, COMMUNITY_MAPS_COLLECTION), ...constraints));
     const records: CommunityMapRecord[] = [];
     snap.forEach((docSnap) => {
@@ -177,6 +179,7 @@ export async function listMyCommunityMaps(): Promise<CommunityMapRecord[]> {
   if (!user) return [];
 
   try {
+    const db = await getDb();
     const q = query(
       collection(db, COMMUNITY_MAPS_COLLECTION),
       where('authorId', '==', user.uid),
@@ -202,6 +205,7 @@ export async function deleteCommunityMap(mapId: string): Promise<void> {
   }
   const path = `${COMMUNITY_MAPS_COLLECTION}/${mapId}`;
   try {
+    const db = await getDb();
     await deleteDoc(doc(db, COMMUNITY_MAPS_COLLECTION, mapId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
@@ -213,6 +217,7 @@ export async function incrementCommunityMapPlays(mapId: string): Promise<void> {
   if (!user) return; // Anonymous local play skips remote counter write cleanly
   const path = `${COMMUNITY_MAPS_COLLECTION}/${mapId}`;
   try {
+    const db = await getDb();
     const batch = writeBatch(db);
     batch.update(doc(db, COMMUNITY_MAPS_COLLECTION, mapId), {
       playsCount: increment(1),
@@ -232,6 +237,7 @@ export async function toggleCommunityMapLike(
   if (!user) {
     throw new Error('Inicia sesión con Google para dar Me gusta.');
   }
+  const db = await getDb();
   const mapRef = doc(db, COMMUNITY_MAPS_COLLECTION, mapId);
   const likeRef = doc(db, COMMUNITY_MAPS_COLLECTION, mapId, 'likes', user.uid);
   const path = `${COMMUNITY_MAPS_COLLECTION}/${mapId}`;
@@ -266,6 +272,7 @@ export async function fetchUserLikedMapIds(mapIds: readonly string[]): Promise<S
   const liked = new Set<string>();
   if (!user || mapIds.length === 0) return liked;
 
+  const db = await getDb();
   // Bounded parallel single-doc reads (max 24 maps per page)
   await Promise.all(
     mapIds.slice(0, 24).map(async (mapId) => {

@@ -1,5 +1,6 @@
 export type StealthSubjectKind =
   | 'self_or_ally'
+  | 'ally_stealth'
   | 'rival_player'
   | 'monster'
   | 'boss_or_miniboss'
@@ -23,6 +24,8 @@ export interface StealthObserverPoint {
 export const STEALTH_REVEAL_RADIUS_TILES = 3.0;
 export const STEALTH_SELF_ALPHA_IDLE = 0.20;
 export const STEALTH_SELF_ALPHA_RUSTLING = 0.26;
+export const STEALTH_ALLY_ALPHA_IDLE = 0.48;
+export const STEALTH_ALLY_ALPHA_RUSTLING = 0.58;
 export const STEALTH_ENTITY_ALPHA_IDLE = 0.16;
 export const STEALTH_ENTITY_ALPHA_RUSTLING = 0.22;
 export const STEALTH_HAZARD_SILHOUETTE_ALPHA = 0.22;
@@ -54,7 +57,8 @@ export function getNearestStealthObserverDistanceTiles(
  *
  * Rules:
  * - Vegetation canopy itself always renders at 100% opacity.
- * - Self / vision-sharing allies inside vegetation always render as a faint silhouette over the canopy.
+ * - Self / vision-sharing allies inside vegetation render as a faint silhouette over the canopy.
+ * - Teammate Bomberman in Infection mode (`ally_stealth`) are always visible to each other inside bushes.
  * - Rival Bombermen & regular monsters inside vegetation are completely hidden unless an observer
  *   is ALSO inside intact vegetation and within <= 3.0 tiles (then shown as a faint silhouette).
  * - Bosses, mini-bosses, and mounts always peek their upper crest above the canopy; their body
@@ -67,12 +71,14 @@ export function resolveStealthVisibility(params: {
   observerInStealth: boolean;
   nearestStealthObserverDistTiles: number;
   targetRustling?: boolean;
+  strictStealth?: boolean;
 }): StealthVisibilityResult {
   const {
     subject,
     observerInStealth,
     nearestStealthObserverDistTiles,
     targetRustling = false,
+    strictStealth = false,
   } = params;
 
   const isCloseInside =
@@ -84,6 +90,15 @@ export function resolveStealthVisibility(params: {
     return {
       mode: 'silhouette',
       silhouetteAlpha: targetRustling ? STEALTH_SELF_ALPHA_RUSTLING : STEALTH_SELF_ALPHA_IDLE,
+      showBeastCrest: false,
+      crestAlpha: 0,
+    };
+  }
+
+  if (subject === 'ally_stealth') {
+    return {
+      mode: 'silhouette',
+      silhouetteAlpha: targetRustling ? STEALTH_ALLY_ALPHA_RUSTLING : STEALTH_ALLY_ALPHA_IDLE,
       showBeastCrest: false,
       crestAlpha: 0,
     };
@@ -124,6 +139,14 @@ export function resolveStealthVisibility(params: {
   }
 
   // 'rival_player' | 'monster'
+  if (strictStealth && subject === 'rival_player') {
+    return {
+      mode: 'hidden',
+      silhouetteAlpha: 0,
+      showBeastCrest: false,
+      crestAlpha: 0,
+    };
+  }
   if (isCloseInside) {
     return {
       mode: 'silhouette',

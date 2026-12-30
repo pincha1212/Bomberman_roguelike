@@ -195,7 +195,7 @@ export type CharacterId = 'classic' | 'ignis' | 'volt' | 'titan';
 
 export type CharacterSkinId = 'original' | 'solar' | 'neon' | 'shadow' | 'emerald';
 
-export type GameModeId = 'roguelike' | 'ffa' | 'teams2v2' | 'coop' | 'survival' | 'battleroyale' | 'ctf4v4' | 'escort4v4';
+export type GameModeId = 'roguelike' | 'ffa' | 'teams2v2' | 'coop' | 'survival' | 'battleroyale' | 'ctf4v4' | 'escort4v4' | 'infection';
 
 export type EscortActNumber = 1 | 2 | 3 | 4 | 5;
 export type EscortTeamId = 'alpha' | 'beta';
@@ -422,6 +422,12 @@ export interface PlayerState {
   equippedTrapKind?: PressureTrapKind;
   equippedTrapCharges?: number;
   equippedTrapMaxCharges?: number;
+  isInfected?: boolean;
+  infectedAtMs?: number;
+  infectionOrder?: number;
+  knockdownTimerMs?: number;
+  knockdownsScored?: number;
+  contagionsMade?: number;
 }
 
 export interface BombEntity {
@@ -949,6 +955,24 @@ export interface HudSnapshot {
   battleRoyale?: BattleRoyaleHudSnapshot | null;
   ctf?: CtfHudSnapshot | null;
   escort?: EscortHudSnapshot | null;
+  infection?: InfectionHudSnapshot | null;
+}
+
+export interface InfectionHudSnapshot {
+  phase: 'searching_box' | 'active' | 'last_survivor' | 'complete';
+  survivorsCount: number;
+  infectedCount: number;
+  totalPlayers: number;
+  vegCoveragePct: number;
+  vegMaxCoveragePct: number;
+  localIsInfected: boolean;
+  localIsKnockedDown: boolean;
+  localKnockdownPct: number;
+  localStealth: 'exposed' | 'rustling' | 'hidden';
+  localInBush: boolean;
+  patientZeroName: string | null;
+  totalKnockdowns: number;
+  totalContagions: number;
 }
 
 export interface EscortHudSnapshot {
@@ -1073,9 +1097,13 @@ export interface MatchStanding {
   ctfReturns?: number;
   isKing?: boolean;
   escortWarScore?: number;
+  isInfected?: boolean;
+  infectionOrder?: number;
+  knockdownsScored?: number;
+  contagionsMade?: number;
 }
 
-export type MatchSessionKind = 'adventure' | 'custom_map' | 'editor_test' | 'survival' | 'pvp' | 'battleroyale' | 'ctf' | 'escort';
+export type MatchSessionKind = 'adventure' | 'custom_map' | 'editor_test' | 'survival' | 'pvp' | 'battleroyale' | 'ctf' | 'escort' | 'infection';
 
 export interface GameSummary {
   score: number;
@@ -1107,4 +1135,8 @@ export interface GameSummary {
   escortKingName?: string;
   escortKingTeam?: EscortTeamId;
   escortPlayerTeam?: EscortTeamId;
+  patientZeroName?: string;
+  lastSurvivorName?: string;
+  infectionTotalKnockdowns?: number;
+  infectionVegCoveragePct?: number;
 }

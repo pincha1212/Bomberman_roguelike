@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { User as FirebaseUser } from 'firebase/auth';
+import React, { Suspense, lazy, useState } from 'react';
+import type { User as FirebaseUser } from 'firebase/auth';
 import { CharacterId, CharacterSkinId, CtfClassId, CtfMapLayoutId, EscortTeamId, GameModeId, QualityLevel } from '../game/types';
 import { CHARACTER_ORDER, CHARACTER_ROSTER, getCharacterDef } from '../game/characters';
 import { CHARACTER_SKINS, CHARACTER_SKIN_ORDER, getSkinDef } from '../game/skins';
@@ -10,7 +10,7 @@ import {
   CTF_MAP_LAYOUT_ORDER,
   CTF_TARGET_CAPTURE_OPTIONS,
   getCtfMapLayoutDef,
-} from '../game/ctf';
+} from '../game/ctfConfig';
 import {
   GAME_MODE_DEFS,
   GAME_MODE_ORDER,
@@ -21,11 +21,14 @@ import {
 import {
   getArenaPresetsForMode,
   type ArenaMapSelection,
-} from '../game/arenaMaps';
+} from '../game/arenaConfig';
 import { WORLD_BIOMES } from '../game/powerups';
 import { AuthBar } from './AuthBar';
 import { CharacterAvatar, FullscreenIcon, TitleEmblem, TrophyIcon } from './GameIcons';
-import { LeaderboardView } from './LeaderboardView';
+
+const LeaderboardView = lazy(() =>
+  import('./LeaderboardView').then((m) => ({ default: m.LeaderboardView }))
+);
 
 interface TitleScreenProps {
   currentUser: FirebaseUser | null;
@@ -186,7 +189,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         {/* Active Panel */}
         {activeTab === 'leaderboard' ? (
           <div role="tabpanel" aria-labelledby="tab-leaderboard">
-            <LeaderboardView currentUser={currentUser} />
+            <Suspense
+              fallback={
+                <div className="py-10 text-center">
+                  <p className="font-display text-[11px] text-amber-300 animate-pulse">CARGANDO CLASIFICACIÓN...</p>
+                </div>
+              }
+            >
+              <LeaderboardView currentUser={currentUser} />
+            </Suspense>
           </div>
         ) : (
           <div role="tabpanel" aria-labelledby="tab-play" className="flex flex-col gap-3">
@@ -198,12 +209,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   {activeModeDef.tagline}
                 </span>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-12 gap-1.5" role="radiogroup" aria-label="Modo de juego">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5" role="radiogroup" aria-label="Modo de juego">
                 {GAME_MODE_ORDER.map((modeId, idx) => {
                   const mDef = GAME_MODE_DEFS[modeId];
                   const selected = selectedMode === modeId;
-                  const colSpanClass = idx < 4 ? 'sm:col-span-3' : 'sm:col-span-4';
-                  const mobileLastSpan = idx === GAME_MODE_ORDER.length - 1 ? 'col-span-2 sm:col-span-4' : '';
+                  const mobileLastSpan = idx === GAME_MODE_ORDER.length - 1 ? 'col-span-2 sm:col-span-1' : '';
                   return (
                     <button
                       key={modeId}
@@ -211,7 +221,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                       role="radio"
                       aria-checked={selected}
                       onClick={() => onSelectMode(modeId)}
-                      className={`px-2 py-2 rounded-lg border text-left transition cursor-pointer ${colSpanClass} ${mobileLastSpan} ${
+                      className={`px-2 py-2 rounded-lg border text-left transition cursor-pointer ${mobileLastSpan} ${
                         selected
                           ? 'bg-slate-900 border-amber-400 text-slate-100 shadow-sm'
                           : 'bg-[#0b101d] border-[#243150] text-slate-400 hover:border-slate-600'
@@ -229,6 +239,30 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               <p className="text-[10px] text-slate-400 leading-snug px-0.5">
                 {activeModeDef.description}
               </p>
+
+              {/* INFECCIÓN FFA 8P Fixed Pure Rules Note */}
+              {selectedMode === 'infection' && (
+                <div className="pt-1.5 border-t border-[#243150] flex flex-col gap-1" role="note" aria-label="Reglas de Infección FFA 8P">
+                  <div className="flex items-center justify-between text-[9.5px] font-mono-tabular">
+                    <span className="font-bold uppercase tracking-wider text-lime-300">Reglas puras</span>
+                    <span className="text-slate-300">8 Bombers · 1 caja infectada</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 text-[9px] leading-tight">
+                    <div className="px-2 py-1 rounded-lg bg-[#0b101d] border border-[#243150] text-slate-300">
+                      <div className="font-bold text-lime-300">Caja secreta</div>
+                      <div>Cualquier caja del tablero puede iniciar la plaga.</div>
+                    </div>
+                    <div className="px-2 py-1 rounded-lg bg-[#0b101d] border border-[#243150] text-slate-300">
+                      <div className="font-bold text-rose-300">Equipo vs Zombi</div>
+                      <div>Bombers se ven en arbustos; zombi ve 3c adelante.</div>
+                    </div>
+                    <div className="px-2 py-1 rounded-lg bg-[#0b101d] border border-[#243150] text-slate-300">
+                      <div className="font-bold text-emerald-300">Mecha larga</div>
+                      <div>Bombas de 4.6s derriban. Quedate quieto.</div>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* CTF 4v4 Class Selector + Capture Goal */}
               {selectedMode === 'ctf4v4' && (
@@ -341,7 +375,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                       >
                         <div className="text-[11px] font-bold text-rose-300">Defensor · Rojo</div>
                         <div className="text-[9.5px] text-slate-300 leading-tight">
-                          Emboscá, frená la vía, infiltráte atrás y destruí la caravana.
+                          Emboscá, frená la vía e infiltráte atrás para retrasar la caravana.
                         </div>
                       </button>
                     </div>
@@ -386,8 +420,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 </div>
               )}
 
-              {/* Map & Biome Selector across arena modes (FFA, 2v2, Survival); Co-op & Escolta use bespoke boards */}
-              {selectedMode !== 'roguelike' && selectedMode !== 'coop' && selectedMode !== 'escort4v4' && (
+              {/* Map & Biome Selector across arena modes (FFA, 2v2, Survival); Co-op, Escolta & Infección use bespoke boards */}
+              {selectedMode !== 'roguelike' && selectedMode !== 'coop' && selectedMode !== 'escort4v4' && selectedMode !== 'infection' && (
                 <div className="pt-2.5 border-t border-[#243150] flex flex-col gap-1.5" role="group" aria-label="Mapa y bioma">
                   {selectedMode !== 'ctf4v4' ? (
                     <>
@@ -565,7 +599,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 </div>
               )}
 
-              {selectedMode !== 'ctf4v4' && selectedMode !== 'escort4v4' ? (
+              {selectedMode !== 'ctf4v4' && selectedMode !== 'escort4v4' && selectedMode !== 'infection' ? (
               <div className="pt-2.5 border-t border-[#243150] flex flex-col gap-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
@@ -790,12 +824,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   </>
                 )}
               </div>
-              ) : (
+              ) : selectedMode === 'ctf4v4' || selectedMode === 'escort4v4' ? (
                 <div className="pt-2 border-t border-[#243150] flex items-center justify-between text-[10px] font-mono-tabular text-slate-300">
                   <span>4v4 · Reaparición infinita</span>
                   <span className="text-cyan-300">Sin power-ups en mapa · Clases fijas</span>
                 </div>
-              )}
+              ) : null}
             </div>
 
             {/* Character Selector */}

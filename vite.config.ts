@@ -17,4 +17,45 @@ export default defineConfig({
     port: 3000,
     allowedHosts: true,
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (
+            id.includes('/node_modules/react/') ||
+            id.includes('/node_modules/react-dom/') ||
+            id.includes('/node_modules/scheduler/')
+          ) {
+            return 'vendor-react';
+          }
+          if (
+            id.includes('/node_modules/@firebase/auth/') ||
+            id.includes('/node_modules/firebase/auth/')
+          ) {
+            return 'vendor-firebase-auth';
+          }
+          if (id.includes('/node_modules/re2js/')) {
+            return 'vendor-re2js';
+          }
+          if (
+            id.includes('/node_modules/@firebase/firestore/') ||
+            id.includes('/node_modules/firebase/firestore/') ||
+            id.includes('/node_modules/@firebase/webchannel-wrapper/')
+          ) {
+            return 'vendor-firebase-firestore';
+          }
+          if (
+            id.includes('/node_modules/@firebase/') ||
+            id.includes('/node_modules/firebase/') ||
+            id.includes('/node_modules/idb/') ||
+            id.includes('/node_modules/tslib/')
+          ) {
+            return 'vendor-firebase-core';
+          }
+          return undefined;
+        },
+      },
+    },
+  },
 });

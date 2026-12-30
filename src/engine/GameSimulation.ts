@@ -267,6 +267,7 @@ import {
   getEscortActDef,
   getEscortCaravanSolidRect,
   pickEscortRespawnTile,
+  resolveEscortAct4Outcome,
   resolveEscortSquadDirectives,
   selectEscortKing,
   stepEscortCaravan,
@@ -275,6 +276,47 @@ import {
   type EscortBotDirective,
   type EscortWarStatEntry,
 } from '../game/escort';
+import {
+  INFECTION_AWARENESS_BROADCAST_TILES,
+  INFECTION_BOMB_FUSE_MS,
+  INFECTION_BUSH_BUMP_REVEAL_TILES,
+  INFECTION_CONTAGION_HEARING_TILES,
+  INFECTION_HEARING_RADIUS_TILES,
+  INFECTION_INFECTED_SPEED,
+  INFECTION_INFECTED_VEG_FORWARD_TILES,
+  INFECTION_INFECTED_VISION_RANGE_TILES,
+  INFECTION_INVESTIGATE_HOLD_MS,
+  INFECTION_KNOCKDOWN_DURATION_MS,
+  INFECTION_KNOCKDOWN_IMMUNE_MS,
+  INFECTION_MAP_HEIGHT,
+  INFECTION_MAP_WIDTH,
+  INFECTION_SURVIVOR_BOMBS,
+  INFECTION_SURVIVOR_RANGE,
+  INFECTION_SURVIVOR_SPEED,
+  INFECTION_SURVIVOR_VISION_RANGE_TILES,
+  INFECTION_TRANSFORM_IMMUNE_MS,
+  INFECTION_VEG_MAX_COVERAGE_RATIO,
+  buildInfectionGreenArena,
+  canPlaceBombInInfection,
+  computeInfectionStandings,
+  computeVegetationCoverage,
+  createInfectionState,
+  findBfsNextStepForInfection,
+  findBfsToBreakableBlock,
+  findNearestRustleAlert,
+  getVegetationSpreadIntervalMs,
+  hasSafeBombEscapeFromTile,
+  isInfectionContactValid,
+  isPointInInfectedForwardCone,
+  pickVegetationSpreadTiles,
+  pushRustleAlert,
+  resolveInfectionPhase,
+  stepDirTowardTile,
+  stepRustleAlerts,
+  type InfectionBotMoveMemory,
+  type InfectionBotTask,
+  type InfectionMatchState,
+} from '../game/infection';
 import {
   DEFAULT_MAGE_SPELL_KIND,
   MAGE_DEATH_ANIM_MS,
@@ -615,6 +657,7 @@ export class GameSimulation {
   private ctfBases: CtfBaseLayout | null = null;
   private ctfState: CtfMatchState | null = null;
   private activeCtfLayout: CtfMapLayoutDef | null = null;
+  private infectionState: InfectionMatchState | null = null;
   private escortPlayerTeam: EscortTeamId = 'alpha';
   private escortAct: EscortActNumber = 1;
   private escortPhase: EscortPhase = 'playing';
@@ -1060,9 +1103,11 @@ export class GameSimulation {
     if (opts.gameMode) this.gameMode = opts.gameMode;
     const isCtfMode = this.gameMode === 'ctf4v4';
     const isEscortMode = this.gameMode === 'escort4v4';
+    const isInfectionMode = this.gameMode === 'infection';
     const isSquadClassMode = isCtfMode || isEscortMode;
+    const isFixedPureMode = isSquadClassMode || isInfectionMode;
     const requestedCustom =
-      isSquadClassMode
+      isFixedPureMode
         ? undefined
         : opts.customMap ??
           (this.arenaPresetId === 'saved_custom' ? getSavedArenaCustomMap() ?? undefined : undefined);
@@ -1086,42 +1131,49 @@ export class GameSimulation {
       this.gameMode === 'teams2v2' ||
       this.gameMode === 'battleroyale';
     const rawRuleset =
-      isSquadClassMode
+      isFixedPureMode
         ? null
         : opts.ruleset ??
           this.activeCustomMap?.defaultRules ??
           this.lastConfiguredRuleset ??
           loadSavedMatchRuleset(this.gameMode);
     const normalizedRules = rawRuleset ? normalizeMatchRuleset(rawRuleset) : null;
-    if (!isSquadClassMode && opts.ruleset && normalizedRules) {
+    if (!isFixedPureMode && opts.ruleset && normalizedRules) {
       this.lastConfiguredRuleset = normalizedRules;
     }
     this.activeRuleset = isPvpMode && normalizedRules ? normalizedRules : null;
     this.mechanicToggles =
-      isCtfMode || isEscortMode
+      isInfectionMode
         ? {
-            skullsEnabled: false,
+            skullsEnabled: true,
             itemBurnEnabled: false,
             rubberBombsEnabled: false,
             lineBombEnabled: false,
           }
-        : {
-            skullsEnabled: normalizedRules ? normalizedRules.skullsEnabled !== false : true,
-            itemBurnEnabled: normalizedRules ? normalizedRules.itemBurnEnabled !== false : true,
-            rubberBombsEnabled: normalizedRules ? normalizedRules.rubberBombsEnabled === true : false,
-            lineBombEnabled: normalizedRules ? normalizedRules.lineBombEnabled !== false : true,
-          };
+        : isCtfMode || isEscortMode
+          ? {
+              skullsEnabled: false,
+              itemBurnEnabled: false,
+              rubberBombsEnabled: false,
+              lineBombEnabled: false,
+            }
+          : {
+              skullsEnabled: normalizedRules ? normalizedRules.skullsEnabled !== false : true,
+              itemBurnEnabled: normalizedRules ? normalizedRules.itemBurnEnabled !== false : true,
+              rubberBombsEnabled: normalizedRules ? normalizedRules.rubberBombsEnabled === true : false,
+              lineBombEnabled: normalizedRules ? normalizedRules.lineBombEnabled !== false : true,
+            };
 
     const effectiveLives =
       isSquadClassMode
         ? 99
-        : this.gameMode === 'battleroyale'
+        : this.gameMode === 'battleroyale' || isInfectionMode
           ? 1
           : this.activeRuleset
             ? this.activeRuleset.startingLives
             : modeDef.startingLives;
     const effectiveDurationMs =
-      isSquadClassMode || this.gameMode === 'battleroyale'
+      isFixedPureMode || this.gameMode === 'battleroyale'
         ? 0
         : this.activeRuleset
           ? this.activeRuleset.matchDurationSec * 1000
@@ -1150,6 +1202,7 @@ export class GameSimulation {
     this.ctfBases = null;
     this.ctfState = null;
     this.activeCtfLayout = null;
+    this.infectionState = null;
     this.escortAct = 1;
     this.escortPhase = 'playing';
     this.escortActTimerMs = getEscortActDef(1).durationMs;
@@ -1429,6 +1482,10 @@ export class GameSimulation {
   }
 
   public toggleCameraMode(): CameraMode {
+    if (this.gameMode === 'infection') {
+      this.cameraMode = 'action';
+      return 'action';
+    }
     this.cameraMode = this.cameraMode === 'tactical' ? 'action' : 'tactical';
     audioController.playSfx('click');
     this.callbacks.onToast({
@@ -1591,6 +1648,7 @@ export class GameSimulation {
 
   private triggerActionForPlayer(p: PlayerState): void {
     if (this.phase !== 'playing' || this.deathCooldownMs > 0 || p.isJumping || p.isDead || p.isDowned) return;
+    if (this.gameMode === 'infection' && !canPlaceBombInInfection(p)) return;
     const ownerTag = p.id || 'p1';
     const floorLevel = (p.floorLevel ?? 0) as FloorLevel;
     const floorTiles = this.getTilesForFloorLevel(floorLevel);
@@ -1962,6 +2020,7 @@ export class GameSimulation {
 
   public deployLineBombForPlayer(p: PlayerState = this.player): number {
     if (this.phase !== 'playing' || this.deathCooldownMs > 0) return 0;
+    if (this.gameMode === 'infection') return 0;
     if (!this.mechanicToggles.lineBombEnabled) return 0;
     if (p.isDead || p.isDowned || p.isJumping || p.carryingBombId) return 0;
     if ((p.silencedTimerMs ?? 0) > 0) {
@@ -2283,6 +2342,7 @@ export class GameSimulation {
 
   private triggerDashForPlayer(p: PlayerState): void {
     if (this.phase !== 'playing' || this.deathCooldownMs > 0 || p.isDead || p.isDowned) return;
+    if (this.gameMode === 'infection') return;
     if ((p.silencedTimerMs ?? 0) > 0) {
       if (p.controlSlot !== 'ai') {
         this.spawnFloater('¡SILENCIADO!', p.x + p.width / 2, p.y - 10, '#e879f9', (p.floorLevel ?? 0) as FloorLevel);
@@ -2677,17 +2737,19 @@ export class GameSimulation {
     const isBattleRoyale = this.gameMode === 'battleroyale';
     const isCtfMode = this.gameMode === 'ctf4v4';
     const isEscortMode = this.gameMode === 'escort4v4';
+    const isInfectionMode = this.gameMode === 'infection';
     const isSurvival = this.gameMode === 'survival';
-    this.currentIsBoss = !isPvpMode && !isSurvival && isBossStage(level);
+    this.currentIsBoss = !isPvpMode && !isSurvival && !isInfectionMode && isBossStage(level);
     if (this.sessionPolicy.spawnsDeathEcho && !this.activeDeathEchoSnapshot) {
       this.activeDeathEchoSnapshot = loadDeathEchoSnapshot();
     }
     this.currentIsMiniBoss =
+      !isInfectionMode &&
       this.sessionPolicy.spawnsDeathEcho &&
       shouldSpawnDeathEchoOnLevel(this.activeDeathEchoSnapshot, this.gameMode, level);
     const stageRng = createRng(`${seed}|level:${level}`);
     const usesArenaSelection =
-      (isPvpMode || isSurvival) && this.sessionPolicy.sessionKind !== 'adventure';
+      (isPvpMode || isSurvival) && !isInfectionMode && this.sessionPolicy.sessionKind !== 'adventure';
     const stageSeed = usesArenaSelection
       ? buildArenaLevelSeed(seed, this.arenaPresetId, this.arenaBiomeChoice, this.gameMode)
       : seed;
@@ -2701,6 +2763,7 @@ export class GameSimulation {
     const matchingCustomMap =
       !isCtfMode &&
       !isEscortMode &&
+      !isInfectionMode &&
       this.activeCustomMap &&
       (!this.sessionPolicy.canProgressLevels || !this.activeCustomMap.targetLevel || this.activeCustomMap.targetLevel === level)
         ? this.activeCustomMap
@@ -2712,7 +2775,7 @@ export class GameSimulation {
       sessionKind: this.sessionPolicy.sessionKind,
       level,
       customMapWallTheme: activeMap?.wallTheme ?? null,
-      arenaWallTheme: arenaWallTheme ?? null,
+      arenaWallTheme: isInfectionMode ? 'moss' : (arenaWallTheme ?? null),
     });
     if (usedBiomeFallback && activeMap) {
       console.warn(
@@ -2724,42 +2787,75 @@ export class GameSimulation {
     let generatedCtfBases: CtfBaseLayout | null = null;
     let generatedCtfLayout: CtfMapLayoutDef | null = null;
     let generatedEscortLayout: EscortActLayout | null = null;
-    const usingConnectedRooms = isBattleRoyale
-      ? true
-      : arenaGen
-        ? !this.currentIsBoss && arenaGen.connectedRooms
-        : !isPvpMode && !isSurvival && !this.currentIsBoss && (level % 4 === 2 || level % 4 === 3);
+    let infectionArenaData: ReturnType<typeof buildInfectionGreenArena> | null = null;
+    const usingConnectedRooms = isInfectionMode
+      ? false
+      : isBattleRoyale
+        ? true
+        : arenaGen
+          ? !this.currentIsBoss && arenaGen.connectedRooms
+          : !isPvpMode && !isSurvival && !this.currentIsBoss && (level % 4 === 2 || level % 4 === 3);
 
-    const generated = isEscortMode
+    const generated = isInfectionMode
       ? (() => {
-          const escGen = generateEscortActMap({
-            act: this.escortAct,
-            seed: `${stageSeed}|escort`,
-          });
-          generatedEscortLayout = escGen.escortLayout;
-          return escGen;
+          const inf = buildInfectionGreenArena(stageSeed, INFECTION_MAP_WIDTH, INFECTION_MAP_HEIGHT);
+          infectionArenaData = inf;
+          return {
+            width: INFECTION_MAP_WIDTH,
+            height: INFECTION_MAP_HEIGHT,
+            tiles: inf.tiles,
+            platform: null,
+            castleLayout: null,
+            trampolines: [],
+            voidMask: [],
+            floorTiles: [],
+            floorRotations: [],
+            platformOverlays: [],
+            edgeStairs: [],
+            wallTheme: 'moss' as WallThemeId,
+            wallThemes: undefined as (WallThemeId | null)[][] | undefined,
+            floorTheme: 'moss' as WallThemeId,
+            floorThemes: undefined as (WallThemeId | null)[][] | undefined,
+            destructibleVariant: 1,
+            spawnPoints: inf.spawnPoints,
+            playerSpawn: inf.spawnPoints[0] ?? { x: 1, y: 1 },
+            enemySpawns: [],
+            itemSpawns: [],
+            stables: [],
+            rails: [],
+            shape: 'rect' as const,
+          };
         })()
-      : isCtfMode
+      : isEscortMode
         ? (() => {
-            const ctfGen = generateCtfMap({
-              seed: `${stageSeed}|lv:${level}`,
-              wallTheme: biome.wallTheme,
-              layoutId: this.ctfMapId,
+            const escGen = generateEscortActMap({
+              act: this.escortAct,
+              seed: `${stageSeed}|escort`,
             });
-            generatedCtfBases = ctfGen.ctfBases;
-            generatedCtfLayout = ctfGen.ctfLayout;
-            return ctfGen;
+            generatedEscortLayout = escGen.escortLayout;
+            return escGen;
           })()
-        : generateArcadeStage({
-            seed: stageSeed,
-            level,
-            isBoss: this.currentIsBoss,
-            playerCount: modeDef.maxPlayers,
-            connectedRooms: usingConnectedRooms,
-            roomComposition: arenaGen?.roomComposition,
-            wallTheme: biome.wallTheme,
-            allowStables: !isPvpMode && !isSurvival && !this.currentIsBoss,
-          });
+        : isCtfMode
+          ? (() => {
+              const ctfGen = generateCtfMap({
+                seed: `${stageSeed}|lv:${level}`,
+                wallTheme: biome.wallTheme,
+                layoutId: this.ctfMapId,
+              });
+              generatedCtfBases = ctfGen.ctfBases;
+              generatedCtfLayout = ctfGen.ctfLayout;
+              return ctfGen;
+            })()
+          : generateArcadeStage({
+              seed: stageSeed,
+              level,
+              isBoss: this.currentIsBoss,
+              playerCount: modeDef.maxPlayers,
+              connectedRooms: usingConnectedRooms,
+              roomComposition: arenaGen?.roomComposition,
+              wallTheme: biome.wallTheme,
+              allowStables: !isPvpMode && !isSurvival && !this.currentIsBoss,
+            });
 
     if (activeMap) {
       generated.width = activeMap.width;
@@ -2950,18 +3046,20 @@ export class GameSimulation {
       this.players = [this.player];
     }
 
-    const spawns = isCtfMode && generatedCtfBases
-      ? [...generatedCtfBases.alphaSpawns, ...generatedCtfBases.betaSpawns]
-      : isBr
-        ? resolveBattleRoyaleSpawnPoints({
-            tiles: this.tiles,
-            voidMask: this.voidMask,
-            blockedKeys: this.hazardBlockedKeys,
-            existingSpawns: preferredSpawns,
-            count: Math.max(this.players.length, 8),
-            canCrossEdge: (fx, fy, dir) =>
-              this.terrainBarriers.canCrossEdge(fx, fy, dir),
-          })
+    const spawns = isInfectionMode && infectionArenaData
+      ? (infectionArenaData as ReturnType<typeof buildInfectionGreenArena>).spawnPoints
+      : isCtfMode && generatedCtfBases
+        ? [...generatedCtfBases.alphaSpawns, ...generatedCtfBases.betaSpawns]
+        : isBr
+          ? resolveBattleRoyaleSpawnPoints({
+              tiles: this.tiles,
+              voidMask: this.voidMask,
+              blockedKeys: this.hazardBlockedKeys,
+              existingSpawns: preferredSpawns,
+              count: Math.max(this.players.length, 8),
+              canCrossEdge: (fx, fy, dir) =>
+                this.terrainBarriers.canCrossEdge(fx, fy, dir),
+            })
         : resolvePlayablePlayerSpawns({
             tiles: this.tiles,
             voidMask: this.voidMask,
@@ -3121,6 +3219,28 @@ export class GameSimulation {
       bp.dashGhostTrails = [];
       bp.isDowned = false;
       bp.reviveProgressMs = 0;
+      if (isInfectionMode) {
+        bp.isInfected = false;
+        bp.infectedAtMs = undefined;
+        bp.infectionOrder = undefined;
+        bp.knockdownTimerMs = 0;
+        bp.knockdownsScored = 0;
+        bp.contagionsMade = 0;
+        bp.maxBombs = INFECTION_SURVIVOR_BOMBS;
+        bp.bombRange = INFECTION_SURVIVOR_RANGE;
+        bp.speed = INFECTION_SURVIVOR_SPEED;
+        bp.capabilities = [];
+        bp.visionLevel = 0;
+        bp.hasShield = false;
+        bp.pet = null;
+        bp.mount = null;
+        bp.skullCurse = null;
+        bp.bombStock = createInitialBombStock();
+        bp.activeBombVariant = 'classic';
+        bp.dashEnergy = 0;
+        bp.tempBuffs = [];
+        bp.team = 'none';
+      }
       if (bp.pet) {
         bp.pet.x = bp.x;
         bp.pet.y = bp.y;
@@ -3153,7 +3273,7 @@ export class GameSimulation {
     this.boss = null;
     this.survivalWaveSpawnPending = false;
 
-    this.items = isBr || isCtfMode || isEscortMode
+    this.items = isBr || isCtfMode || isEscortMode || isInfectionMode
       ? []
       : generated.itemSpawns.map((sp) => ({
           id: `item_${this.nextIdCounter++}`,
@@ -3163,7 +3283,7 @@ export class GameSimulation {
           bobPhase: Math.random() * Math.PI * 2,
         }));
 
-    this.trampolines = isCtfMode
+    this.trampolines = isCtfMode || isInfectionMode
       ? []
       : (generated.trampolines || [])
           .filter((t) => !this.hazardBlockedKeys.has(`${t.gx},${t.gy}`) && !this.voidMask[t.gy]?.[t.gx])
@@ -3186,7 +3306,7 @@ export class GameSimulation {
     }
     const hasCustomConveyors = Boolean(activeMap && Array.isArray(activeMap.conveyors) && activeMap.conveyors.length > 0);
     const hasCustomTraps = Boolean(activeMap && Array.isArray(activeMap.traps) && activeMap.traps.length > 0);
-    if (isCtfMode) {
+    if (isCtfMode || isInfectionMode) {
       this.conveyors = [];
       this.traps = [];
     } else if (isEscortMode && generatedEscortLayout) {
@@ -3271,7 +3391,7 @@ export class GameSimulation {
     this.playerMinecartDesiredDir.clear();
     this.cartRamCooldownMs.clear();
     const hasVoidCutouts = this.voidMask.some((row) => row.some(Boolean));
-    const trackNet = isCtfMode
+    const trackNet = isCtfMode || isInfectionMode
       ? { rails: [], spawnRails: [] }
       : isEscortMode
         ? generated.rails && generated.rails.length > 0
@@ -3295,7 +3415,7 @@ export class GameSimulation {
     // Detect real wall-integrated doorways after rails and mechanics are finalized so doors only
     // sit inside continuous room walls (never between isolated 1x1 checkerboard pillars),
     // and keep frequency strictly minimal so doors stay rare and well separated.
-    if (!isCtfMode && (isBr || usingConnectedRooms || generated.width >= 21)) {
+    if (!isCtfMode && !isInfectionMode && (isBr || usingConnectedRooms || generated.width >= 21)) {
       const doorBanKeys = new Set<string>(this.hazardBlockedKeys);
       for (const sz of this.levelPlayerSpawnZones) doorBanKeys.add(`${sz.x},${sz.y}`);
       for (const spPt of spawns) doorBanKeys.add(`${spPt.x},${spPt.y}`);
@@ -3361,70 +3481,91 @@ export class GameSimulation {
       if (Number.isFinite(sx) && Number.isFinite(sy)) decoBlockedCells.push({ x: sx, y: sy });
     }
 
-    if (!activeMap?.props || activeMap.props.length === 0) {
-      let seedNum = level * 7919;
-      for (let i = 0; i < seed.length; i++) {
-        seedNum = Math.imul(seedNum ^ seed.charCodeAt(i), 16777619) >>> 0;
+    if (isInfectionMode && infectionArenaData) {
+      const inf = infectionArenaData as ReturnType<typeof buildInfectionGreenArena>;
+      this.activeMapProps = inf.initialProps.map((p) => ({ ...p }));
+      this.combatDecals = [];
+      this.propRuntimeStates = createPropRuntimeStates(this.activeMapProps);
+      this.rebuildSolidPropBlockedKeys();
+      this.contextualDecorations = [];
+      this.enemies = [];
+      this.boss = null;
+      this.infectionState = createInfectionState(this.players.length);
+      this.infectionState.infectedBoxGx = inf.infectedBox.x;
+      this.infectionState.infectedBoxGy = inf.infectedBox.y;
+      const cov = computeVegetationCoverage(this.tiles, this.propRuntimeStates);
+      this.infectionState.walkableCount = cov.walkableCount;
+      this.infectionState.vegCount = cov.vegCount;
+      this.infectionState.vegCoverageRatio = cov.ratio;
+    } else {
+      if (!activeMap?.props || activeMap.props.length === 0) {
+        let seedNum = level * 7919;
+        for (let i = 0; i < seed.length; i++) {
+          seedNum = Math.imul(seedNum ^ seed.charCodeAt(i), 16777619) >>> 0;
+        }
+        const mapDecoInput = {
+          name: activeMap?.name ?? `stage-${level}`,
+          width: generated.width,
+          height: generated.height,
+          tiles: this.tiles,
+          floorTiles: this.floorSprites,
+          platformOverlays: this.platformOverlays,
+          edgeStairs: this.edgeStairs,
+          voidMask: this.voidMask,
+          rails: this.rails.map((r) => ({ gx: r.gx, gy: r.gy, kind: 'straight' as const, rotation: 0 as const })),
+          customSpawns: spawns,
+          wallTheme: this.wallTheme,
+          wallThemes: this.wallThemes,
+          floorTheme: this.floorTheme,
+          floorThemes: this.floorThemes,
+        };
+        const baseProps = autoDecorateMap(mapDecoInput, seedNum, {
+          density: isBattleRoyale || isCtfMode ? 'low' : 'medium',
+          layerScope: 'all',
+          blockedCells: decoBlockedCells,
+          includeTeamFlags: isPvpMode && !isBattleRoyale && !isCtfMode,
+        });
+        if (isBattleRoyale) {
+          // Keep atmospheric wall ornaments while freeing walkable tiles for ~90% tactical bush cover
+          const wallProps = baseProps.filter((p) => MAP_PROPS_CATALOG[p.kind]?.layer === 'wall');
+          const usedKeys = new Set<string>(wallProps.map((p) => `${p.gx},${p.gy}`));
+          const brBushes = generateStealthVegetationPatchProps(mapDecoInput, seedNum + 1337, {
+            existingUsed: usedKeys,
+            blockedCells: decoBlockedCells,
+            targetRatio: 0.9,
+            maxCount: generated.width * generated.height,
+            denseFill: true,
+            allowCorridorsAndAllSurfaces: true,
+            preferBushChance: 0.86,
+            spawnClearRadius: 0,
+          });
+          this.activeMapProps = [...wallProps, ...brBushes];
+        } else {
+          this.activeMapProps = baseProps;
+        }
       }
-      const mapDecoInput = {
-        name: activeMap?.name ?? `stage-${level}`,
-        width: generated.width,
-        height: generated.height,
+      this.combatDecals = [];
+      this.propRuntimeStates = createPropRuntimeStates(this.activeMapProps);
+      this.rebuildSolidPropBlockedKeys();
+      this.contextualDecorations = computeContextualWallDecorations({
         tiles: this.tiles,
+        voidMask: this.voidMask,
         floorTiles: this.floorSprites,
         platformOverlays: this.platformOverlays,
         edgeStairs: this.edgeStairs,
-        voidMask: this.voidMask,
-        rails: this.rails.map((r) => ({ gx: r.gx, gy: r.gy, kind: 'straight' as const, rotation: 0 as const })),
-        customSpawns: spawns,
         wallTheme: this.wallTheme,
         wallThemes: this.wallThemes,
         floorTheme: this.floorTheme,
         floorThemes: this.floorThemes,
-      };
-      const baseProps = autoDecorateMap(mapDecoInput, seedNum, {
-        density: isBattleRoyale || isCtfMode ? 'low' : 'medium',
-        layerScope: 'all',
+        existingProps: this.activeMapProps,
         blockedCells: decoBlockedCells,
-        includeTeamFlags: isPvpMode && !isBattleRoyale && !isCtfMode,
       });
-      if (isBattleRoyale) {
-        // Keep atmospheric wall ornaments while freeing walkable tiles for ~90% tactical bush cover
-        const wallProps = baseProps.filter((p) => MAP_PROPS_CATALOG[p.kind]?.layer === 'wall');
-        const usedKeys = new Set<string>(wallProps.map((p) => `${p.gx},${p.gy}`));
-        const brBushes = generateStealthVegetationPatchProps(mapDecoInput, seedNum + 1337, {
-          existingUsed: usedKeys,
-          blockedCells: decoBlockedCells,
-          targetRatio: 0.9,
-          maxCount: generated.width * generated.height,
-          denseFill: true,
-          allowCorridorsAndAllSurfaces: true,
-          preferBushChance: 0.86,
-          spawnClearRadius: 0,
-        });
-        this.activeMapProps = [...wallProps, ...brBushes];
-      } else {
-        this.activeMapProps = baseProps;
-      }
     }
-    this.combatDecals = [];
-    this.propRuntimeStates = createPropRuntimeStates(this.activeMapProps);
-    this.rebuildSolidPropBlockedKeys();
-    this.contextualDecorations = computeContextualWallDecorations({
-      tiles: this.tiles,
-      voidMask: this.voidMask,
-      floorTiles: this.floorSprites,
-      platformOverlays: this.platformOverlays,
-      edgeStairs: this.edgeStairs,
-      wallTheme: this.wallTheme,
-      wallThemes: this.wallThemes,
-      floorTheme: this.floorTheme,
-      floorThemes: this.floorThemes,
-      existingProps: this.activeMapProps,
-      blockedCells: decoBlockedCells,
-    });
 
-    if (isPvpMode) {
+    if (isInfectionMode) {
+      this.enemies = [];
+      this.boss = null;
+    } else if (isPvpMode) {
       this.enemies = [];
       this.boss = null;
       if (!isCtfMode && this.mechanicToggles.skullsEnabled) {
@@ -3982,9 +4123,19 @@ export class GameSimulation {
       // Rustle ONLY plants where a Bomberman, monster, boss, or loose beast is standing/moving
       for (const p of this.players) {
         if (p.isDead || p.isDowned || p.isJumping || (p.floorLevel ?? 0) !== 0) continue;
+        // In Infection mode, vegetation only rustles when a player actually moves!
+        if (this.gameMode === 'infection' && (!p.isMoving || (p.knockdownTimerMs ?? 0) > 0)) continue;
         const pgx = Math.floor((p.x + p.width * 0.5) / TILE_SIZE);
         const pgy = Math.floor((p.y + p.height * 0.5) / TILE_SIZE);
         rustlePropsNearEntity(this.propRuntimeStates, pgx, pgy, p.dir ?? 'right');
+        if (
+          this.gameMode === 'infection' &&
+          this.infectionState &&
+          !p.isInfected &&
+          getStealthVegetationStateAt(this.propRuntimeStates, pgx, pgy)
+        ) {
+          pushRustleAlert(this.infectionState, pgx, pgy, p.id ?? 'p1');
+        }
       }
       for (const m of this.brLooseMounts) {
         const mgx = Math.floor((m.x + 16) / TILE_SIZE);
@@ -4133,6 +4284,10 @@ export class GameSimulation {
 
     if (this.gameMode === 'escort4v4' && this.escortLayout && this.deathCooldownMs <= 0) {
       this.updateEscortMatch(simDtMs);
+    }
+
+    if (this.gameMode === 'infection' && this.infectionState && this.deathCooldownMs <= 0) {
+      this.updateInfectionMatch(simDtMs);
     }
 
     if (this.deathCooldownMs <= 0) {
@@ -4460,7 +4615,7 @@ export class GameSimulation {
             ? 'La caravana llegó al puesto ferroviario'
             : nextAct === 3
               ? '¡Cruzando el puente fortificado enemigo!'
-              : 'Arena final abierta: 8 Bombers frente a frente';
+              : 'Batalla campal 4v4: si ganan los defensores, termina la guerra';
         this.beginEscortActTransition(nextAct, subtitle);
         return;
       }
@@ -4475,7 +4630,7 @@ export class GameSimulation {
       }
     }
 
-    // Act IV -> crown King -> Act V
+    // Act IV -> Batalla campal: Defenders winning ends the war; Defenders losing crowns best Defender as Rey Minero -> Act V
     if (this.escortAct === 4 && this.escortActTimerMs <= 0) {
       for (const bp of this.players) {
         if (!bp.isDead && bp.id) {
@@ -4483,11 +4638,19 @@ export class GameSimulation {
           entry.act4SurvivalBonus += 100;
         }
       }
+      const outcome = resolveEscortAct4Outcome({
+        act4Scores: this.escortAct4Scores,
+        players: this.players,
+        warStats: this.escortWarStats,
+      });
+      if (!outcome.advanceToAct5) {
+        this.finishEscortMatch(outcome.winner, outcome.causeLabel, outcome.bannerLabel);
+        return;
+      }
       this.escortKing = selectEscortKing(this.players, this.escortWarStats);
-      const kingTeamLabel = this.escortKing.team === 'alpha' ? 'ESCOLTA (AZUL)' : 'DEFENSOR (ROJO)';
       this.beginEscortActTransition(
         5,
-        `${this.escortKing.playerName} se corona Rey · Bando ${kingTeamLabel}`
+        `${this.escortKing.playerName} (mejor defensor) se corona Rey Minero`
       );
       return;
     }
@@ -5087,6 +5250,18 @@ export class GameSimulation {
     if (this.gameMode === 'escort4v4' && this.escortAct === 5 && p.isEscortKing) {
       speed = Math.min(speed, ESCORT_KING_SPEED);
     }
+    if (this.gameMode === 'infection') {
+      const knockedDown = (p.knockdownTimerMs ?? 0) > 0;
+      const isInf = Boolean(p.isInfected);
+      return {
+        ...base,
+        maxBombs: isInf || knockedDown ? 0 : INFECTION_SURVIVOR_BOMBS,
+        bombRange: INFECTION_SURVIVOR_RANGE,
+        speed: knockedDown ? 0 : (isInf ? INFECTION_INFECTED_SPEED : INFECTION_SURVIVOR_SPEED),
+        canKick: false,
+        hasTempShield: false,
+      };
+    }
     return {
       ...base,
       maxBombs,
@@ -5212,6 +5387,17 @@ export class GameSimulation {
         continue;
       }
 
+      if ((bp.knockdownTimerMs ?? 0) > 0) {
+        bp.knockdownTimerMs = Math.max(0, (bp.knockdownTimerMs ?? 0) - dtMs);
+        bp.isMoving = false;
+        bp.hitFlashMs = Math.max(0, bp.hitFlashMs - dtMs);
+        if (bp.knockdownTimerMs <= 0) {
+          bp.isInvincible = true;
+          bp.invincibleTimerMs = Math.max(bp.invincibleTimerMs ?? 0, INFECTION_KNOCKDOWN_IMMUNE_MS);
+        }
+        continue;
+      }
+
       if (bp.skullCurse) {
         const curseStep = stepSkullCurse(bp.skullCurse, dtMs);
         bp.skullCurse = curseStep.next;
@@ -5287,7 +5473,8 @@ export class GameSimulation {
       }
     }
 
-    // Contagious skull curse transfer on player-to-player touch
+    // Contagious skull curse transfer on player-to-player touch (handled by Infection system in infection mode)
+    if (this.gameMode === 'infection') return;
     for (let i = 0; i < this.players.length; i++) {
       const a = this.players[i];
       if (!a.skullCurse || a.isDead || a.isDowned || a.skullCurse.transferCooldownMs > 0) continue;
@@ -5421,9 +5608,9 @@ export class GameSimulation {
       }
     }
 
-    if ((p.snaredTimerMs ?? 0) > 0) {
+    if ((p.snaredTimerMs ?? 0) > 0 || (p.knockdownTimerMs ?? 0) > 0) {
       p.isMoving = false;
-      if (primaryDir) p.dir = primaryDir;
+      if (primaryDir && (p.knockdownTimerMs ?? 0) <= 0) p.dir = primaryDir;
       p.visionAngle = stepAngleToward(p.visionAngle, directionToAngle(p.dir), dtSec * 20);
       p.wallBumpLockedDir = null;
       return;
@@ -5629,10 +5816,18 @@ export class GameSimulation {
           p.isDashing ? 5 : isRiding ? 3 : 2,
           fxFloor
         );
-        if (fxFloor === 0 && this.propRuntimeStates.size > 0) {
+        if (fxFloor === 0 && this.propRuntimeStates.size > 0 && (this.gameMode !== 'infection' || p.isMoving)) {
           const stepGx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
           const stepGy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
           rustlePropsNearEntity(this.propRuntimeStates, stepGx, stepGy, p.dir);
+          if (
+            this.gameMode === 'infection' &&
+            this.infectionState &&
+            !p.isInfected &&
+            getStealthVegetationStateAt(this.propRuntimeStates, stepGx, stepGy)
+          ) {
+            pushRustleAlert(this.infectionState, stepGx, stepGy, p.id ?? 'p1');
+          }
         }
       }
       if (res.slidCorner && cornerSparkCd <= 0) {
@@ -5847,6 +6042,10 @@ export class GameSimulation {
   }
 
   private updateBotPlayer(bot: PlayerState, dtMs: number, dtSec: number): void {
+    if (this.gameMode === 'infection') {
+      this.updateInfectionBotPlayer(bot, dtMs, dtSec);
+      return;
+    }
     bot.botCooldownMs = Math.max(0, (bot.botCooldownMs ?? 0) - dtMs);
     bot.botMinecartCooldownMs = Math.max(0, (bot.botMinecartCooldownMs ?? 0) - dtMs);
     bot.botAmbushHoldMs = Math.max(0, (bot.botAmbushHoldMs ?? 0) - dtMs);
@@ -7970,6 +8169,9 @@ export class GameSimulation {
     actingFloorLevel?: FloorLevel
   ): BombEntity | null {
     const bomber = actingPlayer ?? this.player;
+    if (this.gameMode === 'infection' && owner === 'player' && !canPlaceBombInInfection(bomber)) {
+      return null;
+    }
     const floorLevel: FloorLevel =
       owner === 'player'
         ? ((bomber.floorLevel ?? 0) as FloorLevel)
@@ -8014,7 +8216,8 @@ export class GameSimulation {
 
     const spec = BOMB_VARIANTS[chosenVariant] ?? BOMB_VARIANTS.classic;
     const fuseMult = owner === 'player' ? getCharacterDef(bomber.characterId).stats.fuseMultiplier : 1;
-    const fuseTotalMs = Math.round((fuseOverrideMs ?? spec.fuseMs) * fuseMult);
+    const baseFuseMs = this.gameMode === 'infection' ? INFECTION_BOMB_FUSE_MS : (fuseOverrideMs ?? spec.fuseMs);
+    const fuseTotalMs = Math.round(baseFuseMs * (this.gameMode === 'infection' ? 1 : fuseMult));
 
     const passThroughOwners = this.collectOverlappingBombPassThroughIds(
       gx,
@@ -8524,6 +8727,30 @@ export class GameSimulation {
             floorLevel
           );
           this.maybeSpawnDropFromBlock(cell.gx, cell.gy, floorLevel);
+
+          if (
+            this.gameMode === 'infection' &&
+            floorLevel === 0 &&
+            this.infectionState &&
+            !this.infectionState.infectionStarted &&
+            cell.gx === this.infectionState.infectedBoxGx &&
+            cell.gy === this.infectionState.infectedBoxGy
+          ) {
+            const patientZeroTarget =
+              blockScorer && !blockScorer.isDead && !blockScorer.isInfected
+                ? blockScorer
+                : this.players
+                    .filter((pl) => !pl.isDead && !pl.isInfected)
+                    .sort(
+                      (a, b) =>
+                        Math.hypot(a.x - cx, a.y - cy) - Math.hypot(b.x - cx, b.y - cy)
+                    )[0];
+            if (patientZeroTarget) {
+              this.renderer.spawnBurstPx(cx, cy, '#84cc16', 20, 1.25, floorLevel);
+              this.spawnFloater('¡CAJA INFECTADA!', cx, cy - 20, '#a3e635', floorLevel);
+              this.transformPlayerIntoInfected(patientZeroTarget, null, true);
+            }
+          }
         }
       }
       if (dirtyTile) {
@@ -8835,7 +9062,7 @@ export class GameSimulation {
   }
 
   private maybeSpawnDropFromBlock(gx: number, gy: number, floorLevel: FloorLevel = 0): void {
-    if (this.gameMode === 'ctf4v4' || this.gameMode === 'escort4v4') return;
+    if (this.gameMode === 'ctf4v4' || this.gameMode === 'escort4v4' || this.gameMode === 'infection') return;
     if (this.hazardBlockedKeys.has(`${gx},${gy}`) || this.voidMask[gy]?.[gx]) return;
     if (floorLevel === 0 && this.solidPropBlockedKeys.has(`${gx},${gy}`)) return;
     if (this.items.some((it) => (it.floorLevel ?? 0) === floorLevel && it.gx === gx && it.gy === gy)) return;
@@ -10677,6 +10904,37 @@ export class GameSimulation {
   private damageBomber(p: PlayerState, cause: string, attackerPlayerId?: string): void {
     if (p.godMode || p.isInvincible || p.isDead || p.isDowned || this.deathCooldownMs > 0 || this.stageClearTimerMs > 0) return;
 
+    // Infection mode rule: survivors are teammates vs zombie infected (no friendly fire or self-knockdown),
+    // and bomb blasts temporarily knock down zombies (visualized strictly with knockdown sprites, no rings/text).
+    if (this.gameMode === 'infection') {
+      if ((p.knockdownTimerMs ?? 0) > 0) return;
+      const attacker = attackerPlayerId ? this.players.find((x) => x.id === attackerPlayerId) : undefined;
+      if (!p.isInfected && (!attacker || !attacker.isInfected)) {
+        return;
+      }
+      p.knockdownTimerMs = INFECTION_KNOCKDOWN_DURATION_MS;
+      p.isMoving = false;
+      p.carryingBombId = null;
+      p.hitFlashMs = 180;
+      p.isInvincible = true;
+      p.invincibleTimerMs = INFECTION_KNOCKDOWN_DURATION_MS + INFECTION_KNOCKDOWN_IMMUNE_MS;
+      if (attacker && attacker !== p && !attacker.isInfected && p.isInfected) {
+        attacker.knockdownsScored = (attacker.knockdownsScored ?? 0) + 1;
+        this.addScoreForPlayer(attacker, 75);
+      }
+      if (this.infectionState) {
+        this.infectionState.totalKnockdowns += 1;
+      }
+      const cx = p.x + p.width * 0.5;
+      const cy = p.y + p.height * 0.5;
+      this.renderer.spawnBurstPx(cx, cy, p.isInfected ? '#84cc16' : '#fde047', 10, 0.8, 0);
+      if (p.controlSlot !== 'ai' || attacker?.controlSlot !== 'ai') {
+        audioController.playSfx('hurt');
+      }
+      this.emitHud(true);
+      return;
+    }
+
     const eff = this.getPlayerEffectiveMoveStats(p);
     if (eff.hasTempShield) {
       p.tempBuffs = (p.tempBuffs ?? []).filter((b) => b.id !== 'temp_shield');
@@ -11153,11 +11411,18 @@ export class GameSimulation {
     this.emitHud(true);
 
     const isBr = this.gameMode === 'battleroyale';
-    const standings = isBr
-      ? computeBattleRoyaleStandings(this.players, this.elapsedMs)
-      : computeMatchStandings(this.players);
+    const isInf = this.gameMode === 'infection';
+    const standings = isInf
+      ? computeInfectionStandings(this.players, this.elapsedMs)
+      : isBr
+        ? computeBattleRoyaleStandings(this.players, this.elapsedMs)
+        : computeMatchStandings(this.players);
     const localStanding = standings.find((s) => s.id === (this.player.id ?? 'p1'));
     const winnerLabel = this.lastWinnerBannerLabel;
+    const pZero = isInf && this.infectionState?.patientZeroId
+      ? this.players.find((pl) => pl.id === this.infectionState?.patientZeroId)?.name
+      : undefined;
+    const lastSurv = isInf ? standings[0]?.name : undefined;
 
     this.callbacks.onGameFinished({
       score: Math.round(this.player.score ?? this.score),
@@ -11179,8 +11444,8 @@ export class GameSimulation {
       bestSurvivalWave: this.bestSurvivalWave,
       winnerLabel,
       standings: this.players.length > 1 ? standings : undefined,
-      placement: isBr ? (localStanding?.rank ?? this.players.length) : undefined,
-      totalPlayers: isBr ? this.players.length : undefined,
+      placement: isBr || isInf ? (localStanding?.rank ?? this.players.length) : undefined,
+      totalPlayers: isBr || isInf ? this.players.length : undefined,
       supplyDropsOpened: isBr ? (this.brState?.supplyDropsOpened ?? 0) : undefined,
       eventsSurvived: isBr ? (this.brState?.eventsSurvived ?? 0) : undefined,
       ctfCaptures: this.ctfState ? { ...this.ctfState.captures } : undefined,
@@ -11189,7 +11454,733 @@ export class GameSimulation {
       escortKingName: this.gameMode === 'escort4v4' ? this.escortKing?.playerName : undefined,
       escortKingTeam: this.gameMode === 'escort4v4' ? this.escortKing?.team : undefined,
       escortPlayerTeam: this.gameMode === 'escort4v4' ? this.escortPlayerTeam : undefined,
+      patientZeroName: pZero,
+      lastSurvivorName: lastSurv,
+      infectionTotalKnockdowns: isInf ? (this.infectionState?.totalKnockdowns ?? 0) : undefined,
+      infectionVegCoveragePct: isInf ? Math.round((this.infectionState?.vegCoverageRatio ?? 0) * 100) : undefined,
     });
+  }
+
+  private transformPlayerIntoInfected(
+    victim: PlayerState,
+    attacker: PlayerState | null,
+    isPatientZero: boolean
+  ): void {
+    const inf = this.infectionState;
+    if (!inf || victim.isInfected) return;
+    victim.isInfected = true;
+    victim.team = 'beta';
+    victim.infectedAtMs = Math.round(this.elapsedMs);
+    inf.infectionOrderCounter += 1;
+    victim.infectionOrder = inf.infectionOrderCounter;
+    victim.maxBombs = 0;
+    victim.speed = INFECTION_INFECTED_SPEED;
+    victim.carryingBombId = null;
+    victim.knockdownTimerMs = 0;
+    victim.skullCurse = null;
+    victim.isInvincible = true;
+    victim.invincibleTimerMs = INFECTION_TRANSFORM_IMMUNE_MS;
+    victim.hitFlashMs = 200;
+    inf.awareOfInfectionIds.add(victim.id ?? 'p1');
+
+    if (isPatientZero) {
+      inf.infectionStarted = true;
+      inf.patientZeroId = victim.id ?? 'p1';
+      inf.patientZeroTimeMs = Math.round(this.elapsedMs);
+      // Once the first zombie appears, all remaining Bomberman unite as a team against the infected!
+      for (const pl of this.players) {
+        if (pl !== victim && !pl.isInfected) {
+          pl.team = 'alpha';
+        }
+      }
+    } else {
+      inf.totalContagions += 1;
+      if (attacker) {
+        attacker.contagionsMade = (attacker.contagionsMade ?? 0) + 1;
+        this.addScoreForPlayer(attacker, 120);
+      }
+    }
+
+    const cx = victim.x + victim.width * 0.5;
+    const cy = victim.y + victim.height * 0.5;
+    // Only nearby Bomberman witness the contagion sound/burst immediately; distant bots stay unaware until encounter!
+    for (const pl of this.players) {
+      if (pl.isDead || pl.isInfected) continue;
+      const pcx = pl.x + pl.width * 0.5;
+      const pcy = pl.y + pl.height * 0.5;
+      if (Math.hypot(pcx - cx, pcy - cy) <= INFECTION_CONTAGION_HEARING_TILES * TILE_SIZE) {
+        inf.awareOfInfectionIds.add(pl.id ?? 'p1');
+      }
+    }
+
+    this.renderer.spawnBurstPx(cx, cy, '#84cc16', 14, 0.95, 0);
+    this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.35);
+    audioController.playSfx(isPatientZero ? 'bossRoar' : 'bossLunge');
+
+    const infectedCount = this.players.filter((p) => p.isInfected).length;
+    const survivorsLeft = this.players.length - infectedCount;
+    inf.phase = resolveInfectionPhase({
+      infectionStarted: inf.infectionStarted,
+      infectedCount,
+      totalCount: this.players.length,
+    });
+
+    if (isPatientZero) {
+      this.callbacks.onToast({
+        icon: '☠',
+        name: `${victim.name} ES PACIENTE CERO`,
+        desc: '¡Se abrió la caja infectada! Hacé equipo o escondete entre la vegetación.',
+        color: '#84cc16',
+      });
+    } else if (survivorsLeft === 1) {
+      this.callbacks.onToast({
+        icon: '!',
+        name: '¡ÚLTIMO SUPERVIVIENTE!',
+        desc: `${this.players.find((p) => !p.isInfected)?.name ?? 'Un Bomber'} resiste solo.`,
+        color: '#fbbf24',
+      });
+    } else if (survivorsLeft > 0) {
+      this.callbacks.onToast({
+        icon: '☠',
+        name: `${victim.name} INFECTADO`,
+        desc: `Quedan ${survivorsLeft}/${this.players.length} Bomberman en equipo.`,
+        color: '#84cc16',
+      });
+    }
+    this.emitHud(true);
+  }
+
+  private updateInfectionMatch(dtMs: number): void {
+    const inf = this.infectionState;
+    if (!inf) return;
+
+    // 1. Decay rustle alerts
+    stepRustleAlerts(inf.rustleAlerts, dtMs);
+    for (const [id, tgt] of inf.botInvestigateTargets) {
+      tgt.remainingMs -= dtMs;
+      if (tgt.remainingMs <= 0) inf.botInvestigateTargets.delete(id);
+    }
+
+    // 2. Contact contagion check
+    for (let i = 0; i < this.players.length; i++) {
+      const a = this.players[i];
+      if (!a.isInfected || (a.knockdownTimerMs ?? 0) > 0) continue;
+      for (let j = 0; j < this.players.length; j++) {
+        if (i === j) continue;
+        const b = this.players[j];
+        if (isInfectionContactValid(a, b, TILE_SIZE)) {
+          this.transformPlayerIntoInfected(b, a, false);
+        }
+      }
+    }
+
+    // 3. Recompute coverage and gradually spread walkable vegetation up to max cap
+    const cov = computeVegetationCoverage(this.tiles, this.propRuntimeStates);
+    inf.walkableCount = cov.walkableCount;
+    inf.vegCount = cov.vegCount;
+    inf.vegCoverageRatio = cov.ratio;
+
+    inf.vegSpreadTimerMs -= dtMs;
+    if (inf.vegSpreadTimerMs <= 0) {
+      inf.vegSpreadTimerMs = getVegetationSpreadIntervalMs(cov.ratio);
+      if (cov.ratio < inf.vegMaxCoverageRatio) {
+        const blocked = new Set<string>();
+        for (const p of this.players) {
+          const pgx = Math.floor((p.x + p.width * 0.5) / TILE_SIZE);
+          const pgy = Math.floor((p.y + p.height * 0.5) / TILE_SIZE);
+          blocked.add(`${pgx},${pgy}`);
+        }
+        for (const b of this.bombs) blocked.add(`${b.gx},${b.gy}`);
+        for (const it of this.items) blocked.add(`${it.gx},${it.gy}`);
+
+        const sprouts = pickVegetationSpreadTiles({
+          tiles: this.tiles,
+          propStates: this.propRuntimeStates,
+          blockedKeys: blocked,
+          maxCoverageRatio: inf.vegMaxCoverageRatio,
+          maxNewTiles: 2,
+        });
+        if (sprouts.length > 0) {
+          let addedAny = false;
+          for (const sp of sprouts) {
+            const key = `${sp.gx},${sp.gy}`;
+            const prevIdx = this.activeMapProps.findIndex((mp) => mp.gx === sp.gx && mp.gy === sp.gy);
+            if (prevIdx >= 0) this.activeMapProps.splice(prevIdx, 1);
+            const newProp: MapProp = {
+              gx: sp.gx,
+              gy: sp.gy,
+              kind: sp.kind,
+              variant: Math.floor(Math.random() * 4),
+            };
+            this.activeMapProps.push(newProp);
+            this.propRuntimeStates.set(key, {
+              gx: sp.gx,
+              gy: sp.gy,
+              kind: sp.kind,
+              damageState: 'intact',
+              rustleTimerMs: 520,
+              rustleDir: 1,
+              flashTimerMs: 0,
+              extinguishTimerMs: 0,
+            });
+            addedAny = true;
+          }
+          if (addedAny) {
+            const nextCov = computeVegetationCoverage(this.tiles, this.propRuntimeStates);
+            inf.walkableCount = nextCov.walkableCount;
+            inf.vegCount = nextCov.vegCount;
+            inf.vegCoverageRatio = nextCov.ratio;
+          }
+        }
+      }
+    }
+
+    // 4. Match end check (all 8 infected -> INFECCIÓN COMPLETA)
+    const infectedCount = this.players.filter((p) => p.isInfected).length;
+    inf.phase = resolveInfectionPhase({
+      infectionStarted: inf.infectionStarted,
+      infectedCount,
+      totalCount: this.players.length,
+    });
+    if (inf.phase === 'complete') {
+      inf.completeDelayMs += dtMs;
+      if (inf.completeDelayMs >= 900) {
+        this.pendingVictory = false;
+        this.pendingDeathCause = 'Los 8 Bomberman fueron infectados';
+        this.lastWinnerBannerLabel = 'INFECCIÓN COMPLETA';
+        this.deathCooldownMs = 450;
+      }
+    }
+  }
+
+  private updateInfectionBotPlayer(bot: PlayerState, dtMs: number, dtSec: number): void {
+    const inf = this.infectionState;
+    if (!inf || (bot.knockdownTimerMs ?? 0) > 0) {
+      this.updateBomberMovement(bot, null, null, dtMs, dtSec);
+      return;
+    }
+
+    bot.botCooldownMs = Math.max(0, (bot.botCooldownMs ?? 0) - dtMs);
+    const botId = bot.id || 'bot';
+    const botCx = bot.x + bot.width * 0.5;
+    const botCy = bot.y + bot.height * 0.5;
+    const gx = Math.floor(botCx / TILE_SIZE);
+    const gy = Math.floor(botCy / TILE_SIZE);
+    const w = this.tiles[0]?.length ?? INFECTION_MAP_WIDTH;
+    const h = this.tiles.length;
+
+    const bombBlocked = new Set<string>();
+    const dangerSet = new Set<string>();
+    for (const b of this.bombs) {
+      bombBlocked.add(`${b.gx},${b.gy}`);
+      for (const [dx, dy] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+        for (let step = 0; step <= (dx === 0 && dy === 0 ? 0 : b.range); step++) {
+          const nx = b.gx + dx * step;
+          const ny = b.gy + dy * step;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) break;
+          if (this.tiles[ny]?.[nx] === TileType.WALL) break;
+          dangerSet.add(`${nx},${ny}`);
+          if (this.tiles[ny]?.[nx] === TileType.BLOCK) break;
+        }
+      }
+    }
+    const inDanger = dangerSet.has(`${gx},${gy}`);
+    const dirs: ReadonlyArray<{ dx: number; dy: number; dir: Direction }> = [
+      { dx: 1, dy: 0, dir: 'right' },
+      { dx: -1, dy: 0, dir: 'left' },
+      { dx: 0, dy: 1, dir: 'down' },
+      { dx: 0, dy: -1, dir: 'up' },
+    ];
+
+    const chooseSafeEscapeDir = (): Direction | null => {
+      const visited = new Set<string>([`${gx},${gy}`]);
+      const q: Array<{ x: number; y: number; firstDir: Direction }> = [];
+      for (const d of dirs) {
+        const nx = gx + d.dx;
+        const ny = gy + d.dy;
+        const key = `${nx},${ny}`;
+        if (nx <= 0 || ny <= 0 || nx >= w - 1 || ny >= h - 1) continue;
+        if (this.tiles[ny]?.[nx] !== TileType.EMPTY || bombBlocked.has(key)) continue;
+        if (!dangerSet.has(key)) return d.dir;
+        visited.add(key);
+        q.push({ x: nx, y: ny, firstDir: d.dir });
+      }
+      let head = 0;
+      while (head < q.length && head < 80) {
+        const cur = q[head++];
+        for (const d of dirs) {
+          const nx = cur.x + d.dx;
+          const ny = cur.y + d.dy;
+          const key = `${nx},${ny}`;
+          if (visited.has(key) || nx <= 0 || ny <= 0 || nx >= w - 1 || ny >= h - 1) continue;
+          if (this.tiles[ny]?.[nx] !== TileType.EMPTY || bombBlocked.has(key)) continue;
+          if (!dangerSet.has(key)) return cur.firstDir;
+          visited.add(key);
+          q.push({ x: nx, y: ny, firstDir: cur.firstDir });
+        }
+      }
+      return q[0]?.firstDir ?? null;
+    };
+
+    if (inDanger) {
+      this.updateBomberMovement(bot, chooseSafeEscapeDir(), null, dtMs, dtSec);
+      return;
+    }
+
+    const inBush = Boolean(getStealthVegetationStateAt(this.propRuntimeStates, gx, gy));
+
+    const getOrInitMoveState = (): InfectionBotMoveMemory => {
+      let existing = inf.botMoveState.get(botId);
+      if (!existing) {
+        const sectorIdx = (bot.spawnCornerIndex ?? botId.charCodeAt(botId.length - 1)) % 8;
+        const sectorTargets: ReadonlyArray<[number, number]> = [
+          [Math.floor(w * 0.25), Math.floor(h * 0.25)],
+          [Math.floor(w * 0.75), Math.floor(h * 0.25)],
+          [Math.floor(w * 0.25), Math.floor(h * 0.75)],
+          [Math.floor(w * 0.75), Math.floor(h * 0.75)],
+          [Math.floor(w * 0.5), Math.floor(h * 0.25)],
+          [Math.floor(w * 0.5), Math.floor(h * 0.75)],
+          [Math.floor(w * 0.25), Math.floor(h * 0.5)],
+          [Math.floor(w * 0.75), Math.floor(h * 0.5)],
+        ];
+        const [bx, by] = sectorTargets[sectorIdx] ?? [Math.floor(w / 2), Math.floor(h / 2)];
+        const initialTask: InfectionBotTask = sectorIdx % 2 === 0 ? 'break_blocks' : 'explore_sector';
+        existing = {
+          dir: bot.dir,
+          holdMs: 0,
+          bombCooldownMs: 1200 + (sectorIdx * 450) % 2400,
+          hideMs: 0,
+          task: initialTask,
+          taskTimerMs: 4200 + Math.random() * 3200,
+          goalGx: null,
+          goalGy: null,
+          biasGx: bx,
+          biasGy: by,
+        };
+        inf.botMoveState.set(botId, existing);
+      }
+      return existing;
+    };
+
+    const pickOpenSectorGoal = (preferBush = false): { gx: number; gy: number } => {
+      if (preferBush) {
+        const bushCandidates: Array<{ gx: number; gy: number }> = [];
+        for (const st of this.propRuntimeStates.values()) {
+          if (st.damageState === 'destroyed') continue;
+          if (this.tiles[st.gy]?.[st.gx] !== TileType.EMPTY || dangerSet.has(`${st.gx},${st.gy}`)) continue;
+          const dist = Math.abs(st.gx - gx) + Math.abs(st.gy - gy);
+          if (dist >= 3 && dist <= 12) bushCandidates.push({ gx: st.gx, gy: st.gy });
+        }
+        if (bushCandidates.length > 0) {
+          return bushCandidates[Math.floor(Math.random() * bushCandidates.length)];
+        }
+      }
+      for (let attempt = 0; attempt < 24; attempt++) {
+        const rx = 1 + Math.floor(Math.random() * Math.max(1, w - 2));
+        const ry = 1 + Math.floor(Math.random() * Math.max(1, h - 2));
+        if (this.tiles[ry]?.[rx] !== TileType.EMPTY || dangerSet.has(`${rx},${ry}`)) continue;
+        if (Math.abs(rx - gx) + Math.abs(ry - gy) >= 5) {
+          return { gx: rx, gy: ry };
+        }
+      }
+      return { gx: Math.floor(w / 2), gy: Math.floor(h / 2) };
+    };
+
+    if (bot.isInfected) {
+      const ms = getOrInitMoveState();
+      ms.holdMs = Math.max(0, ms.holdMs - dtMs);
+      ms.taskTimerMs = Math.max(0, ms.taskTimerMs - dtMs);
+
+      // Inside vegetation, infected ONLY see <= 2 tiles strictly ahead (zero 360 around)
+      let seenTarget: PlayerState | null = null;
+      let seenDist = inBush ? INFECTION_INFECTED_VEG_FORWARD_TILES : INFECTION_INFECTED_VISION_RANGE_TILES;
+      for (const other of this.players) {
+        if (other === bot || other.isInfected || other.isDead) continue;
+        const otherCx = other.x + other.width * 0.5;
+        const otherCy = other.y + other.height * 0.5;
+        const ox = Math.floor(otherCx / TILE_SIZE);
+        const oy = Math.floor(otherCy / TILE_SIZE);
+        const d = Math.hypot(otherCx - botCx, otherCy - botCy) / TILE_SIZE;
+        if (inBush) {
+          if (
+            !isPointInInfectedForwardCone({
+              originX: botCx,
+              originY: botCy,
+              dir: bot.dir,
+              targetX: otherCx,
+              targetY: otherCy,
+              maxDistPx: INFECTION_INFECTED_VEG_FORWARD_TILES * TILE_SIZE,
+            })
+          ) {
+            continue;
+          }
+        }
+        const otherInBush = Boolean(getStealthVegetationStateAt(this.propRuntimeStates, ox, oy));
+        if (otherInBush && !other.isMoving && d > INFECTION_BUSH_BUMP_REVEAL_TILES) continue;
+        if (d <= seenDist) {
+          seenDist = d;
+          seenTarget = other;
+        }
+      }
+
+      let goalGx: number | null = null;
+      let goalGy: number | null = null;
+
+      if (seenTarget) {
+        goalGx = Math.floor((seenTarget.x + seenTarget.width * 0.5) / TILE_SIZE);
+        goalGy = Math.floor((seenTarget.y + seenTarget.height * 0.5) / TILE_SIZE);
+        inf.botInvestigateTargets.set(botId, { gx: goalGx, gy: goalGy, remainingMs: INFECTION_INVESTIGATE_HOLD_MS });
+      } else {
+        const heardPool = inBush
+          ? inf.rustleAlerts.filter((a) =>
+              isPointInInfectedForwardCone({
+                originX: botCx,
+                originY: botCy,
+                dir: bot.dir,
+                targetX: (a.gx + 0.5) * TILE_SIZE,
+                targetY: (a.gy + 0.5) * TILE_SIZE,
+                maxDistPx: INFECTION_INFECTED_VEG_FORWARD_TILES * TILE_SIZE,
+              })
+            )
+          : inf.rustleAlerts;
+        const heard = findNearestRustleAlert(
+          heardPool,
+          gx,
+          gy,
+          inBush ? INFECTION_INFECTED_VEG_FORWARD_TILES : INFECTION_HEARING_RADIUS_TILES
+        );
+        if (heard) {
+          inf.botInvestigateTargets.set(botId, { gx: heard.gx, gy: heard.gy, remainingMs: INFECTION_INVESTIGATE_HOLD_MS });
+        }
+        const tgt = inf.botInvestigateTargets.get(botId);
+        if (tgt) {
+          if (Math.abs(tgt.gx - gx) <= 1 && Math.abs(tgt.gy - gy) <= 1) {
+            if (Math.random() < 0.05) {
+              const step = dirs[Math.floor(Math.random() * dirs.length)];
+              this.updateBomberMovement(bot, step.dir, null, dtMs, dtSec);
+              return;
+            }
+          }
+          goalGx = tgt.gx;
+          goalGy = tgt.gy;
+        }
+      }
+
+      let moveDir: Direction | null = null;
+      if (goalGx !== null && goalGy !== null) {
+        moveDir =
+          findBfsNextStepForInfection({
+            tiles: this.tiles,
+            startGx: gx,
+            startGy: gy,
+            goalGx,
+            goalGy,
+            blockedKeys: dangerSet,
+          }) ?? stepDirTowardTile(gx, gy, goalGx, goalGy);
+      } else {
+        // Patrol distinct open sectors across the arena
+        if (
+          ms.goalGx === null ||
+          ms.goalGy === null ||
+          ms.taskTimerMs <= 0 ||
+          (Math.abs(ms.goalGx - gx) <= 1 && Math.abs(ms.goalGy - gy) <= 1)
+        ) {
+          const nextGoal = pickOpenSectorGoal(false);
+          ms.goalGx = nextGoal.gx;
+          ms.goalGy = nextGoal.gy;
+          ms.taskTimerMs = 4500 + Math.random() * 3500;
+        }
+        const bfsPatrol = findBfsNextStepForInfection({
+          tiles: this.tiles,
+          startGx: gx,
+          startGy: gy,
+          goalGx: ms.goalGx,
+          goalGy: ms.goalGy,
+          blockedKeys: dangerSet,
+        });
+        if (bfsPatrol) {
+          moveDir = bfsPatrol;
+        } else {
+          const curD = dirs.find((d) => d.dir === ms.dir) ?? dirs[0];
+          const nx = gx + curD.dx;
+          const ny = gy + curD.dy;
+          const blockedAhead =
+            this.tiles[ny]?.[nx] !== TileType.EMPTY ||
+            dangerSet.has(`${nx},${ny}`) ||
+            bombBlocked.has(`${nx},${ny}`);
+          if (blockedAhead || ms.holdMs <= 0) {
+            const valid = dirs.filter((d) => {
+              const tx = gx + d.dx;
+              const ty = gy + d.dy;
+              return this.tiles[ty]?.[tx] === TileType.EMPTY && !dangerSet.has(`${tx},${ty}`) && !bombBlocked.has(`${tx},${ty}`);
+            });
+            ms.dir = valid.length > 0 ? valid[Math.floor(Math.random() * valid.length)].dir : null;
+            ms.holdMs = 1100 + Math.random() * 1400;
+          }
+          moveDir = ms.dir;
+        }
+      }
+      this.updateBomberMovement(bot, moveDir, null, dtMs, dtSec);
+      return;
+    }
+
+    // Survivor Bomberman AI: completely unaware of infection until encountering a zombie or nearby contagion/teammate!
+    const ms = getOrInitMoveState();
+    ms.holdMs = Math.max(0, ms.holdMs - dtMs);
+    ms.bombCooldownMs = Math.max(0, ms.bombCooldownMs - dtMs);
+    ms.taskTimerMs = Math.max(0, ms.taskTimerMs - dtMs);
+
+    // 1. Check visible infected zombies & nearby aware allies to update personal awareness
+    let nearestInf: PlayerState | null = null;
+    let nearestInfDist = INFECTION_SURVIVOR_VISION_RANGE_TILES;
+    for (const other of this.players) {
+      if (!other.isInfected || other.isDead || (other.knockdownTimerMs ?? 0) > 0) continue;
+      const otherCx = other.x + other.width * 0.5;
+      const otherCy = other.y + other.height * 0.5;
+      const ox = Math.floor(otherCx / TILE_SIZE);
+      const oy = Math.floor(otherCy / TILE_SIZE);
+      const otherInBush = Boolean(getStealthVegetationStateAt(this.propRuntimeStates, ox, oy));
+      const d = Math.hypot(otherCx - botCx, otherCy - botCy) / TILE_SIZE;
+      if (otherInBush && !other.isMoving && d > INFECTION_BUSH_BUMP_REVEAL_TILES) continue;
+      if (d <= nearestInfDist) {
+        nearestInfDist = d;
+        nearestInf = other;
+      }
+    }
+    if (nearestInf) {
+      inf.awareOfInfectionIds.add(botId);
+    } else if (!inf.awareOfInfectionIds.has(botId)) {
+      for (const ally of this.players) {
+        if (ally === bot || ally.isDead || ally.isInfected) continue;
+        const allyId = ally.id || 'p1';
+        if (!inf.awareOfInfectionIds.has(allyId)) continue;
+        const d = Math.hypot(ally.x + ally.width * 0.5 - botCx, ally.y + ally.height * 0.5 - botCy) / TILE_SIZE;
+        if (d <= INFECTION_AWARENESS_BROADCAST_TILES) {
+          inf.awareOfInfectionIds.add(botId);
+          break;
+        }
+      }
+    }
+    const isAware = inf.awareOfInfectionIds.has(botId);
+
+    // 2. Active visible zombie threat -> hide motionless in bush OR defend & flee!
+    if (nearestInf) {
+      if (inBush && nearestInfDist > 1.15) {
+        const held = (inf.botBushHoldTimers.get(botId) ?? 0) + dtMs;
+        inf.botBushHoldTimers.set(botId, held);
+        if (held < 6500) {
+          ms.task = 'hide_in_bush';
+          this.updateBomberMovement(bot, null, null, dtMs, dtSec);
+          return;
+        }
+      } else {
+        inf.botBushHoldTimers.set(botId, 0);
+      }
+
+      ms.task = 'flee_zombie';
+      if (nearestInfDist <= 3.6 && ms.bombCooldownMs <= 0 && !inBush) {
+        const escDir = hasSafeBombEscapeFromTile({
+          tiles: this.tiles,
+          startGx: gx,
+          startGy: gy,
+          bombRange: INFECTION_SURVIVOR_RANGE,
+          blockedKeys: bombBlocked,
+          dangerKeys: dangerSet,
+        });
+        if (escDir) {
+          const placed = this.placeBomb(
+            gx,
+            gy,
+            'player',
+            INFECTION_SURVIVOR_RANGE,
+            INFECTION_BOMB_FUSE_MS,
+            botId,
+            'classic',
+            bot,
+            0
+          );
+          if (placed) {
+            ms.bombCooldownMs = 6000 + Math.random() * 1800;
+            ms.dir = escDir;
+            ms.holdMs = 950;
+            this.updateBomberMovement(bot, escDir, null, dtMs, dtSec);
+            return;
+          }
+        }
+      }
+      const candidates = dirs.filter((d) => {
+        const nx = gx + d.dx;
+        const ny = gy + d.dy;
+        return this.tiles[ny]?.[nx] === TileType.EMPTY && !bombBlocked.has(`${nx},${ny}`) && !dangerSet.has(`${nx},${ny}`);
+      });
+      if (candidates.length > 0) {
+        candidates.sort((a, b) => {
+          const da = Math.hypot((gx + a.dx) * TILE_SIZE - nearestInf!.x, (gy + a.dy) * TILE_SIZE - nearestInf!.y);
+          const db = Math.hypot((gx + b.dx) * TILE_SIZE - nearestInf!.x, (gy + b.dy) * TILE_SIZE - nearestInf!.y);
+          const ba = getStealthVegetationStateAt(this.propRuntimeStates, gx + a.dx, gy + a.dy) ? TILE_SIZE * 0.55 : 0;
+          const bb = getStealthVegetationStateAt(this.propRuntimeStates, gx + b.dx, gy + b.dy) ? TILE_SIZE * 0.55 : 0;
+          return (db + bb) - (da + ba);
+        });
+        ms.dir = candidates[0].dir;
+        ms.holdMs = 600;
+        this.updateBomberMovement(bot, candidates[0].dir, null, dtMs, dtSec);
+        return;
+      }
+    } else {
+      inf.botBushHoldTimers.set(botId, 0);
+    }
+
+    // 3. Brief tactical bush pause ONLY if bot is already aware of the infection
+    if (isAware && inBush && ms.hideMs > 0) {
+      ms.hideMs = Math.max(0, ms.hideMs - dtMs);
+      this.updateBomberMovement(bot, null, null, dtMs, dtSec);
+      return;
+    }
+
+    // 4. Rotate varied tasks (opening blocks across sectors vs exploring sectors vs occasional bush ambush once aware)
+    if (ms.taskTimerMs <= 0 || ms.task === 'flee_zombie') {
+      const roll = Math.random();
+      if (!isAware) {
+        ms.task = roll < 0.62 ? 'break_blocks' : 'explore_sector';
+        ms.taskTimerMs = 4500 + Math.random() * 3500;
+      } else {
+        ms.task = roll < 0.48 ? 'break_blocks' : roll < 0.82 ? 'explore_sector' : 'hide_in_bush';
+        ms.taskTimerMs = 4000 + Math.random() * 3200;
+      }
+      if (ms.task === 'explore_sector' || ms.task === 'hide_in_bush') {
+        const g = pickOpenSectorGoal(ms.task === 'hide_in_bush');
+        ms.goalGx = g.gx;
+        ms.goalGy = g.gy;
+      } else {
+        // Shift sector bias occasionally so each bomber carves fresh areas
+        ms.biasGx = 2 + Math.floor(Math.random() * Math.max(1, w - 4));
+        ms.biasGy = 2 + Math.floor(Math.random() * Math.max(1, h - 4));
+      }
+    }
+
+    if (isAware && ms.task === 'hide_in_bush' && inBush && ms.hideMs <= 0) {
+      ms.hideMs = 3000 + Math.random() * 2200;
+      ms.taskTimerMs = ms.hideMs + 600;
+      this.updateBomberMovement(bot, null, null, dtMs, dtSec);
+      return;
+    }
+
+    // Task A: Break blocks to carve corridors across the board
+    if (ms.task === 'break_blocks') {
+      const plan = findBfsToBreakableBlock({
+        tiles: this.tiles,
+        startGx: gx,
+        startGy: gy,
+        bombRange: INFECTION_SURVIVOR_RANGE,
+        blockedKeys: bombBlocked,
+        dangerKeys: dangerSet,
+        biasGx: ms.biasGx,
+        biasGy: ms.biasGy,
+      });
+      if (plan.adjacentNow && plan.escapeDir && ms.bombCooldownMs <= 0) {
+        const placed = this.placeBomb(
+          gx,
+          gy,
+          'player',
+          INFECTION_SURVIVOR_RANGE,
+          INFECTION_BOMB_FUSE_MS,
+          botId,
+          'classic',
+          bot,
+          0
+        );
+        if (placed) {
+          ms.bombCooldownMs = 5400 + Math.random() * 1600;
+          ms.dir = plan.escapeDir;
+          ms.holdMs = 1300;
+          this.updateBomberMovement(bot, plan.escapeDir, null, dtMs, dtSec);
+          return;
+        }
+      }
+      if (plan.nextDir) {
+        ms.dir = plan.nextDir;
+        ms.holdMs = 450;
+        this.updateBomberMovement(bot, plan.nextDir, null, dtMs, dtSec);
+        return;
+      }
+      // Fallback to exploring if no reachable blocks or bombs waiting
+      ms.task = 'explore_sector';
+      const g = pickOpenSectorGoal(false);
+      ms.goalGx = g.gx;
+      ms.goalGy = g.gy;
+    }
+
+    // Task B: Explore distant sectors / vegetation patches (and clear obstacles if boxed)
+    if (ms.goalGx === null || ms.goalGy === null || (Math.abs(ms.goalGx - gx) <= 1 && Math.abs(ms.goalGy - gy) <= 1)) {
+      const g = pickOpenSectorGoal(ms.task === 'hide_in_bush');
+      ms.goalGx = g.gx;
+      ms.goalGy = g.gy;
+    }
+    const exploreDir = findBfsNextStepForInfection({
+      tiles: this.tiles,
+      startGx: gx,
+      startGy: gy,
+      goalGx: ms.goalGx,
+      goalGy: ms.goalGy,
+      blockedKeys: dangerSet,
+    });
+    if (exploreDir) {
+      // Opportunistically blast a nearby block if off cooldown & safe while exploring
+      if (ms.bombCooldownMs <= 0 && !inBush && Math.random() < 0.04) {
+        const adjBlock = dirs.some((d) => this.tiles[gy + d.dy]?.[gx + d.dx] === TileType.BLOCK);
+        if (adjBlock) {
+          const escDir = hasSafeBombEscapeFromTile({
+            tiles: this.tiles,
+            startGx: gx,
+            startGy: gy,
+            bombRange: INFECTION_SURVIVOR_RANGE,
+            blockedKeys: bombBlocked,
+            dangerKeys: dangerSet,
+          });
+          if (escDir) {
+            const placed = this.placeBomb(
+              gx,
+              gy,
+              'player',
+              INFECTION_SURVIVOR_RANGE,
+              INFECTION_BOMB_FUSE_MS,
+              botId,
+              'classic',
+              bot,
+              0
+            );
+            if (placed) {
+              ms.bombCooldownMs = 5600 + Math.random() * 1800;
+              ms.dir = escDir;
+              ms.holdMs = 1200;
+              this.updateBomberMovement(bot, escDir, null, dtMs, dtSec);
+              return;
+            }
+          }
+        }
+      }
+      ms.dir = exploreDir;
+      this.updateBomberMovement(bot, exploreDir, null, dtMs, dtSec);
+      return;
+    }
+
+    const curD = dirs.find((d) => d.dir === ms.dir) ?? dirs[0];
+    const nextX = gx + curD.dx;
+    const nextY = gy + curD.dy;
+    const blockedAhead =
+      this.tiles[nextY]?.[nextX] !== TileType.EMPTY ||
+      dangerSet.has(`${nextX},${nextY}`) ||
+      bombBlocked.has(`${nextX},${nextY}`);
+    if (blockedAhead || ms.holdMs <= 0) {
+      const valid = dirs.filter((d) => {
+        const tx = gx + d.dx;
+        const ty = gy + d.dy;
+        return this.tiles[ty]?.[tx] === TileType.EMPTY && !dangerSet.has(`${tx},${ty}`) && !bombBlocked.has(`${tx},${ty}`);
+      });
+      ms.dir = valid.length > 0 ? valid[Math.floor(Math.random() * valid.length)].dir : null;
+      ms.holdMs = 1100 + Math.random() * 1400;
+    }
+    this.updateBomberMovement(bot, ms.dir, null, dtMs, dtSec);
   }
 
   private updateBattleRoyale(dtMs: number): void {
@@ -12079,6 +13070,14 @@ export class GameSimulation {
               transitionDurationMs: ESCORT_TRANSITION_MS,
               actElapsedMs: this.escortActElapsedMs,
               kingDiscovered: this.escortKingDiscovered,
+            }
+          : null,
+      infection:
+        this.gameMode === 'infection' && this.infectionState
+          ? {
+              rustleAlerts: this.infectionState.rustleAlerts,
+              localIsInfected: Boolean(this.player.isInfected),
+              phase: this.infectionState.phase,
             }
           : null,
       petReleaseHoldPct:
@@ -13655,8 +14654,29 @@ export class GameSimulation {
       cameraMode: this.cameraMode,
       visionLevel: vis.level,
       maxVisionLevel: PLAYER_CAPS.maxVision,
-      visionRangeTiles: vis.rangeTiles,
-      visionAngleDeg: Math.round(vis.halfAngleDeg * 2),
+      visionRangeTiles:
+        this.gameMode === 'infection'
+          ? this.player.isInfected
+            ? (getStealthVegetationStateAt(
+                this.propRuntimeStates,
+                Math.floor((this.player.x + this.player.width * 0.5) / TILE_SIZE),
+                Math.floor((this.player.y + this.player.height * 0.5) / TILE_SIZE)
+              )
+                ? INFECTION_INFECTED_VEG_FORWARD_TILES
+                : INFECTION_INFECTED_VISION_RANGE_TILES)
+            : INFECTION_SURVIVOR_VISION_RANGE_TILES
+          : vis.rangeTiles,
+      visionAngleDeg:
+        this.gameMode === 'infection'
+          ? (this.player.isInfected &&
+              getStealthVegetationStateAt(
+                this.propRuntimeStates,
+                Math.floor((this.player.x + this.player.width * 0.5) / TILE_SIZE),
+                Math.floor((this.player.y + this.player.height * 0.5) / TILE_SIZE)
+              )
+              ? 90
+              : 360)
+          : Math.round(vis.halfAngleDeg * 2),
       gameMode: this.gameMode,
       characterId: this.player.characterId ?? 'classic',
       skinId: this.selectedSkinId,
@@ -13864,6 +14884,44 @@ export class GameSimulation {
               };
             })()
           : null,
+      infection:
+        this.gameMode === 'infection' && this.infectionState
+          ? (() => {
+              const inf = this.infectionState;
+              const infectedCount = this.players.filter((pl) => pl.isInfected).length;
+              const pgx = Math.floor((this.player.x + this.player.width * 0.5) / TILE_SIZE);
+              const pgy = Math.floor((this.player.y + this.player.height * 0.5) / TILE_SIZE);
+              const bush = getStealthVegetationStateAt(this.propRuntimeStates, pgx, pgy);
+              const inBush = Boolean(bush);
+              const localStealth: 'exposed' | 'rustling' | 'hidden' = !inBush
+                ? 'exposed'
+                : (this.player.isMoving && (this.player.knockdownTimerMs ?? 0) <= 0)
+                  ? 'rustling'
+                  : 'hidden';
+              const pZeroName = inf.patientZeroId
+                ? (this.players.find((pl) => pl.id === inf.patientZeroId)?.name ?? null)
+                : null;
+              return {
+                phase: inf.phase,
+                survivorsCount: Math.max(0, this.players.length - infectedCount),
+                infectedCount,
+                totalPlayers: this.players.length,
+                vegCoveragePct: Math.round(inf.vegCoverageRatio * 100),
+                vegMaxCoveragePct: Math.round(INFECTION_VEG_MAX_COVERAGE_RATIO * 100),
+                localIsInfected: Boolean(this.player.isInfected),
+                localIsKnockedDown: (this.player.knockdownTimerMs ?? 0) > 0,
+                localKnockdownPct:
+                  (this.player.knockdownTimerMs ?? 0) > 0
+                    ? Math.round(Math.min(1, (this.player.knockdownTimerMs ?? 0) / INFECTION_KNOCKDOWN_DURATION_MS) * 100)
+                    : 0,
+                localStealth,
+                localInBush: inBush,
+                patientZeroName: pZeroName,
+                totalKnockdowns: inf.totalKnockdowns,
+                totalContagions: inf.totalContagions,
+              };
+            })()
+          : null,
     };
   }
 
@@ -13889,8 +14947,11 @@ export class GameSimulation {
     const escHash = snap.escort
       ? `${snap.escort.act}:${snap.escort.phase}:${snap.escort.actTimeLeftSec}:${snap.escort.caravan?.stalled ? 1 : 0}:${snap.escort.caravan?.progressPct ?? -1}:${snap.escort.caravan?.statusLabel ?? ''}:${snap.escort.checkpointSwitch?.status ?? 'n'}:${snap.escort.checkpointSwitch?.progressPct ?? 0}:${snap.escort.act4Scores?.alpha ?? 0}-${snap.escort.act4Scores?.beta ?? 0}:${snap.escort.king?.hp ?? -1}:${snap.escort.king?.alive ? 1 : 0}:${Math.ceil(snap.escort.respawnTimerMs / 250)}`
       : 'n';
+    const infHash = snap.infection
+      ? `${snap.infection.phase}:${snap.infection.survivorsCount}:${snap.infection.infectedCount}:${snap.infection.vegCoveragePct}:${snap.infection.localIsInfected ? 1 : 0}:${snap.infection.localIsKnockedDown ? 1 : 0}:${Math.round(snap.infection.localKnockdownPct / 10)}:${snap.infection.localStealth}:${snap.infection.totalKnockdowns}:${snap.infection.totalContagions}`
+      : 'n';
     const matchSec = Math.ceil(snap.matchTimeLeftMs / 1000);
-    const hash = `${snap.phase}|${snap.gameMode}|${snap.level}|${snap.worldIndex}|${snap.score}|${snap.health}|${snap.livesLeft}/${snap.maxLives}|${snap.hasShield}|${Math.floor(snap.dashEnergy / 10)}|${snap.bombsAvailable}/${snap.maxBombs}|${snap.bombRange}|${snap.speed}|${stockHash}|${petHash}|${cartHash}|${snap.capabilities.join(',')}|${snap.boss?.hp ?? -1}|${snap.miniBoss ? `${snap.miniBoss.name}:${snap.miniBoss.isPlayerEcho ? 1 : 0}` : 'none'}|${snap.godMode}|${snap.carryingBomb}|${snap.cameraMode}|${snap.visionLevel}|${snap.characterId}|${snap.skinId ?? 'original'}|${snap.wave}|${snap.bestSurvivalWave ?? 0}|${matchSec}|${snap.teamScores.alpha}-${snap.teamScores.beta}|${playersHash}|${buffsHash}|${brHash}|${ctfHash}|${escHash}`;
+    const hash = `${snap.phase}|${snap.gameMode}|${snap.level}|${snap.worldIndex}|${snap.score}|${snap.health}|${snap.livesLeft}/${snap.maxLives}|${snap.hasShield}|${Math.floor(snap.dashEnergy / 10)}|${snap.bombsAvailable}/${snap.maxBombs}|${snap.bombRange}|${snap.speed}|${stockHash}|${petHash}|${cartHash}|${snap.capabilities.join(',')}|${snap.boss?.hp ?? -1}|${snap.miniBoss ? `${snap.miniBoss.name}:${snap.miniBoss.isPlayerEcho ? 1 : 0}` : 'none'}|${snap.godMode}|${snap.carryingBomb}|${snap.cameraMode}|${snap.visionLevel}|${snap.characterId}|${snap.skinId ?? 'original'}|${snap.wave}|${snap.bestSurvivalWave ?? 0}|${matchSec}|${snap.teamScores.alpha}-${snap.teamScores.beta}|${playersHash}|${buffsHash}|${brHash}|${ctfHash}|${escHash}|${infHash}`;
     if (!force && hash === this.lastHudHash) return;
     this.lastHudHash = hash;
     this.callbacks.onHudChange(snap);

@@ -266,7 +266,7 @@ if (typeof Image !== 'undefined') {
     }
   };
   rImg.onload = bakeRailSheet;
-  rImg.src = '/assets/aistudio/image_1f71caf3-bb9b-4d45-a176-4e85940d7c04_7d412edd.jpg';
+  rImg.src = `${import.meta.env.BASE_URL}assets/aistudio/image_1f71caf3-bb9b-4d45-a176-4e85940d7c04_7d412edd.jpg`;
   if (rImg.complete && rImg.naturalWidth > 0) bakeRailSheet();
 }
 

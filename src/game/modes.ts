@@ -43,6 +43,7 @@ export const GAME_MODE_ORDER: readonly GameModeId[] = [
   'ctf4v4',
   'escort4v4',
   'battleroyale',
+  'infection',
   'survival',
 ] as const;
 
@@ -199,7 +200,7 @@ export const GAME_MODE_DEFS: Record<GameModeId, GameModeDef> = {
     name: 'Escolta 4v4 · 5 Actos',
     shortLabel: 'ESCOLTA',
     tagline: '5 Actos · Caravana · El Rey',
-    description: 'Guerra 4v4 en 5 actos enlazados. Elegí Escolta o Defensor, escoltá o frená la caravana, activá el puesto ferroviario y eliminá al Rey en la batalla final.',
+    description: 'Guerra 4v4 en hasta 5 actos. Escoltá o frená la caravana indestructible, luchá la batalla campal en el Acto IV y, si caen los defensores, enfrentá al Rey Minero en el Acto V.',
     accentColor: '#f59e0b',
     maxPlayers: 8,
     hasTeams: true,
@@ -212,6 +213,27 @@ export const GAME_MODE_DEFS: Record<GameModeId, GameModeDef> = {
     matchDurationMs: 0,
     suddenDeathMs: 0,
     startingLives: 99,
+    p2Allowed: false,
+    p2RoleLabel: '',
+  },
+  infection: {
+    id: 'infection',
+    name: 'Infección FFA 8P',
+    shortLabel: 'INFECCIÓN',
+    tagline: '8 Bombers · 1 Caja Infectada · Ritmo lento',
+    description: 'Mapa verde amplio con solo tu visor y ritmo pausado. Una caja al azar desata la infección: al surgir el primer zombi, los Bomberman hacen equipo, se ven entre arbustos y el zombi en vegetación solo ve 3 casillas adelante.',
+    accentColor: '#a3e635',
+    maxPlayers: 8,
+    hasTeams: false,
+    friendlyFire: false,
+    sharedVision: false,
+    sharedPowerups: false,
+    hasEnemies: false,
+    hasWaves: false,
+    usesDownedRevive: false,
+    matchDurationMs: 0,
+    suddenDeathMs: 0,
+    startingLives: 1,
     p2Allowed: false,
     p2RoleLabel: '',
   },
@@ -250,7 +272,7 @@ export function resolveModeVitality(
       usesDownedRevive: false,
     };
   }
-  if (mode === 'battleroyale') {
+  if (mode === 'battleroyale' || mode === 'infection') {
     return {
       health: 1,
       maxHealth: 1,
@@ -376,6 +398,20 @@ export function resolveMatchSessionPolicy(params: {
       endsOnTimer: false,
       endsOnElimination: false,
       submitsToGlobalLeaderboard: true,
+    };
+  }
+
+  if (gameMode === 'infection') {
+    return {
+      sessionKind: 'infection',
+      canProgressLevels: false,
+      savesCampaignProgress: false,
+      updatesCampaignRecords: false,
+      spawnsDeathEcho: false,
+      endsOnObjectiveClear: false,
+      endsOnTimer: false,
+      endsOnElimination: false,
+      submitsToGlobalLeaderboard: false,
     };
   }
 
@@ -1000,9 +1036,11 @@ export function getPlayerRosterBlueprint(params: {
     return slots;
   }
 
-  if (mode === 'battleroyale') {
+  if (mode === 'battleroyale' || mode === 'infection') {
     const allChars: CharacterId[] = [p1CharacterId, ...otherCharacters];
-    const brNames = ['Kobra', 'Vex', 'Nova', 'Sombra', 'Rexo', 'Boreal', 'Chispa'];
+    const brNames = mode === 'infection'
+      ? ['Mora', 'Bruma', 'Lino', 'Senda', 'Trébol', 'Musgo', 'Zarza']
+      : ['Kobra', 'Vex', 'Nova', 'Sombra', 'Rexo', 'Boreal', 'Chispa'];
     const brSkins: CharacterSkinId[] = ['solar', 'neon', 'shadow', 'emerald', 'original', 'solar', 'neon'];
     const slots: PlayerRosterSlot[] = [
       {

@@ -5,8 +5,7 @@ import {
   onAuthStateChanged,
   User as FirebaseUser
 } from 'firebase/auth';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { auth, googleProvider, db } from './config';
+import { auth, googleProvider, getDb } from './config';
 
 export interface UserProfile {
   userId: string;
@@ -36,6 +35,10 @@ export async function logout(): Promise<void> {
 }
 
 export async function syncUserProfile(user: FirebaseUser): Promise<UserProfile> {
+  const [{ doc, getDoc, setDoc }, db] = await Promise.all([
+    import('firebase/firestore'),
+    getDb(),
+  ]);
   const userRef = doc(db, 'users', user.uid);
   const fallbackName = user.displayName || (user.isAnonymous ? 'Bomber Anónimo' : 'Jugador');
   const now = new Date().toISOString();

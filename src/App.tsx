@@ -1,28 +1,48 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { User as FirebaseUser } from 'firebase/auth';
-import { GameSimulation, ToastNotice } from './engine/GameSimulation';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import type { User as FirebaseUser } from 'firebase/auth';
+import type { GameSimulation, ToastNotice } from './engine/GameSimulation';
 import { audioController } from './engine/audioController';
-import { loginWithGoogle, subscribeToAuth } from './firebase/authService';
-import { RunSubmissionPayload, submitRunToLeaderboard } from './firebase/leaderboardService';
+import type { RunSubmissionPayload } from './firebase/leaderboardService';
 import { CharacterId, CharacterSkinId, CtfClassId, CtfMapLayoutId, EscortTeamId, GameModeId, GameSummary, HudSnapshot, QualityLevel } from './game/types';
-import { CTF_DEFAULT_TARGET_CAPTURES, CTF_MAP_LAYOUTS } from './game/ctf';
+import { CTF_DEFAULT_TARGET_CAPTURES, CTF_MAP_LAYOUTS } from './game/ctfConfig';
 import { getSavedSkinForCharacter } from './game/skins';
-import { GameOverModal, PauseModal } from './components/Modals';
-import { ArcadeScoreboardBar, PlayingHud } from './components/PlayingHud';
 import { TitleScreen } from './components/TitleScreen';
-import { BiomePizzaSelector } from './components/BiomePizzaSelector';
-import { MapEditor } from './components/MapEditor';
-import { CommunityMapsModal } from './components/CommunityMapsModal';
 import type { CustomMapData } from './game/mapEditor';
 import {
-  getSavedArenaCustomMap,
   isArenaPresetAllowedForMode,
-  isSavedArenaMapAvailable,
   loadSavedArenaSelection,
   saveArenaSelection,
   type ArenaMapSelection,
-} from './game/arenaMaps';
+} from './game/arenaConfig';
 import { loadSavedMatchRuleset, saveMatchRuleset, type MatchRulesetConfig } from './game/modes';
+
+const ArcadeScoreboardBar = lazy(() =>
+  import('./components/PlayingHud').then((m) => ({ default: m.ArcadeScoreboardBar }))
+);
+const PlayingHud = lazy(() =>
+  import('./components/PlayingHud').then((m) => ({ default: m.PlayingHud }))
+);
+const PauseModal = lazy(() =>
+  import('./components/Modals').then((m) => ({ default: m.PauseModal }))
+);
+const GameOverModal = lazy(() =>
+  import('./components/Modals').then((m) => ({ default: m.GameOverModal }))
+);
+const BiomePizzaSelector = lazy(() =>
+  import('./components/BiomePizzaSelector').then((m) => ({ default: m.BiomePizzaSelector }))
+);
+const MapEditor = lazy(() =>
+  import('./components/MapEditor').then((m) => ({ default: m.MapEditor }))
+);
+const CommunityMapsModal = lazy(() =>
+  import('./components/CommunityMapsModal').then((m) => ({ default: m.CommunityMapsModal }))
+);
+
+const OverlayFallback: React.FC<{ label: string }> = ({ label }) => (
+  <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#070a14]/85">
+    <p className="font-display text-xs tracking-widest text-amber-300 animate-pulse">{label}</p>
+  </div>
+);
 
 function readInitialQuality(): QualityLevel {
   try {
@@ -37,7 +57,21 @@ function readInitialQuality(): QualityLevel {
 export const App: React.FC = () => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const simRef = useRef<GameSimulation | null>(null);
+  const simPromiseRef = useRef<Promise<GameSimulation | null> | null>(null);
+  const isMountedRef = useRef(true);
   const toastTimerRef = useRef<number | null>(null);
+  const pendingQualityRef = useRef<QualityLevel | null>(null);
+  const pendingMatchConfigRef = useRef<Partial<{
+    gameMode: GameModeId;
+    characterId: CharacterId;
+    skinId: CharacterSkinId;
+    localP2: boolean;
+    localP2CharacterId: CharacterId;
+    ctfClassId: CtfClassId;
+    ctfMapId: CtfMapLayoutId;
+    ctfTargetCaptures: number;
+    escortPlayerTeam: EscortTeamId;
+  }>>({});
   const lastLaunchRef = useRef<
     | { kind: 'adventure'; gameMode: GameModeId; startLevel: number }
     | { kind: 'custom_map'; customMap: CustomMapData; gameMode: GameModeId; ruleset: MatchRulesetConfig | null }
@@ -73,9 +107,7 @@ export const App: React.FC = () => {
   const [arenaSelection, setArenaSelection] = useState<ArenaMapSelection>(() =>
     loadSavedArenaSelection()
   );
-  const [hasSavedCustomMap, setHasSavedCustomMap] = useState<boolean>(() =>
-    isSavedArenaMapAvailable()
-  );
+  const [hasSavedCustomMap, setHasSavedCustomMap] = useState<boolean>(false);
   const [selectedStartLevel, setSelectedStartLevel] = useState(1);
   const [ctfClassId, setCtfClassId] = useState<CtfClassId>('tactician');
   const [ctfMapId, setCtfMapId] = useState<CtfMapLayoutId>('auto');
@@ -85,6 +117,111 @@ export const App: React.FC = () => {
   const [gameSummary, setGameSummary] = useState<GameSummary | null>(null);
   const [lastFinishedPayload, setLastFinishedPayload] = useState<RunSubmissionPayload | null>(null);
   const [submissionStatus, setSubmissionStatus] = useState<'idle' | 'sending' | 'saved' | 'pending'>('idle');
+
+  const ensureSim = useCallback((): Promise<GameSimulation | null> => {
+    if (simRef.current) return Promise.resolve(simRef.current);
+    if (simPromiseRef.current) return simPromiseRef.current;
+
+    const mountEl = mountRef.current;
+    if (!mountEl) return Promise.resolve(null);
+
+    const promise = import('./engine/GameSimulation')
+      .then(({ GameSimulation: SimClass }) => {
+        if (!isMountedRef.current || !mountRef.current) return null;
+        const sim = new SimClass(mountRef.current, {
+          onHudChange: (snapshot) => {
+            setHud(snapshot);
+            setIsMuted(audioController.isMuted());
+            setHasSavedGame(sim.hasSavedGame());
+            if (snapshot.phase !== 'playing') {
+              setIsInfoOpen(false);
+            }
+          },
+          onToast: (nextToast) => {
+            setToast(nextToast);
+            if (toastTimerRef.current !== null) {
+              window.clearTimeout(toastTimerRef.current);
+            }
+            toastTimerRef.current = window.setTimeout(() => {
+              setToast(null);
+            }, 2600);
+          },
+          onToggleInfoShortcut: () => {
+            setIsInfoOpen((prev) => !prev);
+          },
+          onGameFinished: (summary) => {
+            setGameSummary(summary);
+            const skipsLeaderboard =
+              summary.sessionKind === 'custom_map' || summary.sessionKind === 'editor_test';
+            if (skipsLeaderboard) {
+              setLastFinishedPayload(null);
+              setSubmissionStatus('idle');
+              return;
+            }
+            const payload: RunSubmissionPayload = {
+              score: summary.score,
+              depth: summary.level,
+              runTimeFormatted: summary.runTimeFormatted,
+              kills: summary.kills,
+              coins: 0,
+              relicsCount: 0,
+              causeOfDeath: summary.causeOfDeath,
+            };
+            setLastFinishedPayload(payload);
+            setSubmissionStatus('sending');
+            import('./firebase/leaderboardService')
+              .then(({ submitRunToLeaderboard }) => submitRunToLeaderboard(payload))
+              .then((ok) => setSubmissionStatus(ok ? 'saved' : 'pending'))
+              .catch(() => setSubmissionStatus('pending'));
+          },
+        });
+
+        simRef.current = sim;
+        if (pendingQualityRef.current) {
+          sim.setQuality(pendingQualityRef.current);
+          pendingQualityRef.current = null;
+        }
+        if (Object.keys(pendingMatchConfigRef.current).length > 0) {
+          sim.setMatchConfig(pendingMatchConfigRef.current);
+          pendingMatchConfigRef.current = {};
+        }
+        sim.mount();
+        setHasSavedGame(sim.hasSavedGame());
+        setHud(sim.getHudSnapshot());
+        return sim;
+      })
+      .catch((err) => {
+        console.error('Failed to load GameSimulation:', err);
+        simPromiseRef.current = null;
+        return null;
+      });
+
+    simPromiseRef.current = promise;
+    return promise;
+  }, []);
+
+  const applyMatchConfig = useCallback(
+    (
+      patch: Partial<{
+        gameMode: GameModeId;
+        characterId: CharacterId;
+        skinId: CharacterSkinId;
+        localP2: boolean;
+        localP2CharacterId: CharacterId;
+        ctfClassId: CtfClassId;
+        ctfMapId: CtfMapLayoutId;
+        ctfTargetCaptures: number;
+        escortPlayerTeam: EscortTeamId;
+      }>
+    ) => {
+      if (simRef.current) {
+        simRef.current.setMatchConfig(patch);
+      } else {
+        pendingMatchConfigRef.current = { ...pendingMatchConfigRef.current, ...patch };
+      }
+    },
+    []
+  );
 
   // Mirror state machine to document.body.dataset.state
   useEffect(() => {
@@ -106,104 +243,87 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Initialize 2D Canvas simulation & Auth listener once
+  // Load saved-arena availability lazily without dragging mapEditor into initial bundle
   useEffect(() => {
-    const mountEl = mountRef.current;
-    if (!mountEl) return;
-
-    const sim = new GameSimulation(mountEl, {
-      onHudChange: (snapshot) => {
-        setHud(snapshot);
-        setIsMuted(audioController.isMuted());
-        setHasSavedGame(sim.hasSavedGame());
-        if (snapshot.phase !== 'playing') {
-          setIsInfoOpen(false);
-        }
-      },
-      onToast: (nextToast) => {
-        setToast(nextToast);
-        if (toastTimerRef.current !== null) {
-          window.clearTimeout(toastTimerRef.current);
-        }
-        toastTimerRef.current = window.setTimeout(() => {
-          setToast(null);
-        }, 2600);
-      },
-      onToggleInfoShortcut: () => {
-        setIsInfoOpen((prev) => !prev);
-      },
-      onGameFinished: (summary) => {
-        setGameSummary(summary);
-        const skipsLeaderboard =
-          summary.sessionKind === 'custom_map' || summary.sessionKind === 'editor_test';
-        if (skipsLeaderboard) {
-          setLastFinishedPayload(null);
-          setSubmissionStatus('idle');
-          return;
-        }
-        const payload: RunSubmissionPayload = {
-          score: summary.score,
-          depth: summary.level,
-          runTimeFormatted: summary.runTimeFormatted,
-          kills: summary.kills,
-          coins: 0,
-          relicsCount: 0,
-          causeOfDeath: summary.causeOfDeath,
-        };
-        setLastFinishedPayload(payload);
-        setSubmissionStatus('sending');
-        submitRunToLeaderboard(payload)
-          .then((ok) => setSubmissionStatus(ok ? 'saved' : 'pending'))
-          .catch(() => setSubmissionStatus('pending'));
-      },
+    let active = true;
+    void import('./game/arenaMaps').then(({ isSavedArenaMapAvailable }) => {
+      if (active) setHasSavedCustomMap(isSavedArenaMapAvailable());
     });
+    return () => {
+      active = false;
+    };
+  }, []);
 
-    simRef.current = sim;
-    sim.mount();
-    setHasSavedGame(sim.hasSavedGame());
-    setHud(sim.getHudSnapshot());
+  // Lazily mount 2D Canvas simulation (preserving live title showcase) & Auth listener after first paint
+  useEffect(() => {
+    isMountedRef.current = true;
+    let unsubscribeAuth: (() => void) | null = null;
+    let idleTimer: number | null = null;
 
-    // Support ?autostart=1 (and optional &mode=...&char=...&level=N) for automated test launches
     const params = new URLSearchParams(window.location.search);
-    if (params.get('autostart') === '1') {
-      const requestedLevel = Number(params.get('level') || 1);
-      const reqMode = (params.get('mode') as GameModeId) || 'roguelike';
-      const reqChar = (params.get('char') as CharacterId) || 'classic';
-      const reqCtfClass = (params.get('ctfClass') as CtfClassId) || 'tactician';
-      const rawCtfMap = params.get('ctfMap') as CtfMapLayoutId | null;
-      const reqCtfMap: CtfMapLayoutId = rawCtfMap && rawCtfMap in CTF_MAP_LAYOUTS ? rawCtfMap : 'auto';
-      const reqCtfTarget = Number(params.get('ctfTarget') || CTF_DEFAULT_TARGET_CAPTURES);
-      setSelectedMode(reqMode);
-      setSelectedCharacter(reqChar);
-      setCtfClassId(reqCtfClass);
-      setCtfMapId(reqCtfMap);
-      if (Number.isFinite(reqCtfTarget) && reqCtfTarget >= 1) {
-        setCtfTargetCaptures(Math.round(reqCtfTarget));
-      }
-      sim.startNewGame({
-        initialLevel: Number.isFinite(requestedLevel) && requestedLevel >= 1 ? Math.floor(requestedLevel) : 1,
-        gameMode: reqMode,
-        characterId: reqChar,
-        ruleset: loadSavedMatchRuleset(reqMode),
-        ctfClassId: reqCtfClass,
-        ctfMapId: reqCtfMap,
-        ctfTargetCaptures: Number.isFinite(reqCtfTarget) && reqCtfTarget >= 1 ? Math.round(reqCtfTarget) : CTF_DEFAULT_TARGET_CAPTURES,
+    const isAutostart = params.get('autostart') === '1';
+
+    const bootSim = () => {
+      void ensureSim().then((sim) => {
+        if (!sim || !isMountedRef.current) return;
+        if (isAutostart) {
+          const requestedLevel = Number(params.get('level') || 1);
+          const reqMode = (params.get('mode') as GameModeId) || 'roguelike';
+          const reqChar = (params.get('char') as CharacterId) || 'classic';
+          const reqCtfClass = (params.get('ctfClass') as CtfClassId) || 'tactician';
+          const rawCtfMap = params.get('ctfMap') as CtfMapLayoutId | null;
+          const reqCtfMap: CtfMapLayoutId = rawCtfMap && rawCtfMap in CTF_MAP_LAYOUTS ? rawCtfMap : 'auto';
+          const reqCtfTarget = Number(params.get('ctfTarget') || CTF_DEFAULT_TARGET_CAPTURES);
+          setSelectedMode(reqMode);
+          setSelectedCharacter(reqChar);
+          setCtfClassId(reqCtfClass);
+          setCtfMapId(reqCtfMap);
+          if (Number.isFinite(reqCtfTarget) && reqCtfTarget >= 1) {
+            setCtfTargetCaptures(Math.round(reqCtfTarget));
+          }
+          sim.startNewGame({
+            initialLevel: Number.isFinite(requestedLevel) && requestedLevel >= 1 ? Math.floor(requestedLevel) : 1,
+            gameMode: reqMode,
+            characterId: reqChar,
+            ruleset: loadSavedMatchRuleset(reqMode),
+            ctfClassId: reqCtfClass,
+            ctfMapId: reqCtfMap,
+            ctfTargetCaptures: Number.isFinite(reqCtfTarget) && reqCtfTarget >= 1 ? Math.round(reqCtfTarget) : CTF_DEFAULT_TARGET_CAPTURES,
+          });
+        }
       });
+    };
+
+    if (isAutostart) {
+      bootSim();
+    } else {
+      idleTimer = window.setTimeout(() => {
+        bootSim();
+      }, 0);
     }
 
-    const unsubscribeAuth = subscribeToAuth((user) => {
-      setCurrentUser(user);
-    });
+    const authTimer = window.setTimeout(() => {
+      void import('./firebase/authService').then(({ subscribeToAuth }) => {
+        if (!isMountedRef.current) return;
+        unsubscribeAuth = subscribeToAuth((user) => {
+          setCurrentUser(user);
+        });
+      });
+    }, 0);
 
     return () => {
-      unsubscribeAuth();
+      isMountedRef.current = false;
+      if (idleTimer !== null) window.clearTimeout(idleTimer);
+      window.clearTimeout(authTimer);
+      unsubscribeAuth?.();
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
-      sim.unmount();
+      simRef.current?.unmount();
       simRef.current = null;
+      simPromiseRef.current = null;
     };
-  }, []);
+  }, [ensureSim]);
 
   const toggleFullscreen = async () => {
     try {
@@ -224,8 +344,10 @@ export const App: React.FC = () => {
   const handleLoginAndSubmit = async () => {
     setSubmissionStatus('sending');
     try {
+      const { loginWithGoogle } = await import('./firebase/authService');
       const user = await loginWithGoogle();
       if (user && lastFinishedPayload) {
+        const { submitRunToLeaderboard } = await import('./firebase/leaderboardService');
         const ok = await submitRunToLeaderboard(lastFinishedPayload);
         setSubmissionStatus(ok ? 'saved' : 'pending');
       } else {
@@ -240,6 +362,7 @@ export const App: React.FC = () => {
     if (!lastFinishedPayload || !currentUser) return;
     setSubmissionStatus('sending');
     try {
+      const { submitRunToLeaderboard } = await import('./firebase/leaderboardService');
       const ok = await submitRunToLeaderboard(lastFinishedPayload);
       setSubmissionStatus(ok ? 'saved' : 'pending');
     } catch {
@@ -249,15 +372,17 @@ export const App: React.FC = () => {
 
   const phase = hud?.phase ?? 'title';
 
-  const restartCurrentSession = () => {
+  const restartCurrentSession = async () => {
     setGameSummary(null);
+    const sim = await ensureSim();
+    if (!sim) return;
     const last = lastLaunchRef.current;
     if (last?.kind === 'editor_test') {
-      simRef.current?.startLevelEditorMap(last.customMap, last.targetLevel);
+      sim.startLevelEditorMap(last.customMap, last.targetLevel);
       return;
     }
     if (last?.kind === 'custom_map') {
-      simRef.current?.startCustomMap(last.customMap, {
+      sim.startCustomMap(last.customMap, {
         gameMode: last.gameMode,
         localP2: localP2Enabled,
         localP2CharacterId: localP2Character,
@@ -266,12 +391,13 @@ export const App: React.FC = () => {
       return;
     }
     const isArenaMode = selectedMode !== 'roguelike' && selectedMode !== 'coop';
-    const isFixedBoardMode = selectedMode === 'ctf4v4' || selectedMode === 'escort4v4';
-    const savedCustom =
-      isArenaMode && !isFixedBoardMode && arenaSelection.presetId === 'saved_custom'
-        ? getSavedArenaCustomMap() ?? undefined
-        : undefined;
-    simRef.current?.startNewGame({
+    const isFixedBoardMode = selectedMode === 'ctf4v4' || selectedMode === 'escort4v4' || selectedMode === 'infection';
+    let savedCustom: CustomMapData | undefined;
+    if (isArenaMode && !isFixedBoardMode && arenaSelection.presetId === 'saved_custom') {
+      const { getSavedArenaCustomMap } = await import('./game/arenaMaps');
+      savedCustom = getSavedArenaCustomMap() ?? undefined;
+    }
+    sim.startNewGame({
       initialLevel: selectedStartLevel,
       gameMode: selectedMode,
       characterId: selectedCharacter,
@@ -279,7 +405,7 @@ export const App: React.FC = () => {
       localP2CharacterId: localP2Character,
       ruleset: matchRuleset,
       arenaPresetId: isArenaMode && !isFixedBoardMode ? arenaSelection.presetId : 'auto',
-      arenaBiomeChoice: isArenaMode && selectedMode !== 'escort4v4' ? arenaSelection.biomeChoice : 'auto',
+      arenaBiomeChoice: isArenaMode && selectedMode !== 'escort4v4' && selectedMode !== 'infection' ? arenaSelection.biomeChoice : 'auto',
       customMap: savedCustom,
       ctfClassId,
       ctfMapId,
@@ -302,7 +428,7 @@ export const App: React.FC = () => {
       />
 
       {hud && phase === 'playing' && (
-        <>
+        <Suspense fallback={null}>
           <ArcadeScoreboardBar
             hud={hud}
             isMuted={isMuted}
@@ -335,9 +461,9 @@ export const App: React.FC = () => {
             onMountPressStart={() => simRef.current?.startMountActionPress()}
             onMountPressEnd={() => simRef.current?.endMountActionPress()}
             onSpectateStep={(step) => simRef.current?.cycleSpectatorTarget(step)}
-            onQuickRematch={restartCurrentSession}
+            onQuickRematch={() => void restartCurrentSession()}
           />
-        </>
+        </Suspense>
       )}
 
       {phase === 'title' && !showBiomeSelector && !showMapEditor && !showCommunityMaps && (
@@ -360,9 +486,12 @@ export const App: React.FC = () => {
           escortPlayerTeam={escortPlayerTeam}
           onSelectEscortTeam={(team) => {
             setEscortPlayerTeam(team);
-            simRef.current?.setMatchConfig({ escortPlayerTeam: team });
+            applyMatchConfig({ escortPlayerTeam: team });
           }}
-          onSelectQuality={(q: QualityLevel) => simRef.current?.setQuality(q)}
+          onSelectQuality={(q: QualityLevel) => {
+            if (simRef.current) simRef.current.setQuality(q);
+            else pendingQualityRef.current = q;
+          }}
           onSelectMode={(mode) => {
             setSelectedMode(mode);
             if (!isArenaPresetAllowedForMode(arenaSelection.presetId, mode)) {
@@ -370,24 +499,24 @@ export const App: React.FC = () => {
               setArenaSelection(nextSel);
               saveArenaSelection(nextSel);
             }
-            simRef.current?.setMatchConfig({ gameMode: mode });
+            applyMatchConfig({ gameMode: mode });
           }}
           onSelectCharacter={(cid) => {
             setSelectedCharacter(cid);
             setSelectedSkin(getSavedSkinForCharacter(cid));
-            simRef.current?.setMatchConfig({ characterId: cid });
+            applyMatchConfig({ characterId: cid });
           }}
           onSelectSkin={(skinId) => {
             setSelectedSkin(skinId);
-            simRef.current?.setMatchConfig({ skinId });
+            applyMatchConfig({ skinId });
           }}
           onToggleLocalP2={(on) => {
             setLocalP2Enabled(on);
-            simRef.current?.setMatchConfig({ localP2: on });
+            applyMatchConfig({ localP2: on });
           }}
           onSelectP2Character={(cid) => {
             setLocalP2Character(cid);
-            simRef.current?.setMatchConfig({ localP2CharacterId: cid });
+            applyMatchConfig({ localP2CharacterId: cid });
           }}
           onChangeMatchRuleset={(next) => {
             setMatchRuleset(next);
@@ -399,15 +528,15 @@ export const App: React.FC = () => {
           }}
           onSelectCtfClass={(cid) => {
             setCtfClassId(cid);
-            simRef.current?.setMatchConfig({ ctfClassId: cid });
+            applyMatchConfig({ ctfClassId: cid });
           }}
           onSelectCtfMap={(mapId) => {
             setCtfMapId(mapId);
-            simRef.current?.setMatchConfig({ ctfMapId: mapId });
+            applyMatchConfig({ ctfMapId: mapId });
           }}
           onSelectCtfTargetCaptures={(val) => {
             setCtfTargetCaptures(val);
-            simRef.current?.setMatchConfig({ ctfTargetCaptures: val });
+            applyMatchConfig({ ctfTargetCaptures: val });
           }}
           onStartGame={() => {
             if (selectedMode === 'roguelike' || selectedMode === 'coop') {
@@ -416,39 +545,43 @@ export const App: React.FC = () => {
             }
             setGameSummary(null);
             setSelectedStartLevel(1);
-            const isFixedBoardMode = selectedMode === 'ctf4v4' || selectedMode === 'escort4v4';
-            const savedCustom =
-              selectedMode !== 'battleroyale' && !isFixedBoardMode && arenaSelection.presetId === 'saved_custom'
-                ? getSavedArenaCustomMap() ?? undefined
-                : undefined;
-            lastLaunchRef.current = savedCustom
-              ? {
-                  kind: 'custom_map',
-                  customMap: savedCustom,
-                  gameMode: selectedMode,
-                  ruleset: savedCustom.defaultRules ?? matchRuleset,
-                }
-              : { kind: 'adventure', gameMode: selectedMode, startLevel: 1 };
-            simRef.current?.startNewGame({
-              initialLevel: 1,
-              gameMode: selectedMode,
-              characterId: selectedCharacter,
-              localP2: localP2Enabled,
-              localP2CharacterId: localP2Character,
-              ruleset: matchRuleset,
-              arenaPresetId: isFixedBoardMode ? 'auto' : arenaSelection.presetId,
-              arenaBiomeChoice: selectedMode === 'escort4v4' ? 'auto' : arenaSelection.biomeChoice,
-              customMap: savedCustom,
-              ctfClassId,
-              ctfMapId,
-              ctfTargetCaptures,
-              escortPlayerTeam,
-            });
+            void (async () => {
+              const isFixedBoardMode = selectedMode === 'ctf4v4' || selectedMode === 'escort4v4' || selectedMode === 'infection';
+              let savedCustom: CustomMapData | undefined;
+              if (selectedMode !== 'battleroyale' && !isFixedBoardMode && arenaSelection.presetId === 'saved_custom') {
+                const { getSavedArenaCustomMap } = await import('./game/arenaMaps');
+                savedCustom = getSavedArenaCustomMap() ?? undefined;
+              }
+              lastLaunchRef.current = savedCustom
+                ? {
+                    kind: 'custom_map',
+                    customMap: savedCustom,
+                    gameMode: selectedMode,
+                    ruleset: savedCustom.defaultRules ?? matchRuleset,
+                  }
+                : { kind: 'adventure', gameMode: selectedMode, startLevel: 1 };
+              const sim = await ensureSim();
+              sim?.startNewGame({
+                initialLevel: 1,
+                gameMode: selectedMode,
+                characterId: selectedCharacter,
+                localP2: localP2Enabled,
+                localP2CharacterId: localP2Character,
+                ruleset: matchRuleset,
+                arenaPresetId: isFixedBoardMode ? 'auto' : arenaSelection.presetId,
+                arenaBiomeChoice: selectedMode === 'escort4v4' || selectedMode === 'infection' ? 'auto' : arenaSelection.biomeChoice,
+                customMap: savedCustom,
+                ctfClassId,
+                ctfMapId,
+                ctfTargetCaptures,
+                escortPlayerTeam,
+              });
+            })();
           }}
           onResumeSavedGame={() => {
             setShowBiomeSelector(false);
             setGameSummary(null);
-            simRef.current?.resumeSavedGame();
+            void ensureSim().then((sim) => sim?.resumeSavedGame());
           }}
           onOpenMapEditor={() => {
             setShowBiomeSelector(false);
@@ -466,151 +599,170 @@ export const App: React.FC = () => {
       )}
 
       {phase === 'title' && showCommunityMaps && (
-        <CommunityMapsModal
-          currentUser={currentUser}
-          onClose={() => setShowCommunityMaps(false)}
-          onPlayMap={(customMap, recommendedMode) => {
-            setShowCommunityMaps(false);
-            setGameSummary(null);
-            const targetMode = recommendedMode ?? (selectedMode === 'roguelike' ? 'ffa' : selectedMode);
-            setSelectedMode(targetMode);
-            const appliedRuleset = customMap.defaultRules ?? matchRuleset;
-            lastLaunchRef.current = {
-              kind: 'custom_map',
-              customMap,
-              gameMode: targetMode,
-              ruleset: appliedRuleset,
-            };
-            simRef.current?.startCustomMap(customMap, {
-              gameMode: targetMode,
-              localP2: localP2Enabled,
-              localP2CharacterId: localP2Character,
-              ruleset: appliedRuleset,
-            });
-          }}
-          onRemixMap={(customMap) => {
-            setShowCommunityMaps(false);
-            setEditorInitialMap(customMap);
-            setShowMapEditor(true);
-          }}
-        />
-      )}
-
-      {phase === 'title' && showMapEditor && (
-        <MapEditor
-          currentUser={currentUser}
-          initialMap={editorInitialMap}
-          onBack={() => {
-            setEditorInitialMap(undefined);
-            setHasSavedCustomMap(isSavedArenaMapAvailable());
-            setShowMapEditor(false);
-          }}
-          onPlay={(customMap: CustomMapData) => {
-            setEditorInitialMap(undefined);
-            setShowMapEditor(false);
-            setGameSummary(null);
-            if (typeof customMap.targetLevel === 'number') {
-              setSelectedStartLevel(customMap.targetLevel);
-              lastLaunchRef.current = {
-                kind: 'editor_test',
-                customMap,
-                targetLevel: customMap.targetLevel,
-              };
-              simRef.current?.startLevelEditorMap(customMap, customMap.targetLevel);
-            } else {
+        <Suspense fallback={<OverlayFallback label="CARGANDO MAPAS DE LA COMUNIDAD..." />}>
+          <CommunityMapsModal
+            currentUser={currentUser}
+            onClose={() => setShowCommunityMaps(false)}
+            onPlayMap={(customMap, recommendedMode) => {
+              setShowCommunityMaps(false);
+              setGameSummary(null);
+              const targetMode = recommendedMode ?? (selectedMode === 'roguelike' ? 'ffa' : selectedMode);
+              setSelectedMode(targetMode);
               const appliedRuleset = customMap.defaultRules ?? matchRuleset;
               lastLaunchRef.current = {
                 kind: 'custom_map',
                 customMap,
-                gameMode: selectedMode,
+                gameMode: targetMode,
                 ruleset: appliedRuleset,
               };
-              simRef.current?.startCustomMap(customMap, {
-                gameMode: selectedMode,
-                ruleset: appliedRuleset,
+              void ensureSim().then((sim) =>
+                sim?.startCustomMap(customMap, {
+                  gameMode: targetMode,
+                  localP2: localP2Enabled,
+                  localP2CharacterId: localP2Character,
+                  ruleset: appliedRuleset,
+                })
+              );
+            }}
+            onRemixMap={(customMap) => {
+              setShowCommunityMaps(false);
+              setEditorInitialMap(customMap);
+              setShowMapEditor(true);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {phase === 'title' && showMapEditor && (
+        <Suspense fallback={<OverlayFallback label="CARGANDO EDITOR DE MAPAS..." />}>
+          <MapEditor
+            currentUser={currentUser}
+            initialMap={editorInitialMap}
+            onBack={() => {
+              setEditorInitialMap(undefined);
+              void import('./game/arenaMaps').then(({ isSavedArenaMapAvailable }) => {
+                setHasSavedCustomMap(isSavedArenaMapAvailable());
               });
-            }
-          }}
-        />
+              setShowMapEditor(false);
+            }}
+            onPlay={(customMap: CustomMapData) => {
+              setEditorInitialMap(undefined);
+              setShowMapEditor(false);
+              setGameSummary(null);
+              if (typeof customMap.targetLevel === 'number') {
+                setSelectedStartLevel(customMap.targetLevel);
+                lastLaunchRef.current = {
+                  kind: 'editor_test',
+                  customMap,
+                  targetLevel: customMap.targetLevel,
+                };
+                const targetLevel = customMap.targetLevel;
+                void ensureSim().then((sim) => sim?.startLevelEditorMap(customMap, targetLevel));
+              } else {
+                const appliedRuleset = customMap.defaultRules ?? matchRuleset;
+                lastLaunchRef.current = {
+                  kind: 'custom_map',
+                  customMap,
+                  gameMode: selectedMode,
+                  ruleset: appliedRuleset,
+                };
+                void ensureSim().then((sim) =>
+                  sim?.startCustomMap(customMap, {
+                    gameMode: selectedMode,
+                    ruleset: appliedRuleset,
+                  })
+                );
+              }
+            }}
+          />
+        </Suspense>
       )}
 
       {phase === 'title' && showBiomeSelector && (
-        <BiomePizzaSelector
-          selectedMode={selectedMode}
-          initialWorldIndex={Math.max(1, Math.floor((selectedStartLevel - 1) / 4) + 1)}
-          onBack={() => setShowBiomeSelector(false)}
-          onConfirmWorld={(worldIndex) => {
-            const startLv = (worldIndex - 1) * 4 + 1;
-            setShowBiomeSelector(false);
-            setGameSummary(null);
-            setSelectedStartLevel(startLv);
-            lastLaunchRef.current = { kind: 'adventure', gameMode: selectedMode, startLevel: startLv };
-            simRef.current?.startNewGame({
-              initialLevel: startLv,
-              gameMode: selectedMode,
-              characterId: selectedCharacter,
-              localP2: localP2Enabled,
-              localP2CharacterId: localP2Character,
-              ruleset: matchRuleset,
-              arenaPresetId: 'auto',
-              arenaBiomeChoice: 'auto',
-            });
-          }}
-        />
+        <Suspense fallback={<OverlayFallback label="CARGANDO SELECTOR DE BIOMA..." />}>
+          <BiomePizzaSelector
+            selectedMode={selectedMode}
+            initialWorldIndex={Math.max(1, Math.floor((selectedStartLevel - 1) / 4) + 1)}
+            onBack={() => setShowBiomeSelector(false)}
+            onConfirmWorld={(worldIndex) => {
+              const startLv = (worldIndex - 1) * 4 + 1;
+              setShowBiomeSelector(false);
+              setGameSummary(null);
+              setSelectedStartLevel(startLv);
+              lastLaunchRef.current = { kind: 'adventure', gameMode: selectedMode, startLevel: startLv };
+              void ensureSim().then((sim) =>
+                sim?.startNewGame({
+                  initialLevel: startLv,
+                  gameMode: selectedMode,
+                  characterId: selectedCharacter,
+                  localP2: localP2Enabled,
+                  localP2CharacterId: localP2Character,
+                  ruleset: matchRuleset,
+                  arenaPresetId: 'auto',
+                  arenaBiomeChoice: 'auto',
+                })
+              );
+            }}
+          />
+        </Suspense>
       )}
 
       {phase === 'paused' && (
-        <PauseModal
-          musicVolume={musicVolume}
-          sfxVolume={sfxVolume}
-          onMusicVolumeChange={(v) => {
-            setMusicVolume(v);
-            audioController.setMusicVolume(v);
-          }}
-          onSfxVolumeChange={(v) => {
-            setSfxVolume(v);
-            audioController.setSfxVolume(v);
-            audioController.playPreviewSfx();
-          }}
-          onResume={() => simRef.current?.resume()}
-          onReturnToTitle={() => {
-            setGameSummary(null);
-            simRef.current?.returnToTitle();
-          }}
-          onHardReset={() => {
-            setGameSummary(null);
-            const last = lastLaunchRef.current;
-            if (last?.kind === 'editor_test') {
-              simRef.current?.startLevelEditorMap(last.customMap, last.targetLevel);
-              return;
-            }
-            if (last?.kind === 'custom_map') {
-              simRef.current?.startCustomMap(last.customMap, {
-                gameMode: last.gameMode,
-                localP2: localP2Enabled,
-                localP2CharacterId: localP2Character,
-                ruleset: last.ruleset,
-              });
-              return;
-            }
-            simRef.current?.hardResetAll();
-          }}
-        />
+        <Suspense fallback={null}>
+          <PauseModal
+            musicVolume={musicVolume}
+            sfxVolume={sfxVolume}
+            onMusicVolumeChange={(v) => {
+              setMusicVolume(v);
+              audioController.setMusicVolume(v);
+            }}
+            onSfxVolumeChange={(v) => {
+              setSfxVolume(v);
+              audioController.setSfxVolume(v);
+              audioController.playPreviewSfx();
+            }}
+            onResume={() => simRef.current?.resume()}
+            onReturnToTitle={() => {
+              setGameSummary(null);
+              simRef.current?.returnToTitle();
+            }}
+            onHardReset={() => {
+              setGameSummary(null);
+              const last = lastLaunchRef.current;
+              if (last?.kind === 'editor_test') {
+                simRef.current?.startLevelEditorMap(last.customMap, last.targetLevel);
+                return;
+              }
+              if (last?.kind === 'custom_map') {
+                simRef.current?.startCustomMap(last.customMap, {
+                  gameMode: last.gameMode,
+                  localP2: localP2Enabled,
+                  localP2CharacterId: localP2Character,
+                  ruleset: last.ruleset,
+                });
+                return;
+              }
+              simRef.current?.hardResetAll();
+            }}
+          />
+        </Suspense>
       )}
 
       {phase === 'gameover' && gameSummary && (
-        <GameOverModal
-          summary={gameSummary}
-          currentUser={currentUser}
-          submissionStatus={submissionStatus}
-          onLoginAndSubmit={handleLoginAndSubmit}
-          onRetrySubmission={handleRetrySubmission}
-          onRestart={restartCurrentSession}
-          onHardReset={() => {
-            setGameSummary(null);
-            simRef.current?.returnToTitle();
-          }}
-        />
+        <Suspense fallback={null}>
+          <GameOverModal
+            summary={gameSummary}
+            currentUser={currentUser}
+            submissionStatus={submissionStatus}
+            onLoginAndSubmit={handleLoginAndSubmit}
+            onRetrySubmission={handleRetrySubmission}
+            onRestart={() => void restartCurrentSession()}
+            onHardReset={() => {
+              setGameSummary(null);
+              simRef.current?.returnToTitle();
+            }}
+          />
+        </Suspense>
       )}
     </main>
   );

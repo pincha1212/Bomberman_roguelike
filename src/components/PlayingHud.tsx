@@ -1,8 +1,8 @@
 import React, { useEffect, useRef } from 'react';
-import { ToastNotice } from '../engine/GameSimulation';
+import type { ToastNotice } from '../engine/GameSimulation';
 import { BOMB_VARIANT_ORDER, BOMB_VARIANTS, getBombAmmoCount } from '../game/bombs';
 import { getCharacterDef } from '../game/characters';
-import { getCtfClassDef } from '../game/ctf';
+import { getCtfClassDef } from '../game/ctfConfig';
 import { PET_VARIANTS } from '../game/pets';
 import { getWorldBiomeForLevel } from '../game/powerups';
 import { getGameModeDef, getTeamDisplayMeta } from '../game/modes';
@@ -17,9 +17,7 @@ import {
   GrabIcon,
   HeartIcon,
   InfoIcon,
-  MountIcon,
   PauseIcon,
-  PowerupSpriteIcon,
   ShieldIcon,
   SoundIcon,
   SpeedIcon,
@@ -27,6 +25,7 @@ import {
   VisionIcon,
   CharacterAvatar,
 } from './GameIcons';
+import { MountIcon, PowerupSpriteIcon } from './SpriteSheetIcons';
 
 const PET_STAGE_NAMES: Record<1 | 2 | 3, string> = {
   1: 'Cría',
@@ -144,20 +143,22 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
                   <ShieldIcon className="w-3.5 h-3.5" />
                 </span>
               )}
-              <div
-                className="hidden xs:flex sm:flex items-center gap-1 ml-1"
-                title={petHealthy && pet ? `${pet.abilityName} (Shift / X)` : 'Energía de Dash (Shift / X)'}
-              >
-                <BoltIcon className="w-3 h-3" />
-                <div className="w-8 sm:w-10 h-1.5 rounded-full bg-slate-900 overflow-hidden border border-slate-700">
-                  <div
-                    className={`h-full ${
-                      hud.dashEnergy >= 100 ? (petHealthy ? 'bg-emerald-400' : 'bg-sky-400') : 'bg-sky-600'
-                    }`}
-                    style={{ width: `${Math.round(hud.dashEnergy)}%` }}
-                  />
+              {hud.gameMode !== 'infection' && (
+                <div
+                  className="hidden xs:flex sm:flex items-center gap-1 ml-1"
+                  title={petHealthy && pet ? `${pet.abilityName} (Shift / X)` : 'Energía de Dash (Shift / X)'}
+                >
+                  <BoltIcon className="w-3 h-3" />
+                  <div className="w-8 sm:w-10 h-1.5 rounded-full bg-slate-900 overflow-hidden border border-slate-700">
+                    <div
+                      className={`h-full ${
+                        hud.dashEnergy >= 100 ? (petHealthy ? 'bg-emerald-400' : 'bg-sky-400') : 'bg-sky-600'
+                      }`}
+                      style={{ width: `${Math.round(hud.dashEnergy)}%` }}
+                    />
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
 
             <div className="flex items-center gap-2 sm:gap-2.5 font-mono-tabular text-[11px] sm:text-xs leading-none">
@@ -203,6 +204,47 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
                   {hud.battleRoyale.nextAirdropSec > 0 ? ` · Drop ${hud.battleRoyale.nextAirdropSec}s` : ''}
                 </div>
               )}
+            </>
+          ) : hud.gameMode === 'infection' && hud.infection ? (
+            <>
+              <div className="flex items-center gap-1.5 font-mono-tabular text-[10.5px] font-bold leading-none whitespace-nowrap">
+                <span className="text-lime-300">
+                  SUPERV. {hud.infection.survivorsCount}/{hud.infection.totalPlayers}
+                </span>
+                <span className="text-slate-500">·</span>
+                <span className="text-rose-400">
+                  INF. {hud.infection.infectedCount}/{hud.infection.totalPlayers}
+                </span>
+                <span className="text-slate-500">·</span>
+                <span className="text-emerald-300" title="Cobertura de vegetación">
+                  VEG {hud.infection.vegCoveragePct}%
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 font-mono-tabular text-[9px] mt-0.5 leading-none whitespace-nowrap">
+                <span
+                  className={
+                    hud.infection.phase === 'complete'
+                      ? 'text-rose-400 font-extrabold'
+                      : hud.infection.phase === 'last_survivor'
+                        ? 'text-amber-300 font-extrabold'
+                        : hud.infection.phase === 'searching_box'
+                          ? 'text-fuchsia-300'
+                          : 'text-slate-300'
+                  }
+                >
+                  {hud.infection.phase === 'complete'
+                    ? 'INFECCIÓN COMPLETA'
+                    : hud.infection.phase === 'last_survivor'
+                      ? 'ÚLTIMO SUPERVIVIENTE'
+                      : hud.infection.phase === 'searching_box'
+                        ? 'Abriendo cajas'
+                        : 'En curso'}
+                </span>
+                <span className="text-slate-600">·</span>
+                <span className="text-slate-400">
+                  {Math.floor(hud.elapsedMs / 60000)}:{String(Math.floor(hud.elapsedMs / 1000) % 60).padStart(2, '0')}
+                </span>
+              </div>
             </>
           ) : hud.gameMode === 'ctf4v4' && hud.ctf ? (
             <>
@@ -303,7 +345,7 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
                     <span className="text-slate-500">vs</span>
                     <span className="text-rose-300 font-bold">{hud.escort.act4Scores.beta} ROJO</span>
                     <span className="text-slate-600">·</span>
-                    <span className="text-amber-300">Duelo por la corona</span>
+                    <span className="text-amber-300">Batalla campal</span>
                   </>
                 ) : hud.escort.act === 5 && hud.escort.king ? (
                   <>
@@ -410,6 +452,7 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
             </button>
           )}
 
+          {hud.gameMode !== 'infection' && (
           <button
             type="button"
             tabIndex={-1}
@@ -424,6 +467,7 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
             <span className="hidden sm:inline">{hud.cameraMode === 'tactical' ? 'TABLERO' : 'ZOOM 2D'}</span>
             <span className="hidden sm:inline text-[9px] text-slate-400">[C]</span>
           </button>
+          )}
 
           <button
             type="button"
@@ -503,8 +547,8 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
         </div>
       )}
 
-      {/* Multiplayer Match Players Status Strip (hidden in solo and 8-player BR to keep arena unobstructed) */}
-      {hud.gameMode !== 'battleroyale' && hud.matchPlayers && hud.matchPlayers.length > 1 && (
+      {/* Multiplayer Match Players Status Strip (hidden in solo, 8P BR & 8P Infection to keep arena unobstructed) */}
+      {hud.gameMode !== 'battleroyale' && hud.gameMode !== 'infection' && hud.matchPlayers && hud.matchPlayers.length > 1 && (
         <div
           className="flex items-center gap-1.5 overflow-x-auto py-0.5 px-1 rounded-lg bg-[#0b101d] border border-[#243150] font-mono-tabular text-[10px]"
           aria-label="Estado de jugadores"
@@ -990,7 +1034,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
               </span>
             </button>
           )}
-          {hud.gameMode !== 'battleroyale' && (
+          {hud.gameMode !== 'battleroyale' && hud.gameMode !== 'infection' && (
             <button
               type="button"
               tabIndex={-1}
@@ -1020,9 +1064,38 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
         </div>
       )}
 
-      {/* Compact Active Capabilities, CTF Carrier / Class Badge, Minecart Mount & Pet Action Strip */}
-      {!isSpectating && (activeSkills.length > 0 || hud.carryingBomb || hud.ctf || pet || hud.nearbyFreeMount || hud.minecart || hud.onRailForMinecartMount) && (
+      {/* Compact Active Capabilities, Infection Role/Stealth, CTF Carrier / Class Badge, Minecart Mount & Pet Action Strip */}
+      {!isSpectating && (hud.infection || activeSkills.length > 0 || hud.carryingBomb || hud.ctf || pet || hud.nearbyFreeMount || hud.minecart || hud.onRailForMinecartMount) && (
         <div className="fixed bottom-14 sm:bottom-3 left-3 z-20 pointer-events-none flex flex-wrap items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#11182c]/92 border border-[#2b3b64] font-mono-tabular text-[10px] font-bold text-sky-300 shadow-lg">
+          {hud.infection && (
+            <span className="inline-flex items-center gap-2">
+              <span className={hud.infection.localIsInfected ? 'text-rose-400' : 'text-lime-300'}>
+                {hud.infection.localIsInfected
+                  ? 'ZOMBI INFECTADO · SIN BOMBAS'
+                  : hud.infection.phase === 'searching_box'
+                    ? 'BOMBERMAN'
+                    : 'EQUIPO BOMBERMAN'}
+              </span>
+              {hud.infection.localInBush && !hud.infection.localIsKnockedDown && (
+                <span
+                  className={
+                    hud.infection.localStealth === 'hidden'
+                      ? 'text-emerald-300'
+                      : 'text-amber-300'
+                  }
+                >
+                  {hud.infection.localStealth === 'hidden'
+                    ? '· OCULTO'
+                    : '· MOVIMIENTO'}
+                </span>
+              )}
+              {hud.infection.localIsInfected && (
+                <span className="text-slate-400">
+                  {hud.infection.localInBush ? '· VISOR 3c ADELANTE' : '· VISOR CORTO'}
+                </span>
+              )}
+            </span>
+          )}
           {hud.ctf && (
             <span
               className={`inline-flex items-center gap-1.5 border-r border-slate-700 pr-2 ${
@@ -1121,7 +1194,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
       )}
 
       {/* Compact Bomb Arsenal Selector & Remote Detonator */}
-      {!isSpectating && (
+      {!isSpectating && hud.gameMode !== 'infection' && (
       <div
         aria-label="Arsenal de bombas"
         className="fixed bottom-3 right-3 z-20 pointer-events-auto flex items-center gap-1.5"
@@ -1179,61 +1252,61 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
         })()}
 
         <div className="flex items-center gap-1 p-1 rounded-lg bg-[#11182c]/92 border border-[#2b3b64] shadow-lg">
-          <span
-            className="hidden sm:inline-flex px-1.5 font-mono-tabular text-[9px] font-bold text-slate-400"
-            title="Cambiar tipo de bomba [Q]"
-          >
-            [Q]
-          </span>
-          {BOMB_VARIANT_ORDER.map((variantId) => {
-            const spec = BOMB_VARIANTS[variantId];
-            const ammo = getBombAmmoCount(hud.bombStock, variantId);
-            const active = hud.activeBombVariant === variantId;
-            const empty = variantId !== 'classic' && ammo <= 0;
-            return (
-              <button
-                key={variantId}
-                type="button"
-                tabIndex={-1}
-                data-bomb-variant={variantId}
-                aria-pressed={active}
-                disabled={empty}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onSelectBombVariant(variantId);
-                }}
-                title={`${spec.name} [${spec.hotkey}] · ${spec.desc}`}
-                className={`flex items-center gap-1 px-1.5 sm:px-2 h-7 rounded-md border font-mono-tabular text-[10px] font-bold transition ${
-                  empty
-                    ? 'opacity-40 bg-[#0b101d]/60 border-slate-800 text-slate-500 cursor-not-allowed'
-                    : active
-                      ? 'bg-[#1a2442] text-slate-100 cursor-pointer shadow-sm'
-                      : 'bg-[#0b101d] hover:bg-[#151f36] border-[#243150] text-slate-300 cursor-pointer'
-                }`}
-                style={
-                  active && !empty
-                    ? {
-                        borderColor: spec.accentColor,
-                        boxShadow: `0 0 0 1px ${spec.accentColor}44`,
-                      }
-                    : undefined
-                }
-              >
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: spec.accentColor }}
-                  aria-hidden="true"
-                />
-                <span className="hidden md:inline text-[9px] text-slate-400">{spec.hotkey}</span>
-                <span className="tracking-tight" style={{ color: active ? spec.accentColor : undefined }}>
-                  {spec.shortName.slice(0, 4)}
-                </span>
-                <span className="text-[9px] text-slate-300">
-                  {variantId === 'classic' ? '∞' : `x${ammo}`}
-                </span>
-              </button>
-            );
-          })}
+            <span
+              className="hidden sm:inline-flex px-1.5 font-mono-tabular text-[9px] font-bold text-slate-400"
+              title="Cambiar tipo de bomba [Q]"
+            >
+              [Q]
+            </span>
+            {BOMB_VARIANT_ORDER.map((variantId) => {
+              const spec = BOMB_VARIANTS[variantId];
+              const ammo = getBombAmmoCount(hud.bombStock, variantId);
+              const active = hud.activeBombVariant === variantId;
+              const empty = variantId !== 'classic' && ammo <= 0;
+              return (
+                <button
+                  key={variantId}
+                  type="button"
+                  tabIndex={-1}
+                  data-bomb-variant={variantId}
+                  aria-pressed={active}
+                  disabled={empty}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onSelectBombVariant(variantId);
+                  }}
+                  title={`${spec.name} [${spec.hotkey}] · ${spec.desc}`}
+                  className={`flex items-center gap-1 px-1.5 sm:px-2 h-7 rounded-md border font-mono-tabular text-[10px] font-bold transition ${
+                    empty
+                      ? 'opacity-40 bg-[#0b101d]/60 border-slate-800 text-slate-500 cursor-not-allowed'
+                      : active
+                        ? 'bg-[#1a2442] text-slate-100 cursor-pointer shadow-sm'
+                        : 'bg-[#0b101d] hover:bg-[#151f36] border-[#243150] text-slate-300 cursor-pointer'
+                  }`}
+                  style={
+                    active && !empty
+                      ? {
+                          borderColor: spec.accentColor,
+                          boxShadow: `0 0 0 1px ${spec.accentColor}44`,
+                        }
+                      : undefined
+                  }
+                >
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: spec.accentColor }}
+                    aria-hidden="true"
+                  />
+                  <span className="hidden md:inline text-[9px] text-slate-400">{spec.hotkey}</span>
+                  <span className="tracking-tight" style={{ color: active ? spec.accentColor : undefined }}>
+                    {spec.shortName.slice(0, 4)}
+                  </span>
+                  <span className="text-[9px] text-slate-300">
+                    {variantId === 'classic' ? '∞' : `x${ammo}`}
+                  </span>
+                </button>
+              );
+            })}
         </div>
       </div>
       )}

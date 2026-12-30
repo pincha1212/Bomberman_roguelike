@@ -30,6 +30,16 @@ test('self and vision-sharing allies always render as a faint silhouette inside 
   });
   assert.equal(moving.mode, 'silhouette');
   assert.equal(moving.silhouetteAlpha, STEALTH_SELF_ALPHA_RUSTLING);
+
+  const allyVisibleEvenOutside = resolveStealthVisibility({
+    subject: 'ally_stealth',
+    observerInStealth: false,
+    nearestStealthObserverDistTiles: Infinity,
+    targetRustling: false,
+    strictStealth: true,
+  });
+  assert.equal(allyVisibleEvenOutside.mode, 'silhouette');
+  assert.ok(allyVisibleEvenOutside.silhouetteAlpha >= 0.4);
 });
 
 test('rivals and regular monsters are completely hidden from outside observers even if close', () => {

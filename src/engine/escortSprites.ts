@@ -1,9 +1,8 @@
-import escortCaravanHorizUrl from '../assets/images/escort_caravan_horiz_zenith_1798650563310.jpg';
-import escortCaravanVertUrl from '../assets/images/escort_caravan_vert_zenith_1798650562304.jpg';
-import escortPropsSheetUrl from '../assets/images/escort_props_sheet_1798649190815.jpg';
-import escortRailGateUrl from '../assets/images/escort_rail_arch_overhead_1798651911969.jpg';
-import escortKingHelmDirsUrl from '../assets/images/king_miner_helm_fit_1798657411392.jpg';
-import escortKingCapeDirsUrl from '../assets/images/king_cape_fit_1798657411189.jpg';
+import escortCaravanHorizUrl from '../assets/images/escort_caravan_horiz_1798659071091.jpg';
+import escortCaravanVertUrl from '../assets/images/escort_caravan_vert_1798659072136.jpg';
+import escortPropsSheetUrl from '../assets/images/escort_props_sheet_1798659073032.jpg';
+import escortRailGateUrl from '../assets/images/escort_rail_gate_1798659073535.jpg';
+import escortKingCapeDirsUrl from '../assets/images/king_cape_fit_1798659084552.jpg';
 import { ESCORT_CARAVAN_RADIUS_TILES, getEscortCaravanWearStage } from '../game/escort';
 import {
   EscortCaravanState,
@@ -254,21 +253,15 @@ function loadEscortSprites(): void {
   };
   gateImg.src = escortRailGateUrl;
 
-  const kingHelmImg = new Image();
-  kingHelmImg.onload = () => {
-    spriteCache.kingHelmetDown = keyMagentaQuadrant(kingHelmImg, 0, 0);
-    spriteCache.kingHelmetUp = keyMagentaQuadrant(kingHelmImg, 1, 0);
-    spriteCache.kingHelmetSide = keyMagentaQuadrant(kingHelmImg, 0, 1);
-    spriteCache.kingPauldrons = keyMagentaQuadrant(kingHelmImg, 1, 1);
-  };
-  kingHelmImg.src = escortKingHelmDirsUrl;
-
   const kingCapeImg = new Image();
   kingCapeImg.onload = () => {
-    spriteCache.kingCapeBackBlue = keyMagentaQuadrant(kingCapeImg, 0, 0);
-    spriteCache.kingCapeBackRed = keyMagentaQuadrant(kingCapeImg, 1, 0);
-    spriteCache.kingCapeSideBlue = keyMagentaQuadrant(kingCapeImg, 0, 1);
-    spriteCache.kingCapeSideRed = keyMagentaQuadrant(kingCapeImg, 1, 1);
+    const backBlue = keyMagentaQuadrant(kingCapeImg, 0, 0);
+    const backRed = keyMagentaQuadrant(kingCapeImg, 1, 0);
+    spriteCache.kingCapeBackBlue = backBlue;
+    spriteCache.kingCapeBackRed = backRed;
+    // Reuse isolated top-row capes for side profiles (bottom quadrants contain full character sprites).
+    spriteCache.kingCapeSideBlue = backBlue;
+    spriteCache.kingCapeSideRed = backRed;
   };
   kingCapeImg.src = escortKingCapeDirsUrl;
 }
@@ -901,11 +894,11 @@ export function drawEscortKingOverlay2D(
     // 3. Directional Miner King Helmet anchored by its FLAT BOTTOM BRIM directly on the forehead/brow
     // Measured directly from bomberman-walk-48.png: skull top = -40, forehead/brow = -35, eyes = -34..-28, back skull = -26, width = 24px
     const helmetSprite =
-      dir === 'up'
+      (dir === 'up'
         ? spriteCache.kingHelmetUp
         : dir === 'left' || dir === 'right'
           ? spriteCache.kingHelmetSide
-          : spriteCache.kingHelmetDown;
+          : spriteCache.kingHelmetDown) ?? spriteCache.kingCrown;
     const helmShiftX = dir === 'right' ? 1.5 * s : dir === 'left' ? -1.5 * s : 0;
     const helmBottomY =
       anchor.feetBaseY - (dir === 'up' ? 30.5 : 33.8) * s;

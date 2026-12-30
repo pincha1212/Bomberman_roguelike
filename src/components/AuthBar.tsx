@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
-import { User as FirebaseUser } from 'firebase/auth';
-import { loginAsGuest, loginWithGoogle, logout } from '../firebase/authService';
+import type { User as FirebaseUser } from 'firebase/auth';
 
 interface AuthBarProps {
   currentUser: FirebaseUser | null;
@@ -15,6 +14,7 @@ export const AuthBar: React.FC<AuthBarProps> = ({ currentUser, onLoginSuccess })
     try {
       setLoading(true);
       setErrorMsg(null);
+      const { loginWithGoogle } = await import('../firebase/authService');
       await loginWithGoogle();
       onLoginSuccess?.();
     } catch (err: unknown) {
@@ -31,6 +31,7 @@ export const AuthBar: React.FC<AuthBarProps> = ({ currentUser, onLoginSuccess })
     try {
       setLoading(true);
       setErrorMsg(null);
+      const { loginAsGuest } = await import('../firebase/authService');
       await loginAsGuest();
       onLoginSuccess?.();
     } catch {
@@ -42,6 +43,7 @@ export const AuthBar: React.FC<AuthBarProps> = ({ currentUser, onLoginSuccess })
 
   const handleLogout = async () => {
     try {
+      const { logout } = await import('../firebase/authService');
       await logout();
     } catch {
       // ignore logout error

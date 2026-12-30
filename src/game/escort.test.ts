@@ -16,6 +16,7 @@ import {
   getEscortCaravanSolidRect,
   getEscortCaravanWearStage,
   pickEscortRespawnTile,
+  resolveEscortAct4Outcome,
   resolveEscortSquadDirectives,
   selectEscortKing,
   stepEscortCaravan,
@@ -354,23 +355,77 @@ test('Act II checkpoint switch progresses when uncontested and stalls when defen
   assert.equal(sw.progress, 1);
 });
 
-test('selectEscortKing crowns the top combined war-score contributor across both teams', () => {
+test('selectEscortKing always crowns the top Defender (beta) as Rey Minero even if an Escolta has higher war score', () => {
   const players = [
     makeActor({ id: 'p1', name: 'J1', team: 'alpha' }),
+    makeActor({ id: 'b1', name: 'Bastión', team: 'beta' }),
     makeActor({ id: 'b2', name: 'Viper', team: 'beta' }),
     makeActor({ id: 'a2', name: 'Muro', team: 'alpha' }),
   ];
   const warStats: Record<string, EscortWarStatEntry> = {
-    p1: { ...createEmptyEscortWarStat(), kills: 2, objectiveSec: 10 },
+    p1: { ...createEmptyEscortWarStat(), kills: 20, objectiveSec: 50 },
+    b1: { ...createEmptyEscortWarStat(), kills: 2, caravanDamageDealt: 1 },
     b2: { ...createEmptyEscortWarStat(), kills: 5, caravanDamageDealt: 4, act4SurvivalBonus: 1 },
-    a2: { ...createEmptyEscortWarStat(), kills: 1, switchProgress: 1 },
+    a2: { ...createEmptyEscortWarStat(), kills: 15, switchProgress: 1 },
   };
-  assert.ok(computeEscortWarScore(warStats.b2) > computeEscortWarScore(warStats.p1));
+  assert.ok(computeEscortWarScore(warStats.p1) > computeEscortWarScore(warStats.b2));
+  assert.ok(computeEscortWarScore(warStats.b2) > computeEscortWarScore(warStats.b1));
   const king = selectEscortKing(players, warStats);
   assert.equal(king.playerId, 'b2');
   assert.equal(king.team, 'beta');
   assert.equal(king.maxHp, ESCORT_KING_MAX_HP);
   assert.equal(king.hp, ESCORT_KING_MAX_HP);
+});
+
+test('resolveEscortAct4Outcome ends match if Defenders win and advances to Act V only when Defenders lose', () => {
+  const players = [
+    makeActor({ id: 'a0', team: 'alpha' }),
+    makeActor({ id: 'b0', team: 'beta' }),
+  ];
+  const equalStats: Record<string, EscortWarStatEntry> = {
+    a0: createEmptyEscortWarStat(),
+    b0: createEmptyEscortWarStat(),
+  };
+
+  // Defenders win on kills -> match ends immediately (no Act V)
+  const defWin = resolveEscortAct4Outcome({
+    act4Scores: { alpha: 3, beta: 5 },
+    players,
+    warStats: equalStats,
+  });
+  assert.equal(defWin.winner, 'beta');
+  assert.equal(defWin.advanceToAct5, false);
+
+  // Escoltas win on kills (Defenders lose) -> advance to Act V (Rey Minero)
+  const defLose = resolveEscortAct4Outcome({
+    act4Scores: { alpha: 6, beta: 4 },
+    players,
+    warStats: equalStats,
+  });
+  assert.equal(defLose.winner, 'alpha');
+  assert.equal(defLose.advanceToAct5, true);
+
+  // Tied kills, Defenders ahead in war score -> Defenders win (no Act V)
+  const tieDefWin = resolveEscortAct4Outcome({
+    act4Scores: { alpha: 4, beta: 4 },
+    players,
+    warStats: {
+      a0: { ...createEmptyEscortWarStat(), kills: 1 },
+      b0: { ...createEmptyEscortWarStat(), kills: 4, caravanDamageDealt: 3 },
+    },
+  });
+  assert.equal(tieDefWin.winner, 'beta');
+  assert.equal(tieDefWin.advanceToAct5, false);
+  assert.equal(tieDefWin.reason, 'war_score');
+
+  // Tied kills & equal war score -> advance to Act V so the war resolves decisively
+  const fullTie = resolveEscortAct4Outcome({
+    act4Scores: { alpha: 4, beta: 4 },
+    players,
+    warStats: equalStats,
+  });
+  assert.equal(fullTie.advanceToAct5, true);
+  assert.equal(fullTie.reason, 'tiebreaker');
 });
 
 test('Act I bot AI assigns distinct ambush & escort roles and yields when human pushes', () => {

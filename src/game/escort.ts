@@ -98,9 +98,9 @@ export const ESCORT_ACT_DEFS: Record<EscortActNumber, EscortActDef> = {
   4: {
     act: 4,
     roman: 'IV',
-    title: 'La última batalla',
-    escortObjective: 'Superá al rival en la arena para coronar al Rey.',
-    defenderObjective: 'Imponete en la batalla definitiva y reclamá la corona.',
+    title: 'Batalla campal',
+    escortObjective: 'Ganale la batalla campal a los defensores para enfrentar al Rey Minero.',
+    defenderObjective: 'Ganale la batalla campal a los escoltas para cerrar la victoria.',
     durationMs: ESCORT_ACT4_TIME_MS,
     width: 23,
     height: 15,
@@ -111,9 +111,9 @@ export const ESCORT_ACT_DEFS: Record<EscortActNumber, EscortActDef> = {
   5: {
     act: 5,
     roman: 'V',
-    title: 'El Rey',
-    escortObjective: 'Protegé o eliminá al Rey. El Rey no reaparece.',
-    defenderObjective: 'Protegé o eliminá al Rey. El Rey no reaparece.',
+    title: 'El Rey Minero',
+    escortObjective: 'Encontrá y eliminá al Rey Minero de los defensores. No reaparece.',
+    defenderObjective: 'Protegé al Rey Minero hasta agotar el tiempo. No reaparece.',
     durationMs: ESCORT_ACT5_TIME_MS,
     width: 31,
     height: 19,
@@ -158,11 +158,86 @@ export function computeEscortWarScore(stat: EscortWarStatEntry | undefined): num
   );
 }
 
+export interface EscortAct4Outcome {
+  winner: EscortTeamId;
+  advanceToAct5: boolean;
+  causeLabel: string;
+  bannerLabel: string;
+  reason: 'kills' | 'war_score' | 'tiebreaker';
+}
+
+/**
+ * Resolves the Act IV batalla campal:
+ * - If Defenders (beta) win, the match ends immediately with a Defender victory.
+ * - If Defenders lose (alpha wins or total tie), the battle advances to Act V
+ *   where the best Defender is crowned Rey Minero.
+ */
+export function resolveEscortAct4Outcome(params: {
+  act4Scores: { alpha: number; beta: number };
+  players: ReadonlyArray<Pick<PlayerState, 'id' | 'team'>>;
+  warStats: Readonly<Record<string, EscortWarStatEntry | undefined>>;
+}): EscortAct4Outcome {
+  const { act4Scores, players, warStats } = params;
+  if (act4Scores.beta > act4Scores.alpha) {
+    return {
+      winner: 'beta',
+      advanceToAct5: false,
+      causeLabel: `Defensores ganan la batalla campal (${act4Scores.beta} vs ${act4Scores.alpha})`,
+      bannerLabel: '¡VICTORIA DE LOS DEFENSORES!',
+      reason: 'kills',
+    };
+  }
+  if (act4Scores.alpha > act4Scores.beta) {
+    return {
+      winner: 'alpha',
+      advanceToAct5: true,
+      causeLabel: `Escoltas ganan la batalla campal (${act4Scores.alpha} vs ${act4Scores.beta})`,
+      bannerLabel: '¡AL BASTIÓN DEL REY MINERO!',
+      reason: 'kills',
+    };
+  }
+  let alphaWar = 0;
+  let betaWar = 0;
+  for (const p of players) {
+    if (!p.id) continue;
+    const ws = computeEscortWarScore(warStats[p.id]);
+    if (p.team === 'alpha') alphaWar += ws;
+    else if (p.team === 'beta') betaWar += ws;
+  }
+  if (betaWar > alphaWar) {
+    return {
+      winner: 'beta',
+      advanceToAct5: false,
+      causeLabel: `Empate en bajas (${act4Scores.beta}-${act4Scores.alpha}) · Defensores ganan por desempeño`,
+      bannerLabel: '¡VICTORIA DE LOS DEFENSORES!',
+      reason: 'war_score',
+    };
+  }
+  return {
+    winner: 'alpha',
+    advanceToAct5: true,
+    causeLabel:
+      alphaWar > betaWar
+        ? `Empate en bajas (${act4Scores.alpha}-${act4Scores.beta}) · Escoltas ganan por desempeño`
+        : `Empate total (${act4Scores.alpha}-${act4Scores.beta}) · Se define ante el Rey Minero`,
+    bannerLabel: '¡AL BASTIÓN DEL REY MINERO!',
+    reason: alphaWar > betaWar ? 'war_score' : 'tiebreaker',
+  };
+}
+
+/**
+ * Crowns the top-performing Defender (team === 'beta') as the Miner King for Act V.
+ * Falls back to any eligible player only if no Defender exists.
+ */
 export function selectEscortKing(
   players: ReadonlyArray<Pick<PlayerState, 'id' | 'name' | 'team' | 'isDead'>>,
   warStats: Readonly<Record<string, EscortWarStatEntry | undefined>>
 ): EscortKingState {
-  const candidates = players.filter((p) => p.id && (p.team === 'alpha' || p.team === 'beta'));
+  const defenderCandidates = players.filter((p) => p.id && p.team === 'beta');
+  const candidates =
+    defenderCandidates.length > 0
+      ? defenderCandidates
+      : players.filter((p) => p.id && (p.team === 'alpha' || p.team === 'beta'));
   const sorted = [...candidates].sort((a, b) => {
     const scoreA = computeEscortWarScore(a.id ? warStats[a.id] : undefined);
     const scoreB = computeEscortWarScore(b.id ? warStats[b.id] : undefined);
@@ -176,7 +251,7 @@ export function selectEscortKing(
   return {
     playerId: chosen?.id ?? 'p1',
     playerName: chosen?.name ?? 'J1',
-    team: chosen?.team === 'beta' ? 'beta' : 'alpha',
+    team: chosen?.team === 'alpha' ? 'alpha' : 'beta',
     hp: ESCORT_KING_MAX_HP,
     maxHp: ESCORT_KING_MAX_HP,
     alive: true,

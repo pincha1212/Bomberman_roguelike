@@ -11,11 +11,22 @@ export interface VisionProfile {
   softCircleRadiusPx: number;
 }
 
+export interface VisionRectBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  featherPx?: number;
+}
+
 export interface VisionObserver {
   x: number;
   y: number;
   fullRadiusPx: number;
   fadeRadiusPx: number;
+  facingAngle?: number;
+  halfAngleRad?: number;
+  rectBox?: VisionRectBox;
 }
 
 export const MAX_PLAYER_VISION_LEVEL = 4;
@@ -346,7 +357,9 @@ export function computeCircularSightAlpha(
   rx: number,
   ry: number,
   rw: number,
-  rh: number
+  rh: number,
+  facingAngle?: number,
+  halfAngleRad?: number
 ): number {
   const cx = rx + rw / 2;
   const cy = ry + rh / 2;
@@ -361,24 +374,79 @@ export function computeCircularSightAlpha(
     [rx + rw - insetX, ry + rh - insetY],
   ];
 
-  let bestDist = Infinity;
+  const isDirectional =
+    typeof facingAngle === 'number' &&
+    typeof halfAngleRad === 'number' &&
+    halfAngleRad < Math.PI - 0.01;
+
+  let bestAlpha = 0;
   for (let i = 0; i < samplePoints.length; i++) {
     const [sx, sy] = samplePoints[i];
-    const dist = Math.hypot(sx - originX, sy - originY);
-    if (dist > fadeOutRadiusPx || dist >= bestDist) continue;
-    bestDist = dist;
+    const dx = sx - originX;
+    const dy = sy - originY;
+    const dist = Math.hypot(dx, dy);
+    if (dist >= fadeOutRadiusPx) continue;
+
+    let angFactor = 1;
+    if (isDirectional && dist > 14) {
+      const ang = Math.atan2(dy, dx);
+      const diff = Math.abs(normalizeAngle(ang - facingAngle!));
+      if (diff > halfAngleRad!) continue;
+      const edgeBand = Math.min(0.18, halfAngleRad! * 0.24);
+      if (diff > halfAngleRad! - edgeBand && edgeBand > 0) {
+        const edgeT = Math.max(0, Math.min(1, (halfAngleRad! - diff) / edgeBand));
+        angFactor = edgeT * edgeT * (3 - 2 * edgeT);
+      }
+    }
+
+    let radFactor = 1;
+    if (dist > fullRadiusPx) {
+      const span = Math.max(1, fadeOutRadiusPx - fullRadiusPx);
+      const t = Math.max(0, Math.min(1, (fadeOutRadiusPx - dist) / span));
+      radFactor = t * t * (3 - 2 * t);
+    }
+
+    const sampleAlpha = radFactor * angFactor;
+    if (sampleAlpha > bestAlpha) bestAlpha = sampleAlpha;
   }
 
-  if (!Number.isFinite(bestDist) || bestDist >= fadeOutRadiusPx) return 0;
-  if (bestDist <= fullRadiusPx) return 1;
+  return bestAlpha;
+}
 
-  const span = Math.max(1, fadeOutRadiusPx - fullRadiusPx);
-  const t = Math.max(0, Math.min(1, (fadeOutRadiusPx - bestDist) / span));
+export function computeRectBoxSightAlpha(
+  rectBox: VisionRectBox,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number
+): number {
+  const feather = Math.max(0, rectBox.featherPx ?? 8);
+  const tx0 = rx;
+  const ty0 = ry;
+  const tx1 = rx + Math.max(1, rw);
+  const ty1 = ry + Math.max(1, rh);
+
+  const bx0 = rectBox.x;
+  const by0 = rectBox.y;
+  const bx1 = rectBox.x + rectBox.width;
+  const by1 = rectBox.y + rectBox.height;
+
+  if (tx1 > bx0 && tx0 < bx1 && ty1 > by0 && ty0 < by1) {
+    const cx = rx + rw * 0.5;
+    const cy = ry + rh * 0.5;
+    return cx >= bx0 && cx <= bx1 && cy >= by0 && cy <= by1 ? 1 : 0.92;
+  }
+  if (feather <= 0) return 0;
+  const dx = tx1 < bx0 ? bx0 - tx1 : tx0 > bx1 ? tx0 - bx1 : 0;
+  const dy = ty1 < by0 ? by0 - ty1 : ty0 > by1 ? ty0 - by1 : 0;
+  const dist = Math.hypot(dx, dy);
+  if (dist >= feather) return 0;
+  const t = 1 - dist / feather;
   return t * t * (3 - 2 * t);
 }
 
 /**
- * Computes opposing Bomberman visibility from the shared circular visor radius.
+ * Computes opposing Bomberman visibility from the shared circular, directional, or tile-box visor.
  * Walls and destructible blocks do not occlude this visual field.
  */
 export function computePlayerVisibilityAlpha(params: {
@@ -394,17 +462,21 @@ export function computePlayerVisibilityAlpha(params: {
 
   for (let i = 0; i < observers.length; i++) {
     const observer = observers[i];
-    const alpha = computeCircularSightAlpha(
-      tiles,
-      observer.x,
-      observer.y,
-      observer.fullRadiusPx,
-      observer.fadeRadiusPx,
-      rx,
-      ry,
-      rw,
-      rh
-    );
+    const alpha = observer.rectBox
+      ? computeRectBoxSightAlpha(observer.rectBox, rx, ry, rw, rh)
+      : computeCircularSightAlpha(
+          tiles,
+          observer.x,
+          observer.y,
+          observer.fullRadiusPx,
+          observer.fadeRadiusPx,
+          rx,
+          ry,
+          rw,
+          rh,
+          observer.facingAngle,
+          observer.halfAngleRad
+        );
     if (alpha > bestAlpha) bestAlpha = alpha;
     if (bestAlpha >= 1) return 1;
   }
@@ -442,22 +514,31 @@ export function computeEntityPriorityAlpha(params: {
     const dist = Math.hypot(cx - obs.x, cy - obs.y);
     if (dist < nearestDist) nearestDist = dist;
 
-    // Circular distance-based sight alpha (not occluded by walls or blocks)
-    const sight = computeCircularSightAlpha(
-      tiles,
-      obs.x,
-      obs.y,
-      obs.fullRadiusPx,
-      obs.fadeRadiusPx,
-      rx,
-      ry,
-      rw,
-      rh
-    );
+    // Circular, directional, or tile-box sight alpha (not occluded by walls or blocks)
+    const sight = obs.rectBox
+      ? computeRectBoxSightAlpha(obs.rectBox, rx, ry, rw, rh)
+      : computeCircularSightAlpha(
+          tiles,
+          obs.x,
+          obs.y,
+          obs.fullRadiusPx,
+          obs.fadeRadiusPx,
+          rx,
+          ry,
+          rw,
+          rh,
+          obs.facingAngle,
+          obs.halfAngleRad
+        );
     if (sight > bestSight) bestSight = sight;
 
-    // Soft proximity awareness outside the core visor radius
-    if (dist <= obs.fadeRadiusPx) {
+    // Soft proximity awareness outside the core visor radius (only when non-directional and non-rectBox)
+    const isDirectional =
+      Boolean(obs.rectBox) ||
+      (typeof obs.facingAngle === 'number' &&
+        typeof obs.halfAngleRad === 'number' &&
+        obs.halfAngleRad < Math.PI - 0.01);
+    if (!isDirectional && dist <= obs.fadeRadiusPx) {
       const proxT = Math.max(0, Math.min(1, 1 - dist / Math.max(1, obs.fadeRadiusPx)));
       const proximityFloor = priority === 'critical' ? 0.85 : priority === 'high' ? 0 : 0.48 + proxT * 0.25;
       if (proximityFloor > bestSight) bestSight = proximityFloor;

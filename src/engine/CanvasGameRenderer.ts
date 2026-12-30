@@ -26,6 +26,19 @@ import {
   type StealthObserverPoint,
 } from '../game/stealthVisibility';
 import {
+  getInfectedVegForwardTileBox,
+  INFECTION_BUSH_BUMP_REVEAL_TILES,
+  INFECTION_INFECTED_FORWARD_HALF_ANGLE_RAD,
+  INFECTION_INFECTED_VEG_FORWARD_TILES,
+  INFECTION_INFECTED_VISION_RANGE_TILES,
+  INFECTION_INFECTED_VISION_SOFT_PX,
+  INFECTION_SURVIVOR_VISION_RANGE_TILES,
+  INFECTION_SURVIVOR_VISION_SOFT_PX,
+  isPointInInfectedForwardCone,
+  type InfectionPhaseId,
+  type InfectionRustleAlert,
+} from '../game/infection';
+import {
   getBiomeWeatherConfig,
   getBiomeWeatherParticleCount,
   sampleBiomeWeatherParticle,
@@ -114,6 +127,17 @@ import {
   drawCornerBeaconGlows2D,
   drawFloorContactOcclusion2D,
 } from './boardSprites';
+import {
+  drawVfxBubbleSprite,
+  drawVfxBurstSprite,
+  drawVfxDebrisSprite,
+  drawVfxEmberSprite,
+  drawVfxFlashSprite,
+  drawVfxRingSprite,
+  drawVfxSmokeSprite,
+  drawVfxSparkSprite,
+  drawVfxStarSprite,
+} from './vfxSpriteAtlas';
 import {
   drawCastleBlockTile2D,
   drawCastleCourtyardDetails2D,
@@ -250,6 +274,11 @@ export interface RenderFrameInput {
   } | null;
   ctf?: CtfRenderState | null;
   escort?: EscortRenderState | null;
+  infection?: {
+    rustleAlerts: InfectionRustleAlert[];
+    localIsInfected: boolean;
+    phase: InfectionPhaseId;
+  } | null;
   petReleaseHoldPct?: number;
 }
 
@@ -1742,6 +1771,7 @@ export class CanvasGameRenderer {
       battleRoyale = null,
       ctf = null,
       escort = null,
+      infection = null,
     } = input;
 
     const gridH = tiles.length;
@@ -1754,9 +1784,10 @@ export class CanvasGameRenderer {
     const spectatorTargetId = battleRoyale?.spectatorTargetId ?? null;
     this.ensureTerrainCache(tiles, gridRevision, mapSalt, dirtTiles, wallTheme, castleLayout, tileRotations, floorSprites, floorRotations, voidMask, platformOverlays, wallThemes, edgeStairs, floorTheme, floorThemes, roomDoors);
     this.updateParticles(dtSec);
+    const effectiveCameraMode: CameraMode = gameMode === 'infection' ? 'action' : cameraMode;
     const { topInset } = this.updateCamera2D(
       phase,
-      cameraMode,
+      effectiveCameraMode,
       player,
       players,
       worldW,
@@ -1850,15 +1881,49 @@ export class CanvasGameRenderer {
     const fogEventMult = battleRoyale?.denseFogActive ? 0.62 : 1;
     const localFogTrapMult = (primaryViewPlayer.fogDebuffMs ?? 0) > 0 ? 0.62 : 1;
     const fogMult = Math.min(fogEventMult, localFogTrapMult);
-    const playerVis = {
-      ...basePlayerVis,
-      rangePx: Math.max(TILE_SIZE * 2.5, basePlayerVis.rangePx * fogMult),
-      softCircleRadiusPx: Math.max(TILE_SIZE * 2.3, basePlayerVis.softCircleRadiusPx * fogMult),
-    };
+    const primaryGridX = Math.floor(px / TILE_SIZE);
+    const primaryGridY = Math.floor(py / TILE_SIZE);
+    const primaryInfectedInVeg = Boolean(
+      gameMode === 'infection' &&
+        primaryViewPlayer.isInfected &&
+        playerFloorLevel === 0 &&
+        propRuntimeStates &&
+        getStealthVegetationStateAt(propRuntimeStates, primaryGridX, primaryGridY)
+    );
+    const infectionPrimaryRangePx = primaryViewPlayer.isInfected
+      ? (primaryInfectedInVeg
+          ? INFECTION_INFECTED_VEG_FORWARD_TILES * 0.78
+          : INFECTION_INFECTED_VISION_RANGE_TILES * 0.82) * TILE_SIZE
+      : INFECTION_SURVIVOR_VISION_RANGE_TILES * TILE_SIZE * 0.86;
+    const infectionPrimarySoftPx = primaryViewPlayer.isInfected
+      ? (primaryInfectedInVeg
+          ? INFECTION_INFECTED_VEG_FORWARD_TILES * TILE_SIZE
+          : INFECTION_INFECTED_VISION_SOFT_PX)
+      : INFECTION_SURVIVOR_VISION_SOFT_PX;
+    const playerVis = gameMode === 'infection'
+      ? {
+          ...basePlayerVis,
+          rangeTiles: primaryViewPlayer.isInfected
+            ? (primaryInfectedInVeg ? INFECTION_INFECTED_VEG_FORWARD_TILES : INFECTION_INFECTED_VISION_RANGE_TILES)
+            : INFECTION_SURVIVOR_VISION_RANGE_TILES,
+          rangePx: infectionPrimaryRangePx,
+          softCircleRadiusPx: infectionPrimarySoftPx,
+          halfAngleDeg: primaryInfectedInVeg ? Math.round((INFECTION_INFECTED_FORWARD_HALF_ANGLE_RAD * 180) / Math.PI) : 180,
+          halfAngleRad: primaryInfectedInVeg ? INFECTION_INFECTED_FORWARD_HALF_ANGLE_RAD : Math.PI,
+        }
+      : {
+          ...basePlayerVis,
+          rangePx: Math.max(TILE_SIZE * 2.5, basePlayerVis.rangePx * fogMult),
+          softCircleRadiusPx: Math.max(TILE_SIZE * 2.3, basePlayerVis.softCircleRadiusPx * fogMult),
+        };
 
-    // Smoothly interpolate visor radius so picking up Vision+/buffs or fog never snaps abruptly
-    const visorLerp = 1 - Math.exp(-8 * Math.min(0.05, Math.max(0.001, dtSec)));
-    this.smoothedVisorRadius += (playerVis.softCircleRadiusPx - this.smoothedVisorRadius) * visorLerp;
+    // Smoothly interpolate visor radius during live play (snap on menu/transition so entry frames match exact mode radius)
+    if (!isPlayingVision) {
+      this.smoothedVisorRadius = playerVis.softCircleRadiusPx;
+    } else {
+      const visorLerp = 1 - Math.exp(-8 * Math.min(0.05, Math.max(0.001, dtSec)));
+      this.smoothedVisorRadius += (playerVis.softCircleRadiusPx - this.smoothedVisorRadius) * visorLerp;
+    }
 
     const observers: VisionObserver[] = [];
     const stealthObservers: StealthObserverPoint[] = [];
@@ -1866,45 +1931,95 @@ export class CanvasGameRenderer {
       if (p.isDead && !p.isDowned) continue;
       const isSameBoard = (p.floorLevel ?? 0) === playerFloorLevel;
       const isPrimary = p === primaryViewPlayer || p.id === primaryViewPlayer.id;
-      const sharesVision = isSameBoard && (isPrimary || shouldShareVisionWith(gameMode, primaryViewPlayer, p));
+      const sharesVision =
+        isSameBoard &&
+        (isPrimary || (gameMode !== 'infection' && shouldShareVisionWith(gameMode, primaryViewPlayer, p)));
       if (!sharesVision) continue;
+
+      const ogx = Math.floor((p.x + p.width * 0.5) / TILE_SIZE);
+      const ogy = Math.floor((p.y + p.height * 0.5) / TILE_SIZE);
+      const obsInVeg = Boolean(
+        (p.floorLevel ?? 0) === 0 &&
+          propRuntimeStates &&
+          getStealthVegetationStateAt(propRuntimeStates, ogx, ogy)
+      );
+      const pInfVegCone = Boolean(gameMode === 'infection' && p.isInfected && obsInVeg);
 
       const pPet = getPetEffectiveBonuses(p.pet);
       const pBuffBonus = (p.tempBuffs ?? []).some((b) => b.id === 'full_visor' && b.remainingMs > 0) ? 2.6 : 0;
       const pVisRaw = getPlayerVisionProfile(p.visionLevel ?? 0, pPet.visionTilesBonus + pBuffBonus);
-      const pVis = battleRoyale?.denseFogActive
+      const pVis = gameMode === 'infection'
         ? {
             ...pVisRaw,
-            rangePx: Math.max(TILE_SIZE * 2.8, pVisRaw.rangePx * fogMult),
-            softCircleRadiusPx: Math.max(TILE_SIZE * 2.6, pVisRaw.softCircleRadiusPx * fogMult),
+            rangePx: p.isInfected
+              ? (pInfVegCone
+                  ? INFECTION_INFECTED_VEG_FORWARD_TILES * 0.78
+                  : INFECTION_INFECTED_VISION_RANGE_TILES * 0.82) * TILE_SIZE
+              : INFECTION_SURVIVOR_VISION_RANGE_TILES * TILE_SIZE * 0.86,
+            softCircleRadiusPx: p.isInfected
+              ? (pInfVegCone ? INFECTION_INFECTED_VEG_FORWARD_TILES * TILE_SIZE : INFECTION_INFECTED_VISION_SOFT_PX)
+              : INFECTION_SURVIVOR_VISION_SOFT_PX,
           }
-        : pVisRaw;
+        : battleRoyale?.denseFogActive
+          ? {
+              ...pVisRaw,
+              rangePx: Math.max(TILE_SIZE * 2.8, pVisRaw.rangePx * fogMult),
+              softCircleRadiusPx: Math.max(TILE_SIZE * 2.6, pVisRaw.softCircleRadiusPx * fogMult),
+            }
+          : pVisRaw;
       const softR = isPrimary ? this.smoothedVisorRadius : pVis.softCircleRadiusPx;
       const obsX = p.x + p.width / 2 + floorOffsetXFor((p.floorLevel ?? 0) as 0 | 1);
       const obsY = p.y + p.height / 2 + (
         (p.floorLevel ?? 0) === 1 ? floorOffsetYFor(1) : -(p.accessVisualOffsetPx ?? 0)
       );
+      const obsForwardBox = pInfVegCone
+        ? getInfectedVegForwardTileBox(obsX, obsY, p.dir, TILE_SIZE, INFECTION_INFECTED_VEG_FORWARD_TILES)
+        : null;
       observers.push({
         x: obsX,
         y: obsY,
         fullRadiusPx: pVis.rangePx,
-        fadeRadiusPx: softR + 72,
+        fadeRadiusPx: gameMode === 'infection' ? (pInfVegCone ? softR + 4 : softR + 10) : (pInfVegCone ? softR + 6 : softR + 72),
+        ...(obsForwardBox
+          ? {
+              rectBox: {
+                x: obsForwardBox.x,
+                y: obsForwardBox.y,
+                width: obsForwardBox.width,
+                height: obsForwardBox.height,
+                featherPx: 10,
+              },
+            }
+          : {}),
       });
 
-      if ((p.floorLevel ?? 0) === 0 && propRuntimeStates) {
-        const ogx = Math.floor((p.x + p.width * 0.5) / TILE_SIZE);
-        const ogy = Math.floor((p.y + p.height * 0.5) / TILE_SIZE);
-        if (getStealthVegetationStateAt(propRuntimeStates, ogx, ogy)) {
-          stealthObservers.push({ x: obsX, y: obsY });
-        }
+      if (obsInVeg) {
+        stealthObservers.push({ x: obsX, y: obsY });
       }
     }
     if (observers.length === 0) {
+      const fallbackForwardBox = primaryInfectedInVeg
+        ? getInfectedVegForwardTileBox(px, py, primaryViewPlayer.dir, TILE_SIZE, INFECTION_INFECTED_VEG_FORWARD_TILES)
+        : null;
       observers.push({
         x: px,
         y: py,
         fullRadiusPx: playerVis.rangePx,
-        fadeRadiusPx: this.smoothedVisorRadius + 72,
+        fadeRadiusPx:
+          gameMode === 'infection'
+            ? (primaryInfectedInVeg ? this.smoothedVisorRadius + 4 : this.smoothedVisorRadius + 10)
+            : (primaryInfectedInVeg ? this.smoothedVisorRadius + 6 : this.smoothedVisorRadius + 72),
+        ...(fallbackForwardBox
+          ? {
+              rectBox: {
+                x: fallbackForwardBox.x,
+                y: fallbackForwardBox.y,
+                width: fallbackForwardBox.width,
+                height: fallbackForwardBox.height,
+                featherPx: 10,
+              },
+            }
+          : {}),
       });
     }
     const observerInStealth = stealthObservers.length > 0;
@@ -2870,76 +2985,121 @@ export class CanvasGameRenderer {
       ctx.save();
       ctx.translate(floorOffsetXFor(pt.floorLevel), floorOffsetYFor(pt.floorLevel));
       const ratio = Math.max(0, pt.life / pt.maxLife);
-      ctx.fillStyle = pt.color;
+      const prog = 1 - ratio;
       if (pt.kind === 'smoke') {
-        ctx.globalAlpha = ratio * 0.34;
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, pt.size * (1.25 - ratio * 0.4), 0, Math.PI * 2);
-        ctx.fill();
+        const smokeSize = pt.size * (2.0 + prog * 0.9);
+        const smokeAlpha = ratio * 0.62;
+        if (!drawVfxSmokeSprite(ctx, pt.x, pt.y, smokeSize, prog, pt.color, smokeAlpha)) {
+          ctx.fillStyle = pt.color;
+          ctx.globalAlpha = ratio * 0.34;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, pt.size * (1.25 - ratio * 0.4), 0, Math.PI * 2);
+          ctx.fill();
+        }
       } else if (pt.kind === 'ring') {
-        const prog = 1 - ratio;
         const r = Math.max(4, pt.size * (0.22 + prog * 0.78));
-        ctx.globalAlpha = ratio * 0.75;
-        ctx.strokeStyle = pt.color;
-        ctx.lineWidth = Math.max(1.2, 3.6 * ratio);
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
-        ctx.stroke();
+        if (!drawVfxRingSprite(ctx, pt.x, pt.y, r, pt.color, ratio * 0.85)) {
+          ctx.globalAlpha = ratio * 0.75;
+          ctx.strokeStyle = pt.color;
+          ctx.lineWidth = Math.max(1.2, 3.6 * ratio);
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+          ctx.stroke();
+        }
       } else if (pt.kind === 'debris') {
-        ctx.globalAlpha = Math.min(1, ratio * 1.25);
-        ctx.translate(pt.x, pt.y);
-        ctx.rotate(pt.rot);
-        const w = pt.size;
-        const h = Math.max(2.5, pt.size * 0.65);
-        ctx.fillStyle = pt.color;
-        ctx.fillRect(-w / 2, -h / 2, w, h);
-        ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(-w / 2, -h / 2, w, h);
+        const debrisAlpha = Math.min(1, ratio * 1.25);
+        const debrisSize = pt.size * 2.05;
+        if (!drawVfxDebrisSprite(ctx, pt.x, pt.y, debrisSize, pt.color, debrisAlpha, pt.rot, i % 2 === 1)) {
+          ctx.globalAlpha = debrisAlpha;
+          ctx.translate(pt.x, pt.y);
+          ctx.rotate(pt.rot);
+          const w = pt.size;
+          const h = Math.max(2.5, pt.size * 0.65);
+          ctx.fillStyle = pt.color;
+          ctx.fillRect(-w / 2, -h / 2, w, h);
+          ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(-w / 2, -h / 2, w, h);
+        }
       } else if (pt.kind === 'spark') {
-        ctx.globalAlpha = ratio;
         const ang = Math.atan2(pt.vy, pt.vx);
-        const len = Math.max(3, pt.size * (0.6 + ratio * 0.7));
-        ctx.strokeStyle = pt.color;
-        ctx.lineWidth = 2;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(pt.x - Math.cos(ang) * len, pt.y - Math.sin(ang) * len);
-        ctx.lineTo(pt.x + Math.cos(ang) * (len * 0.35), pt.y + Math.sin(ang) * (len * 0.35));
-        ctx.stroke();
+        const len = Math.max(4, pt.size * (0.7 + ratio * 0.75));
+        if (!drawVfxSparkSprite(ctx, pt.x, pt.y, len * 1.35, ang, pt.color, ratio)) {
+          ctx.globalAlpha = ratio;
+          ctx.strokeStyle = pt.color;
+          ctx.lineWidth = 2;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(pt.x - Math.cos(ang) * len, pt.y - Math.sin(ang) * len);
+          ctx.lineTo(pt.x + Math.cos(ang) * (len * 0.35), pt.y + Math.sin(ang) * (len * 0.35));
+          ctx.stroke();
+        }
       } else if (pt.kind === 'shard') {
-        ctx.globalAlpha = ratio;
-        ctx.beginPath();
-        ctx.moveTo(pt.x, pt.y - pt.size);
-        ctx.lineTo(pt.x + pt.size * 0.7, pt.y);
-        ctx.lineTo(pt.x, pt.y + pt.size);
-        ctx.lineTo(pt.x - pt.size * 0.7, pt.y);
-        ctx.closePath();
-        ctx.fill();
+        if (!drawVfxEmberSprite(ctx, pt.x, pt.y, pt.size * 2.6, pt.color, ratio, pt.rot + prog * 1.6)) {
+          ctx.fillStyle = pt.color;
+          ctx.globalAlpha = ratio;
+          ctx.beginPath();
+          ctx.moveTo(pt.x, pt.y - pt.size);
+          ctx.lineTo(pt.x + pt.size * 0.7, pt.y);
+          ctx.lineTo(pt.x, pt.y + pt.size);
+          ctx.lineTo(pt.x - pt.size * 0.7, pt.y);
+          ctx.closePath();
+          ctx.fill();
+        }
       } else if (pt.kind === 'ember') {
-        ctx.globalAlpha = ratio;
-        const r = Math.max(1.2, pt.size * 0.55);
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
-        ctx.fill();
+        const emberSize = pt.size * 2.45;
+        const drewEmber =
+          i % 3 === 0
+            ? drawVfxFlashSprite(ctx, pt.x, pt.y, emberSize * 1.15, pt.color, ratio, prog * 1.2)
+            : drawVfxEmberSprite(ctx, pt.x, pt.y, emberSize, pt.color, ratio, 0);
+        if (!drewEmber) {
+          ctx.fillStyle = pt.color;
+          ctx.globalAlpha = ratio;
+          const r = Math.max(1.2, pt.size * 0.55);
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
       } else {
-        ctx.globalAlpha = ratio;
-        ctx.fillRect(pt.x - pt.size / 2, pt.y - pt.size / 2, pt.size, pt.size);
+        const burstSize = pt.size * 2.75;
+        if (!drawVfxBurstSprite(ctx, pt.x, pt.y, burstSize, pt.color, ratio, i, pt.rot + prog * 1.5)) {
+          ctx.fillStyle = pt.color;
+          ctx.globalAlpha = ratio;
+          ctx.fillRect(pt.x - pt.size / 2, pt.y - pt.size / 2, pt.size, pt.size);
+        }
       }
       ctx.restore();
     }
     ctx.restore();
 
     // 11. Diffused Multi-Observer Visor + Local Bomb & Explosion Dynamic Lighting Mask (accessible areas)
+    // Note: in Infection (strictFog), the full opaque darkness mask renders at Step 12b.9 AFTER canopy,
+    // rustle alerts, and characters so NOTHING outside the visor can show through.
+    const strictFog = gameMode === 'infection';
     if (isPlayingVision) {
-      this.renderDarknessMask(ctx, worldW, worldH, observers, dynamicLights);
+      const visibleLights = strictFog
+        ? dynamicLights.filter(
+            (light) =>
+              computePlayerVisibilityAlpha({
+                tiles,
+                observers,
+                rx: light.x - 4,
+                ry: light.y - 4,
+                rw: 8,
+                rh: 8,
+              }) > 0.08
+          )
+        : dynamicLights;
+      if (!strictFog) {
+        this.renderDarknessMask(ctx, worldW, worldH, observers, visibleLights, false);
+      }
 
       // Additive dynamic light bounce over nearby ground, blocks, bombs & characters
-      if (lightBudget.enableBounce && dynamicLights.length > 0) {
+      if (lightBudget.enableBounce && visibleLights.length > 0) {
         ctx.save();
         ctx.globalCompositeOperation = 'lighter';
-        for (let i = 0; i < dynamicLights.length; i++) {
-          const light = dynamicLights[i];
+        for (let i = 0; i < visibleLights.length; i++) {
+          const light = visibleLights[i];
           const glowCanvas = this.getGlowSprite(light.tintColor, light.coreColor);
           const drawRadius = light.radiusPx * (light.kind === 'explosion' ? 1.15 : 0.96);
           ctx.globalAlpha = Math.min(0.85, light.intensity * (light.kind === 'bomb' ? 0.42 : 0.68));
@@ -2998,9 +3158,11 @@ export class CanvasGameRenderer {
         const ex = enemy.x + enemy.width / 2 + enemyOffsetX;
         const ey = enemy.y + enemy.height / 2 + enemyOffsetY;
         if (Math.hypot(ex - px, ey - py) <= 6.2 * TILE_SIZE) {
-          ctx.beginPath();
-          ctx.arc(ex, ey, pulseR, 0, Math.PI * 2);
-          ctx.stroke();
+          if (!drawVfxRingSprite(ctx, ex, ey, pulseR, '#22d3ee', markerAlpha)) {
+            ctx.beginPath();
+            ctx.arc(ex, ey, pulseR, 0, Math.PI * 2);
+            ctx.stroke();
+          }
         }
       }
       if (
@@ -3012,9 +3174,11 @@ export class CanvasGameRenderer {
         const bx = boss.x + boss.width / 2;
         const by = boss.y + boss.height / 2;
         if (Math.hypot(bx - px, by - py) <= 6.8 * TILE_SIZE) {
-          ctx.beginPath();
-          ctx.arc(bx, by, pulseR + 10, 0, Math.PI * 2);
-          ctx.stroke();
+          if (!drawVfxRingSprite(ctx, bx, by, pulseR + 10, '#22d3ee', markerAlpha)) {
+            ctx.beginPath();
+            ctx.arc(bx, by, pulseR + 10, 0, Math.PI * 2);
+            ctx.stroke();
+          }
         }
       }
       ctx.restore();
@@ -3426,14 +3590,51 @@ export class CanvasGameRenderer {
         };
 
         if (stealthCover) {
+          const isInfectionAllyBomber =
+            gameMode === 'infection' &&
+            !primaryViewPlayer.isInfected &&
+            !bp.isInfected &&
+            !isPrimaryOrAlly;
+          const isInfectedViewingVegTarget =
+            gameMode === 'infection' &&
+            Boolean(primaryViewPlayer.isInfected) &&
+            !bp.isInfected &&
+            primaryInfectedInVeg;
+          let stealthSubject: 'self_or_ally' | 'ally_stealth' | 'rival_player' = isPrimaryOrAlly
+            ? 'self_or_ally'
+            : isInfectionAllyBomber
+              ? 'ally_stealth'
+              : 'rival_player';
+          let useStrictStealth = gameMode === 'infection' && !isInfectionAllyBomber;
+
+          if (isInfectedViewingVegTarget) {
+            const targetWx = pCenterX + bomberOffsetX;
+            const targetWy = pCenterY + bomberOffsetY;
+            const inForwardCone = isPointInInfectedForwardCone({
+              originX: px,
+              originY: py,
+              dir: primaryViewPlayer.dir,
+              targetX: targetWx,
+              targetY: targetWy,
+              maxDistPx: INFECTION_INFECTED_VEG_FORWARD_TILES * TILE_SIZE,
+            });
+            const bumpedClose =
+              Math.hypot(targetWx - px, targetWy - py) <= INFECTION_BUSH_BUMP_REVEAL_TILES * TILE_SIZE;
+            if (inForwardCone && (stealthCover.rustleTimerMs > 0 || bumpedClose)) {
+              stealthSubject = 'ally_stealth';
+              useStrictStealth = false;
+            }
+          }
+
           const pVis = resolveStealthVisibility({
-            subject: isPrimaryOrAlly ? 'self_or_ally' : 'rival_player',
+            subject: stealthSubject,
             observerInStealth,
             nearestStealthObserverDistTiles: getNearestStealthObsDistTiles(
               pCenterX + bomberOffsetX,
               pCenterY + bomberOffsetY
             ),
             targetRustling: stealthCover.rustleTimerMs > 0,
+            strictStealth: useStrictStealth,
           });
 
           if (ridingBeast && bp.pet && pAlpha > 0.02) {
@@ -3630,6 +3831,50 @@ export class CanvasGameRenderer {
       }
     }
 
+    // 12a.3 Infection vegetation rustle cues rendered strictly with VFX sprites (strictly inside visor only)
+    if (infection && infection.rustleAlerts.length > 0 && phase !== 'title' && !forceBlastPreview) {
+      for (let i = 0; i < infection.rustleAlerts.length; i++) {
+        const alert = infection.rustleAlerts[i];
+        const isSelfAlert = alert.sourcePlayerId === (player.id ?? 'p1');
+        if (!infection.localIsInfected && !isSelfAlert) continue;
+        const ax = (alert.gx + 0.5) * TILE_SIZE;
+        const ay = (alert.gy + 0.5) * TILE_SIZE;
+        if (!isSelfAlert) {
+          const inVisor =
+            computePlayerVisibilityAlpha({
+              tiles,
+              observers,
+              rx: ax - 6,
+              ry: ay - 6,
+              rw: 12,
+              rh: 12,
+            }) > 0.06;
+          if (!inVisor) continue;
+        }
+        if (
+          infection.localIsInfected &&
+          primaryInfectedInVeg &&
+          !isSelfAlert &&
+          !isPointInInfectedForwardCone({
+            originX: px,
+            originY: py,
+            dir: primaryViewPlayer.dir,
+            targetX: ax,
+            targetY: ay,
+            maxDistPx: INFECTION_INFECTED_VEG_FORWARD_TILES * TILE_SIZE,
+          })
+        ) {
+          continue;
+        }
+        const lifeRatio = Math.max(0, Math.min(1, alert.remainingMs / Math.max(1, alert.maxLifeMs)));
+        const wavePhase = ((animTimeMs * 0.0014 + i * 0.37) % 1);
+        const spriteTint = infection.localIsInfected ? '#fb7185' : '#a3e635';
+        const ringRadius = 18 + wavePhase * (infection.localIsInfected ? 44 : 26);
+        drawVfxRingSprite(ctx, ax, ay, ringRadius, spriteTint, (1 - wavePhase) * lifeRatio * (infection.localIsInfected ? 0.78 : 0.45));
+        drawVfxSmokeSprite(ctx, ax, ay - 6 - wavePhase * 12, 22 + wavePhase * 14, wavePhase, spriteTint, (1 - wavePhase) * lifeRatio * 0.55);
+      }
+    }
+
     // 12b. Elevated pass-under viaduct bridge spans + elevated/airborne Minecarts
     if (rails.length > 0) {
       drawOverheadViaduct2D(
@@ -3679,6 +3924,12 @@ export class CanvasGameRenderer {
           pass: 'lintel',
         });
       });
+    }
+
+    // 12b.9 Strict Infection visor fog drawn OVER vegetation canopy, rustles, props, bombs & players
+    // so literally nothing outside the player's own visor leaks through.
+    if (isPlayingVision && strictFog) {
+      this.renderDarknessMask(ctx, worldW, worldH, observers, [], true);
     }
 
     // 12c. Solid 100% opaque #000000 fog-of-war over ALL inaccessible corridors & unreached perimeter apron
@@ -3934,6 +4185,18 @@ export class CanvasGameRenderer {
           ) {
             return false;
           }
+          if (strictFog) {
+            return (
+              computePlayerVisibilityAlpha({
+                tiles,
+                observers,
+                rx: fl.x - 4,
+                ry: fl.y - 4,
+                rw: 8,
+                rh: 8,
+              }) > 0.08
+            );
+          }
           for (const obs of observers) {
             if (Math.hypot(fl.x - obs.x, fl.y - obs.y) <= obs.fadeRadiusPx + 36) return true;
           }
@@ -3945,8 +4208,8 @@ export class CanvasGameRenderer {
 
     ctx.restore();
 
-    // 14. Subtle biome climate particles in screen space (0 in low/Ahorro mode)
-    const weatherCount = getBiomeWeatherParticleCount(quality);
+    // 14. Subtle biome climate particles in screen space (suppressed over strict Infection darkness, 0 in Ahorro)
+    const weatherCount = strictFog && isPlayingVision ? 0 : getBiomeWeatherParticleCount(quality);
     if (weatherCount > 0 && this.viewportW > 0 && this.viewportH > 0) {
       const weatherCfg = getBiomeWeatherConfig(wallTheme);
       ctx.save();
@@ -3958,21 +4221,38 @@ export class CanvasGameRenderer {
           this.viewportH,
           weatherCfg
         );
-        ctx.globalAlpha = pt.alpha;
         const fill = pt.altColor ? weatherCfg.secondaryColor : weatherCfg.color;
+        let drewWeatherSprite = false;
         if (weatherCfg.style === 'bubble') {
-          ctx.strokeStyle = fill;
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, pt.size * 0.72, 0, Math.PI * 2);
-          ctx.stroke();
+          drewWeatherSprite = drawVfxBubbleSprite(ctx, pt.x, pt.y, pt.size * 2.55, fill, Math.min(0.85, pt.alpha * 1.35));
         } else if (weatherCfg.style === 'sand') {
-          ctx.fillStyle = fill;
-          ctx.fillRect(pt.x, pt.y, pt.size * 2.1, Math.max(1.2, pt.size * 0.55));
+          drewWeatherSprite = drawVfxSparkSprite(ctx, pt.x, pt.y, pt.size * 2.2, 0.22, fill, Math.min(0.85, pt.alpha * 1.2));
+        } else if (weatherCfg.style === 'ember' || weatherCfg.style === 'firefly' || weatherCfg.style === 'arcane') {
+          drewWeatherSprite = drawVfxFlashSprite(ctx, pt.x, pt.y, pt.size * 2.7, fill, Math.min(0.9, pt.alpha * 1.3));
+        } else if (weatherCfg.style === 'snow') {
+          drewWeatherSprite =
+            i % 2 === 0
+              ? drawVfxStarSprite(ctx, pt.x, pt.y, pt.size * 2.6, fill, Math.min(0.9, pt.alpha * 1.2))
+              : drawVfxEmberSprite(ctx, pt.x, pt.y, pt.size * 2.3, fill, Math.min(0.9, pt.alpha * 1.2));
         } else {
-          ctx.fillStyle = fill;
-          const half = pt.size * 0.5;
-          ctx.fillRect(pt.x - half, pt.y - half, pt.size, pt.size);
+          drewWeatherSprite = drawVfxEmberSprite(ctx, pt.x, pt.y, pt.size * 2.15, fill, Math.min(0.75, pt.alpha * 1.15));
+        }
+        if (!drewWeatherSprite) {
+          ctx.globalAlpha = pt.alpha;
+          if (weatherCfg.style === 'bubble') {
+            ctx.strokeStyle = fill;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, pt.size * 0.72, 0, Math.PI * 2);
+            ctx.stroke();
+          } else if (weatherCfg.style === 'sand') {
+            ctx.fillStyle = fill;
+            ctx.fillRect(pt.x, pt.y, pt.size * 2.1, Math.max(1.2, pt.size * 0.55));
+          } else {
+            ctx.fillStyle = fill;
+            const half = pt.size * 0.5;
+            ctx.fillRect(pt.x - half, pt.y - half, pt.size, pt.size);
+          }
         }
       }
       ctx.restore();
@@ -4012,7 +4292,8 @@ export class CanvasGameRenderer {
     worldW: number,
     worldH: number,
     observers: readonly VisionObserver[],
-    lights: readonly DynamicLight2D[]
+    lights: readonly DynamicLight2D[],
+    isStrictFog = false
   ): void {
     const pad = TERRAIN_PADDING_PX;
     const maskW = worldW + pad * 2;
@@ -4029,18 +4310,93 @@ export class CanvasGameRenderer {
     dCtx.save();
     dCtx.globalCompositeOperation = 'source-over';
     dCtx.clearRect(0, 0, bufW, bufH);
-    dCtx.fillStyle = 'rgba(4, 7, 15, 0.74)';
+    dCtx.fillStyle = isStrictFog ? 'rgba(0, 0, 0, 1)' : 'rgba(4, 7, 15, 0.74)';
     dCtx.fillRect(0, 0, bufW, bufH);
 
     dCtx.scale(maskScale, maskScale);
     dCtx.translate(pad, pad);
     dCtx.globalCompositeOperation = 'destination-out';
 
-    // 1. Diffused circular visor holes for all active observers (primary + shared allies)
+    // 1. Diffused circular, tile-box, or forward-cone visor holes for all active observers
     for (let i = 0; i < observers.length; i++) {
       const obs = observers[i];
+      if (obs.rectBox) {
+        const { x: bx, y: by, width: bw, height: bh } = obs.rectBox;
+        const f = Math.max(0, obs.rectBox.featherPx ?? 10);
+        dCtx.fillStyle = 'rgba(0, 0, 0, 1)';
+        dCtx.fillRect(bx, by, bw, bh);
+        if (f > 0) {
+          const topG = dCtx.createLinearGradient(0, by - f, 0, by);
+          topG.addColorStop(0, 'rgba(0, 0, 0, 0)');
+          topG.addColorStop(1, 'rgba(0, 0, 0, 1)');
+          dCtx.fillStyle = topG;
+          dCtx.fillRect(bx, by - f, bw, f);
+
+          const botG = dCtx.createLinearGradient(0, by + bh, 0, by + bh + f);
+          botG.addColorStop(0, 'rgba(0, 0, 0, 1)');
+          botG.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          dCtx.fillStyle = botG;
+          dCtx.fillRect(bx, by + bh, bw, f);
+
+          const leftG = dCtx.createLinearGradient(bx - f, 0, bx, 0);
+          leftG.addColorStop(0, 'rgba(0, 0, 0, 0)');
+          leftG.addColorStop(1, 'rgba(0, 0, 0, 1)');
+          dCtx.fillStyle = leftG;
+          dCtx.fillRect(bx - f, by, f, bh);
+
+          const rightG = dCtx.createLinearGradient(bx + bw, 0, bx + bw + f, 0);
+          rightG.addColorStop(0, 'rgba(0, 0, 0, 1)');
+          rightG.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          dCtx.fillStyle = rightG;
+          dCtx.fillRect(bx + bw, by, f, bh);
+
+          const corners: ReadonlyArray<[number, number, number, number]> = [
+            [bx, by, bx - f, by - f],
+            [bx + bw, by, bx + bw, by - f],
+            [bx, by + bh, bx - f, by + bh],
+            [bx + bw, by + bh, bx + bw, by + bh],
+          ];
+          for (let c = 0; c < corners.length; c++) {
+            const [cx, cy, rx0, ry0] = corners[c];
+            const cg = dCtx.createRadialGradient(cx, cy, 0, cx, cy, f);
+            cg.addColorStop(0, 'rgba(0, 0, 0, 1)');
+            cg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+            dCtx.fillStyle = cg;
+            dCtx.fillRect(rx0, ry0, f, f);
+          }
+        }
+        continue;
+      }
       const outerR = obs.fadeRadiusPx;
       if (outerR <= 0) continue;
+      if (
+        typeof obs.facingAngle === 'number' &&
+        typeof obs.halfAngleRad === 'number' &&
+        obs.halfAngleRad < Math.PI - 0.01
+      ) {
+        const selfR = isStrictFog ? 25 : 26;
+        const selfGrad = dCtx.createRadialGradient(obs.x, obs.y, 10, obs.x, obs.y, selfR);
+        selfGrad.addColorStop(0, 'rgba(0, 0, 0, 1)');
+        selfGrad.addColorStop(0.55, 'rgba(0, 0, 0, 0.92)');
+        selfGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        dCtx.fillStyle = selfGrad;
+        dCtx.beginPath();
+        dCtx.arc(obs.x, obs.y, selfR, 0, Math.PI * 2);
+        dCtx.fill();
+
+        const coneGrad = dCtx.createRadialGradient(obs.x, obs.y, 6, obs.x, obs.y, outerR);
+        coneGrad.addColorStop(0, 'rgba(0, 0, 0, 1)');
+        coneGrad.addColorStop(0.55, 'rgba(0, 0, 0, 0.92)');
+        coneGrad.addColorStop(0.84, 'rgba(0, 0, 0, 0.45)');
+        coneGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        dCtx.fillStyle = coneGrad;
+        dCtx.beginPath();
+        dCtx.moveTo(obs.x, obs.y);
+        dCtx.arc(obs.x, obs.y, outerR, obs.facingAngle - obs.halfAngleRad, obs.facingAngle + obs.halfAngleRad);
+        dCtx.closePath();
+        dCtx.fill();
+        continue;
+      }
       const diffGrad = dCtx.createRadialGradient(obs.x, obs.y, 10, obs.x, obs.y, outerR);
       diffGrad.addColorStop(0, 'rgba(0, 0, 0, 1)');
       diffGrad.addColorStop(0.45, 'rgba(0, 0, 0, 0.94)');

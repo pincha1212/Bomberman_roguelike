@@ -17,6 +17,9 @@ import charClassicDeathUrl from '../assets/images/char_classic_death_17985564009
 import charIgnisDeathUrl from '../assets/images/char_ignis_death_v2_1798556427486.jpg';
 import charVoltDeathUrl from '../assets/images/char_volt_death_v2_1798556431415.jpg';
 import charTitanDeathUrl from '../assets/images/char_titan_death_v2_1798556428389.jpg';
+import zombieInfectedWalkUrl from '../assets/images/zombie_infected_walk_1798667245105.jpg';
+import zombieInfectedDownUrl from '../assets/images/zombie_infected_down_1798667243562.jpg';
+import { INFECTION_KNOCKDOWN_DURATION_MS } from '../game/infection';
 import { drawCastleArrowTile2D } from './castleCourtyardSprites';
 import {
   drawRealTrapSprite2D,
@@ -24,6 +27,13 @@ import {
   getTrapTerrainPalette,
   type TrapTerrainContext,
 } from './trapSpriteAtlas';
+import {
+  drawVfxEmberSprite,
+  drawVfxFlashSprite,
+  drawVfxRingSprite,
+  drawVfxSmokeSprite,
+  drawVfxStarSprite,
+} from './vfxSpriteAtlas';
 import { getTrapMetaSafe, resolveMageSpellKind } from '../game/trapCatalog';
 import { computeBossPhasePulse, getBossPhaseVisualProfile } from '../game/bossVisuals';
 import { SKULL_CURSE_META } from '../game/classicMechanics';
@@ -2914,6 +2924,167 @@ export function getCharacterDeathPoseSprite(
   return characterDeathPoseCache[characterId]?.[frame] ?? characterDeathPoseCache.classic?.[frame] ?? null;
 }
 
+type ZombieWalkFrameMap = Record<Direction, HTMLCanvasElement[]>;
+type ZombieDownFrameKey = 'reel' | 'slump' | 'flat' | 'rise';
+type ZombieDownFrameMap = Partial<Record<ZombieDownFrameKey, HTMLCanvasElement>>;
+
+let zombieWalkCache: ZombieWalkFrameMap | null = null;
+let zombieDownCache: ZombieDownFrameMap | null = null;
+
+function buildZombieWalkCache(img: HTMLImageElement): void {
+  if (!img.complete || img.naturalWidth <= 0) return;
+  const keyed = createMagentaKeyedCanvas(img, {
+    seedMinR: 185,
+    seedMinB: 185,
+    seedMaxG: 85,
+    expandMinR: 110,
+    expandMinB: 110,
+    expandMaxG: 95,
+    expandMinRG: 45,
+    expandMinBG: 45,
+    expandMaxRB: 88,
+    fringeMaxRB: 88,
+    fringePasses: 2,
+  });
+  if (!keyed) return;
+  const cellW = keyed.width / 4;
+  const cellH = keyed.height / 4;
+  const dstSize = 68;
+  const pad = 2;
+  const maxDraw = dstSize - pad * 2;
+  // Exact row layout matching char_ignis_walk reference: 0=up, 1=down, 2=left, 3=right
+  const rowDirs: readonly Direction[] = ['up', 'down', 'left', 'right'];
+  const next: ZombieWalkFrameMap = { up: [], down: [], left: [], right: [] };
+  for (let row = 0; row < 4; row++) {
+    const dir = rowDirs[row];
+    for (let col = 0; col < 4; col++) {
+      const bounds = getOpaqueBounds(keyed, col * cellW, row * cellH, cellW, cellH);
+      if (!bounds) continue;
+      const bw = bounds.maxX - bounds.minX + 1;
+      const bh = bounds.maxY - bounds.minY + 1;
+      const scale = Math.min(maxDraw / bw, maxDraw / bh);
+      const dw = Math.max(1, Math.round(bw * scale));
+      const dh = Math.max(1, Math.round(bh * scale));
+      const dx = Math.round((dstSize - dw) / 2);
+      const dy = Math.round(dstSize - pad - dh);
+      const out = document.createElement('canvas');
+      out.width = dstSize;
+      out.height = dstSize;
+      const ctx = out.getContext('2d');
+      if (!ctx) continue;
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(keyed, bounds.minX, bounds.minY, bw, bh, dx, dy, dw, dh);
+      next[dir].push(out);
+    }
+  }
+  zombieWalkCache = next;
+  notifySpriteSheetsReady();
+}
+
+function buildZombieDownCache(img: HTMLImageElement): void {
+  if (!img.complete || img.naturalWidth <= 0) return;
+  const keyed = createMagentaKeyedCanvas(img, {
+    seedMinR: 185,
+    seedMinB: 185,
+    seedMaxG: 85,
+    expandMinR: 110,
+    expandMinB: 110,
+    expandMaxG: 95,
+    expandMinRG: 45,
+    expandMinBG: 45,
+    expandMaxRB: 88,
+    fringeMaxRB: 88,
+    fringePasses: 2,
+  });
+  if (!keyed) return;
+  const halfW = keyed.width / 2;
+  const halfH = keyed.height / 2;
+  const dstSize = 72;
+  const pad = 2;
+  const maxDraw = dstSize - pad * 2;
+  const cells: ReadonlyArray<{ key: ZombieDownFrameKey; col: number; row: number }> = [
+    { key: 'reel', col: 0, row: 0 },
+    { key: 'slump', col: 1, row: 0 },
+    { key: 'flat', col: 0, row: 1 },
+    { key: 'rise', col: 1, row: 1 },
+  ];
+  const next: ZombieDownFrameMap = {};
+  for (const c of cells) {
+    const bounds = getOpaqueBounds(keyed, c.col * halfW, c.row * halfH, halfW, halfH);
+    if (!bounds) continue;
+    const bw = bounds.maxX - bounds.minX + 1;
+    const bh = bounds.maxY - bounds.minY + 1;
+    const scale = Math.min(maxDraw / bw, maxDraw / bh);
+    const dw = Math.max(1, Math.round(bw * scale));
+    const dh = Math.max(1, Math.round(bh * scale));
+    const dx = Math.round((dstSize - dw) / 2);
+    const dy = Math.round(dstSize - pad - dh);
+    const out = document.createElement('canvas');
+    out.width = dstSize;
+    out.height = dstSize;
+    const ctx = out.getContext('2d');
+    if (!ctx) continue;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(keyed, bounds.minX, bounds.minY, bw, bh, dx, dy, dw, dh);
+    next[c.key] = out;
+  }
+  zombieDownCache = next;
+  notifySpriteSheetsReady();
+}
+
+if (typeof Image !== 'undefined') {
+  const zWalk = new Image();
+  zWalk.onload = () => {
+    try {
+      buildZombieWalkCache(zWalk);
+    } catch {
+      // ignore
+    }
+  };
+  zWalk.src = zombieInfectedWalkUrl;
+  if (zWalk.complete && zWalk.naturalWidth > 0) {
+    try {
+      buildZombieWalkCache(zWalk);
+    } catch {
+      // ignore
+    }
+  }
+
+  const zDown = new Image();
+  zDown.onload = () => {
+    try {
+      buildZombieDownCache(zDown);
+    } catch {
+      // ignore
+    }
+  };
+  zDown.src = zombieInfectedDownUrl;
+  if (zDown.complete && zDown.naturalWidth > 0) {
+    try {
+      buildZombieDownCache(zDown);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function getZombieInfectedWalkSprite(dir: Direction, walkCycle: number, isMoving: boolean): HTMLCanvasElement | null {
+  const frames = zombieWalkCache?.[dir];
+  if (!frames || frames.length === 0) return null;
+  if (!isMoving) return frames[1] ?? frames[0] ?? null;
+  const idx = Math.floor(Math.abs(walkCycle) * 1.45) % frames.length;
+  return frames[idx] ?? frames[0] ?? null;
+}
+
+export function getZombieInfectedDownSprite(progress: number): HTMLCanvasElement | null {
+  if (!zombieDownCache) return null;
+  const p = Math.max(0, Math.min(1, progress));
+  if (p < 0.16) return zombieDownCache.reel ?? zombieDownCache.flat ?? null;
+  if (p < 0.56) return zombieDownCache.flat ?? zombieDownCache.slump ?? null;
+  if (p < 0.80) return zombieDownCache.slump ?? zombieDownCache.flat ?? null;
+  return zombieDownCache.rise ?? zombieDownCache.slump ?? null;
+}
+
 function drawCharacterDeathEffects2D(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -4037,39 +4208,63 @@ export function drawBomb2D(
     const sparkSize = (isCritical ? 4.8 : 3.4) * subScale * BOMB_VISUAL_SCALE * (0.82 + 0.25 * Math.sin(timeMs * sparkFreq));
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    ctx.fillStyle = spec.outerFire;
-    ctx.beginPath();
-    ctx.arc(sparkWorldX, sparkWorldY, sparkSize * 1.45, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#fffbeb';
-    ctx.beginPath();
-    ctx.arc(sparkWorldX, sparkWorldY, sparkSize * 0.65, 0, Math.PI * 2);
-    ctx.fill();
+    const drewOuterFlash = drawVfxFlashSprite(
+      ctx,
+      sparkWorldX,
+      sparkWorldY,
+      sparkSize * 4.4,
+      spec.outerFire,
+      0.92,
+      timeMs * 0.008
+    );
+    const drewCoreFlash = drawVfxFlashSprite(
+      ctx,
+      sparkWorldX,
+      sparkWorldY,
+      sparkSize * 2.5,
+      '#fffbeb',
+      0.98,
+      -timeMs * 0.014
+    );
+    if (!drewOuterFlash || !drewCoreFlash) {
+      ctx.fillStyle = spec.outerFire;
+      ctx.beginPath();
+      ctx.arc(sparkWorldX, sparkWorldY, sparkSize * 1.45, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fffbeb';
+      ctx.beginPath();
+      ctx.arc(sparkWorldX, sparkWorldY, sparkSize * 0.65, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // 3 orbiting micro-sparks
     const microSize = 2.4 * BOMB_VISUAL_SCALE;
     for (let sIdx = 0; sIdx < 3; sIdx++) {
       const ang = timeMs * 0.015 + sIdx * ((Math.PI * 2) / 3);
       const dist = (4.2 + Math.sin(timeMs * 0.024 + sIdx) * 2.2) * subScale * BOMB_VISUAL_SCALE;
-      ctx.fillStyle = sIdx === 0 ? '#ffffff' : spec.midFire;
-      ctx.fillRect(
-        sparkWorldX + Math.cos(ang) * dist - microSize * 0.5,
-        sparkWorldY + Math.sin(ang) * dist - microSize * 0.5,
-        microSize,
-        microSize
-      );
+      const sx = sparkWorldX + Math.cos(ang) * dist;
+      const sy = sparkWorldY + Math.sin(ang) * dist;
+      const sc = sIdx === 0 ? '#ffffff' : spec.midFire;
+      if (!drawVfxEmberSprite(ctx, sx, sy, microSize * 3.1, sc, 0.95, ang)) {
+        ctx.fillStyle = sc;
+        ctx.fillRect(sx - microSize * 0.5, sy - microSize * 0.5, microSize, microSize);
+      }
     }
     ctx.restore();
   } else {
     // Remote bomb tactical sonar ping ring
     const ringPhase = (timeMs % 1100) / 1100;
+    const pingRadius = (10 + ringPhase * 15) * BOMB_VISUAL_SCALE;
+    const pingAlpha = ctx.globalAlpha * (1 - ringPhase) * 0.72;
     ctx.save();
-    ctx.strokeStyle = '#34d399';
-    ctx.globalAlpha *= (1 - ringPhase) * 0.55;
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.arc(drawX, centerY, (10 + ringPhase * 15) * BOMB_VISUAL_SCALE, 0, Math.PI * 2);
-    ctx.stroke();
+    if (!drawVfxRingSprite(ctx, drawX, centerY, pingRadius, '#34d399', pingAlpha)) {
+      ctx.strokeStyle = '#34d399';
+      ctx.globalAlpha *= (1 - ringPhase) * 0.55;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(drawX, centerY, pingRadius, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -4089,18 +4284,20 @@ export function drawExplosion2D(ctx: CanvasRenderingContext2D, exp: ExplosionEnt
   ctx.save();
   const baseAlpha = ctx.globalAlpha;
 
-  // Stage 1: Initial expanding additive shockwave ring from origin
+  // Stage 1: Initial expanding additive shockwave ring sprite from origin
   if (progress < 0.52 && exp.originPx !== undefined && exp.originPy !== undefined) {
     const ringP = progress / 0.52;
     const radius = 16 + ringP * 58;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    ctx.strokeStyle = midColor;
-    ctx.globalAlpha = baseAlpha * (1 - ringP) * 0.58;
-    ctx.lineWidth = Math.max(1.5, 5.5 * (1 - ringP));
-    ctx.beginPath();
-    ctx.arc(exp.originPx, exp.originPy, radius, 0, Math.PI * 2);
-    ctx.stroke();
+    if (!drawVfxRingSprite(ctx, exp.originPx, exp.originPy, radius, midColor, baseAlpha * (1 - ringP) * 0.72)) {
+      ctx.strokeStyle = midColor;
+      ctx.globalAlpha = baseAlpha * (1 - ringP) * 0.58;
+      ctx.lineWidth = Math.max(1.5, 5.5 * (1 - ringP));
+      ctx.beginPath();
+      ctx.arc(exp.originPx, exp.originPy, radius, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -4120,11 +4317,13 @@ export function drawExplosion2D(ctx: CanvasRenderingContext2D, exp: ExplosionEnt
       const r = 24 * beamScale;
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      ctx.globalAlpha = baseAlpha * Math.min(0.45, t * 0.55);
-      ctx.fillStyle = outerColor;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r * 1.28, 0, Math.PI * 2);
-      ctx.fill();
+      if (!drawVfxFlashSprite(ctx, cx, cy, r * 3.1, outerColor, baseAlpha * Math.min(0.55, t * 0.65), progress * 0.55)) {
+        ctx.globalAlpha = baseAlpha * Math.min(0.45, t * 0.55);
+        ctx.fillStyle = outerColor;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.28, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.restore();
 
       if (centerSprite) {
@@ -4223,14 +4422,20 @@ export function drawExplosion2D(ctx: CanvasRenderingContext2D, exp: ExplosionEnt
       ctx.fill();
     }
 
-    // Stage 4: Subtle cooling smoke puff in final 28% of explosion
+    // Stage 4: Subtle cooling smoke puff sprite in final 28% of explosion
     if (progress > 0.72) {
-      const smokeA = (1 - t) * 0.28;
-      ctx.fillStyle = variant === 'cryo' ? 'rgba(224, 242, 254, 0.4)' : 'rgba(51, 65, 85, 0.5)';
-      ctx.globalAlpha = baseAlpha * smokeA;
-      ctx.beginPath();
-      ctx.arc(cx + Math.sin(cx + progress * 8) * 3, cy - (progress - 0.72) * 18, 12, 0, Math.PI * 2);
-      ctx.fill();
+      const smokeProg = (progress - 0.72) / 0.28;
+      const sx = cx + Math.sin(cx + progress * 8) * 3;
+      const sy = cy - (progress - 0.72) * 18;
+      const smokeTint = variant === 'cryo' ? '#e0f2fe' : '#475569';
+      if (!drawVfxSmokeSprite(ctx, sx, sy, 28 + smokeProg * 14, smokeProg, smokeTint, baseAlpha * (1 - t) * 0.52)) {
+        const smokeA = (1 - t) * 0.28;
+        ctx.fillStyle = variant === 'cryo' ? 'rgba(224, 242, 254, 0.4)' : 'rgba(51, 65, 85, 0.5)';
+        ctx.globalAlpha = baseAlpha * smokeA;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 12, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
   ctx.restore();
@@ -4266,23 +4471,18 @@ function drawDefeatOverlay2D(
   scale = 1
 ): void {
   ctx.save();
-  // Ground dust / shockwave ring (zero shadowBlur)
+  // Ground dust / shockwave ring sprite (perspective-flattened, zero shadowBlur)
   if (pose.showDustRing && pose.dustRingProgress > 0 && pose.dustRingProgress < 1) {
     const rp = pose.dustRingProgress;
-    ctx.strokeStyle = accentColor;
-    ctx.globalAlpha = (1 - rp) * 0.65;
-    ctx.lineWidth = Math.max(1.2, 3.2 * (1 - rp) * scale);
-    ctx.beginPath();
-    ctx.ellipse(
-      cx,
-      cy + 14 * scale,
-      (10 + rp * 28) * scale,
-      (4 + rp * 9) * scale,
-      0,
-      0,
-      Math.PI * 2
-    );
-    ctx.stroke();
+    const rx = (10 + rp * 28) * scale;
+    if (!drawVfxRingSprite(ctx, cx, cy + 14 * scale, rx, accentColor, (1 - rp) * 0.78, 0.34)) {
+      ctx.strokeStyle = accentColor;
+      ctx.globalAlpha = (1 - rp) * 0.65;
+      ctx.lineWidth = Math.max(1.2, 3.2 * (1 - rp) * scale);
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + 14 * scale, rx, (4 + rp * 9) * scale, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
   }
 
   // Crisp pixel-style X X knockout eyes
@@ -4316,37 +4516,44 @@ function drawDefeatOverlay2D(
     }
   }
 
-  // Orbiting dizzy stars
+  // Orbiting dizzy star sprites
   if (pose.showDizzyStars) {
-    ctx.globalAlpha = Math.max(0.25, pose.alpha);
+    const starAlpha = Math.max(0.25, pose.alpha);
     for (let i = 0; i < 3; i++) {
       const ang = timeMs * 0.011 + (i * Math.PI * 2) / 3;
       const sx = cx + Math.cos(ang) * 15 * scale;
       const sy = cy - 20 * scale + Math.sin(ang) * 4.5 * scale;
-      ctx.fillStyle = '#0f172a';
-      ctx.beginPath();
-      ctx.arc(sx, sy, 3.8 * scale, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = i === 0 ? '#fde047' : '#fef08a';
-      ctx.beginPath();
-      ctx.arc(sx, sy, 2.5 * scale, 0, Math.PI * 2);
-      ctx.fill();
+      const starColor = i === 0 ? '#fde047' : '#fef08a';
+      if (!drawVfxStarSprite(ctx, sx, sy, 12.5 * scale, starColor, starAlpha, Math.sin(ang) * 0.35)) {
+        ctx.globalAlpha = starAlpha;
+        ctx.fillStyle = '#0f172a';
+        ctx.beginPath();
+        ctx.arc(sx, sy, 3.8 * scale, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = starColor;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 2.5 * scale, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
 
-  // Subtle rising spirit/smoke wisps on final fadeout
+  // Subtle rising spirit/smoke wisp sprites on final fadeout
   if (pose.showGhostRise) {
     const rise = (timeMs * 0.04) % 24;
     for (let i = 0; i < 3; i++) {
       const off = (rise + i * 8) % 24;
+      const prog = off / 24;
       const wx = cx + Math.sin(timeMs * 0.01 + i * 2.1) * 7 * scale;
       const wy = cy - 6 * scale - off * scale;
-      const r = (5.5 - (off / 24) * 3) * scale;
-      ctx.fillStyle = accentColor;
-      ctx.globalAlpha = Math.max(0, (1 - off / 24) * 0.52);
-      ctx.beginPath();
-      ctx.arc(wx, wy, Math.max(1.5, r), 0, Math.PI * 2);
-      ctx.fill();
+      const r = (5.5 - prog * 3) * scale;
+      if (!drawVfxSmokeSprite(ctx, wx, wy, Math.max(10, r * 3.1), prog, accentColor, Math.max(0, (1 - prog) * 0.68))) {
+        ctx.fillStyle = accentColor;
+        ctx.globalAlpha = Math.max(0, (1 - prog) * 0.52);
+        ctx.beginPath();
+        ctx.arc(wx, wy, Math.max(1.5, r), 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
   ctx.restore();
@@ -4712,19 +4919,23 @@ export function drawSonarPings2D(ctx: CanvasRenderingContext2D, pings: SonarPing
   for (const ping of pings) {
     const prog = 1 - Math.max(0, ping.lifeMs / Math.max(1, ping.maxLifeMs));
     const r = Math.max(8, ping.radiusPx * prog);
-    const alpha = Math.max(0, 1 - prog) * 0.72;
-    ctx.strokeStyle = ping.color;
-    ctx.globalAlpha = alpha;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.arc(ping.x, ping.y, r, 0, Math.PI * 2);
-    ctx.stroke();
+    const alpha = Math.max(0, 1 - prog) * 0.78;
+    const drewOuter = drawVfxRingSprite(ctx, ping.x, ping.y, r, ping.color, alpha);
+    const drewInner = drawVfxRingSprite(ctx, ping.x, ping.y, Math.max(4, r * 0.86), ping.color, alpha * 0.36);
+    if (!drewOuter || !drewInner) {
+      ctx.strokeStyle = ping.color;
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(ping.x, ping.y, r, 0, Math.PI * 2);
+      ctx.stroke();
 
-    ctx.globalAlpha = alpha * 0.25;
-    ctx.lineWidth = 7;
-    ctx.beginPath();
-    ctx.arc(ping.x, ping.y, Math.max(4, r * 0.88), 0, Math.PI * 2);
-    ctx.stroke();
+      ctx.globalAlpha = alpha * 0.25;
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.arc(ping.x, ping.y, Math.max(4, r * 0.88), 0, Math.PI * 2);
+      ctx.stroke();
+    }
   }
   ctx.restore();
 }
@@ -5663,6 +5874,55 @@ export function drawPlayer2D(
       ctx.restore();
     }
 
+    const knockdownLeft = player.knockdownTimerMs ?? 0;
+    if (player.isInfected) {
+      const zSize = 52;
+      if (knockdownLeft > 0) {
+        const kdProg = Math.max(0, Math.min(1, 1 - knockdownLeft / Math.max(1, INFECTION_KNOCKDOWN_DURATION_MS)));
+        const zDownSprite = getZombieInfectedDownSprite(kdProg);
+        if (zDownSprite) {
+          const breath = Math.sin(timeMs * 0.005);
+          ctx.save();
+          ctx.translate(heroDrawX, heroDrawFeetY + 2);
+          ctx.scale(1 + breath * 0.025, 1 - breath * 0.03);
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(zDownSprite, -56 / 2, -56 + 4, 56, 56);
+          ctx.restore();
+        }
+      } else {
+        const zWalkSprite = getZombieInfectedWalkSprite(player.dir, player.walkCycle, player.isMoving);
+        if (zWalkSprite) {
+          const bobY = player.isMoving ? Math.abs(Math.sin(player.walkCycle * 1.15)) * 2.2 : Math.sin(timeMs * 0.004) * 0.9;
+          ctx.save();
+          ctx.translate(heroDrawX, heroDrawFeetY - bobY);
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(zWalkSprite, -zSize / 2, -zSize + 3, zSize, zSize);
+          ctx.restore();
+        } else {
+          drawPlayerActionOrWalkSprite(ctx, heroDrawX, heroDrawFeetY, player.dir, player.walkCycle, player.isMoving, 1, isHit, charId, activePose, 1, 0);
+        }
+      }
+    } else if (knockdownLeft > 0) {
+      const kdProg = Math.max(0, Math.min(1, 1 - knockdownLeft / Math.max(1, INFECTION_KNOCKDOWN_DURATION_MS)));
+      const kdFrame: CharacterDeathPoseFrame =
+        kdProg < 0.18 ? 'shock' : kdProg < 0.62 ? 'koFlat' : 'slump';
+      const kdSprite =
+        getCharacterDeathPoseSprite(charId, kdFrame) ??
+        getCharacterDeathPoseSprite(charId, 'slump');
+      if (kdSprite) {
+        const spec = CHARACTER_DEATH_SOURCE_MAP[charId];
+        const breath = Math.sin(timeMs * 0.005);
+        const dSize = 56;
+        ctx.save();
+        ctx.translate(heroDrawX, heroDrawFeetY + 2);
+        ctx.scale(1 + breath * 0.03, 1 - breath * 0.035);
+        ctx.imageSmoothingEnabled = !spec.pixelArt;
+        if (!spec.pixelArt) ctx.imageSmoothingQuality = 'high';
+        if (skinFilter !== 'none') ctx.filter = skinFilter;
+        ctx.drawImage(kdSprite, -dSize / 2, -dSize + 4, dSize, dSize);
+        ctx.restore();
+      }
+    } else {
     const downedSlumpSprite = player.isDowned ? getCharacterDeathPoseSprite(charId, 'slump') : null;
     if (downedSlumpSprite) {
       const breath = Math.sin(timeMs * 0.006);
@@ -5710,6 +5970,7 @@ export function drawPlayer2D(
       );
       drawCharacterCrestOverlay(ctx, charId, heroDrawX, heroDrawFeetY - 42, player.dir, timeMs);
       ctx.restore();
+    }
     }
 
     if (player.isDowned) {

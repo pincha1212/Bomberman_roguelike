@@ -129,48 +129,53 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   const isCustomOrTest =
     summary.sessionKind === 'custom_map' || summary.sessionKind === 'editor_test';
   const isBattleRoyale = summary.gameMode === 'battleroyale';
+  const isInfection = summary.gameMode === 'infection';
   const isCtf = summary.gameMode === 'ctf4v4';
   const isEscort = summary.gameMode === 'escort4v4';
   const brRank = summary.placement ?? summary.standings?.find((s) => s.id === 'p1')?.rank ?? 1;
   const brTotal = summary.totalPlayers ?? summary.standings?.length ?? 8;
-  const headerEyebrow = isBattleRoyale
-    ? 'BATTLE ROYALE'
-    : isCtf
-      ? 'CAPTURA LA BANDERA 4V4'
-      : isEscort
-        ? 'ESCOLTA 4V4 · 5 ACTOS'
-        : summary.sessionKind === 'editor_test'
-          ? 'PRUEBA DEL EDITOR'
-          : summary.sessionKind === 'custom_map'
-            ? 'MAPA PERSONALIZADO'
-            : 'PARTIDA FINALIZADA';
-  const headline = isBattleRoyale
-    ? summary.victory || brRank === 1
-      ? '¡VICTORIA ROYALE!'
-      : `PUESTO #${brRank} DE ${brTotal}`
-    : isCtf
-      ? summary.victory
-        ? '¡VICTORIA EQUIPO AZUL!'
-        : summary.ctfCaptures && summary.ctfCaptures.alpha === summary.ctfCaptures.beta
-          ? '¡EMPATE!'
-          : 'VICTORIA EQUIPO ROJO'
-      : isEscort
+  const headerEyebrow = isInfection
+    ? 'INFECCIÓN FFA 8P'
+    : isBattleRoyale
+      ? 'BATTLE ROYALE'
+      : isCtf
+        ? 'CAPTURA LA BANDERA 4V4'
+        : isEscort
+          ? 'ESCOLTA 4V4 · 5 ACTOS'
+          : summary.sessionKind === 'editor_test'
+            ? 'PRUEBA DEL EDITOR'
+            : summary.sessionKind === 'custom_map'
+              ? 'MAPA PERSONALIZADO'
+              : 'PARTIDA FINALIZADA';
+  const headline = isInfection
+    ? 'INFECCIÓN COMPLETA'
+    : isBattleRoyale
+      ? summary.victory || brRank === 1
+        ? '¡VICTORIA ROYALE!'
+        : `PUESTO #${brRank} DE ${brTotal}`
+      : isCtf
         ? summary.victory
-          ? summary.escortPlayerTeam === 'beta'
-            ? '¡VICTORIA DE LOS DEFENSORES!'
-            : '¡VICTORIA DE LOS ESCOLTAS!'
-          : summary.escortPlayerTeam === 'beta'
-            ? 'DERROTA DE LOS DEFENSORES'
-            : 'DERROTA DE LOS ESCOLTAS'
-        : isCustomOrTest
+          ? '¡VICTORIA EQUIPO AZUL!'
+          : summary.ctfCaptures && summary.ctfCaptures.alpha === summary.ctfCaptures.beta
+            ? '¡EMPATE!'
+            : 'VICTORIA EQUIPO ROJO'
+        : isEscort
           ? summary.victory
-            ? summary.sessionKind === 'editor_test'
-              ? '¡PRUEBA COMPLETADA!'
-              : '¡MAPA COMPLETADO!'
-            : 'PARTIDA FINALIZADA'
-          : summary.victory
-            ? '¡VICTORIA!'
-            : 'FIN DE PARTIDA';
+            ? summary.escortPlayerTeam === 'beta'
+              ? '¡VICTORIA DE LOS DEFENSORES!'
+              : '¡VICTORIA DE LOS ESCOLTAS!'
+            : summary.escortPlayerTeam === 'beta'
+              ? 'DERROTA DE LOS DEFENSORES'
+              : 'DERROTA DE LOS ESCOLTAS'
+          : isCustomOrTest
+            ? summary.victory
+              ? summary.sessionKind === 'editor_test'
+                ? '¡PRUEBA COMPLETADA!'
+                : '¡MAPA COMPLETADO!'
+              : 'PARTIDA FINALIZADA'
+            : summary.victory
+              ? '¡VICTORIA!'
+              : 'FIN DE PARTIDA';
 
   const formatMsShort = (ms?: number): string => {
     if (typeof ms !== 'number' || !Number.isFinite(ms)) return summary.runTimeFormatted;
@@ -214,6 +219,73 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                 : `Causa: ${summary.causeOfDeath}`}
           </p>
         </div>
+
+        {/* Infection FFA 8P Standings */}
+        {isInfection && summary.standings && summary.standings.length > 0 && (
+          <div className="pt-3 border-t border-[#243150] flex flex-col gap-2">
+            <div className="grid grid-cols-3 gap-1.5 text-center font-mono-tabular text-[10px]">
+              <div className="rounded-lg bg-[#0b101d] border border-[#243150] px-2 py-1.5">
+                <div className="text-[9px] text-slate-400 uppercase">Duración</div>
+                <div className="font-bold text-slate-100">{summary.runTimeFormatted}</div>
+              </div>
+              <div className="rounded-lg bg-[#0b101d] border border-[#243150] px-2 py-1.5">
+                <div className="text-[9px] text-slate-400 uppercase">Derribos</div>
+                <div className="font-bold text-amber-300">{summary.infectionTotalKnockdowns ?? 0}</div>
+              </div>
+              <div className="rounded-lg bg-[#0b101d] border border-[#243150] px-2 py-1.5">
+                <div className="text-[9px] text-slate-400 uppercase">Vegetación</div>
+                <div className="font-bold text-lime-300">{summary.infectionVegCoveragePct ?? 0}%</div>
+              </div>
+            </div>
+
+            <div className="max-h-[210px] overflow-y-auto flex flex-col gap-1 pr-0.5">
+              {summary.standings.map((st) => {
+                const isSelf = st.id === 'p1';
+                const isPatientZero = st.infectionOrder === 1;
+                const isLast = st.rank === 1;
+                return (
+                  <div
+                    key={st.id}
+                    className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded border font-mono-tabular text-[11px] ${
+                      isSelf
+                        ? 'bg-lime-950/30 border-lime-400/60'
+                        : isLast
+                          ? 'bg-amber-950/25 border-amber-400/50'
+                          : 'bg-slate-900/80 border-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-bold text-slate-400 w-5 shrink-0">#{st.rank}</span>
+                      <CharacterAvatar characterId={st.characterId} className="w-5 h-5 shrink-0" />
+                      <span className={`font-bold truncate ${isSelf ? 'text-lime-200' : 'text-slate-100'}`}>
+                        {st.name}
+                      </span>
+                      {isPatientZero && (
+                        <span className="text-[9px] font-bold px-1 rounded bg-rose-500/20 text-rose-300 shrink-0">
+                          PACIENTE 0
+                        </span>
+                      )}
+                      {isLast && !isPatientZero && (
+                        <span className="text-[9px] font-bold px-1 rounded bg-amber-500/20 text-amber-300 shrink-0">
+                          ÚLTIMO
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 text-slate-300 shrink-0 text-[10px]">
+                      <span title="Tiempo sin infectar">{formatMsShort(st.survivedMs)}</span>
+                      <span className="text-amber-300" title="Derribos">
+                        {st.knockdownsScored ?? 0}d
+                      </span>
+                      <span className="text-rose-300" title="Contagios">
+                        {st.contagionsMade ?? 0}c
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Battle Royale Top 3 Podium + #4-#8 Ranking */}
         {isBattleRoyale && brStandings.length > 0 && (

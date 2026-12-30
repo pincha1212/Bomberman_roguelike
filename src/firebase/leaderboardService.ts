@@ -9,7 +9,7 @@ import {
   getDocs,
   onSnapshot
 } from 'firebase/firestore';
-import { db, auth } from './config';
+import { getDb, auth } from './config';
 import { handleFirestoreError, OperationType } from './firestoreErrors';
 
 export interface LeaderboardEntry {
@@ -43,6 +43,7 @@ export async function submitRunToLeaderboard(payload: RunSubmissionPayload): Pro
     return false;
   }
 
+  const db = await getDb();
   const userId = currentUser.uid;
   const leaderboardRef = doc(db, 'leaderboard', userId);
   const now = new Date().toISOString();
@@ -112,6 +113,7 @@ export async function submitRunToLeaderboard(payload: RunSubmissionPayload): Pro
 
 export async function fetchTopLeaderboard(maxLimit = 20): Promise<LeaderboardEntry[]> {
   try {
+    const db = await getDb();
     const q = query(
       collection(db, 'leaderboard'),
       orderBy('score', 'desc'),
@@ -140,26 +142,43 @@ export function subscribeToTopLeaderboard(
   callback: (entries: LeaderboardEntry[]) => void,
   maxLimit = 20
 ) {
-  const q = query(
-    collection(db, 'leaderboard'),
-    orderBy('score', 'desc'),
-    limit(maxLimit)
-  );
+  let cancelled = false;
+  let unsubscribeSnapshot: (() => void) | null = null;
 
-  return onSnapshot(
-    q,
-    (snap) => {
-      const entries: LeaderboardEntry[] = [];
-      snap.forEach((d) => {
-        entries.push(d.data() as LeaderboardEntry);
-      });
-      callback(entries);
-    },
-    (error) => {
-      if (error instanceof Error && (error.message.includes('permission') || error.message.includes('insufficient'))) {
-        handleFirestoreError(error, OperationType.LIST, 'leaderboard');
-      }
-      console.warn('Leaderboard realtime subscription error:', error);
+  getDb()
+    .then((db) => {
+      if (cancelled) return;
+      const q = query(
+        collection(db, 'leaderboard'),
+        orderBy('score', 'desc'),
+        limit(maxLimit)
+      );
+      unsubscribeSnapshot = onSnapshot(
+        q,
+        (snap) => {
+          const entries: LeaderboardEntry[] = [];
+          snap.forEach((d) => {
+            entries.push(d.data() as LeaderboardEntry);
+          });
+          callback(entries);
+        },
+        (error) => {
+          if (error instanceof Error && (error.message.includes('permission') || error.message.includes('insufficient'))) {
+            handleFirestoreError(error, OperationType.LIST, 'leaderboard');
+          }
+          console.warn('Leaderboard realtime subscription error:', error);
+        }
+      );
+    })
+    .catch((error) => {
+      console.warn('Leaderboard init error:', error);
+    });
+
+  return () => {
+    cancelled = true;
+    if (unsubscribeSnapshot) {
+      unsubscribeSnapshot();
+      unsubscribeSnapshot = null;
     }
-  );
+  };
 }

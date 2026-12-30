@@ -41,6 +41,7 @@ export const GAME_MODE_ORDER: readonly GameModeId[] = [
   'ffa',
   'teams2v2',
   'ctf4v4',
+  'escort4v4',
   'battleroyale',
   'survival',
 ] as const;
@@ -193,6 +194,27 @@ export const GAME_MODE_DEFS: Record<GameModeId, GameModeDef> = {
     p2Allowed: false,
     p2RoleLabel: '',
   },
+  escort4v4: {
+    id: 'escort4v4',
+    name: 'Escolta 4v4 · 5 Actos',
+    shortLabel: 'ESCOLTA',
+    tagline: '5 Actos · Caravana · El Rey',
+    description: 'Guerra 4v4 en 5 actos enlazados. Elegí Escolta o Defensor, escoltá o frená la caravana, activá el puesto ferroviario y eliminá al Rey en la batalla final.',
+    accentColor: '#f59e0b',
+    maxPlayers: 8,
+    hasTeams: true,
+    friendlyFire: false,
+    sharedVision: true,
+    sharedPowerups: false,
+    hasEnemies: false,
+    hasWaves: false,
+    usesDownedRevive: false,
+    matchDurationMs: 0,
+    suddenDeathMs: 0,
+    startingLives: 99,
+    p2Allowed: false,
+    p2RoleLabel: '',
+  },
 };
 
 export function getGameModeDef(mode?: GameModeId | null): GameModeDef {
@@ -219,7 +241,7 @@ export function resolveModeVitality(
   rulesetStartingLives?: number
 ): ModeVitalitySpec {
   const def = getGameModeDef(mode);
-  if (mode === 'ctf4v4') {
+  if (mode === 'ctf4v4' || mode === 'escort4v4') {
     return {
       health: 1,
       maxHealth: 1,
@@ -343,6 +365,20 @@ export function resolveMatchSessionPolicy(params: {
     };
   }
 
+  if (gameMode === 'escort4v4') {
+    return {
+      sessionKind: 'escort',
+      canProgressLevels: false,
+      savesCampaignProgress: false,
+      updatesCampaignRecords: false,
+      spawnsDeathEcho: false,
+      endsOnObjectiveClear: false,
+      endsOnTimer: false,
+      endsOnElimination: false,
+      submitsToGlobalLeaderboard: true,
+    };
+  }
+
   if (isPvp) {
     return {
       sessionKind: 'pvp',
@@ -436,7 +472,7 @@ export const MATCH_RULESET_PRESETS: Record<
       powerupDropRate: 0.36,
       skullsEnabled: true,
       itemBurnEnabled: true,
-      rubberBombsEnabled: true,
+      rubberBombsEnabled: false,
       lineBombEnabled: true,
     },
   },
@@ -455,7 +491,7 @@ export const MATCH_RULESET_PRESETS: Record<
       powerupDropRate: 0.6,
       skullsEnabled: true,
       itemBurnEnabled: true,
-      rubberBombsEnabled: true,
+      rubberBombsEnabled: false,
       lineBombEnabled: true,
     },
   },
@@ -474,7 +510,7 @@ export const MATCH_RULESET_PRESETS: Record<
       powerupDropRate: 0.85,
       skullsEnabled: true,
       itemBurnEnabled: true,
-      rubberBombsEnabled: true,
+      rubberBombsEnabled: false,
       lineBombEnabled: true,
     },
   },
@@ -493,7 +529,7 @@ export const MATCH_RULESET_PRESETS: Record<
       powerupDropRate: 0.45,
       skullsEnabled: false,
       itemBurnEnabled: false,
-      rubberBombsEnabled: true,
+      rubberBombsEnabled: false,
       lineBombEnabled: true,
     },
   },
@@ -512,7 +548,7 @@ export const MATCH_RULESET_PRESETS: Record<
       powerupDropRate: 0.3,
       skullsEnabled: true,
       itemBurnEnabled: true,
-      rubberBombsEnabled: true,
+      rubberBombsEnabled: false,
       lineBombEnabled: true,
     },
   },
@@ -564,7 +600,7 @@ export function normalizeMatchRuleset(value: unknown): MatchRulesetConfig | unde
     powerupDropRate: clampFloat(r.powerupDropRate, 0, 0.9, 0.36),
     skullsEnabled: typeof r.skullsEnabled === 'boolean' ? r.skullsEnabled : true,
     itemBurnEnabled: typeof r.itemBurnEnabled === 'boolean' ? r.itemBurnEnabled : true,
-    rubberBombsEnabled: typeof r.rubberBombsEnabled === 'boolean' ? r.rubberBombsEnabled : true,
+    rubberBombsEnabled: typeof r.rubberBombsEnabled === 'boolean' ? r.rubberBombsEnabled : false,
     lineBombEnabled: typeof r.lineBombEnabled === 'boolean' ? r.lineBombEnabled : true,
   };
 }
@@ -749,13 +785,26 @@ export function computeMatchStandings(
   players: ReadonlyArray<
     Pick<
       PlayerState,
-      'id' | 'name' | 'characterId' | 'team' | 'score' | 'kills' | 'deaths' | 'ctfClassId' | 'ctfCaptures' | 'ctfReturns'
+      | 'id'
+      | 'name'
+      | 'characterId'
+      | 'team'
+      | 'score'
+      | 'kills'
+      | 'deaths'
+      | 'ctfClassId'
+      | 'ctfCaptures'
+      | 'ctfReturns'
+      | 'isEscortKing'
+      | 'escortWarScore'
     >
   >
 ): MatchStanding[] {
   const sorted = [...players].sort((a, b) => {
     const capDiff = (b.ctfCaptures ?? 0) - (a.ctfCaptures ?? 0);
     if (capDiff !== 0) return capDiff;
+    const warDiff = (b.escortWarScore ?? 0) - (a.escortWarScore ?? 0);
+    if (warDiff !== 0) return warDiff;
     const scoreDiff = (b.score ?? 0) - (a.score ?? 0);
     if (scoreDiff !== 0) return scoreDiff;
     const killDiff = (b.kills ?? 0) - (a.kills ?? 0);
@@ -775,6 +824,8 @@ export function computeMatchStandings(
     ...(p.ctfClassId ? { ctfClassId: p.ctfClassId } : {}),
     ...(typeof p.ctfCaptures === 'number' ? { ctfCaptures: p.ctfCaptures } : {}),
     ...(typeof p.ctfReturns === 'number' ? { ctfReturns: p.ctfReturns } : {}),
+    ...(p.isEscortKing ? { isKing: true } : {}),
+    ...(typeof p.escortWarScore === 'number' ? { escortWarScore: Math.round(p.escortWarScore) } : {}),
   }));
 }
 
@@ -831,8 +882,17 @@ export function getPlayerRosterBlueprint(params: {
   localP2CharacterId: CharacterId;
   otherCharacters: readonly CharacterId[];
   characterName: (id: CharacterId) => string;
+  escortPlayerTeam?: 'alpha' | 'beta';
 }): PlayerRosterSlot[] {
-  const { mode, p1CharacterId, localP2Enabled, localP2CharacterId, otherCharacters, characterName } = params;
+  const {
+    mode,
+    p1CharacterId,
+    localP2Enabled,
+    localP2CharacterId,
+    otherCharacters,
+    characterName,
+    escortPlayerTeam = 'alpha',
+  } = params;
   const def = getGameModeDef(mode);
   const p2IsLocal = def.p2Allowed && localP2Enabled;
   const p2Char = p2IsLocal ? localP2CharacterId : (otherCharacters[0] ?? 'ignis');
@@ -888,6 +948,53 @@ export function getPlayerRosterBlueprint(params: {
         skinId: (['solar', 'shadow', 'solar', 'shadow'] as CharacterSkinId[])[i % 4],
         name: `${enemyNames[i] ?? characterName(cid)}`,
         cornerIndex: i + 4,
+      });
+    }
+    return slots;
+  }
+
+  if (mode === 'escort4v4') {
+    const allChars: CharacterId[] = [p1CharacterId, ...otherCharacters];
+    const escortAllyNames = ['Vanguardia', 'Guardia', 'Ariete'];
+    const defenderNames = ['Vigía', 'Bastión', 'Acecho', 'Brecha'];
+    const playerTeam: 'alpha' | 'beta' = escortPlayerTeam === 'beta' ? 'beta' : 'alpha';
+    const enemyTeam: 'alpha' | 'beta' = playerTeam === 'alpha' ? 'beta' : 'alpha';
+    const slots: PlayerRosterSlot[] = [
+      {
+        id: 'p1',
+        controlSlot: 'local1',
+        team: playerTeam,
+        characterId: p1CharacterId,
+        name: 'J1 (Tú)',
+        cornerIndex: playerTeam === 'alpha' ? 0 : 4,
+      },
+    ];
+    for (let i = 0; i < 3; i++) {
+      const cid = allChars[(i + 1) % allChars.length] ?? 'ignis';
+      slots.push({
+        id: `p${i + 2}`,
+        controlSlot: 'ai',
+        team: playerTeam,
+        characterId: cid,
+        skinId: (playerTeam === 'alpha'
+          ? (['neon', 'emerald', 'original'] as CharacterSkinId[])
+          : (['solar', 'shadow', 'emerald'] as CharacterSkinId[]))[i % 3],
+        name: playerTeam === 'alpha' ? (escortAllyNames[i] ?? characterName(cid)) : (defenderNames[i] ?? characterName(cid)),
+        cornerIndex: (playerTeam === 'alpha' ? 1 : 5) + i,
+      });
+    }
+    for (let i = 0; i < 4; i++) {
+      const cid = allChars[i % allChars.length] ?? 'volt';
+      slots.push({
+        id: `p${i + 5}`,
+        controlSlot: 'ai',
+        team: enemyTeam,
+        characterId: cid,
+        skinId: (enemyTeam === 'beta'
+          ? (['solar', 'shadow', 'solar', 'shadow'] as CharacterSkinId[])
+          : (['neon', 'emerald', 'original', 'neon'] as CharacterSkinId[]))[i % 4],
+        name: enemyTeam === 'beta' ? (defenderNames[i] ?? characterName(cid)) : (['Escolta', ...escortAllyNames][i] ?? characterName(cid)),
+        cornerIndex: (enemyTeam === 'alpha' ? 0 : 4) + i,
       });
     }
     return slots;

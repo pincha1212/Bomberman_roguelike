@@ -610,6 +610,25 @@ export function getTrapDangerSet(
   for (const t of traps) {
     if (t.destroyed || (t.floorLevel ?? 0) !== floorLevel) continue;
     if (shouldAvoidTrap && !shouldAvoidTrap(t)) continue;
+    if (t.kind === 'spell_mage') {
+      if (t.phase === 'warning' && t.magePendingTarget) {
+        const tx = t.magePendingTarget.x;
+        const ty = t.magePendingTarget.y;
+        out.add(`${tx},${ty}`);
+        const adj = [
+          { x: tx + 1, y: ty },
+          { x: tx - 1, y: ty },
+          { x: tx, y: ty + 1 },
+          { x: tx, y: ty - 1 },
+        ];
+        for (const nb of adj) {
+          if (tiles && tiles[nb.y]?.[nb.x] !== 0) continue;
+          if (solidPropKeys?.has(`${nb.x},${nb.y}`)) continue;
+          out.add(`${nb.x},${nb.y}`);
+        }
+      }
+      continue;
+    }
     const meta = getTrapMetaSafe(t.kind);
     if (!meta?.neutralizeForBot) continue;
     if (t.kind === 'shock_tile' || t.kind === 'crumble_floor') {

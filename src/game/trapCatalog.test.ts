@@ -858,3 +858,32 @@ test('spell_mage exposes distinct skin palettes, directional cast facing, variab
   assert.equal(mage.mageAnimState, 'dead');
 });
 
+test('getTrapDangerSet marks telegraphed spell_mage cast zones during warning without blocking approach while armed', () => {
+  const tiles: TileType[][] = Array.from({ length: 7 }, () => Array(7).fill(TileType.EMPTY));
+  tiles[3][4] = TileType.WALL;
+  const mage: PressureTrap = {
+    id: 'm_danger',
+    floorLevel: 0,
+    gx: 1,
+    gy: 3,
+    kind: 'spell_mage',
+    phase: 'armed',
+    timerMs: 900,
+    hitEntityIds: new Set<string>(),
+    magePendingTarget: { x: 3, y: 3 },
+  };
+
+  // Armed mage should not mark its own tile or target yet so bots can move in to bomb it
+  const armedDanger = getTrapDangerSet([mage], 0, tiles);
+  assert.equal(armedDanger.size, 0);
+
+  // Warning telegraph marks pending target tile and walkable orthogonal neighbors, skipping walls
+  mage.phase = 'warning';
+  const warnDanger = getTrapDangerSet([mage], 0, tiles);
+  assert.equal(warnDanger.has('3,3'), true);
+  assert.equal(warnDanger.has('2,3'), true);
+  assert.equal(warnDanger.has('3,2'), true);
+  assert.equal(warnDanger.has('3,4'), true);
+  assert.equal(warnDanger.has('4,3'), false, 'should skip wall neighbor');
+  assert.equal(warnDanger.has('1,3'), false, 'should not block mage own tile');
+});

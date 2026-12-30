@@ -195,7 +195,66 @@ export type CharacterId = 'classic' | 'ignis' | 'volt' | 'titan';
 
 export type CharacterSkinId = 'original' | 'solar' | 'neon' | 'shadow' | 'emerald';
 
-export type GameModeId = 'roguelike' | 'ffa' | 'teams2v2' | 'coop' | 'survival' | 'battleroyale' | 'ctf4v4';
+export type GameModeId = 'roguelike' | 'ffa' | 'teams2v2' | 'coop' | 'survival' | 'battleroyale' | 'ctf4v4' | 'escort4v4';
+
+export type EscortActNumber = 1 | 2 | 3 | 4 | 5;
+export type EscortTeamId = 'alpha' | 'beta';
+export type EscortPhase = 'playing' | 'act_transition';
+export type EscortSwitchStatus = 'locked' | 'activating' | 'active';
+
+export interface EscortCaravanState {
+  x: number;
+  y: number;
+  gx: number;
+  gy: number;
+  dir: Direction;
+  progress: number; // 0..1 along route
+  routeIndex: number;
+  hp: number;
+  maxHp: number;
+  wearHits?: number;
+  stallTimerMs?: number;
+  hitFlashMs: number;
+  invulnMs: number;
+  speedRatio: number; // 0 = stopped, 0.5 = slow/contested, 1 = full push
+  escortCount: number;
+  defenderCount: number;
+  blockedByBlock: boolean;
+}
+
+export interface EscortSwitchState {
+  gx: number;
+  gy: number;
+  status: EscortSwitchStatus;
+  progress: number; // 0..1
+  radiusTiles: number;
+}
+
+export interface EscortKingState {
+  playerId: string;
+  playerName: string;
+  team: EscortTeamId;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+}
+
+export interface EscortRenderState {
+  act: EscortActNumber;
+  phase: EscortPhase;
+  playerTeam: EscortTeamId;
+  caravan: EscortCaravanState | null;
+  route: GridPoint[];
+  exitTile: GridPoint | null;
+  checkpointSwitch: EscortSwitchState | null;
+  king: EscortKingState | null;
+  transitionTitle: string;
+  transitionSubtitle: string;
+  transitionTimerMs: number;
+  transitionDurationMs: number;
+  actElapsedMs?: number;
+  kingDiscovered?: boolean;
+}
 
 export type CtfClassId = 'runner' | 'artillery' | 'sapper' | 'sentinel' | 'tactician';
 
@@ -264,6 +323,9 @@ export interface PlayerState {
   ctfClassId?: CtfClassId;
   ctfCaptures?: number;
   ctfReturns?: number;
+  isEscortKing?: boolean;
+  escortWarScore?: number;
+  escortBotRoleLabel?: string;
   spawnCornerIndex?: number;
   eliminationOrder?: number;
   eliminatedAtMs?: number;
@@ -886,6 +948,43 @@ export interface HudSnapshot {
   onRailForMinecartMount?: boolean;
   battleRoyale?: BattleRoyaleHudSnapshot | null;
   ctf?: CtfHudSnapshot | null;
+  escort?: EscortHudSnapshot | null;
+}
+
+export interface EscortHudSnapshot {
+  act: EscortActNumber;
+  actTitle: string;
+  actObjectiveLabel: string;
+  phase: EscortPhase;
+  playerTeam: EscortTeamId;
+  playerClassId: CtfClassId;
+  playerRoleLabel?: string;
+  actTimeLeftSec: number;
+  respawnTimerMs: number;
+  caravan: {
+    progressPct: number;
+    escortCount: number;
+    defenderCount: number;
+    statusLabel: string;
+    blockedByBlock: boolean;
+    stalled?: boolean;
+  } | null;
+  checkpointSwitch: {
+    status: EscortSwitchStatus;
+    progressPct: number;
+  } | null;
+  act4Scores?: { alpha: number; beta: number };
+  king: {
+    playerId: string;
+    playerName: string;
+    team: EscortTeamId;
+    hp: number;
+    maxHp: number;
+    alive: boolean;
+    isLocalPlayer: boolean;
+  } | null;
+  transitionTitle?: string;
+  transitionSubtitle?: string;
 }
 
 export interface CtfHudSnapshot {
@@ -972,9 +1071,11 @@ export interface MatchStanding {
   ctfClassId?: CtfClassId;
   ctfCaptures?: number;
   ctfReturns?: number;
+  isKing?: boolean;
+  escortWarScore?: number;
 }
 
-export type MatchSessionKind = 'adventure' | 'custom_map' | 'editor_test' | 'survival' | 'pvp' | 'battleroyale' | 'ctf';
+export type MatchSessionKind = 'adventure' | 'custom_map' | 'editor_test' | 'survival' | 'pvp' | 'battleroyale' | 'ctf' | 'escort';
 
 export interface GameSummary {
   score: number;
@@ -1002,4 +1103,8 @@ export interface GameSummary {
   eventsSurvived?: number;
   ctfCaptures?: { alpha: number; beta: number };
   ctfTargetCaptures?: number;
+  escortActReached?: EscortActNumber;
+  escortKingName?: string;
+  escortKingTeam?: EscortTeamId;
+  escortPlayerTeam?: EscortTeamId;
 }

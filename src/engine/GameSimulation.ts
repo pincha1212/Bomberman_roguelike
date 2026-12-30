@@ -251,9 +251,34 @@ import {
   type CtfMatchState,
 } from '../game/ctf';
 import {
+  ESCORT_CARAVAN_MAX_HP,
+  ESCORT_DEFENDER_FINAL_STRETCH_EXTRA_MS,
+  ESCORT_DEFENDER_RESPAWN_DELAY_MS,
+  ESCORT_KING_MAX_HP,
+  ESCORT_RESPAWN_DELAY_MS,
+  ESCORT_RESPAWN_INVULN_MS,
+  ESCORT_TRANSITION_MS,
+  applyDamageToEscortCaravan,
+  computeEscortWarScore,
+  createEmptyEscortWarStat,
+  createEscortCaravan,
+  generateEscortActMap,
+  getEscortActDef,
+  getEscortCaravanSolidRect,
+  pickEscortRespawnTile,
+  resolveEscortSquadDirectives,
+  selectEscortKing,
+  stepEscortCaravan,
+  stepEscortCheckpointSwitch,
+  type EscortActLayout,
+  type EscortBotDirective,
+  type EscortWarStatEntry,
+} from '../game/escort';
+import {
   DEFAULT_MAGE_SPELL_KIND,
   MAGE_DEATH_ANIM_MS,
   MAGE_RECOIL_ANIM_MS,
+  MAGE_SPELL_KINDS,
   computeMageCastDir,
   computeMageVariableCooldownMs,
   findPairedSwapPortal,
@@ -357,6 +382,11 @@ import {
   PlayerState,
   PowerupId,
   PressureTrap,
+  EscortActNumber,
+  EscortCaravanState,
+  EscortKingState,
+  EscortPhase,
+  EscortTeamId,
   QualityLevel,
   RailSegment,
   SonarPing,
@@ -584,6 +614,34 @@ export class GameSimulation {
   private ctfBases: CtfBaseLayout | null = null;
   private ctfState: CtfMatchState | null = null;
   private activeCtfLayout: CtfMapLayoutDef | null = null;
+  private escortPlayerTeam: EscortTeamId = 'alpha';
+  private escortAct: EscortActNumber = 1;
+  private escortPhase: EscortPhase = 'playing';
+  private escortActTimerMs = 0;
+  private escortActElapsedMs = 0;
+  private escortTransitionTimerMs = 0;
+  private escortTransitionTitle = '';
+  private escortTransitionSubtitle = '';
+  private escortLayout: EscortActLayout | null = null;
+  private escortCaravan: EscortCaravanState | null = null;
+  private escortCaravanHpCarry = ESCORT_CARAVAN_MAX_HP;
+  private escortCaravanWearCarry = 0;
+  private escortKing: EscortKingState | null = null;
+  private escortKingDiscovered = false;
+  private escortWarStats: Record<string, EscortWarStatEntry> = {};
+  private escortBotDirectives = new Map<string, EscortBotDirective>();
+  private escortAct4Scores: { alpha: number; beta: number } = { alpha: 0, beta: 0 };
+  private escortSavedUpgrades = new Map<
+    string,
+    {
+      maxBombs: number;
+      bombRange: number;
+      speed: number;
+      hasShield: boolean;
+      visionLevel: number;
+      capabilities: CapabilityId[];
+    }
+  >();
 
   private player: PlayerState;
   private players: PlayerState[] = [];
@@ -606,7 +664,7 @@ export class GameSimulation {
   private mechanicToggles = {
     skullsEnabled: true,
     itemBurnEnabled: true,
-    rubberBombsEnabled: true,
+    rubberBombsEnabled: false,
     lineBombEnabled: true,
   };
   private bossTelegraphs: BossTelegraphZone[] = [];
@@ -850,6 +908,7 @@ export class GameSimulation {
     localP2CharacterId: CharacterId;
     ctfClassId: CtfClassId;
     ctfTargetCaptures: number;
+    escortPlayerTeam: EscortTeamId;
   } {
     return {
       gameMode: this.gameMode,
@@ -859,6 +918,7 @@ export class GameSimulation {
       localP2CharacterId: this.localP2CharacterId,
       ctfClassId: this.ctfClassId,
       ctfTargetCaptures: this.ctfTargetCaptures,
+      escortPlayerTeam: this.escortPlayerTeam,
     };
   }
 
@@ -871,6 +931,7 @@ export class GameSimulation {
     ctfClassId?: CtfClassId;
     ctfMapId?: CtfMapLayoutId;
     ctfTargetCaptures?: number;
+    escortPlayerTeam?: EscortTeamId;
   }): void {
     let characterChanged = false;
     let skinChanged = false;
@@ -902,6 +963,9 @@ export class GameSimulation {
     }
     if (typeof cfg.ctfTargetCaptures === 'number' && Number.isFinite(cfg.ctfTargetCaptures)) {
       this.ctfTargetCaptures = Math.max(1, Math.min(9, Math.round(cfg.ctfTargetCaptures)));
+    }
+    if (cfg.escortPlayerTeam === 'alpha' || cfg.escortPlayerTeam === 'beta') {
+      this.escortPlayerTeam = cfg.escortPlayerTeam;
     }
     if (this.phase === 'title' && (characterChanged || skinChanged)) {
       this.player.characterId = this.selectedCharacterId;
@@ -946,6 +1010,11 @@ export class GameSimulation {
     this.ctfBases = null;
     this.ctfState = null;
     this.activeCtfLayout = null;
+    this.escortLayout = null;
+    this.escortCaravan = null;
+    this.escortKing = null;
+    this.escortPhase = 'playing';
+    this.escortBotDirectives.clear();
     this.player = this.createInitialPlayer(this.selectedCharacterId, 'p1', 'local1', 'none');
     this.players = [this.player];
     this.afterglows = [];
@@ -970,6 +1039,7 @@ export class GameSimulation {
           ctfClassId?: CtfClassId;
           ctfMapId?: CtfMapLayoutId;
           ctfTargetCaptures?: number;
+          escortPlayerTeam?: EscortTeamId;
         }
   ): void {
     this.clearAllInputs();
@@ -983,10 +1053,15 @@ export class GameSimulation {
     if (typeof opts.ctfTargetCaptures === 'number' && Number.isFinite(opts.ctfTargetCaptures)) {
       this.ctfTargetCaptures = Math.max(1, Math.min(9, Math.round(opts.ctfTargetCaptures)));
     }
+    if (opts.escortPlayerTeam === 'alpha' || opts.escortPlayerTeam === 'beta') {
+      this.escortPlayerTeam = opts.escortPlayerTeam;
+    }
     if (opts.gameMode) this.gameMode = opts.gameMode;
     const isCtfMode = this.gameMode === 'ctf4v4';
+    const isEscortMode = this.gameMode === 'escort4v4';
+    const isSquadClassMode = isCtfMode || isEscortMode;
     const requestedCustom =
-      isCtfMode
+      isSquadClassMode
         ? undefined
         : opts.customMap ??
           (this.arenaPresetId === 'saved_custom' ? getSavedArenaCustomMap() ?? undefined : undefined);
@@ -1010,33 +1085,34 @@ export class GameSimulation {
       this.gameMode === 'teams2v2' ||
       this.gameMode === 'battleroyale';
     const rawRuleset =
-      isCtfMode
+      isSquadClassMode
         ? null
         : opts.ruleset ??
           this.activeCustomMap?.defaultRules ??
           this.lastConfiguredRuleset ??
           loadSavedMatchRuleset(this.gameMode);
     const normalizedRules = rawRuleset ? normalizeMatchRuleset(rawRuleset) : null;
-    if (!isCtfMode && opts.ruleset && normalizedRules) {
+    if (!isSquadClassMode && opts.ruleset && normalizedRules) {
       this.lastConfiguredRuleset = normalizedRules;
     }
     this.activeRuleset = isPvpMode && normalizedRules ? normalizedRules : null;
-    this.mechanicToggles = isCtfMode
-      ? {
-          skullsEnabled: false,
-          itemBurnEnabled: false,
-          rubberBombsEnabled: false,
-          lineBombEnabled: false,
-        }
-      : {
-          skullsEnabled: normalizedRules ? normalizedRules.skullsEnabled !== false : true,
-          itemBurnEnabled: normalizedRules ? normalizedRules.itemBurnEnabled !== false : true,
-          rubberBombsEnabled: normalizedRules ? normalizedRules.rubberBombsEnabled !== false : true,
-          lineBombEnabled: normalizedRules ? normalizedRules.lineBombEnabled !== false : true,
-        };
+    this.mechanicToggles =
+      isCtfMode || isEscortMode
+        ? {
+            skullsEnabled: false,
+            itemBurnEnabled: false,
+            rubberBombsEnabled: false,
+            lineBombEnabled: false,
+          }
+        : {
+            skullsEnabled: normalizedRules ? normalizedRules.skullsEnabled !== false : true,
+            itemBurnEnabled: normalizedRules ? normalizedRules.itemBurnEnabled !== false : true,
+            rubberBombsEnabled: normalizedRules ? normalizedRules.rubberBombsEnabled === true : false,
+            lineBombEnabled: normalizedRules ? normalizedRules.lineBombEnabled !== false : true,
+          };
 
     const effectiveLives =
-      isCtfMode
+      isSquadClassMode
         ? 99
         : this.gameMode === 'battleroyale'
           ? 1
@@ -1044,7 +1120,7 @@ export class GameSimulation {
             ? this.activeRuleset.startingLives
             : modeDef.startingLives;
     const effectiveDurationMs =
-      isCtfMode || this.gameMode === 'battleroyale'
+      isSquadClassMode || this.gameMode === 'battleroyale'
         ? 0
         : this.activeRuleset
           ? this.activeRuleset.matchDurationSec * 1000
@@ -1073,6 +1149,23 @@ export class GameSimulation {
     this.ctfBases = null;
     this.ctfState = null;
     this.activeCtfLayout = null;
+    this.escortAct = 1;
+    this.escortPhase = 'playing';
+    this.escortActTimerMs = getEscortActDef(1).durationMs;
+    this.escortActElapsedMs = 0;
+    this.escortTransitionTimerMs = 0;
+    this.escortTransitionTitle = '';
+    this.escortTransitionSubtitle = '';
+    this.escortLayout = null;
+    this.escortCaravan = null;
+    this.escortCaravanHpCarry = ESCORT_CARAVAN_MAX_HP;
+    this.escortCaravanWearCarry = 0;
+    this.escortKing = null;
+    this.escortKingDiscovered = false;
+    this.escortWarStats = {};
+    this.escortBotDirectives.clear();
+    this.escortAct4Scores = { alpha: 0, beta: 0 };
+    this.escortSavedUpgrades.clear();
 
     const otherChars = getBotRosterExcluding(this.selectedCharacterId);
     const roster = getPlayerRosterBlueprint({
@@ -1082,6 +1175,7 @@ export class GameSimulation {
       localP2CharacterId: this.localP2CharacterId,
       otherCharacters: otherChars,
       characterName: (cid) => getCharacterDef(cid).name,
+      escortPlayerTeam: this.escortPlayerTeam,
     });
     this.players = roster.map((slot) =>
       this.createInitialPlayer(
@@ -1094,11 +1188,14 @@ export class GameSimulation {
         slot.skinId
       )
     );
-    if (isCtfMode) {
+    if (isSquadClassMode) {
       const { alphaBotClasses, betaBotClasses } = pickSquadBotCtfClasses(this.ctfClassId);
       let alphaBotIdx = 0;
       let betaBotIdx = 0;
       for (const bp of this.players) {
+        if (bp.id) {
+          this.escortWarStats[bp.id] = createEmptyEscortWarStat();
+        }
         if (bp.id === 'p1') {
           applyCtfClassLoadout(bp, this.ctfClassId);
           bp.name = `J1 · ${getCtfClassDef(this.ctfClassId).shortLabel}`;
@@ -1374,7 +1471,14 @@ export class GameSimulation {
   }
 
   private getRailForMinecartMount(p: PlayerState): RailSegment | null {
-    if (this.phase !== 'playing' || p.isDead || p.isDowned || p.isJumping || p.ridingMinecartId) {
+    if (
+      this.gameMode === 'escort4v4' ||
+      this.phase !== 'playing' ||
+      p.isDead ||
+      p.isDowned ||
+      p.isJumping ||
+      p.ridingMinecartId
+    ) {
       return null;
     }
     const rail = findNearestCallableRail({
@@ -1398,6 +1502,7 @@ export class GameSimulation {
   }
 
   private mountMinecartForPlayer(p: PlayerState, emitFx = true): boolean {
+    if (this.gameMode === 'escort4v4') return false;
     const rail = this.getRailForMinecartMount(p);
     if (!rail) return false;
 
@@ -1707,7 +1812,7 @@ export class GameSimulation {
   }
 
   public deployEquippedTrap(p: PlayerState = this.player, overrideDir?: Direction): boolean {
-    if (this.gameMode !== 'ctf4v4') return false;
+    if (this.gameMode !== 'ctf4v4' && this.gameMode !== 'escort4v4') return false;
     if (this.phase !== 'playing' || this.deathCooldownMs > 0) return false;
     if (p.isDead || p.isDowned || p.isJumping || p.ridingMinecartId) return false;
     if ((p.silencedTimerMs ?? 0) > 0) {
@@ -2566,9 +2671,11 @@ export class GameSimulation {
       this.gameMode === 'ffa' ||
       this.gameMode === 'teams2v2' ||
       this.gameMode === 'battleroyale' ||
-      this.gameMode === 'ctf4v4';
+      this.gameMode === 'ctf4v4' ||
+      this.gameMode === 'escort4v4';
     const isBattleRoyale = this.gameMode === 'battleroyale';
     const isCtfMode = this.gameMode === 'ctf4v4';
+    const isEscortMode = this.gameMode === 'escort4v4';
     const isSurvival = this.gameMode === 'survival';
     this.currentIsBoss = !isPvpMode && !isSurvival && isBossStage(level);
     if (this.sessionPolicy.spawnsDeathEcho && !this.activeDeathEchoSnapshot) {
@@ -2583,7 +2690,7 @@ export class GameSimulation {
     const stageSeed = usesArenaSelection
       ? buildArenaLevelSeed(seed, this.arenaPresetId, this.arenaBiomeChoice, this.gameMode)
       : seed;
-    const arenaGen = usesArenaSelection && !isCtfMode
+    const arenaGen = usesArenaSelection && !isCtfMode && !isEscortMode
       ? resolveArenaPresetGeneration(this.arenaPresetId, `${stageSeed}|lv:${level}`, this.gameMode)
       : null;
     const arenaWallTheme = usesArenaSelection
@@ -2592,6 +2699,7 @@ export class GameSimulation {
 
     const matchingCustomMap =
       !isCtfMode &&
+      !isEscortMode &&
       this.activeCustomMap &&
       (!this.sessionPolicy.canProgressLevels || !this.activeCustomMap.targetLevel || this.activeCustomMap.targetLevel === level)
         ? this.activeCustomMap
@@ -2614,33 +2722,43 @@ export class GameSimulation {
 
     let generatedCtfBases: CtfBaseLayout | null = null;
     let generatedCtfLayout: CtfMapLayoutDef | null = null;
+    let generatedEscortLayout: EscortActLayout | null = null;
     const usingConnectedRooms = isBattleRoyale
       ? true
       : arenaGen
         ? !this.currentIsBoss && arenaGen.connectedRooms
         : !isPvpMode && !isSurvival && !this.currentIsBoss && (level % 4 === 2 || level % 4 === 3);
 
-    const generated = isCtfMode
+    const generated = isEscortMode
       ? (() => {
-          const ctfGen = generateCtfMap({
-            seed: `${stageSeed}|lv:${level}`,
-            wallTheme: biome.wallTheme,
-            layoutId: this.ctfMapId,
+          const escGen = generateEscortActMap({
+            act: this.escortAct,
+            seed: `${stageSeed}|escort`,
           });
-          generatedCtfBases = ctfGen.ctfBases;
-          generatedCtfLayout = ctfGen.ctfLayout;
-          return ctfGen;
+          generatedEscortLayout = escGen.escortLayout;
+          return escGen;
         })()
-      : generateArcadeStage({
-          seed: stageSeed,
-          level,
-          isBoss: this.currentIsBoss,
-          playerCount: modeDef.maxPlayers,
-          connectedRooms: usingConnectedRooms,
-          roomComposition: arenaGen?.roomComposition,
-          wallTheme: biome.wallTheme,
-          allowStables: !isPvpMode && !isSurvival && !this.currentIsBoss,
-        });
+      : isCtfMode
+        ? (() => {
+            const ctfGen = generateCtfMap({
+              seed: `${stageSeed}|lv:${level}`,
+              wallTheme: biome.wallTheme,
+              layoutId: this.ctfMapId,
+            });
+            generatedCtfBases = ctfGen.ctfBases;
+            generatedCtfLayout = ctfGen.ctfLayout;
+            return ctfGen;
+          })()
+        : generateArcadeStage({
+            seed: stageSeed,
+            level,
+            isBoss: this.currentIsBoss,
+            playerCount: modeDef.maxPlayers,
+            connectedRooms: usingConnectedRooms,
+            roomComposition: arenaGen?.roomComposition,
+            wallTheme: biome.wallTheme,
+            allowStables: !isPvpMode && !isSurvival && !this.currentIsBoss,
+          });
 
     if (activeMap) {
       generated.width = activeMap.width;
@@ -2879,12 +2997,78 @@ export class GameSimulation {
       this.ctfState = null;
     }
 
+    if (isEscortMode && generatedEscortLayout) {
+      const escLayout = generatedEscortLayout as EscortActLayout;
+      this.escortLayout = escLayout;
+      this.escortActTimerMs = getEscortActDef(this.escortAct).durationMs;
+      this.escortActElapsedMs = 0;
+      this.escortPhase = 'playing';
+      if (escLayout.route.length >= 2) {
+        this.escortCaravan = createEscortCaravan(
+          escLayout.route,
+          ESCORT_CARAVAN_MAX_HP,
+          ESCORT_CARAVAN_MAX_HP
+        );
+        this.escortCaravan.wearHits = this.escortCaravanWearCarry;
+      } else {
+        this.escortCaravan = null;
+      }
+      if (this.escortAct === 4) {
+        this.escortAct4Scores = { alpha: 0, beta: 0 };
+      }
+      if (this.escortAct === 5) {
+        this.escortKingDiscovered = false;
+      }
+      this.escortBotDirectives.clear();
+    } else {
+      this.escortLayout = null;
+      this.escortCaravan = null;
+      this.escortBotDirectives.clear();
+    }
+
     let ctfAlphaIdx = 0;
     let ctfBetaIdx = 0;
     for (let idx = 0; idx < this.players.length; idx++) {
       const bp = this.players[idx];
       let sp = spawns[idx] ?? spawns[0] ?? generated.playerSpawn;
-      if (isCtfMode && generatedCtfBases) {
+      if (isEscortMode && generatedEscortLayout) {
+        const escLayout = generatedEscortLayout as EscortActLayout;
+        if (bp.team === 'beta') {
+          sp = escLayout.betaSpawns[ctfBetaIdx % escLayout.betaSpawns.length] ?? sp;
+          ctfBetaIdx += 1;
+        } else {
+          sp = escLayout.alphaSpawns[ctfAlphaIdx % escLayout.alphaSpawns.length] ?? sp;
+          ctfAlphaIdx += 1;
+        }
+        bp.isDead = false;
+        bp.defeatTimerMs = 0;
+        bp.livesLeft = 99;
+        bp.equippedTrapCharges = bp.equippedTrapMaxCharges ?? 1;
+        const saved = bp.id ? this.escortSavedUpgrades.get(bp.id) : undefined;
+        if (saved) {
+          bp.maxBombs = Math.max(bp.maxBombs, saved.maxBombs);
+          bp.bombRange = Math.max(bp.bombRange, saved.bombRange);
+          bp.speed = Math.max(bp.speed, saved.speed);
+          bp.hasShield = saved.hasShield;
+          bp.visionLevel = Math.max(bp.visionLevel ?? 0, saved.visionLevel);
+          bp.capabilities = [...saved.capabilities];
+        }
+        const isKing = this.escortAct === 5 && this.escortKing && bp.id === this.escortKing.playerId;
+        bp.isEscortKing = Boolean(isKing);
+        if (isKing && this.escortKing) {
+          bp.maxHealth = ESCORT_KING_MAX_HP;
+          bp.health = ESCORT_KING_MAX_HP;
+          bp.hasShield = true;
+          bp.bombRange = Math.min(7, bp.bombRange + 1);
+          bp.isInvincible = true;
+          bp.invincibleTimerMs = 2000;
+          this.escortKing.hp = ESCORT_KING_MAX_HP;
+          this.escortKing.alive = true;
+        } else {
+          bp.maxHealth = 1;
+          bp.health = 1;
+        }
+      } else if (isCtfMode && generatedCtfBases) {
         if (bp.team === 'beta') {
           sp = generatedCtfBases.betaSpawns[ctfBetaIdx % generatedCtfBases.betaSpawns.length] ?? sp;
           ctfBetaIdx += 1;
@@ -2913,7 +3097,7 @@ export class GameSimulation {
       bp.accessVisualOffsetPx = 0;
       bp.x = sp.x * TILE_SIZE + (TILE_SIZE - bp.width) / 2;
       bp.y = sp.y * TILE_SIZE + (TILE_SIZE - bp.height) / 2;
-      bp.dir = isCtfMode
+      bp.dir = (isCtfMode || isEscortMode)
         ? bp.team === 'beta'
           ? 'left'
           : 'right'
@@ -2967,7 +3151,7 @@ export class GameSimulation {
     this.boss = null;
     this.survivalWaveSpawnPending = false;
 
-    this.items = isBr || isCtfMode
+    this.items = isBr || isCtfMode || isEscortMode
       ? []
       : generated.itemSpawns.map((sp) => ({
           id: `item_${this.nextIdCounter++}`,
@@ -3003,6 +3187,21 @@ export class GameSimulation {
     if (isCtfMode) {
       this.conveyors = [];
       this.traps = [];
+    } else if (isEscortMode && generatedEscortLayout) {
+      const escLayout = generatedEscortLayout as EscortActLayout;
+      this.conveyors = [];
+      this.traps = escLayout.mageSpawnPoints.map((pt, idx) => ({
+        id: `escort_mage_${this.escortAct}_${idx}_${this.nextIdCounter++}`,
+        floorLevel: 0,
+        gx: pt.x,
+        gy: pt.y,
+        kind: 'spell_mage' as const,
+        phase: 'armed' as const,
+        timerMs: 900 + ((idx * 550) % 1800),
+        hitEntityIds: new Set<string>(),
+        mageSpellKind: MAGE_SPELL_KINDS[(idx + this.escortAct) % MAGE_SPELL_KINDS.length],
+        mageAlliedToMonsters: true,
+      }));
     } else if (hasCustomConveyors || hasCustomTraps) {
       this.conveyors = (activeMap?.conveyors ?? []).map((b, idx) => ({
         id: `custom_belt_${level}_${idx}`,
@@ -3072,16 +3271,20 @@ export class GameSimulation {
     const hasVoidCutouts = this.voidMask.some((row) => row.some(Boolean));
     const trackNet = isCtfMode
       ? { rails: [], spawnRails: [] }
-      : activeMap
-        ? buildCustomMinecartTrackNetwork(activeMap.rails, activeMap.tiles)
-        : (generated.shape && generated.shape !== 'rect') || hasVoidCutouts
-          ? { rails: [], spawnRails: [] }
-          : generateMinecartTrackNetwork({
-              width: generated.width,
-              height: generated.height,
-              isBoss: this.currentIsBoss,
-              level,
-            });
+      : isEscortMode
+        ? generated.rails && generated.rails.length > 0
+          ? buildCustomMinecartTrackNetwork(generated.rails, this.tiles)
+          : { rails: [], spawnRails: [] }
+        : activeMap
+          ? buildCustomMinecartTrackNetwork(activeMap.rails, activeMap.tiles)
+          : (generated.shape && generated.shape !== 'rect') || hasVoidCutouts
+            ? { rails: [], spawnRails: [] }
+            : generateMinecartTrackNetwork({
+                width: generated.width,
+                height: generated.height,
+                isBoss: this.currentIsBoss,
+                level,
+              });
     this.rails = trackNet.rails;
     this.railMap = buildRailMap(this.rails);
     // Minecarts now appear strictly as mounts summoned with [E] while standing on rails.
@@ -3926,6 +4129,10 @@ export class GameSimulation {
       this.updateCtfMatch(simDtMs);
     }
 
+    if (this.gameMode === 'escort4v4' && this.escortLayout && this.deathCooldownMs <= 0) {
+      this.updateEscortMatch(simDtMs);
+    }
+
     if (this.deathCooldownMs <= 0) {
       if (this.gameMode === 'survival') {
         this.updateSurvivalWaveState(simDtMs);
@@ -4045,8 +4252,267 @@ export class GameSimulation {
     }
   }
 
+  private saveEscortPlayerUpgrades(): void {
+    for (const bp of this.players) {
+      if (!bp.id) continue;
+      this.escortSavedUpgrades.set(bp.id, {
+        maxBombs: bp.maxBombs,
+        bombRange: bp.bombRange,
+        speed: bp.speed,
+        hasShield: bp.hasShield,
+        visionLevel: bp.visionLevel ?? 0,
+        capabilities: [...bp.capabilities],
+      });
+    }
+  }
+
+  private beginEscortActTransition(nextAct: EscortActNumber, subtitle: string): void {
+    this.saveEscortPlayerUpgrades();
+    if (this.escortCaravan) {
+      this.escortCaravanHpCarry = ESCORT_CARAVAN_MAX_HP;
+      this.escortCaravanWearCarry = this.escortCaravan.wearHits ?? 0;
+    }
+    this.escortPhase = 'act_transition';
+    this.escortTransitionTimerMs = ESCORT_TRANSITION_MS;
+    const def = getEscortActDef(nextAct);
+    this.escortTransitionTitle = `ACTO ${def.roman} — ${def.title.toUpperCase()}`;
+    this.escortTransitionSubtitle = subtitle;
+    this.escortAct = nextAct;
+    audioController.playSfx(nextAct === 5 ? 'flagScore' : 'reward');
+    this.callbacks.onToast({
+      icon: nextAct === 5 ? '♛' : '▶',
+      name: this.escortTransitionTitle,
+      desc: subtitle,
+      color: nextAct === 5 ? '#fbbf24' : '#f59e0b',
+    });
+    this.emitHud(true);
+  }
+
+  private finishEscortMatch(winnerTeam: EscortTeamId, causeLabel: string, bannerLabel: string): void {
+    if (this.deathCooldownMs > 0) return;
+    this.pendingVictory = winnerTeam === this.escortPlayerTeam;
+    this.pendingDeathCause = causeLabel;
+    this.lastWinnerBannerLabel = bannerLabel;
+    this.deathCooldownMs = 950;
+    audioController.playSfx(this.pendingVictory ? 'flagScore' : 'bossLunge');
+    this.emitHud(true);
+  }
+
+  private updateEscortMatch(dtMs: number): void {
+    const layout = this.escortLayout;
+    if (!layout) return;
+
+    if (this.escortPhase === 'act_transition') {
+      this.escortTransitionTimerMs = Math.max(0, this.escortTransitionTimerMs - dtMs);
+      if (this.escortTransitionTimerMs <= 0) {
+        this.escortPhase = 'playing';
+        this.loadLevel(this.escortAct, `${this.seed}|act:${this.escortAct}`);
+        if (this.escortAct === 5 && this.escortKing) {
+          const kingPlayer = this.players.find((p) => p.id === this.escortKing?.playerId);
+          if (kingPlayer) {
+            const kx = kingPlayer.x + kingPlayer.width / 2;
+            const ky = kingPlayer.y + kingPlayer.height / 2;
+            audioController.playSfx('flagScore');
+            this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.28);
+            this.renderer.spawnRingPx(kx, ky, '#fde047', 68, 0.45);
+            this.renderer.spawnRingPx(kx, ky, '#fbbf24', 104, 0.65);
+            this.renderer.spawnBurstPx(kx, ky, '#fbbf24', 24, 1.2, 0);
+            this.spawnFloater('¡EL REY MINERO!', kx, kingPlayer.y - 24, '#fde047');
+            const isAttacker = this.escortPlayerTeam !== this.escortKing.team;
+            this.callbacks.onToast({
+              icon: isAttacker ? '?' : '♛',
+              name: isAttacker ? '¡EMBOSCADA OCULTA!' : '¡BASTIÓN DEL REY!',
+              desc: isAttacker
+                ? 'Ábranse paso entre las cajas para encontrar al Rey Minero'
+                : 'No abran las cajas: mantengan la sorpresa hasta que entren',
+              color: '#fbbf24',
+            });
+          }
+        }
+        this.emitHud(true);
+      }
+      return;
+    }
+
+    this.escortActElapsedMs += dtMs;
+    this.escortActTimerMs = Math.max(0, this.escortActTimerMs - dtMs);
+
+    // Act V ambush discovery check: attackers reveal the Miner King once close or with clear line-of-sight
+    if (this.escortAct === 5 && this.escortKing?.alive && !this.escortKingDiscovered) {
+      const kingPlayer = this.players.find((pl) => pl.id === this.escortKing?.playerId && !pl.isDead);
+      if (kingPlayer) {
+        const kgx = Math.floor((kingPlayer.x + kingPlayer.width / 2) / TILE_SIZE);
+        const kgy = Math.floor((kingPlayer.y + kingPlayer.height / 2) / TILE_SIZE);
+        const hasLineOfSight = (ax: number, ay: number, bx: number, by: number): boolean => {
+          const steps = Math.max(Math.abs(bx - ax), Math.abs(by - ay));
+          if (steps <= 1) return true;
+          for (let s = 1; s < steps; s++) {
+            const tx = Math.round(ax + ((bx - ax) * s) / steps);
+            const ty = Math.round(ay + ((by - ay) * s) / steps);
+            if (this.tiles[ty]?.[tx] !== TileType.EMPTY) return false;
+          }
+          return true;
+        };
+        const discoveredNow = this.players.some((pl) => {
+          if (pl.isDead || pl.isDowned || pl.team === this.escortKing?.team) return false;
+          const pgx = Math.floor((pl.x + pl.width / 2) / TILE_SIZE);
+          const pgy = Math.floor((pl.y + pl.height / 2) / TILE_SIZE);
+          const dist = Math.hypot(pgx - kgx, pgy - kgy);
+          return dist <= 3.2 || (dist <= 6.5 && hasLineOfSight(pgx, pgy, kgx, kgy));
+        });
+        if (discoveredNow) {
+          this.escortKingDiscovered = true;
+          const kx = kingPlayer.x + kingPlayer.width / 2;
+          const ky = kingPlayer.y + kingPlayer.height / 2;
+          audioController.playSfx('bossLunge');
+          this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.35);
+          this.renderer.spawnRingPx(kx, ky, '#fb7185', 86, 0.5);
+          this.renderer.spawnBurstPx(kx, ky, '#fde047', 22, 1.25, 0);
+          this.spawnFloater('¡EMBOSCADA! ¡EL REY!', kx, ky - 22, '#fbbf24');
+          this.callbacks.onToast({
+            icon: '!',
+            name: '¡REY MINERO DESCUBIERTO!',
+            desc: '¡Todos los atacantes convergen sobre el bastión!',
+            color: '#fb7185',
+          });
+          this.emitHud(true);
+        }
+      }
+    }
+
+    // Compute live coordinated squad directives for all 7 bots!
+    this.escortBotDirectives = resolveEscortSquadDirectives({
+      act: this.escortAct,
+      phase: this.escortPhase,
+      players: this.players,
+      caravan: this.escortCaravan,
+      route: layout.route,
+      checkpointSwitch: layout.checkpointSwitch,
+      king: this.escortKing,
+      kingDiscovered: this.escortKingDiscovered,
+      warStats: this.escortWarStats,
+      tiles: this.tiles,
+      mapWidth: this.tiles[0]?.length ?? 15,
+      mapHeight: this.tiles.length,
+      actElapsedMs: this.escortActElapsedMs,
+    });
+    for (const bp of this.players) {
+      if (!bp.id) continue;
+      bp.escortBotRoleLabel = this.escortBotDirectives.get(bp.id)?.roleLabel;
+      bp.escortWarScore = computeEscortWarScore(this.escortWarStats[bp.id]);
+    }
+
+    // Update Act II checkpoint switch
+    if (layout.checkpointSwitch) {
+      const swStep = stepEscortCheckpointSwitch({
+        checkpointSwitch: layout.checkpointSwitch,
+        players: this.players,
+        dtMs,
+      });
+      for (const actId of swStep.activatorIds) {
+        const entry = this.escortWarStats[actId] ?? (this.escortWarStats[actId] = createEmptyEscortWarStat());
+        entry.switchProgress += dtMs / 4500;
+      }
+      if (swStep.justActivated) {
+        const sx = (layout.checkpointSwitch.gx + 0.5) * TILE_SIZE;
+        const sy = (layout.checkpointSwitch.gy + 0.5) * TILE_SIZE;
+        audioController.playSfx('flagScore');
+        this.renderer.spawnRingPx(sx, sy, '#34d399', 64, 0.42);
+        this.renderer.spawnBurstPx(sx, sy, '#34d399', 22, 1.15);
+        this.spawnFloater('¡VÍAS HABILITADAS!', sx, sy - 16, '#34d399');
+        this.callbacks.onToast({
+          icon: '✓',
+          name: 'MECANISMO ACTIVADO',
+          desc: 'La caravana vuelve a avanzar hacia la salida',
+          color: '#34d399',
+        });
+        this.emitHud(true);
+      }
+    }
+
+    // Update Acts I–III caravan movement
+    if (this.escortCaravan && layout.route.length >= 2) {
+      const step = stepEscortCaravan({
+        caravan: this.escortCaravan,
+        route: layout.route,
+        tiles: this.tiles,
+        players: this.players,
+        checkpointSwitch: layout.checkpointSwitch,
+        switchRailGateTile: layout.switchRailGateTile,
+        dtMs,
+      });
+      const dtSec = dtMs / 1000;
+      for (const id of step.escortIdsInZone) {
+        const entry = this.escortWarStats[id] ?? (this.escortWarStats[id] = createEmptyEscortWarStat());
+        entry.objectiveSec += dtSec;
+      }
+      for (const id of step.defenderIdsInZone) {
+        const entry = this.escortWarStats[id] ?? (this.escortWarStats[id] = createEmptyEscortWarStat());
+        entry.objectiveSec += dtSec * 0.9;
+      }
+
+      if (step.reachedExit) {
+        const nextAct = (this.escortAct + 1) as EscortActNumber;
+        const subtitle =
+          nextAct === 2
+            ? 'La caravana llegó al puesto ferroviario'
+            : nextAct === 3
+              ? '¡Cruzando el puente fortificado enemigo!'
+              : 'Arena final abierta: 8 Bombers frente a frente';
+        this.beginEscortActTransition(nextAct, subtitle);
+        return;
+      }
+
+      if (this.escortActTimerMs <= 0) {
+        this.finishEscortMatch(
+          'beta',
+          `Tiempo agotado en Acto ${getEscortActDef(this.escortAct).roman}`,
+          '¡VICTORIA DE LOS DEFENSORES!'
+        );
+        return;
+      }
+    }
+
+    // Act IV -> crown King -> Act V
+    if (this.escortAct === 4 && this.escortActTimerMs <= 0) {
+      for (const bp of this.players) {
+        if (!bp.isDead && bp.id) {
+          const entry = this.escortWarStats[bp.id] ?? (this.escortWarStats[bp.id] = createEmptyEscortWarStat());
+          entry.act4SurvivalBonus += 100;
+        }
+      }
+      this.escortKing = selectEscortKing(this.players, this.escortWarStats);
+      const kingTeamLabel = this.escortKing.team === 'alpha' ? 'ESCOLTA (AZUL)' : 'DEFENSOR (ROJO)';
+      this.beginEscortActTransition(
+        5,
+        `${this.escortKing.playerName} se corona Rey · Bando ${kingTeamLabel}`
+      );
+      return;
+    }
+
+    // Act V timeout -> King survives and wins the war!
+    if (this.escortAct === 5 && this.escortKing) {
+      if (!this.escortKing.alive) {
+        const hunterTeam: EscortTeamId = this.escortKing.team === 'alpha' ? 'beta' : 'alpha';
+        this.finishEscortMatch(
+          hunterTeam,
+          `El Rey ${this.escortKing.playerName} cayó en combate`,
+          hunterTeam === 'alpha' ? '¡VICTORIA DE LOS ESCOLTAS!' : '¡VICTORIA DE LOS DEFENSORES!'
+        );
+        return;
+      }
+      if (this.escortActTimerMs <= 0) {
+        this.finishEscortMatch(
+          this.escortKing.team,
+          `El Rey ${this.escortKing.playerName} sobrevivió al asedio`,
+          this.escortKing.team === 'alpha' ? '¡EL REY RESISTIÓ · ESCOLTA GANA!' : '¡EL REY RESISTIÓ · DEFENSORES GANAN!'
+        );
+      }
+    }
+  }
+
   private finishTimedMatch(): void {
-    if (this.gameMode === 'battleroyale' || this.gameMode === 'ctf4v4') return;
+    if (this.gameMode === 'battleroyale' || this.gameMode === 'ctf4v4' || this.gameMode === 'escort4v4') return;
     if (this.gameMode === 'teams2v2') {
       const outcome = resolveTeams2v2Winner(this.players, this.teamScores, true);
       this.pendingVictory = outcome.victory;
@@ -4663,13 +5129,34 @@ export class GameSimulation {
         if (bp.defeatTimerMs && bp.defeatTimerMs > 0) {
           bp.defeatTimerMs = Math.max(0, bp.defeatTimerMs - dtMs);
         }
-        if (this.gameMode === 'ctf4v4' && this.ctfBases && this.deathCooldownMs <= 0) {
+        if (
+          (this.gameMode === 'ctf4v4' && this.ctfBases && this.deathCooldownMs <= 0) ||
+          (this.gameMode === 'escort4v4' &&
+            this.escortLayout &&
+            this.escortPhase === 'playing' &&
+            this.deathCooldownMs <= 0 &&
+            !(this.escortAct === 5 && bp.isEscortKing))
+        ) {
           bp.respawnTimerMs = Math.max(0, (bp.respawnTimerMs ?? 0) - dtMs);
           if (bp.respawnTimerMs <= 0) {
             const baseSpawns =
-              bp.team === 'beta' ? this.ctfBases.betaSpawns : this.ctfBases.alphaSpawns;
+              this.gameMode === 'escort4v4' && this.escortLayout
+                ? bp.team === 'beta'
+                  ? this.escortLayout.betaSpawns
+                  : this.escortLayout.alphaSpawns
+                : bp.team === 'beta'
+                  ? this.ctfBases!.betaSpawns
+                  : this.ctfBases!.alphaSpawns;
             const slotIdx = Math.max(0, (bp.spawnCornerIndex ?? 0) % Math.max(1, baseSpawns.length));
-            const sp = baseSpawns[slotIdx] ?? baseSpawns[0];
+            const sp =
+              this.gameMode === 'escort4v4'
+                ? pickEscortRespawnTile({
+                    team: bp.team === 'beta' ? 'beta' : 'alpha',
+                    slotIdx,
+                    baseSpawns,
+                    caravan: this.escortCaravan,
+                  })
+                : (baseSpawns[slotIdx] ?? baseSpawns[0]);
             if (sp) {
               if (this.tiles[sp.y]?.[sp.x] === TileType.BLOCK && !this.voidMask[sp.y]?.[sp.x]) {
                 this.tiles[sp.y][sp.x] = TileType.EMPTY;
@@ -4678,7 +5165,13 @@ export class GameSimulation {
               bp.defeatTimerMs = 0;
               bp.respawnTimerMs = 0;
               bp.livesLeft = 99;
-              applyCtfClassLoadout(bp, bp.ctfClassId ?? 'tactician');
+              if (this.gameMode === 'ctf4v4') {
+                applyCtfClassLoadout(bp, bp.ctfClassId ?? 'tactician');
+              } else {
+                bp.health = 1;
+                bp.maxHealth = 1;
+                bp.equippedTrapCharges = Math.max(bp.equippedTrapCharges ?? 0, 1);
+              }
               bp.x = sp.x * TILE_SIZE + (TILE_SIZE - bp.width) / 2;
               bp.y = sp.y * TILE_SIZE + (TILE_SIZE - bp.height) / 2;
               bp.dir = bp.team === 'beta' ? 'left' : 'right';
@@ -4694,7 +5187,8 @@ export class GameSimulation {
               bp.wallBumpLockedDir = null;
               bp.wallBumpCooldownMs = 0;
               bp.isInvincible = true;
-              bp.invincibleTimerMs = CTF_RESPAWN_INVINCIBLE_MS;
+              bp.invincibleTimerMs =
+                this.gameMode === 'escort4v4' ? ESCORT_RESPAWN_INVULN_MS : CTF_RESPAWN_INVINCIBLE_MS;
               bp.hitFlashMs = 0;
               bp.botObjective = undefined;
               const rx = bp.x + bp.width / 2;
@@ -4975,12 +5469,17 @@ export class GameSimulation {
       activeFloorLevel === 0
         ? this.terrainBarriers.getNearbyBarrierRects(p.x, p.y, p.width, p.height, stepPx + 12)
         : [];
+    const escortCaravanRects =
+      this.gameMode === 'escort4v4' &&
+      this.escortPhase === 'playing' &&
+      this.escortCaravan &&
+      activeFloorLevel === 0
+        ? [getEscortCaravanSolidRect(this.escortCaravan)]
+        : [];
     const combinedBlockedRects =
-      botEnemyBlockers.length > 0 && barrierRects.length > 0
-        ? [...botEnemyBlockers, ...barrierRects]
-        : barrierRects.length > 0
-          ? barrierRects
-          : botEnemyBlockers;
+      botEnemyBlockers.length === 0 && barrierRects.length === 0 && escortCaravanRects.length === 0
+        ? []
+        : [...botEnemyBlockers, ...barrierRects, ...escortCaravanRects];
     const moveVec = effectiveMoveDir ? DIR_VECTOR[effectiveMoveDir] : { dx: 0, dy: 0 };
     const floorSolidProps = this.getFloor0SolidPropKeys(activeFloorLevel);
     let res = movePlayerWithCornerAssist({
@@ -5773,6 +6272,7 @@ export class GameSimulation {
         // In team modes (CTF/2v2/Co-op), allow teammates to push and focus-fire together instead of scattering.
         const isTeamSupportMode =
           this.gameMode === 'ctf4v4' ||
+          this.gameMode === 'escort4v4' ||
           this.gameMode === 'teams2v2' ||
           this.gameMode === 'coop';
         if (allyHasObjectiveLead && !(isTeamSupportMode && kind === 'hostile')) {
@@ -6008,6 +6508,10 @@ export class GameSimulation {
             mapHeight: gridHeight,
           })
         : null;
+    const escortDirective =
+      this.gameMode === 'escort4v4' && bot.id
+        ? (this.escortBotDirectives.get(bot.id) ?? null)
+        : null;
     const isCtfCarrier = ctfDirective?.role === 'carrier';
     const isCtfFlagUrgent =
       ctfDirective?.role === 'carrier' ||
@@ -6043,6 +6547,20 @@ export class GameSimulation {
           this.ctfState.flags[bot.team].carrierPlayerId === other.id;
         if (isCtfFlagUrgent && distManhattan > 3) continue;
         if (!isTargetCarrier && distManhattan > 5) {
+          hostiles.push({ x: ox, y: oy });
+          continue;
+        }
+      }
+      if (escortDirective) {
+        const isPriorityHostile =
+          (escortDirective.prioritizeKingId && other.id === escortDirective.prioritizeKingId) ||
+          (escortDirective.priorityHostileId && other.id === escortDirective.priorityHostileId);
+        // Respect each act role's engage radius so bots do NOT abandon caravan/switch/King to chase distant foes!
+        if (!isPriorityHostile && distManhattan > escortDirective.engageRadiusTiles) {
+          hostiles.push({ x: ox, y: oy });
+          continue;
+        }
+        if (escortDirective.evadeMode && distManhattan > 2) {
           hostiles.push({ x: ox, y: oy });
           continue;
         }
@@ -6173,7 +6691,61 @@ export class GameSimulation {
         }
       }
 
-      if (!ctfDirective) {
+      if (escortDirective) {
+        const escGoal = escortDirective.targetTile;
+        const escDist = routeDistance(escGoal.x, escGoal.y);
+        const isUrgentObjectiveRole =
+          escortDirective.role === 'switch_activator' ||
+          escortDirective.role === 'rear_infiltrator' ||
+          escortDirective.role === 'king_evasive' ||
+          escortDirective.role === 'caravan_escort' ||
+          escortDirective.role === 'royal_guard';
+        const lockedCloseHostile =
+          target?.kind === 'hostile' &&
+          Math.abs(target.objectiveGx - gx) + Math.abs(target.objectiveGy - gy) <=
+            Math.min(3, escortDirective.engageRadiusTiles);
+        const shouldUseEscortGoal =
+          escortDirective.evadeMode ||
+          !target ||
+          (isUrgentObjectiveRole && !lockedCloseHostile);
+        if (shouldUseEscortGoal) {
+          const goalKind =
+            escortDirective.role === 'royal_guard' || escortDirective.role === 'caravan_guard'
+              ? 'support'
+              : 'item';
+          if (Number.isFinite(escDist)) {
+            target = {
+              gx: escGoal.x,
+              gy: escGoal.y,
+              kind: goalKind,
+              objectiveGx: escGoal.x,
+              objectiveGy: escGoal.y,
+            };
+          } else {
+            const openDistances = getBotReachableDistanceMap(
+              { x: gx, y: gy },
+              gridWidth,
+              gridHeight,
+              canStep,
+              new Set<string>(),
+              canCrossBotEdge
+            );
+            if (Number.isFinite(openDistances.get(`${escGoal.x},${escGoal.y}`) ?? Infinity)) {
+              target = {
+                gx: escGoal.x,
+                gy: escGoal.y,
+                kind: goalKind,
+                objectiveGx: escGoal.x,
+                objectiveGy: escGoal.y,
+              };
+            } else if (escortDirective.preferBombBlocks) {
+              unreachableObjectives.push({ x: escGoal.x, y: escGoal.y });
+            }
+          }
+        }
+      }
+
+      if (!ctfDirective && (!escortDirective || escortDirective.preferBombBlocks)) {
         for (let ty = Math.max(1, gy - 5); ty <= Math.min(gridHeight - 2, gy + 5); ty++) {
           for (let tx = Math.max(1, gx - 5); tx <= Math.min(gridWidth - 2, gx + 5); tx++) {
             if (botTiles[ty]?.[tx] !== TileType.BLOCK) continue;
@@ -6694,18 +7266,50 @@ export class GameSimulation {
         const closePressureHostile = hostiles.some(
           (h) => Math.abs(h.x - gx) + Math.abs(h.y - gy) <= 2
         );
+        const escortCaravanInBlast = Boolean(
+          escortDirective?.objectiveBombTile &&
+            predictedBlast.some(
+              (cell) =>
+                cell.gx === escortDirective.objectiveBombTile!.x &&
+                cell.gy === escortDirective.objectiveBombTile!.y
+            )
+        );
+        const holdHiddenBastion = Boolean(
+          this.gameMode === 'escort4v4' &&
+            this.escortAct === 5 &&
+            !this.escortKingDiscovered &&
+            escortDirective &&
+            !escortDirective.preferBombBlocks
+        );
+        const mageInBlast =
+          !holdHiddenBastion &&
+          this.traps.some((trap) => {
+            if (trap.destroyed || trap.kind !== 'spell_mage') return false;
+            if ((trap.floorLevel ?? 0) !== botFloorLevel) return false;
+            // Evading King only bombs a mage at point-blank range so it never stalls in danger
+            if (escortDirective?.evadeMode && Math.abs(trap.gx - gx) + Math.abs(trap.gy - gy) > 2) {
+              return false;
+            }
+            return predictedBlast.some((cell) => cell.gx === trap.gx && cell.gy === trap.gy);
+          });
         const shouldPlaceBomb =
           !isReactionDelayed &&
           activeTarget?.kind !== 'rescue' &&
           !wouldThreatenDownedAlly &&
           (isCtfCarrier
             ? activeTarget?.kind === 'block'
-            : (
-                targetInBlast ||
-                closePressureHostile ||
-                nearDestructibleHostileTrap ||
-                (nearBlock && (activeTarget?.kind === 'block' || activeTarget?.kind === 'hostile'))
-              ));
+            : holdHiddenBastion
+              ? closePressureHostile
+              : (
+                  targetInBlast ||
+                  escortCaravanInBlast ||
+                  closePressureHostile ||
+                  nearDestructibleHostileTrap ||
+                  mageInBlast ||
+                  (nearBlock &&
+                    (activeTarget?.kind === 'block' || activeTarget?.kind === 'hostile') &&
+                    (!escortDirective || escortDirective.preferBombBlocks))
+                ));
 
         if (shouldPlaceBomb) {
           const bombDanger = new Set(dangerSet);
@@ -6780,7 +7384,7 @@ export class GameSimulation {
     }
 
     if (
-      this.gameMode === 'ctf4v4' &&
+      (this.gameMode === 'ctf4v4' || this.gameMode === 'escort4v4') &&
       (bot.equippedTrapCharges ?? 0) > 0 &&
       bot.equippedTrapKind &&
       !bot.ridingMinecartId &&
@@ -6881,7 +7485,7 @@ export class GameSimulation {
   }
 
   private updateMinecarts(dtMs: number): void {
-    if (this.minecarts.length === 0) return;
+    if (this.gameMode === 'escort4v4' || this.minecarts.length === 0) return;
 
     for (const [cid, cd] of this.cartRamCooldownMs) {
       if (cd <= dtMs) this.cartRamCooldownMs.delete(cid);
@@ -8226,7 +8830,7 @@ export class GameSimulation {
   }
 
   private maybeSpawnDropFromBlock(gx: number, gy: number, floorLevel: FloorLevel = 0): void {
-    if (this.gameMode === 'ctf4v4') return;
+    if (this.gameMode === 'ctf4v4' || this.gameMode === 'escort4v4') return;
     if (this.hazardBlockedKeys.has(`${gx},${gy}`) || this.voidMask[gy]?.[gx]) return;
     if (floorLevel === 0 && this.solidPropBlockedKeys.has(`${gx},${gy}`)) return;
     if (this.items.some((it) => (it.floorLevel ?? 0) === floorLevel && it.gx === gx && it.gy === gy)) return;
@@ -8446,6 +9050,52 @@ export class GameSimulation {
             this.spawnFloater(`VAGÓN ♥${cart.hp}/${cart.maxHp}`, cx, cy - 12, '#38bdf8', (cart.floorLevel ?? 0) as FloorLevel);
           }
           this.emitHud(true);
+        }
+      }
+    }
+
+    // Escolta 4v4 caravan blast hit (caravan has infinite HP; blasts stall & visibly wear it)
+    if (
+      this.gameMode === 'escort4v4' &&
+      this.escortPhase === 'playing' &&
+      this.escortCaravan &&
+      floorLevel === 0 &&
+      exp.ownerTeam === 'beta'
+    ) {
+      const caravanHitKey = 'escort:caravan';
+      if (!hits.has(caravanHitKey)) {
+        const solidRect = getEscortCaravanSolidRect(this.escortCaravan);
+        if (
+          this.isRectTouchingCells(
+            solidRect.x,
+            solidRect.y,
+            solidRect.width,
+            solidRect.height,
+            cellKeys
+          )
+        ) {
+          hits.add(caravanHitKey);
+          const dmgRes = applyDamageToEscortCaravan(this.escortCaravan, 1);
+          if (dmgRes.hit) {
+            const cx = this.escortCaravan.x;
+            const cy = this.escortCaravan.y;
+            audioController.playSfx('minecartClang');
+            this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.34);
+            this.renderer.spawnBurstPx(cx, cy, '#f59e0b', 16, 1.05, 0);
+            this.renderer.spawnRingPx(cx, cy, '#fb923c', 54, 0.34);
+            if (exp.ownerPlayerId) {
+              const attacker = this.players.find((pl) => pl.id === exp.ownerPlayerId);
+              if (attacker) {
+                this.addScoreForPlayer(attacker, 50);
+              }
+              const stat =
+                this.escortWarStats[exp.ownerPlayerId] ??
+                (this.escortWarStats[exp.ownerPlayerId] = createEmptyEscortWarStat());
+              stat.caravanDamageDealt += 1;
+            }
+            this.spawnFloater('¡CARAVANA FRENADA!', cx, cy - 18, '#fb923c', 0);
+            this.emitHud(true);
+          }
         }
       }
     }
@@ -10108,6 +10758,10 @@ export class GameSimulation {
     }
 
     p.health = Math.max(0, p.health - 1);
+    if (this.gameMode === 'escort4v4' && this.escortAct === 5 && p.isEscortKing && this.escortKing) {
+      this.escortKing.hp = p.health;
+      this.spawnFloater(`¡EL REY ♥${p.health}/${p.maxHealth}!`, p.x + p.width / 2, p.y - 18, '#fbbf24');
+    }
     p.isInvincible = true;
     p.invincibleTimerMs = 1250;
     p.hitFlashMs = 240;
@@ -10148,6 +10802,64 @@ export class GameSimulation {
         p.defeatDurationMs = PLAYER_DEFEAT_DURATION_MS;
         p.defeatTimerMs = PLAYER_DEFEAT_DURATION_MS;
         this.clearDeployedTrapsForPlayer(p.id);
+        this.spawnFloater('REAPARECIENDO...', p.x + p.width / 2, p.y, '#fbbf24');
+        this.emitHud(true);
+        return;
+      }
+
+      if (this.gameMode === 'escort4v4') {
+        p.deaths = (p.deaths ?? 0) + 1;
+        if (p.id) {
+          const dStat = this.escortWarStats[p.id] ?? (this.escortWarStats[p.id] = createEmptyEscortWarStat());
+          dStat.deaths += 1;
+        }
+        if (attacker && attacker !== p && attacker.team !== p.team) {
+          attacker.kills = (attacker.kills ?? 0) + 1;
+          this.addScoreForPlayer(attacker, 100);
+          if (attacker.id) {
+            const aStat =
+              this.escortWarStats[attacker.id] ?? (this.escortWarStats[attacker.id] = createEmptyEscortWarStat());
+            aStat.kills += 1;
+          }
+          if (this.escortAct === 4 && (attacker.team === 'alpha' || attacker.team === 'beta')) {
+            this.escortAct4Scores[attacker.team] += 1;
+          }
+        } else if (attacker && attacker === p) {
+          this.addScoreForPlayer(p, -25);
+        }
+        p.isDead = true;
+        p.defeatDurationMs = PLAYER_DEFEAT_DURATION_MS;
+        p.defeatTimerMs = PLAYER_DEFEAT_DURATION_MS;
+        this.clearDeployedTrapsForPlayer(p.id);
+
+        if (this.escortAct === 5 && p.isEscortKing && this.escortKing) {
+          // KING HAS NO RESPAWN -> WAR ENDS!
+          this.escortKing.hp = 0;
+          this.escortKing.alive = false;
+          p.respawnTimerMs = 0;
+          p.livesLeft = 0;
+          this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, '#fbbf24', 32, 1.4, 0);
+          this.renderer.spawnRingPx(p.x + p.width / 2, p.y + p.height / 2, '#fb7185', 96, 0.55);
+          this.spawnFloater('¡EL REY HA CAÍDO!', p.x + p.width / 2, p.y - 22, '#fbbf24');
+          const hunterTeam: EscortTeamId = this.escortKing.team === 'alpha' ? 'beta' : 'alpha';
+          this.finishEscortMatch(
+            hunterTeam,
+            `El Rey ${this.escortKing.playerName} cayó en combate`,
+            hunterTeam === 'alpha' ? '¡VICTORIA DE LOS ESCOLTAS!' : '¡VICTORIA DE LOS DEFENSORES!'
+          );
+          return;
+        }
+
+        p.livesLeft = 99;
+        const isFinalStretchDefender =
+          p.team === 'beta' &&
+          this.escortAct <= 3 &&
+          (this.escortCaravan?.progress ?? 0) >= 0.68;
+        p.respawnTimerMs =
+          p.team === 'beta'
+            ? ESCORT_DEFENDER_RESPAWN_DELAY_MS +
+              (isFinalStretchDefender ? ESCORT_DEFENDER_FINAL_STRETCH_EXTRA_MS : 0)
+            : ESCORT_RESPAWN_DELAY_MS;
         this.spawnFloater('REAPARECIENDO...', p.x + p.width / 2, p.y, '#fbbf24');
         this.emitHud(true);
         return;
@@ -10465,6 +11177,10 @@ export class GameSimulation {
       eventsSurvived: isBr ? (this.brState?.eventsSurvived ?? 0) : undefined,
       ctfCaptures: this.ctfState ? { ...this.ctfState.captures } : undefined,
       ctfTargetCaptures: this.ctfState?.targetCaptures,
+      escortActReached: this.gameMode === 'escort4v4' ? this.escortAct : undefined,
+      escortKingName: this.gameMode === 'escort4v4' ? this.escortKing?.playerName : undefined,
+      escortKingTeam: this.gameMode === 'escort4v4' ? this.escortKing?.team : undefined,
+      escortPlayerTeam: this.gameMode === 'escort4v4' ? this.escortPlayerTeam : undefined,
     });
   }
 
@@ -11338,6 +12054,25 @@ export class GameSimulation {
               flags: this.ctfState.flags,
             }
           : null,
+      escort:
+        this.gameMode === 'escort4v4' && this.escortLayout
+          ? {
+              act: this.escortAct,
+              phase: this.escortPhase,
+              playerTeam: this.escortPlayerTeam,
+              caravan: this.escortCaravan,
+              route: this.escortLayout.route,
+              exitTile: this.escortLayout.exitTile,
+              checkpointSwitch: this.escortLayout.checkpointSwitch,
+              king: this.escortKing,
+              transitionTitle: this.escortTransitionTitle,
+              transitionSubtitle: this.escortTransitionSubtitle,
+              transitionTimerMs: this.escortTransitionTimerMs,
+              transitionDurationMs: ESCORT_TRANSITION_MS,
+              actElapsedMs: this.escortActElapsedMs,
+              kingDiscovered: this.escortKingDiscovered,
+            }
+          : null,
       petReleaseHoldPct:
         this.keyEHoldActive && this.player.pet
           ? Math.min(1, this.keyEHoldMs / this.HOLD_TO_RELEASE_MOUNT_MS)
@@ -11724,7 +12459,8 @@ export class GameSimulation {
           } else if (trap.phase === 'triggered') {
             trap.phase = 'cooldown';
             if (trap.kind === 'spell_mage') {
-              trap.timerMs = computeMageVariableCooldownMs(meta.cooldownMs);
+              const baseCd = computeMageVariableCooldownMs(meta.cooldownMs);
+              trap.timerMs = this.gameMode === 'escort4v4' ? Math.max(1200, Math.round(baseCd * 0.62)) : baseCd;
               trap.magePendingTarget = undefined;
               trap.mageAnimState = 'recoil';
               trap.mageAnimTimerMs = MAGE_RECOIL_ANIM_MS;
@@ -12953,9 +13689,12 @@ export class GameSimulation {
         };
       })(),
       onRailForMinecartMount: Boolean(this.getRailForMinecartMount(this.player)),
-      equippedTrapKind: this.gameMode === 'ctf4v4' ? this.player.equippedTrapKind : undefined,
-      equippedTrapCharges: this.gameMode === 'ctf4v4' ? (this.player.equippedTrapCharges ?? 0) : 0,
-      equippedTrapMaxCharges: this.gameMode === 'ctf4v4' ? (this.player.equippedTrapMaxCharges ?? 1) : 0,
+      equippedTrapKind:
+        this.gameMode === 'ctf4v4' || this.gameMode === 'escort4v4' ? this.player.equippedTrapKind : undefined,
+      equippedTrapCharges:
+        this.gameMode === 'ctf4v4' || this.gameMode === 'escort4v4' ? (this.player.equippedTrapCharges ?? 0) : 0,
+      equippedTrapMaxCharges:
+        this.gameMode === 'ctf4v4' || this.gameMode === 'escort4v4' ? (this.player.equippedTrapMaxCharges ?? 1) : 0,
       battleRoyale: this.brState
         ? (() => {
             const br = this.brState;
@@ -13054,6 +13793,69 @@ export class GameSimulation {
               };
             })()
           : null,
+      escort:
+        this.gameMode === 'escort4v4' && this.escortLayout
+          ? (() => {
+              const def = getEscortActDef(this.escortAct);
+              const sw = this.escortLayout.checkpointSwitch;
+              const c = this.escortCaravan;
+              const k = this.escortKing;
+              return {
+                act: this.escortAct,
+                actTitle: def.title,
+                actObjectiveLabel:
+                  this.escortPlayerTeam === 'alpha' ? def.escortObjective : def.defenderObjective,
+                phase: this.escortPhase,
+                playerTeam: this.escortPlayerTeam,
+                playerClassId: this.player.ctfClassId ?? this.ctfClassId,
+                playerRoleLabel: this.escortPlayerTeam === 'alpha' ? 'ESCOLTA' : 'DEFENSOR',
+                actTimeLeftSec: Math.max(0, Math.ceil(this.escortActTimerMs / 1000)),
+                respawnTimerMs: Math.max(0, Math.round(this.player.respawnTimerMs ?? 0)),
+                caravan: c
+                  ? {
+                      progressPct: Math.round(c.progress * 100),
+                      escortCount: c.escortCount,
+                      defenderCount: c.defenderCount,
+                      blockedByBlock: c.blockedByBlock,
+                      stalled: (c.stallTimerMs ?? 0) > 0,
+                      statusLabel: c.blockedByBlock
+                        ? 'Bloqueada por barricada'
+                        : sw && sw.status !== 'active' && c.gx >= (this.escortLayout.switchRailGateTile?.x ?? 99) - 1
+                          ? 'Detenida · Puesto cerrado'
+                          : (c.stallTimerMs ?? 0) > 0
+                            ? 'Frenada'
+                            : c.speedRatio > 0.6
+                              ? 'Avanzando'
+                              : c.defenderCount > 0 && c.escortCount > 0
+                                ? 'Disputada'
+                                : c.escortCount === 0
+                                  ? 'Detenida'
+                                  : 'Avanzando lento',
+                    }
+                  : null,
+                checkpointSwitch: sw
+                  ? {
+                      status: sw.status,
+                      progressPct: Math.round(sw.progress * 100),
+                    }
+                  : null,
+                act4Scores: this.escortAct === 4 ? { ...this.escortAct4Scores } : undefined,
+                king: k
+                  ? {
+                      playerId: k.playerId,
+                      playerName: k.playerName,
+                      team: k.team,
+                      hp: this.players.find((p) => p.id === k.playerId)?.health ?? k.hp,
+                      maxHp: k.maxHp,
+                      alive: k.alive,
+                      isLocalPlayer: k.playerId === this.player.id,
+                    }
+                  : null,
+                transitionTitle: this.escortPhase === 'act_transition' ? this.escortTransitionTitle : undefined,
+                transitionSubtitle: this.escortPhase === 'act_transition' ? this.escortTransitionSubtitle : undefined,
+              };
+            })()
+          : null,
     };
   }
 
@@ -13076,8 +13878,11 @@ export class GameSimulation {
     const ctfHash = snap.ctf
       ? `${snap.ctf.captures.alpha}-${snap.ctf.captures.beta}/${snap.ctf.targetCaptures}:${snap.ctf.flags.alpha.status}:${snap.ctf.flags.alpha.carrierName ?? ''}:${snap.ctf.flags.alpha.autoReturnSec}:${snap.ctf.flags.beta.status}:${snap.ctf.flags.beta.carrierName ?? ''}:${snap.ctf.flags.beta.autoReturnSec}:${Math.ceil(snap.ctf.respawnTimerMs / 250)}:${snap.ctf.playerCarryingFlag ? 1 : 0}`
       : 'n';
+    const escHash = snap.escort
+      ? `${snap.escort.act}:${snap.escort.phase}:${snap.escort.actTimeLeftSec}:${snap.escort.caravan?.stalled ? 1 : 0}:${snap.escort.caravan?.progressPct ?? -1}:${snap.escort.caravan?.statusLabel ?? ''}:${snap.escort.checkpointSwitch?.status ?? 'n'}:${snap.escort.checkpointSwitch?.progressPct ?? 0}:${snap.escort.act4Scores?.alpha ?? 0}-${snap.escort.act4Scores?.beta ?? 0}:${snap.escort.king?.hp ?? -1}:${snap.escort.king?.alive ? 1 : 0}:${Math.ceil(snap.escort.respawnTimerMs / 250)}`
+      : 'n';
     const matchSec = Math.ceil(snap.matchTimeLeftMs / 1000);
-    const hash = `${snap.phase}|${snap.gameMode}|${snap.level}|${snap.worldIndex}|${snap.score}|${snap.health}|${snap.livesLeft}/${snap.maxLives}|${snap.hasShield}|${Math.floor(snap.dashEnergy / 10)}|${snap.bombsAvailable}/${snap.maxBombs}|${snap.bombRange}|${snap.speed}|${stockHash}|${petHash}|${cartHash}|${snap.capabilities.join(',')}|${snap.boss?.hp ?? -1}|${snap.miniBoss ? `${snap.miniBoss.name}:${snap.miniBoss.isPlayerEcho ? 1 : 0}` : 'none'}|${snap.godMode}|${snap.carryingBomb}|${snap.cameraMode}|${snap.visionLevel}|${snap.characterId}|${snap.skinId ?? 'original'}|${snap.wave}|${snap.bestSurvivalWave ?? 0}|${matchSec}|${snap.teamScores.alpha}-${snap.teamScores.beta}|${playersHash}|${buffsHash}|${brHash}|${ctfHash}`;
+    const hash = `${snap.phase}|${snap.gameMode}|${snap.level}|${snap.worldIndex}|${snap.score}|${snap.health}|${snap.livesLeft}/${snap.maxLives}|${snap.hasShield}|${Math.floor(snap.dashEnergy / 10)}|${snap.bombsAvailable}/${snap.maxBombs}|${snap.bombRange}|${snap.speed}|${stockHash}|${petHash}|${cartHash}|${snap.capabilities.join(',')}|${snap.boss?.hp ?? -1}|${snap.miniBoss ? `${snap.miniBoss.name}:${snap.miniBoss.isPlayerEcho ? 1 : 0}` : 'none'}|${snap.godMode}|${snap.carryingBomb}|${snap.cameraMode}|${snap.visionLevel}|${snap.characterId}|${snap.skinId ?? 'original'}|${snap.wave}|${snap.bestSurvivalWave ?? 0}|${matchSec}|${snap.teamScores.alpha}-${snap.teamScores.beta}|${playersHash}|${buffsHash}|${brHash}|${ctfHash}|${escHash}`;
     if (!force && hash === this.lastHudHash) return;
     this.lastHudHash = hash;
     this.callbacks.onHudChange(snap);

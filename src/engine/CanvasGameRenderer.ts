@@ -51,6 +51,7 @@ import {
   ConveyorBelt,
   CtfRenderState,
   EnemyEntity,
+  EscortRenderState,
   ExplosionEntity,
   FloatingText,
   GameModeId,
@@ -69,6 +70,15 @@ import {
   TrapProjectileEntity,
   WallThemeId,
 } from '../game/types';
+import {
+  drawEscortCaravan2D,
+  drawEscortCaravanAura2D,
+  drawEscortExitPortal2D,
+  drawEscortKingBack2D,
+  drawEscortKingOverlay2D,
+  drawEscortKingPointer2D,
+  drawEscortSwitchPad2D,
+} from './escortSprites';
 import {
   drawRoomDoorSprite2D,
   drawSpellMageActor2D,
@@ -239,6 +249,7 @@ export interface RenderFrameInput {
     looseMounts?: PetState[];
   } | null;
   ctf?: CtfRenderState | null;
+  escort?: EscortRenderState | null;
   petReleaseHoldPct?: number;
 }
 
@@ -1730,6 +1741,7 @@ export class CanvasGameRenderer {
       quality,
       battleRoyale = null,
       ctf = null,
+      escort = null,
     } = input;
 
     const gridH = tiles.length;
@@ -2075,6 +2087,16 @@ export class CanvasGameRenderer {
       };
       drawBasePad(ctf.bases.alpha.x, ctf.bases.alpha.y, 'alpha');
       drawBasePad(ctf.bases.beta.x, ctf.bases.beta.y, 'beta');
+    }
+
+    // 3a.4 Escolta 4v4 ground objectives (Act II switch pad, caravan aura)
+    if (escort && phase !== 'title') {
+      if (escort.checkpointSwitch) {
+        drawEscortSwitchPad2D(ctx, escort.checkpointSwitch, escort.route, animTimeMs);
+      }
+      if (escort.caravan) {
+        drawEscortCaravanAura2D(ctx, escort.caravan, animTimeMs);
+      }
     }
 
     // 3b. Ground rails, pass-under lanes, conveyor belts, pressure traps, and Trampolines (culled in standby zones)
@@ -3023,6 +3045,12 @@ export class CanvasGameRenderer {
       ctx.restore();
     };
     const groundCarts = minecarts.filter((cart) => cart.hp > 0 && cart.elevation === 0 && !cart.isAirborne);
+    if (escort && phase !== 'title' && escort.caravan) {
+      drawEscortCaravan2D(ctx, escort.caravan, animTimeMs);
+    }
+    if (escort && phase !== 'title' && escort.exitTile && escort.act <= 3) {
+      drawEscortExitPortal2D(ctx, escort.exitTile, animTimeMs);
+    }
     for (const cart of groundCarts) drawCartOnItsBoard(cart);
 
     if (phase !== 'title') {
@@ -3270,6 +3298,35 @@ export class CanvasGameRenderer {
               ? (input.petReleaseHoldPct ?? 0)
               : 0;
           const showLoosePet = Boolean(bp.pet && (!bp.pet.mounted || bp.pet.status === 'injured'));
+          const isEscortKingActor = Boolean(
+            escort &&
+              escort.act === 5 &&
+              escort.king &&
+              escort.king.alive &&
+              bp.id === escort.king.playerId &&
+              !bp.isDead &&
+              !bp.isDowned
+          );
+          const kingVisibleAsRoyal =
+            isEscortKingActor &&
+            Boolean(escort?.king) &&
+            (escort!.king!.team === input.player.team || Boolean(escort?.kingDiscovered));
+          if (kingVisibleAsRoyal && escort?.king) {
+            drawEscortKingBack2D(
+              ctx,
+              bp,
+              escort.king.team,
+              escort.actElapsedMs ?? 9999,
+              animTimeMs
+            );
+            const kcx = bp.x + bp.width * 0.5;
+            const kfoot = bp.y + bp.height;
+            ctx.save();
+            ctx.translate(kcx, kfoot);
+            ctx.scale(1.14, 1.14);
+            ctx.translate(-kcx, -kfoot);
+          }
+
           if (showLoosePet && bp.pet && bp.pet.y < bp.y) {
             drawCompanionPet2D(ctx, bp.pet, animTimeMs, bpReleaseHoldPct);
             drawPlayer2D(ctx, bp, animTimeMs, isMultiMode, 0);
@@ -3278,6 +3335,10 @@ export class CanvasGameRenderer {
             if (showLoosePet && bp.pet) {
               drawCompanionPet2D(ctx, bp.pet, animTimeMs, bpReleaseHoldPct);
             }
+          }
+
+          if (kingVisibleAsRoyal && escort?.king) {
+            ctx.restore();
           }
 
           if (bp.carryingBombId && !bp.isDead && !bp.isDowned) {
@@ -3316,6 +3377,10 @@ export class CanvasGameRenderer {
                 carriedTeam === 'alpha' ? 0.4 : 2.1
               );
             }
+          }
+
+          if (kingVisibleAsRoyal && escort?.king) {
+            drawEscortKingOverlay2D(ctx, bp, escort.king.hp, escort.king.maxHp, animTimeMs);
           }
 
           ctx.restore();
@@ -3543,6 +3608,18 @@ export class CanvasGameRenderer {
     }
     const elevatedCarts = minecarts.filter((cart) => cart.hp > 0 && (cart.elevation > 0 || cart.isAirborne));
     for (const cart of elevatedCarts) drawCartOnItsBoard(cart);
+
+    // 12b.1 Escolta Act V directional pointer toward the King (hidden from attackers until discovered!)
+    if (escort && phase !== 'title' && escort.act === 5 && escort.king?.alive && !player.isDead) {
+      const kingPlayer = (players ?? [player]).find((pl) => pl.id === escort.king?.playerId && !pl.isDead);
+      const canPointToKing =
+        kingPlayer &&
+        kingPlayer.id !== player.id &&
+        (kingPlayer.team === player.team || Boolean(escort.kingDiscovered));
+      if (canPointToKing && kingPlayer) {
+        drawEscortKingPointer2D(ctx, player, kingPlayer, kingPlayer.team === player.team, animTimeMs);
+      }
+    }
 
     // 12b.2 Overhead stone arch lintel caps for blasted-open room doors so players pass cleanly under the arch
     if (roomDoors && roomDoors.size > 0) {

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { User as FirebaseUser } from 'firebase/auth';
-import { CharacterId, CharacterSkinId, CtfClassId, CtfMapLayoutId, GameModeId, QualityLevel } from '../game/types';
+import { CharacterId, CharacterSkinId, CtfClassId, CtfMapLayoutId, EscortTeamId, GameModeId, QualityLevel } from '../game/types';
 import { CHARACTER_ORDER, CHARACTER_ROSTER, getCharacterDef } from '../game/characters';
 import { CHARACTER_SKINS, CHARACTER_SKIN_ORDER, getSkinDef } from '../game/skins';
 import {
@@ -43,6 +43,8 @@ interface TitleScreenProps {
   ctfClassId: CtfClassId;
   ctfMapId: CtfMapLayoutId;
   ctfTargetCaptures: number;
+  escortPlayerTeam: EscortTeamId;
+  onSelectEscortTeam: (team: EscortTeamId) => void;
   onSelectQuality: (q: QualityLevel) => void;
   onSelectMode: (mode: GameModeId) => void;
   onSelectCharacter: (charId: CharacterId) => void;
@@ -83,6 +85,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   ctfClassId,
   ctfMapId,
   ctfTargetCaptures,
+  escortPlayerTeam,
+  onSelectEscortTeam,
   onSelectQuality,
   onSelectMode,
   onSelectCharacter,
@@ -295,8 +299,95 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 </div>
               )}
 
-              {/* Map & Biome Selector across arena modes (FFA, 2v2, Survival); Co-op strictly follows Adventure progression */}
-              {selectedMode !== 'roguelike' && selectedMode !== 'coop' && (
+              {/* ESCOLTA 4v4 Team Selector + Tactical Class Picker */}
+              {selectedMode === 'escort4v4' && (
+                <div className="pt-2.5 border-t border-[#243150] flex flex-col gap-2" role="group" aria-label="Configuración Escolta 4v4">
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="font-bold uppercase tracking-wider text-slate-300">
+                        Elegí tu bando (4 vs 4 con bots tácticos)
+                      </span>
+                      <span className="font-mono-tabular text-amber-300 font-bold">
+                        5 ACTOS · EL REY
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5" role="radiogroup" aria-label="Bando en Escolta">
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={escortPlayerTeam === 'alpha'}
+                        onClick={() => onSelectEscortTeam('alpha')}
+                        className={`p-2 rounded-lg border text-left transition cursor-pointer ${
+                          escortPlayerTeam === 'alpha'
+                            ? 'bg-sky-950/55 border-sky-400 text-sky-100'
+                            : 'bg-[#0b101d] border-[#243150] text-slate-400 hover:border-slate-600'
+                        }`}
+                      >
+                        <div className="text-[11px] font-bold text-sky-300">Escolta · Azul</div>
+                        <div className="text-[9.5px] text-slate-300 leading-tight">
+                          Protegé la caravana, abrí barricadas y activá el puesto.
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={escortPlayerTeam === 'beta'}
+                        onClick={() => onSelectEscortTeam('beta')}
+                        className={`p-2 rounded-lg border text-left transition cursor-pointer ${
+                          escortPlayerTeam === 'beta'
+                            ? 'bg-rose-950/55 border-rose-400 text-rose-100'
+                            : 'bg-[#0b101d] border-[#243150] text-slate-400 hover:border-slate-600'
+                        }`}
+                      >
+                        <div className="text-[11px] font-bold text-rose-300">Defensor · Rojo</div>
+                        <div className="text-[9.5px] text-slate-300 leading-tight">
+                          Emboscá, frená la vía, infiltráte atrás y destruí la caravana.
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <span className="font-bold uppercase tracking-wider text-slate-300">
+                      Clase Bomberman ({selectedCtfClass.name})
+                    </span>
+                    <span className="font-mono-tabular font-bold" style={{ color: selectedCtfClass.accentColor }}>
+                      {selectedCtfClass.role}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-5 gap-1.5" role="radiogroup" aria-label="Clase táctica Escolta">
+                    {CTF_CLASS_ORDER.map((cid) => {
+                      const cls = CTF_CLASSES[cid];
+                      const active = ctfClassId === cid;
+                      return (
+                        <button
+                          key={cid}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => onSelectCtfClass(cid)}
+                          className={`p-2 rounded-lg border text-left transition cursor-pointer flex flex-col gap-0.5 ${
+                            active
+                              ? 'bg-slate-900 text-slate-100 shadow-sm'
+                              : 'bg-[#0b101d] border-[#243150] text-slate-400 hover:border-slate-600'
+                          }`}
+                          style={active ? { borderColor: cls.accentColor } : undefined}
+                        >
+                          <div className="text-[10.5px] font-bold tracking-wide truncate" style={{ color: active ? cls.accentColor : undefined }}>
+                            {cls.name}
+                          </div>
+                          <div className="text-[9px] text-emerald-300 leading-tight">{cls.pros}</div>
+                          <div className="text-[9px] text-rose-300/90 leading-tight">{cls.cons}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Map & Biome Selector across arena modes (FFA, 2v2, Survival); Co-op & Escolta use bespoke boards */}
+              {selectedMode !== 'roguelike' && selectedMode !== 'coop' && selectedMode !== 'escort4v4' && (
                 <div className="pt-2.5 border-t border-[#243150] flex flex-col gap-1.5" role="group" aria-label="Mapa y bioma">
                   {selectedMode !== 'ctf4v4' ? (
                     <>
@@ -474,7 +565,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 </div>
               )}
 
-              {selectedMode !== 'ctf4v4' ? (
+              {selectedMode !== 'ctf4v4' && selectedMode !== 'escort4v4' ? (
               <div className="pt-2.5 border-t border-[#243150] flex flex-col gap-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-slate-300">

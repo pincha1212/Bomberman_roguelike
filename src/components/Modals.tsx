@@ -130,17 +130,20 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
     summary.sessionKind === 'custom_map' || summary.sessionKind === 'editor_test';
   const isBattleRoyale = summary.gameMode === 'battleroyale';
   const isCtf = summary.gameMode === 'ctf4v4';
+  const isEscort = summary.gameMode === 'escort4v4';
   const brRank = summary.placement ?? summary.standings?.find((s) => s.id === 'p1')?.rank ?? 1;
   const brTotal = summary.totalPlayers ?? summary.standings?.length ?? 8;
   const headerEyebrow = isBattleRoyale
     ? 'BATTLE ROYALE'
     : isCtf
       ? 'CAPTURA LA BANDERA 4V4'
-      : summary.sessionKind === 'editor_test'
-        ? 'PRUEBA DEL EDITOR'
-        : summary.sessionKind === 'custom_map'
-          ? 'MAPA PERSONALIZADO'
-          : 'PARTIDA FINALIZADA';
+      : isEscort
+        ? 'ESCOLTA 4V4 · 5 ACTOS'
+        : summary.sessionKind === 'editor_test'
+          ? 'PRUEBA DEL EDITOR'
+          : summary.sessionKind === 'custom_map'
+            ? 'MAPA PERSONALIZADO'
+            : 'PARTIDA FINALIZADA';
   const headline = isBattleRoyale
     ? summary.victory || brRank === 1
       ? '¡VICTORIA ROYALE!'
@@ -151,15 +154,23 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
         : summary.ctfCaptures && summary.ctfCaptures.alpha === summary.ctfCaptures.beta
           ? '¡EMPATE!'
           : 'VICTORIA EQUIPO ROJO'
-      : isCustomOrTest
+      : isEscort
         ? summary.victory
-          ? summary.sessionKind === 'editor_test'
-            ? '¡PRUEBA COMPLETADA!'
-            : '¡MAPA COMPLETADO!'
-          : 'PARTIDA FINALIZADA'
-        : summary.victory
-          ? '¡VICTORIA!'
-          : 'FIN DE PARTIDA';
+          ? summary.escortPlayerTeam === 'beta'
+            ? '¡VICTORIA DE LOS DEFENSORES!'
+            : '¡VICTORIA DE LOS ESCOLTAS!'
+          : summary.escortPlayerTeam === 'beta'
+            ? 'DERROTA DE LOS DEFENSORES'
+            : 'DERROTA DE LOS ESCOLTAS'
+        : isCustomOrTest
+          ? summary.victory
+            ? summary.sessionKind === 'editor_test'
+              ? '¡PRUEBA COMPLETADA!'
+              : '¡MAPA COMPLETADO!'
+            : 'PARTIDA FINALIZADA'
+          : summary.victory
+            ? '¡VICTORIA!'
+            : 'FIN DE PARTIDA';
 
   const formatMsShort = (ms?: number): string => {
     if (typeof ms !== 'number' || !Number.isFinite(ms)) return summary.runTimeFormatted;
@@ -283,11 +294,41 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           </div>
         )}
 
+        {/* Escolta 4v4 Summary Banner */}
+        {isEscort && (
+          <div className="pt-2.5 border-t border-[#243150] flex items-center justify-around rounded-xl bg-[#0b101d] border px-3 py-2 font-mono-tabular">
+            <div className="text-center">
+              <div className="text-[10px] font-bold text-slate-400">ACTO</div>
+              <div className="text-lg font-extrabold text-amber-300">
+                {summary.escortActReached ?? summary.level}/5
+              </div>
+            </div>
+            <div className="text-center">
+              <div className="text-[10px] font-bold text-slate-400">TU BANDO</div>
+              <div
+                className={`text-sm font-extrabold ${
+                  summary.escortPlayerTeam === 'beta' ? 'text-rose-300' : 'text-sky-300'
+                }`}
+              >
+                {summary.escortPlayerTeam === 'beta' ? 'DEFENSOR' : 'ESCOLTA'}
+              </div>
+            </div>
+            {summary.escortKingName && (
+              <div className="text-center">
+                <div className="text-[10px] font-bold text-amber-300">♛ EL REY</div>
+                <div className="text-xs font-extrabold text-slate-100 truncate max-w-[130px]">
+                  {summary.escortKingName}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Standings / Squad Summary Table for other multi-player modes */}
         {!isBattleRoyale && summary.standings && summary.standings.length > 1 && (
           <div className="pt-3 border-t border-[#243150] flex flex-col gap-2">
             <div className="text-[10px] font-bold tracking-wider uppercase text-slate-400">
-              {summary.gameMode === 'ffa' || summary.gameMode === 'teams2v2' || isCtf
+              {summary.gameMode === 'ffa' || summary.gameMode === 'teams2v2' || isCtf || isEscort
                 ? 'Clasificación de la Partida'
                 : 'Resumen del Escuadrón'}
             </div>
@@ -299,13 +340,16 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="font-bold text-amber-400 w-4">#{st.rank}</span>
                       <CharacterAvatar characterId={st.characterId} className="w-6 h-6 shrink-0" />
-                      <span className="font-bold text-slate-100 truncate">{st.name}</span>
-                      {(summary.gameMode === 'teams2v2' || isCtf) && st.team !== 'none' && (
+                      <span className="font-bold text-slate-100 truncate">
+                        {isEscort && st.isKing ? '♛ ' : ''}
+                        {st.name}
+                      </span>
+                      {(summary.gameMode === 'teams2v2' || isCtf || isEscort) && st.team !== 'none' && (
                         <span className="text-[9px] font-bold px-1.5 py-0.5 rounded shrink-0" style={{ color: teamMeta.color, backgroundColor: teamMeta.bg }}>
                           {teamMeta.label}
                         </span>
                       )}
-                      {isCtf && st.ctfClassId && (
+                      {(isCtf || isEscort) && st.ctfClassId && (
                         <span className="hidden sm:inline text-[9px] text-slate-400 shrink-0">
                           {getCtfClassDef(st.ctfClassId).shortLabel}
                         </span>
@@ -315,6 +359,11 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                       {isCtf && (
                         <span className="text-cyan-300 font-bold" title="Capturas / Recuperaciones">
                           {st.ctfCaptures ?? 0}⚑
+                        </span>
+                      )}
+                      {isEscort && typeof st.escortWarScore === 'number' && (
+                        <span className="text-amber-200 font-bold" title="Puntos de Guerra">
+                          G{st.escortWarScore}
                         </span>
                       )}
                       <span>{st.kills} bajas</span>
@@ -331,18 +380,20 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
         <div className="grid grid-cols-3 gap-2 font-mono-tabular">
           <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
             <div className="text-[10px] text-slate-400">
-              {isBattleRoyale ? 'PUESTO' : isCtf ? 'CAPTURAS' : isCustomOrTest ? 'MAPA' : summary.gameMode === 'survival' ? 'OLEADA' : 'NIVEL'}
+              {isBattleRoyale ? 'PUESTO' : isCtf ? 'CAPTURAS' : isEscort ? 'ACTO' : isCustomOrTest ? 'MAPA' : summary.gameMode === 'survival' ? 'OLEADA' : 'NIVEL'}
             </div>
             <div className="text-sm font-bold text-sky-300 truncate px-1">
               {isBattleRoyale
                 ? `#${brRank}/${brTotal}`
                 : isCtf && summary.ctfCaptures
                   ? `${summary.ctfCaptures.alpha}-${summary.ctfCaptures.beta}`
-                  : isCustomOrTest
-                    ? summary.mapLabel || 'CUSTOM'
-                    : summary.gameMode === 'survival'
-                      ? (summary.wave ?? 1)
-                      : summary.level}
+                  : isEscort
+                    ? `${summary.escortActReached ?? summary.level}/5`
+                    : isCustomOrTest
+                      ? summary.mapLabel || 'CUSTOM'
+                      : summary.gameMode === 'survival'
+                        ? (summary.wave ?? 1)
+                        : summary.level}
             </div>
           </div>
           <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">

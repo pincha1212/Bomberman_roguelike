@@ -4,7 +4,7 @@ import { GameSimulation, ToastNotice } from './engine/GameSimulation';
 import { audioController } from './engine/audioController';
 import { loginWithGoogle, subscribeToAuth } from './firebase/authService';
 import { RunSubmissionPayload, submitRunToLeaderboard } from './firebase/leaderboardService';
-import { CharacterId, CharacterSkinId, CtfClassId, CtfMapLayoutId, GameModeId, GameSummary, HudSnapshot, QualityLevel } from './game/types';
+import { CharacterId, CharacterSkinId, CtfClassId, CtfMapLayoutId, EscortTeamId, GameModeId, GameSummary, HudSnapshot, QualityLevel } from './game/types';
 import { CTF_DEFAULT_TARGET_CAPTURES, CTF_MAP_LAYOUTS } from './game/ctf';
 import { getSavedSkinForCharacter } from './game/skins';
 import { GameOverModal, PauseModal } from './components/Modals';
@@ -80,6 +80,7 @@ export const App: React.FC = () => {
   const [ctfClassId, setCtfClassId] = useState<CtfClassId>('tactician');
   const [ctfMapId, setCtfMapId] = useState<CtfMapLayoutId>('auto');
   const [ctfTargetCaptures, setCtfTargetCaptures] = useState<number>(CTF_DEFAULT_TARGET_CAPTURES);
+  const [escortPlayerTeam, setEscortPlayerTeam] = useState<EscortTeamId>('alpha');
 
   const [gameSummary, setGameSummary] = useState<GameSummary | null>(null);
   const [lastFinishedPayload, setLastFinishedPayload] = useState<RunSubmissionPayload | null>(null);
@@ -265,8 +266,9 @@ export const App: React.FC = () => {
       return;
     }
     const isArenaMode = selectedMode !== 'roguelike' && selectedMode !== 'coop';
+    const isFixedBoardMode = selectedMode === 'ctf4v4' || selectedMode === 'escort4v4';
     const savedCustom =
-      isArenaMode && selectedMode !== 'ctf4v4' && arenaSelection.presetId === 'saved_custom'
+      isArenaMode && !isFixedBoardMode && arenaSelection.presetId === 'saved_custom'
         ? getSavedArenaCustomMap() ?? undefined
         : undefined;
     simRef.current?.startNewGame({
@@ -276,12 +278,13 @@ export const App: React.FC = () => {
       localP2: localP2Enabled,
       localP2CharacterId: localP2Character,
       ruleset: matchRuleset,
-      arenaPresetId: isArenaMode && selectedMode !== 'ctf4v4' ? arenaSelection.presetId : 'auto',
-      arenaBiomeChoice: isArenaMode ? arenaSelection.biomeChoice : 'auto',
+      arenaPresetId: isArenaMode && !isFixedBoardMode ? arenaSelection.presetId : 'auto',
+      arenaBiomeChoice: isArenaMode && selectedMode !== 'escort4v4' ? arenaSelection.biomeChoice : 'auto',
       customMap: savedCustom,
       ctfClassId,
       ctfMapId,
       ctfTargetCaptures,
+      escortPlayerTeam,
     });
   };
 
@@ -354,6 +357,11 @@ export const App: React.FC = () => {
           ctfClassId={ctfClassId}
           ctfMapId={ctfMapId}
           ctfTargetCaptures={ctfTargetCaptures}
+          escortPlayerTeam={escortPlayerTeam}
+          onSelectEscortTeam={(team) => {
+            setEscortPlayerTeam(team);
+            simRef.current?.setMatchConfig({ escortPlayerTeam: team });
+          }}
           onSelectQuality={(q: QualityLevel) => simRef.current?.setQuality(q)}
           onSelectMode={(mode) => {
             setSelectedMode(mode);
@@ -408,8 +416,9 @@ export const App: React.FC = () => {
             }
             setGameSummary(null);
             setSelectedStartLevel(1);
+            const isFixedBoardMode = selectedMode === 'ctf4v4' || selectedMode === 'escort4v4';
             const savedCustom =
-              selectedMode !== 'battleroyale' && selectedMode !== 'ctf4v4' && arenaSelection.presetId === 'saved_custom'
+              selectedMode !== 'battleroyale' && !isFixedBoardMode && arenaSelection.presetId === 'saved_custom'
                 ? getSavedArenaCustomMap() ?? undefined
                 : undefined;
             lastLaunchRef.current = savedCustom
@@ -427,12 +436,13 @@ export const App: React.FC = () => {
               localP2: localP2Enabled,
               localP2CharacterId: localP2Character,
               ruleset: matchRuleset,
-              arenaPresetId: selectedMode === 'ctf4v4' ? 'auto' : arenaSelection.presetId,
-              arenaBiomeChoice: arenaSelection.biomeChoice,
+              arenaPresetId: isFixedBoardMode ? 'auto' : arenaSelection.presetId,
+              arenaBiomeChoice: selectedMode === 'escort4v4' ? 'auto' : arenaSelection.biomeChoice,
               customMap: savedCustom,
               ctfClassId,
               ctfMapId,
               ctfTargetCaptures,
+              escortPlayerTeam,
             });
           }}
           onResumeSavedGame={() => {

@@ -117,7 +117,7 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
           <CharacterAvatar characterId={hud.characterId} className="w-8 h-8 sm:w-9 sm:h-9 shrink-0" />
           <div className="flex flex-col gap-0.5 min-w-0">
             <div className="flex items-center gap-1">
-              {hud.gameMode === 'ctf4v4' ? (
+              {hud.gameMode === 'ctf4v4' || (hud.gameMode === 'escort4v4' && !hud.escort?.king?.isLocalPlayer) ? (
                 <div className="flex items-center gap-1" aria-label="Reaparición infinita">
                   <HeartIcon filled={hud.health > 0} className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                   <span className="font-mono-tabular text-[11px] font-extrabold text-rose-300 leading-none">∞</span>
@@ -229,6 +229,107 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
                       ? hud.ctf.flags.beta.carrierName ?? 'Robada'
                       : `Caída ${hud.ctf.flags.beta.autoReturnSec}s`}
                 </span>
+              </div>
+            </>
+          ) : hud.gameMode === 'escort4v4' && hud.escort ? (
+            <>
+              <div className="flex items-center gap-1.5 font-mono-tabular text-[10px] font-bold leading-none whitespace-nowrap">
+                {(['I', 'II', 'III', 'IV', 'V'] as const).map((roman, i) => {
+                  const num = i + 1;
+                  const active = hud.escort?.act === num;
+                  const done = (hud.escort?.act ?? 1) > num;
+                  return (
+                    <span
+                      key={roman}
+                      className={
+                        active
+                          ? 'text-amber-300 font-extrabold underline underline-offset-2'
+                          : done
+                            ? 'text-emerald-400/90'
+                            : 'text-slate-500'
+                      }
+                    >
+                      {roman}
+                    </span>
+                  );
+                })}
+                <span className="text-slate-600">·</span>
+                <span className="text-slate-100 uppercase tracking-wide">{hud.escort.actTitle}</span>
+                <span className="text-amber-300">
+                  {Math.floor(hud.escort.actTimeLeftSec / 60)}:
+                  {String(hud.escort.actTimeLeftSec % 60).padStart(2, '0')}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 font-mono-tabular text-[9px] text-slate-300 mt-0.5 leading-none whitespace-nowrap">
+                {hud.escort.act <= 3 && hud.escort.caravan ? (
+                  <>
+                    <span className="text-sky-300 font-bold">Caravana</span>
+                    <span className="text-slate-600">·</span>
+                    <span className="text-amber-200">{hud.escort.caravan.progressPct}%</span>
+                    <span className="text-slate-600">·</span>
+                    <span
+                      className={
+                        hud.escort.caravan.blockedByBlock || hud.escort.caravan.stalled
+                          ? 'text-orange-300 font-bold'
+                          : 'text-slate-200'
+                      }
+                    >
+                      {hud.escort.caravan.statusLabel}
+                    </span>
+                    {hud.escort.checkpointSwitch && (
+                      <>
+                        <span className="text-slate-600">·</span>
+                        <span
+                          className={
+                            hud.escort.checkpointSwitch.status === 'active'
+                              ? 'text-emerald-300 font-bold'
+                              : hud.escort.checkpointSwitch.status === 'activating'
+                                ? 'text-amber-300 font-bold'
+                                : 'text-rose-300 font-bold'
+                          }
+                        >
+                          {hud.escort.checkpointSwitch.status === 'active'
+                            ? 'Vías abiertas'
+                            : hud.escort.checkpointSwitch.status === 'activating'
+                              ? `Puesto ${hud.escort.checkpointSwitch.progressPct}%`
+                              : 'Puesto cerrado'}
+                        </span>
+                      </>
+                    )}
+                  </>
+                ) : hud.escort.act === 4 && hud.escort.act4Scores ? (
+                  <>
+                    <span className="text-sky-300 font-bold">AZUL {hud.escort.act4Scores.alpha}</span>
+                    <span className="text-slate-500">vs</span>
+                    <span className="text-rose-300 font-bold">{hud.escort.act4Scores.beta} ROJO</span>
+                    <span className="text-slate-600">·</span>
+                    <span className="text-amber-300">Duelo por la corona</span>
+                  </>
+                ) : hud.escort.act === 5 && hud.escort.king ? (
+                  <>
+                    <span className="text-amber-300 font-bold">
+                      ♛ {hud.escort.king.playerName}
+                    </span>
+                    <span className={hud.escort.king.team === 'alpha' ? 'text-sky-300' : 'text-rose-300'}>
+                      ({hud.escort.king.team === 'alpha' ? 'Azul' : 'Rojo'})
+                    </span>
+                    <span className="text-slate-600">·</span>
+                    <span className="font-bold tracking-wider">
+                      {Array.from({ length: Math.max(1, hud.escort.king.maxHp) }, (_, idx) => (
+                        <span
+                          key={idx}
+                          className={idx < hud.escort!.king!.hp ? 'text-amber-300' : 'text-slate-600'}
+                        >
+                          ♥
+                        </span>
+                      ))}
+                    </span>
+                    <span className="text-slate-600">·</span>
+                    <span className="text-rose-300">Sin reaparición</span>
+                  </>
+                ) : (
+                  <span>{hud.escort.actObjectiveLabel}</span>
+                )}
               </div>
             </>
           ) : hud.gameMode === 'teams2v2' ? (
@@ -425,16 +526,23 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
                 }`}
               >
                 <CharacterAvatar characterId={mp.characterId} className="w-5 h-5 shrink-0" />
-                <span className="font-bold text-slate-200 truncate max-w-[84px]">{mp.name}</span>
-                {(hud.gameMode === 'teams2v2' || hud.gameMode === 'ctf4v4') && (
+                <span className="font-bold text-slate-200 truncate max-w-[84px]">
+                  {hud.gameMode === 'escort4v4' && hud.escort?.king?.playerId === mp.id ? '♛ ' : ''}
+                  {mp.name}
+                </span>
+                {(hud.gameMode === 'teams2v2' || hud.gameMode === 'ctf4v4' || hud.gameMode === 'escort4v4') && (
                   <span className="text-[9px] font-bold px-1 rounded" style={{ color: teamMeta.color, backgroundColor: teamMeta.bg }}>
                     {teamMeta.label}
                   </span>
                 )}
                 <span className="text-amber-300 font-bold">{mp.score}pts</span>
-                {hud.gameMode === 'ctf4v4' ? (
+                {hud.gameMode === 'ctf4v4' || hud.gameMode === 'escort4v4' ? (
                   <span className={mp.eliminated ? 'text-amber-300 font-bold' : 'text-emerald-300'}>
-                    {mp.eliminated ? 'REAP.' : '♥∞'}
+                    {hud.gameMode === 'escort4v4' && hud.escort?.king?.playerId === mp.id
+                      ? `♥${mp.health}/${mp.maxHealth}`
+                      : mp.eliminated
+                        ? 'REAP.'
+                        : '♥∞'}
                   </span>
                 ) : modeDef.usesDownedRevive ? (
                   <span className={mp.eliminated ? 'text-rose-400 font-extrabold' : mp.downed ? 'text-emerald-400 font-extrabold' : 'text-rose-300'}>
@@ -443,7 +551,7 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
                 ) : (
                   <span className="text-rose-300">♥{mp.lives}</span>
                 )}
-                {mp.eliminated && hud.gameMode !== 'ctf4v4' && <span className="text-rose-400 font-extrabold">OUT</span>}
+                {mp.eliminated && hud.gameMode !== 'ctf4v4' && hud.gameMode !== 'escort4v4' && <span className="text-rose-400 font-extrabold">OUT</span>}
               </div>
             );
           })}
@@ -585,6 +693,51 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
             </span>
             <span className="font-display text-2xl sm:text-3xl text-amber-300 mt-0.5">
               {(hud.ctf.respawnTimerMs / 1000).toFixed(1)}s
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Escolta 4v4 Act Transition Banner */}
+      {hud.escort && hud.escort.phase === 'act_transition' && (
+        <div
+          className="fixed inset-0 z-20 pointer-events-none flex flex-col items-center justify-center p-4"
+          aria-live="assertive"
+        >
+          <div className="px-6 py-4 rounded-2xl bg-[#0b101d]/94 border-2 border-amber-400/80 shadow-2xl flex flex-col items-center text-center max-w-[420px]">
+            <span className="font-mono-tabular text-[10px] font-bold tracking-[0.22em] uppercase text-amber-300">
+              ESCOLTA · GUERRA FERROVIARIA
+            </span>
+            <h3 className="font-display text-lg sm:text-xl text-slate-50 mt-1">
+              {hud.escort.transitionTitle || `ACTO ${hud.escort.act}`}
+            </h3>
+            {hud.escort.transitionSubtitle && (
+              <p className="text-xs text-slate-300 mt-1">{hud.escort.transitionSubtitle}</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Escolta 4v4 Respawn Countdown Banner */}
+      {hud.escort && hud.escort.phase === 'playing' && hud.escort.respawnTimerMs > 0 && (
+        <div
+          className="fixed inset-0 z-20 pointer-events-none flex flex-col items-center justify-center gap-1.5"
+          aria-live="assertive"
+        >
+          <div
+            className={`px-4 py-2 rounded-xl bg-[#11182c]/92 border-2 shadow-xl flex flex-col items-center ${
+              hud.escort.playerTeam === 'alpha' ? 'border-sky-400/75' : 'border-rose-400/75'
+            }`}
+          >
+            <span
+              className={`font-mono-tabular text-[10px] font-bold tracking-[0.18em] uppercase ${
+                hud.escort.playerTeam === 'alpha' ? 'text-sky-300' : 'text-rose-300'
+              }`}
+            >
+              REAPARECIENDO ({hud.escort.playerTeam === 'alpha' ? 'ESCOLTA' : 'DEFENSOR'})
+            </span>
+            <span className="font-display text-2xl sm:text-3xl text-amber-300 mt-0.5">
+              {(hud.escort.respawnTimerMs / 1000).toFixed(1)}s
             </span>
           </div>
         </div>
@@ -991,7 +1144,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
           </button>
         )}
 
-        {hud.gameMode === 'ctf4v4' && hud.equippedTrapKind && (() => {
+        {(hud.gameMode === 'ctf4v4' || hud.gameMode === 'escort4v4') && hud.equippedTrapKind && (() => {
           const trapMeta = getTrapMetaSafe(hud.equippedTrapKind);
           if (!trapMeta) return null;
           const charges = hud.equippedTrapCharges ?? 0;

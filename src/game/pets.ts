@@ -394,6 +394,18 @@ export function stepPetRecovery(pet: PetState, dtMs: number): { recovered: boole
   if (pet.abilityFlashMs > 0) {
     pet.abilityFlashMs = Math.max(0, pet.abilityFlashMs - dtMs);
   }
+  if ((pet.reclaimCooldownMs ?? 0) > 0) {
+    pet.reclaimCooldownMs = Math.max(0, (pet.reclaimCooldownMs ?? 0) - dtMs);
+    if (pet.reclaimCooldownMs === 0) {
+      pet.formerOwnerId = null;
+    }
+  }
+  if ((pet.emoteTimerMs ?? 0) > 0) {
+    pet.emoteTimerMs = Math.max(0, (pet.emoteTimerMs ?? 0) - dtMs);
+    if (pet.emoteTimerMs === 0) {
+      pet.emote = null;
+    }
+  }
 
   if (pet.status !== 'injured') {
     return { recovered: false };
@@ -404,9 +416,34 @@ export function stepPetRecovery(pet: PetState, dtMs: number): { recovered: boole
     pet.status = 'healthy';
     pet.mounted = true;
     pet.recoveryTimerMs = 0;
+    pet.emote = 'happy';
+    pet.emoteTimerMs = 1100;
     return { recovered: true };
   }
   return { recovered: false };
+}
+
+export function createFreeMountFromPet(
+  pet: PetState,
+  x: number,
+  y: number,
+  formerOwnerId?: string | null
+): PetState {
+  return {
+    ...pet,
+    x,
+    y,
+    mounted: false,
+    isMoving: false,
+    dangerAlert: false,
+    fleeing: false,
+    isFreeRoaming: true,
+    wasClaimedBefore: true,
+    formerOwnerId: formerOwnerId ?? null,
+    reclaimCooldownMs: formerOwnerId ? 1700 : 0,
+    emote: 'free',
+    emoteTimerMs: 1400,
+  };
 }
 
 export function togglePetMountedStance(pet: PetState): { toggled: boolean; mounted: boolean } {

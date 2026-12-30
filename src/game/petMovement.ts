@@ -203,6 +203,7 @@ export interface StepPetFollowParams {
   dtSec: number;
   lastOwnerTile?: GridPoint | null;
   solidPropKeys?: ReadonlySet<string>;
+  dangerTiles?: ReadonlySet<string>;
 }
 
 export interface StepPetFollowResult {
@@ -219,13 +220,13 @@ export interface StepPetFollowResult {
  * and destructible blocks via the shared collision resolver in rules.ts.
  */
 export function stepPetFollowMovement(params: StepPetFollowParams): StepPetFollowResult {
-  const { pet, tiles, ownerX, ownerY, ownerWidth, ownerHeight, ownerDir, dtSec, lastOwnerTile, solidPropKeys } = params;
+  const { pet, tiles, ownerX, ownerY, ownerWidth, ownerHeight, ownerDir, dtSec, lastOwnerTile, solidPropKeys, dangerTiles } = params;
   const centerOffset = (TILE_SIZE - PET_BODY_SIZE) / 2;
   const collisionOpts = { canFly: false, bombs: [], insetPx: 2, solidPropKeys };
 
   const ownerGx = Math.floor((ownerX + ownerWidth / 2) / TILE_SIZE);
   const ownerGy = Math.floor((ownerY + ownerHeight / 2) / TILE_SIZE);
-  const targetTile = findPetRearTile({
+  let targetTile = findPetRearTile({
     tiles,
     ownerGx,
     ownerGy,
@@ -233,6 +234,28 @@ export function stepPetFollowMovement(params: StepPetFollowParams): StepPetFollo
     lastWalkableTile: lastOwnerTile,
     solidPropKeys,
   });
+
+  if (dangerTiles && dangerTiles.size > 0) {
+    const rearKey = `${targetTile.x},${targetTile.y}`;
+    const curGx = Math.floor((pet.x + PET_BODY_SIZE / 2) / TILE_SIZE);
+    const curGy = Math.floor((pet.y + PET_BODY_SIZE / 2) / TILE_SIZE);
+    const curKey = `${curGx},${curGy}`;
+    if (dangerTiles.has(rearKey) || dangerTiles.has(curKey)) {
+      const safeCompanionTile = findSafeCompanionTileAroundOwner({
+        tiles,
+        ownerGx,
+        ownerGy,
+        ownerDir,
+        petGx: curGx,
+        petGy: curGy,
+        dangerTiles,
+        solidPropKeys,
+      });
+      if (safeCompanionTile) {
+        targetTile = safeCompanionTile;
+      }
+    }
+  }
 
   const targetPx = targetTile.x * TILE_SIZE + centerOffset;
   const targetPy = targetTile.y * TILE_SIZE + centerOffset;
@@ -384,4 +407,366 @@ export function stepPetFollowMovement(params: StepPetFollowParams): StepPetFollo
     axis: moveRes.moved ? movedAxis : null,
     snappedFromWall,
   };
+}
+
+function findSafeCompanionTileAroundOwner(params: {
+  tiles: TileType[][];
+  ownerGx: number;
+  ownerGy: number;
+  ownerDir: Direction;
+  petGx: number;
+  petGy: number;
+  dangerTiles: ReadonlySet<string>;
+  solidPropKeys?: ReadonlySet<string>;
+}): GridPoint | null {
+  const { tiles, ownerGx, ownerGy, ownerDir, petGx, petGy, dangerTiles, solidPropKeys } = params;
+  const candidates: GridPoint[] = [
+    getTileBehind(ownerGx, ownerGy, ownerDir),
+    ...(ownerDir === 'up' || ownerDir === 'down'
+      ? [
+          { x: ownerGx - 1, y: ownerGy },
+          { x: ownerGx + 1, y: ownerGy },
+        ]
+      : [
+          { x: ownerGx, y: ownerGy - 1 },
+          { x: ownerGx, y: ownerGy + 1 },
+        ]),
+    { x: ownerGx + DIR_DELTAS[ownerDir].x, y: ownerGy + DIR_DELTAS[ownerDir].y },
+    { x: ownerGx, y: ownerGy },
+  ];
+
+  for (const c of candidates) {
+    if (isPetTileWalkable(tiles, c.x, c.y, solidPropKeys) && !dangerTiles.has(`${c.x},${c.y}`)) {
+      return c;
+    }
+  }
+
+  // Fallback BFS from the pet's current tile to find the closest safe walkable tile within 4 steps
+  return findNearestSafeMountTile(tiles, petGx, petGy, dangerTiles, solidPropKeys, undefined, 4);
+}
+
+export function findNearestSafeMountTile(
+  tiles: TileType[][],
+  startGx: number,
+  startGy: number,
+  dangerTiles: ReadonlySet<string>,
+  solidPropKeys?: ReadonlySet<string>,
+  blockedTileKeys?: ReadonlySet<string>,
+  maxRadius = 5
+): GridPoint | null {
+  const startKey = `${startGx},${startGy}`;
+  if (
+    isPetTileWalkable(tiles, startGx, startGy, solidPropKeys) &&
+    !dangerTiles.has(startKey) &&
+    !blockedTileKeys?.has(startKey)
+  ) {
+    return { x: startGx, y: startGy };
+  }
+
+  const seen = new Set<string>([startKey]);
+  const queue: Array<{ x: number; y: number; dist: number }> = [{ x: startGx, y: startGy, dist: 0 }];
+  const dirs = CARDINAL_DIRS_BY_AXIS.x;
+  let head = 0;
+
+  while (head < queue.length) {
+    const cur = queue[head++];
+    if (cur.dist >= maxRadius) continue;
+    for (const d of dirs) {
+      const nx = cur.x + d.x;
+      const ny = cur.y + d.y;
+      const nKey = `${nx},${ny}`;
+      if (seen.has(nKey)) continue;
+      seen.add(nKey);
+      if (!isPetTileWalkable(tiles, nx, ny, solidPropKeys)) continue;
+      if (blockedTileKeys?.has(nKey)) continue;
+      if (!dangerTiles.has(nKey)) {
+        return { x: nx, y: ny };
+      }
+      queue.push({ x: nx, y: ny, dist: cur.dist + 1 });
+    }
+  }
+
+  return null;
+}
+
+interface FreeRoamState {
+  targetTile: GridPoint | null;
+  pauseMs: number;
+  lookMs: number;
+  stepCounter: number;
+}
+
+const FREE_ROAM_MEMORY = new WeakMap<PetState, FreeRoamState>();
+const ROAM_DIRECTIONS: readonly Direction[] = ['down', 'left', 'up', 'right'];
+
+function hashRoamStep(mount: PetState, stepCounter: number): number {
+  let h = (stepCounter + 17) * 2654435761;
+  for (let i = 0; i < mount.variant.length; i++) {
+    h ^= mount.variant.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function pickRoamTargetTile(
+  mount: PetState,
+  tiles: TileType[][],
+  curGx: number,
+  curGy: number,
+  stepCounter: number,
+  solidPropKeys?: ReadonlySet<string>,
+  dangerTiles?: ReadonlySet<string>,
+  blockedTileKeys?: ReadonlySet<string>
+): GridPoint | null {
+  const height = tiles.length;
+  const width = tiles[0]?.length ?? 0;
+  if (width === 0 || height === 0) return null;
+
+  const h = hashRoamStep(mount, stepCounter);
+  const candidates: GridPoint[] = [];
+  for (let dy = -3; dy <= 3; dy++) {
+    for (let dx = -3; dx <= 3; dx++) {
+      const dist = Math.abs(dx) + Math.abs(dy);
+      if (dist < 1 || dist > 4) continue;
+      const gx = curGx + dx;
+      const gy = curGy + dy;
+      const key = `${gx},${gy}`;
+      if (!isPetTileWalkable(tiles, gx, gy, solidPropKeys)) continue;
+      if (dangerTiles?.has(key) || blockedTileKeys?.has(key)) continue;
+      if (!findPetNextPathTile(tiles, curGx, curGy, gx, gy, 'x', solidPropKeys)) continue;
+      candidates.push({ x: gx, y: gy });
+    }
+  }
+  if (candidates.length === 0) return null;
+  return candidates[h % candidates.length];
+}
+
+export interface StepFreeMountParams {
+  mount: PetState;
+  tiles: TileType[][];
+  dtSec: number;
+  solidPropKeys?: ReadonlySet<string>;
+  dangerTiles?: ReadonlySet<string>;
+  blockedTileKeys?: ReadonlySet<string>;
+}
+
+/**
+ * Animates loose/released mounts with living free-roaming behavior: dodging nearby bombs,
+ * gently exploring nearby walkable tiles in cardinal steps, and pausing to look around curiously.
+ */
+export function stepFreeMountMovement(params: StepFreeMountParams): { moved: boolean; dodgingDanger: boolean } {
+  const { mount, tiles, dtSec, solidPropKeys, dangerTiles, blockedTileKeys } = params;
+  const safeDt = Math.max(0, dtSec);
+  const dtMs = safeDt * 1000;
+  const centerOffset = (TILE_SIZE - PET_BODY_SIZE) / 2;
+
+  let mem = FREE_ROAM_MEMORY.get(mount);
+  if (!mem) {
+    const initSeed = hashRoamStep(mount, 1);
+    mem = {
+      targetTile: null,
+      pauseMs: 650 + (initSeed % 1100),
+      lookMs: 900 + (initSeed % 1200),
+      stepCounter: 0,
+    };
+    FREE_ROAM_MEMORY.set(mount, mem);
+  }
+
+  const curGx = Math.floor((mount.x + PET_BODY_SIZE / 2) / TILE_SIZE);
+  const curGy = Math.floor((mount.y + PET_BODY_SIZE / 2) / TILE_SIZE);
+  const curKey = `${curGx},${curGy}`;
+  const inDanger = Boolean(dangerTiles?.has(curKey));
+  mount.dangerAlert = inDanger;
+
+  if (inDanger && dangerTiles) {
+    const safeTile = findNearestSafeMountTile(tiles, curGx, curGy, dangerTiles, solidPropKeys, blockedTileKeys, 5);
+    if (safeTile && (safeTile.x !== curGx || safeTile.y !== curGy)) {
+      mem.targetTile = safeTile;
+      mem.pauseMs = 0;
+    }
+  } else if (!mount.isFreeRoaming) {
+    // Non-roaming stable mounts stay calm inside their stall unless threatened by a nearby bomb
+    mount.isMoving = false;
+    mem.lookMs -= dtMs;
+    if (mem.lookMs <= 0) {
+      mem.stepCounter += 1;
+      const h = hashRoamStep(mount, mem.stepCounter);
+      mount.dir = ROAM_DIRECTIONS[h % ROAM_DIRECTIONS.length];
+      mem.lookMs = 1500 + (h % 2100);
+      if (!mount.emote && h % 7 === 0) {
+        mount.emote = 'curious';
+        mount.emoteTimerMs = 1100;
+      }
+    }
+    return { moved: false, dodgingDanger: false };
+  }
+
+  if (!mem.targetTile) {
+    mem.pauseMs -= dtMs;
+    mount.isMoving = false;
+    mem.lookMs -= dtMs;
+    if (mem.lookMs <= 0) {
+      mem.stepCounter += 1;
+      const h = hashRoamStep(mount, mem.stepCounter);
+      mount.dir = ROAM_DIRECTIONS[h % ROAM_DIRECTIONS.length];
+      mem.lookMs = 1100 + (h % 1400);
+      if (!mount.emote && h % 6 === 0) {
+        mount.emote = 'curious';
+        mount.emoteTimerMs = 1100;
+      }
+    }
+    if (mem.pauseMs <= 0) {
+      mem.stepCounter += 1;
+      mem.targetTile = pickRoamTargetTile(
+        mount,
+        tiles,
+        curGx,
+        curGy,
+        mem.stepCounter,
+        solidPropKeys,
+        dangerTiles,
+        blockedTileKeys
+      );
+      if (!mem.targetTile) {
+        mem.pauseMs = 1200;
+      }
+    }
+    if (!mem.targetTile) {
+      return { moved: false, dodgingDanger: false };
+    }
+  }
+
+  // Abort target if danger now threatens it (unless already fleeing into a safe tile)
+  const targetKey = `${mem.targetTile.x},${mem.targetTile.y}`;
+  if (!inDanger && (dangerTiles?.has(targetKey) || blockedTileKeys?.has(targetKey))) {
+    mem.targetTile = null;
+    mem.pauseMs = 500;
+    mount.isMoving = false;
+    return { moved: false, dodgingDanger: false };
+  }
+
+  const targetPx = mem.targetTile.x * TILE_SIZE + centerOffset;
+  const targetPy = mem.targetTile.y * TILE_SIZE + centerOffset;
+  const dxToTarget = targetPx - mount.x;
+  const dyToTarget = targetPy - mount.y;
+
+  if (Math.hypot(dxToTarget, dyToTarget) <= 2.5) {
+    mount.x = targetPx;
+    mount.y = targetPy;
+    mount.isMoving = false;
+    mem.targetTile = null;
+    const h = hashRoamStep(mount, ++mem.stepCounter);
+    mem.pauseMs = inDanger ? 250 : 1200 + (h % 1800);
+    return { moved: false, dodgingDanger: inDanger };
+  }
+
+  let moveDx = 0;
+  let moveDy = 0;
+  let axisDelta = 0;
+  let facingDirOverride: Direction | null = null;
+
+  if (curGx === mem.targetTile.x && curGy === mem.targetTile.y) {
+    if (Math.abs(dxToTarget) >= Math.abs(dyToTarget)) {
+      moveDx = Math.sign(dxToTarget);
+      axisDelta = Math.abs(dxToTarget);
+    } else {
+      moveDy = Math.sign(dyToTarget);
+      axisDelta = Math.abs(dyToTarget);
+    }
+  } else {
+    const preferAxis: 'x' | 'y' = mount.dir === 'up' || mount.dir === 'down' ? 'y' : 'x';
+    const nextTile = findPetNextPathTile(
+      tiles,
+      curGx,
+      curGy,
+      mem.targetTile.x,
+      mem.targetTile.y,
+      preferAxis,
+      solidPropKeys
+    );
+    if (!nextTile) {
+      mem.targetTile = null;
+      mem.pauseMs = 900;
+      mount.isMoving = false;
+      return { moved: false, dodgingDanger: false };
+    }
+    const nextPx = nextTile.x * TILE_SIZE + centerOffset;
+    const nextPy = nextTile.y * TILE_SIZE + centerOffset;
+
+    if (nextTile.x !== curGx) {
+      const corridorDir: Direction = nextTile.x > curGx ? 'right' : 'left';
+      if (Math.abs(mount.y - nextPy) > 0.5) {
+        moveDy = Math.sign(nextPy - mount.y);
+        axisDelta = Math.abs(nextPy - mount.y);
+        if (axisDelta <= 6) facingDirOverride = corridorDir;
+      } else {
+        moveDx = Math.sign(nextPx - mount.x);
+        axisDelta = Math.abs(nextPx - mount.x);
+      }
+    } else {
+      const corridorDir: Direction = nextTile.y > curGy ? 'down' : 'up';
+      if (Math.abs(mount.x - nextPx) > 0.5) {
+        moveDx = Math.sign(nextPx - mount.x);
+        axisDelta = Math.abs(nextPx - mount.x);
+        if (axisDelta <= 6) facingDirOverride = corridorDir;
+      } else {
+        moveDy = Math.sign(nextPy - mount.y);
+        axisDelta = Math.abs(nextPy - mount.y);
+      }
+    }
+  }
+
+  const roamSpeed = inDanger ? 175 : 96;
+  const moveStepPx = Math.min(roamSpeed * safeDt, axisDelta);
+  if (moveStepPx <= 0 || (moveDx === 0 && moveDy === 0)) {
+    mount.isMoving = false;
+    return { moved: false, dodgingDanger: inDanger };
+  }
+
+  const moveRes = movePlayerWithCornerAssist({
+    tiles,
+    x: mount.x,
+    y: mount.y,
+    width: PET_BODY_SIZE,
+    height: PET_BODY_SIZE,
+    dx: moveDx,
+    dy: moveDy,
+    stepPx: moveStepPx,
+    assistMarginPx: 0,
+    bombs: [],
+    ignoreBombIds: new Set<string>(),
+    insetPx: 2,
+    solidPropKeys,
+  });
+
+  mount.x = moveRes.x;
+  mount.y = moveRes.y;
+  if (moveRes.moved) {
+    mount.isMoving = true;
+    mount.walkCycle += safeDt * (inDanger ? 12 : 7.5);
+    mount.dir =
+      facingDirOverride ??
+      (moveDx !== 0
+        ? moveDx > 0
+          ? 'right'
+          : 'left'
+        : moveDy > 0
+          ? 'down'
+          : 'up');
+  } else {
+    mount.isMoving = false;
+    mem.targetTile = null;
+    mem.pauseMs = 700;
+  }
+
+  if (Math.hypot(targetPx - mount.x, targetPy - mount.y) <= 2.5) {
+    mount.x = targetPx;
+    mount.y = targetPy;
+    mount.isMoving = false;
+    mem.targetTile = null;
+    const h = hashRoamStep(mount, ++mem.stepCounter);
+    mem.pauseMs = inDanger ? 250 : 1200 + (h % 1800);
+  }
+
+  return { moved: moveRes.moved, dodgingDanger: inDanger };
 }

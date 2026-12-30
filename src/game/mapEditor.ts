@@ -23,11 +23,16 @@ import {
   isPreservableEdgeKey,
   isPreservableOverlayKey,
   isRailedPlatformKey,
+  isSeparatedByTerrainEdge,
   isStoneBridgeOrStairKey,
   isWalkableCrossingKey,
   isWaterSurfaceKey,
   isWoodBridgeOrStairKey,
   isWoodStairsFloorKey,
+  ORTHO_DIR_E,
+  ORTHO_DIR_N,
+  ORTHO_DIR_S,
+  ORTHO_DIR_W,
   resolveOrthoAutotile,
   resolveOrthoBlobAutotile,
   WOOD_ON_LAVA_BRIDGE_NOTICE,
@@ -109,6 +114,22 @@ import {
   type MapPropKind,
   type PropDensityLevel,
 } from './mapProps';
+import {
+  STABLE_PROP_DEFS,
+  applyStableConnectorPathsToFloors,
+  autoOrientStableFences,
+  buildSingleStableEstablishment,
+  generateStableEstablishments,
+  getAllStableReservedKeys,
+  resolveStableLocalBiome,
+  sanitizeStableProps,
+  sanitizeStables,
+  verifyStableAccessibility,
+  type StableEstablishment,
+  type StableEstablishmentKind,
+  type StablePropKind,
+  type StablePropPlacement,
+} from './stables';
 import { normalizeMatchRuleset, type MatchRulesetConfig } from './modes';
 import {
   ROOM_COMPOSITION_OPTIONS,
@@ -167,6 +188,10 @@ export type ToolMode =
   | 'spawn4'
   | 'prop'
   | 'eraseProp'
+  | 'stable'
+  | 'eraseStable'
+  | 'stableProp'
+  | 'eraseStableProp'
   | 'conveyor'
   | 'trap'
   | 'eraseMechanic'
@@ -210,6 +235,9 @@ export interface CustomMapData {
   floorTheme?: WallThemeId;
   floorThemes?: (WallThemeId | null)[][];
   props?: MapProp[];
+  stables?: StableEstablishment[];
+  stableProps?: StablePropPlacement[];
+  includeStables?: boolean;
   conveyors?: CustomConveyorTile[];
   traps?: CustomTrapTile[];
   defaultRules?: MatchRulesetConfig;
@@ -2195,6 +2223,19 @@ export function generateRandomMapLayers(
       traps: undefined,
     };
 
+    if (roomMap.includeStables !== false) {
+      const roomBlockedCells: GridPoint[] = [];
+      for (const room of layout.rooms) {
+        for (const d of room.doorways) roomBlockedCells.push(d);
+      }
+      for (const corr of layout.corridors) {
+        for (const c of corr.cells) roomBlockedCells.push(c);
+      }
+      roomMap = populateGeneratedMapStables(roomMap, `${String(effectiveSeed)}|stables`, roomBlockedCells);
+    } else {
+      roomMap = { ...roomMap, stables: undefined };
+    }
+
     if (layers.decorate) {
       const blockedCells: GridPoint[] = [];
       for (const room of layout.rooms) {
@@ -2202,6 +2243,10 @@ export function generateRandomMapLayers(
       }
       for (const corr of layout.corridors) {
         for (const c of corr.cells) blockedCells.push(c);
+      }
+      for (const sk of getAllStableReservedKeys(roomMap.stables ?? [])) {
+        const [sx, sy] = sk.split(',').map(Number);
+        if (Number.isFinite(sx) && Number.isFinite(sy)) blockedCells.push({ x: sx, y: sy });
       }
       roomMap = autoDecorateCustomMap(roomMap, hashSeed(`${String(effectiveSeed)}|deco`), {
         density: 'medium',
@@ -2323,16 +2368,54 @@ export function generateRandomMapLayers(
         current.platformOverlays
       );
 
+  const sanitizedRails = current.rails.filter((r) => {
+    if (current.tiles[r.gy]?.[r.gx] === TileType.WALL) return false;
+    if (isVoidCell(current.voidMask, r.gx, r.gy) && !isCellVoidBridged(current, r.gx, r.gy)) {
+      return false;
+    }
+    return true;
+  });
+
   current = {
     ...current,
+    rails: sanitizedRails,
     ...(edgeStairs ? { edgeStairs } : { edgeStairs: undefined }),
   };
   if (layers.floors || layers.walls) {
     current = connectAllMapPaths(current);
   }
 
+  const shouldRegenerateStables =
+    layers.walls || layers.floors || layers.blocks || layers.rails || layers.shapeAndSize || hasExplicitShape;
+
+  if (current.includeStables === false) {
+    current = { ...current, stables: undefined };
+  } else if (shouldRegenerateStables) {
+    current = populateGeneratedMapStables(current, `${String(effectiveSeed)}|stables`, [], {
+      allowBlocks: Boolean(layers.blocks),
+      allowCarveWalls: Boolean(layers.walls && layers.blocks),
+      applyPaths: Boolean(layers.floors),
+    });
+  } else if (current.stables && current.stables.length > 0) {
+    const cleanedStables = sanitizeStables(
+      current.stables,
+      current.width,
+      current.height,
+      current.tiles,
+      current.voidMask
+    );
+    current = { ...current, stables: cleanedStables };
+  }
+
   if (layers.decorate) {
-    current = autoDecorateCustomMap(current, hashSeed(`${String(effectiveSeed)}|deco`));
+    const stableBlockedCells: GridPoint[] = [];
+    for (const sk of getAllStableReservedKeys(current.stables ?? [])) {
+      const [sx, sy] = sk.split(',').map(Number);
+      if (Number.isFinite(sx) && Number.isFinite(sy)) stableBlockedCells.push({ x: sx, y: sy });
+    }
+    current = autoDecorateCustomMap(current, hashSeed(`${String(effectiveSeed)}|deco`), {
+      blockedCells: stableBlockedCells.length > 0 ? stableBlockedCells : undefined,
+    });
   } else if (current.props && current.props.length > 0) {
     const cleaned = sanitizeMapProps(
       current.props,
@@ -2341,13 +2424,252 @@ export function generateRandomMapLayers(
       current.tiles,
       current.voidMask
     );
+    const stableReserved = getAllStableReservedKeys(current.stables ?? []);
+    const filtered = cleaned?.filter((p) => !stableReserved.has(`${p.gx},${p.gy}`));
     current = {
       ...current,
-      props: cleaned && cleaned.length > 0 ? cleaned : undefined,
+      props: filtered && filtered.length > 0 ? filtered : undefined,
     };
   }
 
   return current;
+}
+
+function hasAdjacentVoidCell(
+  voidMask: readonly (readonly boolean[])[],
+  gx: number,
+  gy: number
+): boolean {
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      if (dx === 0 && dy === 0) continue;
+      if (voidMask[gy + dy]?.[gx + dx]) return true;
+    }
+  }
+  return false;
+}
+
+function populateGeneratedMapStables(
+  map: CustomMapData,
+  seed: string | number,
+  extraBlockedCells: readonly GridPoint[] = [],
+  opts: { allowBlocks?: boolean; allowCarveWalls?: boolean; applyPaths?: boolean } = {}
+): CustomMapData {
+  if (map.includeStables === false) {
+    return { ...map, stables: undefined };
+  }
+  const { width, height } = map;
+  if (width < 15 || height < 13) {
+    return { ...map, stables: undefined };
+  }
+
+  const allowBlocks = opts.allowBlocks ?? true;
+  const allowCarveWalls = opts.allowCarveWalls ?? true;
+  const applyPaths = opts.applyPaths ?? true;
+
+  const nextTiles = map.tiles.map((row) => [...row]);
+  const nextWallThemes = map.wallThemes ? map.wallThemes.map((row) => [...row]) : null;
+  const nextFloorTiles = map.floorTiles.map((row) => [...row]);
+  const nextOverlays = clonePlatformOverlayGrid(map);
+  const spawns = getMapSpawnPoints(nextTiles, map.voidMask, map.customSpawns);
+
+  const clearCellToEmpty = (gx: number, gy: number) => {
+    if (nextTiles[gy]?.[gx] === TileType.WALL || nextTiles[gy]?.[gx] === TileType.BLOCK) {
+      nextTiles[gy][gx] = TileType.EMPTY;
+      if (nextWallThemes?.[gy]) nextWallThemes[gy][gx] = null;
+    }
+  };
+
+  const blockedCells: GridPoint[] = [...extraBlockedCells];
+  for (const r of map.rails) blockedCells.push({ x: r.gx, y: r.gy });
+  for (const c of map.conveyors ?? []) blockedCells.push({ x: c.gx, y: c.gy });
+  for (const tr of map.traps ?? []) blockedCells.push({ x: tr.gx, y: tr.gy });
+  for (const sp of map.stableProps ?? []) blockedCells.push({ x: sp.gx, y: sp.gy });
+
+  const biome: WallThemeId = map.wallTheme ?? 'moss';
+  const maxCount = width >= 24 && height >= 18 ? 2 : 1;
+
+  let stables = generateStableEstablishments({
+    width,
+    height,
+    tiles: nextTiles,
+    voidMask: map.voidMask,
+    floorTiles: nextFloorTiles,
+    platformOverlays: nextOverlays,
+    edgeStairs: map.edgeStairs,
+    blockedCells,
+    spawnPoints: spawns,
+    seed,
+    wallTheme: biome,
+    wallThemes: nextWallThemes,
+    floorThemes: map.floorThemes ?? null,
+    maxCount,
+    allowBlocks,
+  });
+
+  // Fallback for tight procedural wall layouts: carve interior WALL pillars (never borders, void-adjacent
+  // perimeter walls, voids, hazards, rails, or spawns) in the single cleanest 7x6 / 6x5 alcove.
+  if (stables.length === 0 && allowCarveWalls) {
+    const blockedSet = new Set(blockedCells.map((p) => `${p.x},${p.y}`));
+    const sizes: Array<{ w: number; h: number; size: 'large' | 'compact' }> = [
+      { w: 7, h: 6, size: 'large' },
+      { w: 6, h: 5, size: 'compact' },
+    ];
+    let best: { x: number; y: number; size: 'large' | 'compact'; score: number } | null = null;
+    for (const s of sizes) {
+      if (best) break;
+      for (let cy = 2; cy <= height - s.h - 2; cy++) {
+        for (let cx = 2; cx <= width - s.w - 2; cx++) {
+          let invalid = false;
+          let wallCount = 0;
+          let edgeCount = 0;
+          for (let ry = cy; ry < cy + s.h && !invalid; ry++) {
+            for (let rx = cx; rx < cx + s.w; rx++) {
+              if (map.voidMask[ry]?.[rx] || hasAdjacentVoidCell(map.voidMask, rx, ry)) {
+                invalid = true;
+                break;
+              }
+              if (blockedSet.has(`${rx},${ry}`)) {
+                invalid = true;
+                break;
+              }
+              const ok = nextOverlays[ry]?.[rx] ?? null;
+              if (isHazardousFloorKey(nextFloorTiles[ry]?.[rx] ?? null, ok) || isRailedPlatformKey(ok)) {
+                invalid = true;
+                break;
+              }
+              if (spawns.some((sp) => Math.abs(sp.x - rx) + Math.abs(sp.y - ry) < 2)) {
+                invalid = true;
+                break;
+              }
+              if (nextTiles[ry]?.[rx] === TileType.WALL) wallCount += 1;
+              if (isPreservableEdgeKey(ok)) edgeCount += 1;
+            }
+          }
+          if (invalid) continue;
+          // Ensure southern entrance row is non-void, not bordering void, and safe
+          const apronY = cy + s.h;
+          for (let rx = cx + 2; rx <= cx + s.w - 3; rx++) {
+            const apronOk = nextOverlays[apronY]?.[rx] ?? null;
+            if (
+              map.voidMask[apronY]?.[rx] ||
+              hasAdjacentVoidCell(map.voidMask, rx, apronY) ||
+              blockedSet.has(`${rx},${apronY}`) ||
+              isHazardousFloorKey(nextFloorTiles[apronY]?.[rx] ?? null, apronOk) ||
+              isRailedPlatformKey(apronOk)
+            ) {
+              invalid = true;
+              break;
+            }
+            if (isPreservableEdgeKey(apronOk)) edgeCount += 1;
+          }
+          if (invalid) continue;
+          const score = edgeCount * 100 + wallCount;
+          if (!best || score < best.score) {
+            best = { x: cx, y: cy, size: s.size, score };
+          }
+        }
+      }
+    }
+    if (best) {
+      const bw = best.size === 'large' ? 7 : 6;
+      const bh = best.size === 'large' ? 6 : 5;
+      const localBiome = resolveStableLocalBiome(
+        { x: best.x, y: best.y, width: bw, height: bh },
+        nextWallThemes,
+        map.floorThemes ?? null,
+        biome
+      );
+      for (let ry = best.y; ry < best.y + bh; ry++) {
+        for (let rx = best.x; rx < best.x + bw; rx++) {
+          clearCellToEmpty(rx, ry);
+        }
+      }
+      const apronY = best.y + bh;
+      for (let rx = best.x + 2; rx <= best.x + bw - 3; rx++) {
+        clearCellToEmpty(rx, apronY);
+      }
+      const roll = (hashSeed(`${String(seed)}|stableKind`) % 100) / 100;
+      const isHarshBiome = localBiome === 'volcanic' || localBiome === 'obsidian' || localBiome === 'ice';
+      const fallbackKind = roll < (isHarshBiome ? 0.75 : 0.5) ? 'abandoned_stable' : 'stable';
+      const built = buildSingleStableEstablishment({
+        kind: fallbackKind,
+        x: best.x,
+        y: best.y,
+        size: best.size,
+        biome: localBiome,
+        width,
+        height,
+        tiles: nextTiles,
+        voidMask: map.voidMask,
+        floorTiles: nextFloorTiles,
+        platformOverlays: nextOverlays,
+        seed,
+      });
+      if (built && verifyStableAccessibility(built)) {
+        stables = [built];
+      }
+    }
+  }
+
+  if (stables.length === 0) {
+    return { ...map, stables: undefined };
+  }
+
+  // Clear destructible blocks inside generated stable footprints and immediate entrance aprons
+  if (allowBlocks) {
+    for (const est of stables) {
+      for (let ry = est.y; ry < est.y + est.height; ry++) {
+        for (let rx = est.x; rx < est.x + est.width; rx++) {
+          if (nextTiles[ry]?.[rx] === TileType.BLOCK) {
+            clearCellToEmpty(rx, ry);
+          }
+        }
+      }
+      for (const et of est.entranceTiles) {
+        if (nextTiles[et.y + 1]?.[et.x] === TileType.BLOCK) {
+          clearCellToEmpty(et.x, et.y + 1);
+        }
+      }
+    }
+  }
+
+  if (applyPaths) {
+    applyStableConnectorPathsToFloors({
+      stables,
+      floorTiles: nextFloorTiles,
+      platformOverlays: nextOverlays,
+      tiles: nextTiles,
+      voidMask: map.voidMask,
+    });
+  }
+
+  const nextOverlaysCompacted = compactPlatformOverlays(nextOverlays);
+  const nextEdgeStairs = applyPaths
+    ? autoGenerateEdgeStairs(
+        nextTiles,
+        nextFloorTiles,
+        map.floorRotations,
+        nextOverlaysCompacted,
+        map.voidMask,
+        sanitizeEdgeStairsGrid(map.edgeStairs, nextFloorTiles, map.floorRotations, nextOverlaysCompacted)
+      )
+    : map.edgeStairs;
+
+  const reserved = getAllStableReservedKeys(stables);
+  const nextProps = map.props?.filter((p) => !reserved.has(`${p.gx},${p.gy}`));
+
+  const baseUpdated: CustomMapData = {
+    ...map,
+    tiles: nextTiles,
+    ...(nextWallThemes ? { wallThemes: compactWallThemes(nextWallThemes) } : {}),
+    floorTiles: nextFloorTiles,
+    platformOverlays: nextOverlaysCompacted,
+    ...(applyPaths ? { edgeStairs: nextEdgeStairs } : {}),
+    props: nextProps && nextProps.length > 0 ? nextProps : undefined,
+    stables,
+  };
+  return applyPaths ? connectAllMapPaths(baseUpdated) : baseUpdated;
 }
 
 export function generateRandomMapContent(
@@ -2393,7 +2715,8 @@ function railDirectionsToEditorPiece(
  */
 export function autoConnectCustomRails(
   rails: readonly CustomRailTile[],
-  center?: GridPoint
+  center?: GridPoint,
+  isEdgeBlocked?: (ax: number, ay: number, bx: number, by: number, dirBit: number) => boolean
 ): CustomRailTile[] {
   const byKey = new Map<string, CustomRailTile>();
   for (const r of rails) {
@@ -2418,10 +2741,17 @@ export function autoConnectCustomRails(
   return rails.map((rail) => {
     if (!affectedKeys.has(`${rail.gx},${rail.gy}`)) return rail;
     const dirs: Direction[] = [];
-    if (byKey.has(`${rail.gx},${rail.gy - 1}`)) dirs.push('up');
-    if (byKey.has(`${rail.gx + 1},${rail.gy}`)) dirs.push('right');
-    if (byKey.has(`${rail.gx},${rail.gy + 1}`)) dirs.push('down');
-    if (byKey.has(`${rail.gx - 1},${rail.gy}`)) dirs.push('left');
+    const checkDir = (dx: number, dy: number, dir: Direction, bit: number) => {
+      const nx = rail.gx + dx;
+      const ny = rail.gy + dy;
+      if (!byKey.has(`${nx},${ny}`)) return;
+      if (isEdgeBlocked && isEdgeBlocked(rail.gx, rail.gy, nx, ny, bit)) return;
+      dirs.push(dir);
+    };
+    checkDir(0, -1, 'up', ORTHO_DIR_N);
+    checkDir(1, 0, 'right', ORTHO_DIR_E);
+    checkDir(0, 1, 'down', ORTHO_DIR_S);
+    checkDir(-1, 0, 'left', ORTHO_DIR_W);
 
     if (dirs.length === 0) return rail;
 
@@ -2571,6 +2901,7 @@ export function createMapFromGameLevel(
     ...(wallThemes ? { wallThemes } : {}),
     ...(resolvedFloorTheme ? { floorTheme: resolvedFloorTheme } : {}),
     ...(floorThemes ? { floorThemes } : {}),
+    ...(generated.stables && generated.stables.length > 0 ? { stables: generated.stables } : {}),
   };
 }
 
@@ -3033,6 +3364,16 @@ export function normalizeCustomMapData(value: unknown): CustomMapData | null {
   }
 
   const props = sanitizeMapProps((c as { props?: unknown }).props, width, height, tiles, voidMask);
+  const stables = sanitizeStables((c as { stables?: unknown }).stables, width, height, tiles, voidMask);
+  const stableProps = sanitizeStableProps(
+    (c as { stableProps?: unknown }).stableProps,
+    width,
+    height,
+    tiles,
+    voidMask
+  );
+  const includeStables =
+    (c as { includeStables?: unknown }).includeStables === false ? false : undefined;
   const rawConveyors = (c as { conveyors?: unknown }).conveyors;
   const conveyors: CustomConveyorTile[] = Array.isArray(rawConveyors)
     ? rawConveyors
@@ -3128,6 +3469,9 @@ export function normalizeCustomMapData(value: unknown): CustomMapData | null {
     ...(floorTheme ? { floorTheme } : {}),
     ...(floorThemesGrid ? { floorThemes: floorThemesGrid } : {}),
     ...(props ? { props } : {}),
+    ...(stables ? { stables } : {}),
+    ...(stableProps ? { stableProps } : {}),
+    ...(includeStables === false ? { includeStables: false } : {}),
     ...(conveyors.length > 0 ? { conveyors } : {}),
     ...(traps.length > 0 ? { traps } : {}),
     ...(defaultRules ? { defaultRules } : {}),
@@ -3188,6 +3532,8 @@ export interface MapEditorCellActionOptions {
   selectedFloorTheme?: WallThemeId;
   selectedPropKind?: MapPropKind;
   selectedPropBrushSize?: 1 | 3 | 5;
+  selectedStableKind?: StableEstablishmentKind;
+  selectedStablePropKind?: StablePropKind;
   selectedConveyorDir?: Direction;
   selectedConveyorSpeed?: number;
   selectedTrapKind?: PressureTrapKind;
@@ -3499,6 +3845,175 @@ export function applyMapEditorCellAction(
     const nextProps = prevProps.filter((p) => !(p.gx === x && p.gy === y));
     if (nextProps.length === prevProps.length) return { next: null };
     return { next: { ...current, props: nextProps.length > 0 ? nextProps : undefined } };
+  }
+
+  if (mode === 'stable') {
+    if (current.includeStables === false) {
+      return {
+        next: null,
+        notice: 'Activa "Incluir en mapa" en la sección Establos para colocar establos.',
+      };
+    }
+    const stableKind: StableEstablishmentKind = opts.selectedStableKind ?? 'stable';
+    const trySizes: Array<'large' | 'compact'> = ['large', 'compact'];
+    const prevStables = current.stables ?? [];
+    const biome: WallThemeId = current.wallTheme ?? 'moss';
+    let built: StableEstablishment | null = null;
+    for (const sz of trySizes) {
+      const w = sz === 'compact' ? 6 : 7;
+      const h = sz === 'compact' ? 5 : 6;
+      const ox = Math.max(1, Math.min(current.width - w - 1, x - Math.floor(w / 2)));
+      const oy = Math.max(1, Math.min(current.height - h - 1, y - Math.floor(h / 2)));
+      if (ox <= 0 || oy <= 0 || ox + w >= current.width || oy + h >= current.height) continue;
+      let blocked = false;
+      for (let ry = oy; ry < oy + h && !blocked; ry++) {
+        for (let rx = ox; rx < ox + w; rx++) {
+          if (current.tiles[ry]?.[rx] === TileType.WALL || current.voidMask[ry]?.[rx]) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+      if (blocked) continue;
+      const overlapsStable = prevStables.some(
+        (s) => ox < s.x + s.width && ox + w > s.x && oy < s.y + s.height && oy + h > s.y
+      );
+      if (overlapsStable) continue;
+      const localBiome = resolveStableLocalBiome(
+        { x: ox, y: oy, width: w, height: h },
+        current.wallThemes ?? null,
+        current.floorThemes ?? null,
+        biome
+      );
+      built = buildSingleStableEstablishment({
+        kind: stableKind,
+        x: ox,
+        y: oy,
+        size: sz,
+        biome: localBiome,
+        width: current.width,
+        height: current.height,
+        tiles: current.tiles,
+        voidMask: current.voidMask,
+        floorTiles: current.floorTiles,
+        platformOverlays: current.platformOverlays,
+      });
+      if (built) break;
+    }
+    if (!built) {
+      return {
+        next: null,
+        notice: 'No hay espacio libre (min. 6x5 sin muros, vacío ni otro establo) para colocar el establo.',
+      };
+    }
+    const nextTiles = current.tiles.map((row) => [...row]);
+    const nextFloorTiles = current.floorTiles.map((row) => [...row]);
+    const nextOverlays = clonePlatformOverlayGrid(current);
+    for (let ry = built.y; ry < built.y + built.height; ry++) {
+      for (let rx = built.x; rx < built.x + built.width; rx++) {
+        if (nextTiles[ry]?.[rx] === TileType.BLOCK) nextTiles[ry][rx] = TileType.EMPTY;
+      }
+    }
+    applyStableConnectorPathsToFloors({
+      stables: [built],
+      floorTiles: nextFloorTiles,
+      platformOverlays: nextOverlays,
+      tiles: nextTiles,
+      voidMask: current.voidMask,
+    });
+    const nextEdgeStairs = sanitizeEdgeStairsGrid(
+      current.edgeStairs,
+      nextFloorTiles,
+      current.floorRotations,
+      nextOverlays
+    );
+    const reserved = new Set(built.reservedKeys);
+    const nextProps = (current.props ?? []).filter((p) => !reserved.has(`${p.gx},${p.gy}`));
+    return {
+      next: {
+        ...current,
+        tiles: nextTiles,
+        floorTiles: nextFloorTiles,
+        platformOverlays: compactPlatformOverlays(nextOverlays),
+        edgeStairs: nextEdgeStairs,
+        props: nextProps.length > 0 ? nextProps : undefined,
+        stables: [...prevStables, built],
+      },
+      notice:
+        stableKind === 'stable'
+          ? `Establo (${built.width}x${built.height}) colocado con monturas.`
+          : `Establo abandonado (${built.width}x${built.height}) colocado.`,
+    };
+  }
+
+  if (mode === 'eraseStable') {
+    const prevStables = current.stables ?? [];
+    const nextStables = prevStables.filter(
+      (s) => !(x >= s.x && x < s.x + s.width && y >= s.y && y < s.y + s.height)
+    );
+    if (nextStables.length === prevStables.length) return { next: null };
+    return {
+      next: {
+        ...current,
+        stables: nextStables.length > 0 ? nextStables : undefined,
+      },
+      notice: 'Establo eliminado.',
+    };
+  }
+
+  if (mode === 'stableProp') {
+    if (current.includeStables === false) {
+      return {
+        next: null,
+        notice: 'Activa "Incluir en mapa" en la sección Establos para colocar componentes.',
+      };
+    }
+    const propKind: StablePropKind =
+      opts.selectedStablePropKind && opts.selectedStablePropKind in STABLE_PROP_DEFS
+        ? opts.selectedStablePropKind
+        : 'fence_h';
+    const def = STABLE_PROP_DEFS[propKind];
+    if (cellIsVoid) {
+      return { next: null, notice: 'No se pueden colocar piezas de establo sobre el vacío.' };
+    }
+    if (x <= 0 || y <= 0 || x >= current.width - 1 || y >= current.height - 1) {
+      return { next: null, notice: 'No se pueden colocar piezas de establo en el borde exterior.' };
+    }
+    if (current.tiles[y]?.[x] === TileType.WALL || current.tiles[y]?.[x] === TileType.BLOCK) {
+      return { next: null, notice: 'Coloca esta pieza sobre una casilla transitable vacía.' };
+    }
+    const prev = current.stableProps ?? [];
+    const existing = prev.find(
+      (p) => p.gx === x && p.gy === y && STABLE_PROP_DEFS[p.kind].layer === def.layer
+    );
+    if (existing && existing.kind === propKind) {
+      return { next: null };
+    }
+    const rawNext: StablePropPlacement[] = [
+      ...prev.filter((p) => !(p.gx === x && p.gy === y && STABLE_PROP_DEFS[p.kind].layer === def.layer)),
+      { gx: x, gy: y, kind: propKind },
+    ];
+    const nextStableProps = autoOrientStableFences(rawNext, current.tiles);
+    return {
+      next: {
+        ...current,
+        stableProps: nextStableProps,
+      },
+    };
+  }
+
+  if (mode === 'eraseStableProp') {
+    const prev = current.stableProps ?? [];
+    const remaining = prev.filter((p) => !(p.gx === x && p.gy === y));
+    if (remaining.length === prev.length) return { next: null };
+    const nextStableProps = remaining.length > 0 ? autoOrientStableFences(remaining, current.tiles) : [];
+    return {
+      next: {
+        ...current,
+        stableProps: nextStableProps.length > 0 ? nextStableProps : undefined,
+      },
+      notice: 'Pieza de establo eliminada.',
+    };
   }
 
   if (mode === 'conveyor') {
@@ -5119,11 +5634,27 @@ export function generateRandomRailNetwork(
     if (spawnSafeKeys.has(`${x},${y}`)) return false;
     const fk = map.floorTiles[y]?.[x] ?? null;
     const ok = map.platformOverlays?.[y]?.[x] ?? null;
+    if (isPreservableEdgeKey(ok) || isPreservableEdgeKey(fk)) return false;
     if (isLavaSurfaceKey(fk) && !isStoneBridgeOrStairKey(ok)) {
       return false;
     }
     return true;
   };
+
+  const isRailEdgeBlocked = (ax: number, ay: number, bx: number, by: number, dirBit: number): boolean =>
+    tiles[ay]?.[ax] === TileType.WALL ||
+    tiles[by]?.[bx] === TileType.WALL ||
+    isSeparatedByTerrainEdge(
+      map.floorTiles,
+      map.floorRotations,
+      map.platformOverlays,
+      ax,
+      ay,
+      bx,
+      by,
+      dirBit,
+      map.edgeStairs
+    );
 
   const occupied = new Set<string>();
   const wouldForm2x2RailBlob = (x: number, y: number): boolean => {
@@ -5139,11 +5670,11 @@ export function generateRandomRailNetwork(
     return false;
   };
 
-  const dirs: ReadonlyArray<{ dx: number; dy: number }> = [
-    { dx: 1, dy: 0 },
-    { dx: 0, dy: 1 },
-    { dx: -1, dy: 0 },
-    { dx: 0, dy: -1 },
+  const dirs: ReadonlyArray<{ dx: number; dy: number; bit: number }> = [
+    { dx: 1, dy: 0, bit: ORTHO_DIR_E },
+    { dx: 0, dy: 1, bit: ORTHO_DIR_S },
+    { dx: -1, dy: 0, bit: ORTHO_DIR_W },
+    { dx: 0, dy: -1, bit: ORTHO_DIR_N },
   ];
 
   const targetTiles = Math.max(
@@ -5166,6 +5697,8 @@ export function generateRandomRailNetwork(
             !occupied.has(`${nx},${ny}`) &&
             isEligible(nx, ny) &&
             isEligible(nx2, ny2) &&
+            !isRailEdgeBlocked(anchor.x, anchor.y, nx, ny, dirs[d].bit) &&
+            !isRailEdgeBlocked(nx, ny, nx2, ny2, dirs[d].bit) &&
             !wouldForm2x2RailBlob(nx, ny)
           ) {
             return { pt: { x: nx, y: ny }, dirIdx: d };
@@ -5213,6 +5746,7 @@ export function generateRandomRailNetwork(
         const nx = cx + dirs[nextDir].dx;
         const ny = cy + dirs[nextDir].dy;
         if (!isEligible(nx, ny)) continue;
+        if (isRailEdgeBlocked(cx, cy, nx, ny, dirs[nextDir].bit)) continue;
         if (occupied.has(`${nx},${ny}`)) {
           // Allow occasional loop closure if separated by > 4 steps and no 2x2 blob
           if (step > 4 && !wouldForm2x2RailBlob(nx, ny) && rng() < 0.35) {
@@ -5248,7 +5782,7 @@ export function generateRandomRailNetwork(
     kind: idx > 2 && idx % boostInterval === 3 ? 'boost' : 'straight',
     rotation: 0,
   }));
-  const rails = autoConnectCustomRails(rawRails);
+  const rails = autoConnectCustomRails(rawRails, undefined, isRailEdgeBlocked);
   const platformOverlays = clonePlatformOverlayGrid(map);
   const bridgedWater = ensureWaterRailsHaveWalkablePlanks({
     rails,
@@ -5291,6 +5825,7 @@ export function generatePerimeterRailLoop(map: CustomMapData): BulkEditResult {
     if (tiles[pt.y]?.[pt.x] === TileType.WALL) continue;
     const fk = map.floorTiles[pt.y]?.[pt.x] ?? null;
     const ok = map.platformOverlays?.[pt.y]?.[pt.x] ?? null;
+    if (isPreservableEdgeKey(ok) || isPreservableEdgeKey(fk)) continue;
     if (isLavaSurfaceKey(fk) && !isStoneBridgeOrStairKey(ok)) continue;
     if (isMapSpawnSafeTile(pt.x, pt.y, tiles, map.voidMask, map.customSpawns)) continue;
     const key = `${pt.x},${pt.y}`;
@@ -5311,7 +5846,21 @@ export function generatePerimeterRailLoop(map: CustomMapData): BulkEditResult {
   }
 
   const kept = map.rails.filter((r) => !railSet.has(`${r.gx},${r.gy}`));
-  const rails = autoConnectCustomRails([...kept, ...added]);
+  const isLoopEdgeBlocked = (ax: number, ay: number, bx: number, by: number, dirBit: number): boolean =>
+    tiles[ay]?.[ax] === TileType.WALL ||
+    tiles[by]?.[bx] === TileType.WALL ||
+    isSeparatedByTerrainEdge(
+      map.floorTiles,
+      map.floorRotations,
+      map.platformOverlays,
+      ax,
+      ay,
+      bx,
+      by,
+      dirBit,
+      map.edgeStairs
+    );
+  const rails = autoConnectCustomRails([...kept, ...added], undefined, isLoopEdgeBlocked);
   const platformOverlays = clonePlatformOverlayGrid(map);
   const bridgedWater = ensureWaterRailsHaveWalkablePlanks({
     rails,

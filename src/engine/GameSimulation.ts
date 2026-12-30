@@ -33,6 +33,18 @@ import {
   type MapProp,
   type PropRuntimeState,
 } from '../game/mapProps';
+import {
+  ABANDONED_STABLE_EGG_POOL,
+  ABANDONED_STABLE_LOOT_POOL,
+  createStablePropRuntimeStates,
+  getAllStableReservedKeys,
+  getSolidStablePropKeys,
+  isAbandonedLootPropKind,
+  reactStablePropsToBlast,
+  type StableEstablishment,
+  type StablePropKind,
+  type StablePropRuntimeState,
+} from '../game/stables';
 import type { AnyFloorTileKey } from './floorSpriteRegistry';
 import {
   isBridgeFloorKey,
@@ -151,6 +163,7 @@ import {
   findBotSearchTile,
   findNearestReachableBlockTarget,
   shouldBotRetreat,
+  BotTargetKind,
   getBotPersonalityForPlayerIndex,
   getBotReachableDistanceMap,
   findBotSupportTile,
@@ -282,6 +295,7 @@ import {
 import {
   PET_VARIANTS,
   awardPetXp,
+  createFreeMountFromPet,
   createPetState,
   getPetEffectiveBonuses,
   handlePetDamageAbsorption,
@@ -289,7 +303,8 @@ import {
   stepPetRecovery,
   togglePetMountedStance,
 } from '../game/pets';
-import { stepPetFollowMovement } from '../game/petMovement';
+import { stepFreeMountMovement, stepPetFollowMovement } from '../game/petMovement';
+import { decideBotMountStance, decideBotPetAbility, pickBestFreeMountTarget } from '../game/botMountAi';
 import { buildTerrainBarrierGrid } from '../game/terrainBarriers';
 import {
   BOMB_VARIANTS,
@@ -508,8 +523,23 @@ export class GameSimulation {
   private activeMapProps: MapProp[] = [];
   private propRuntimeStates = new Map<string, PropRuntimeState>();
   private solidPropBlockedKeys = new Set<string>();
+  private activeStables: StableEstablishment[] = [];
+  private stablePropStates = new Map<string, StablePropRuntimeState>();
+  private stableMounts: PetState[] = [];
+  private stableMountIdleState = new WeakMap<
+    PetState,
+    { homeX: number; homeY: number; homeDir: Direction; timerMs: number; phase: 'rest' | 'pace'; stepSign: -1 | 1 }
+  >();
   private combatDecals: CombatDecal[] = [];
   private contextualDecorations: ContextualWallAttachment[] = [];
+
+  private rebuildSolidPropBlockedKeys(): void {
+    const merged = getSolidPropBlockedKeys(this.propRuntimeStates);
+    for (const k of getSolidStablePropKeys(this.stablePropStates)) {
+      merged.add(k);
+    }
+    this.solidPropBlockedKeys = merged;
+  }
 
   private getFloor0SolidPropKeys(floorLevel: FloorLevel = 0): ReadonlySet<string> | undefined {
     return floorLevel === 0 && this.solidPropBlockedKeys.size > 0
@@ -609,7 +639,11 @@ export class GameSimulation {
   private geyserComboTimerMs = 0;
   private shakeTrauma = 0;
 
+  private readonly HOLD_TO_RELEASE_MOUNT_MS = 480;
   private keysPressed = new Set<string>();
+  private keyEHoldActive = false;
+  private keyEHoldMs = 0;
+  private keyEReleaseTriggered = false;
   private dirOrder: Direction[] = [];
   private p2DirOrder: Direction[] = [];
   private touchVector = { x: 0, y: 0 };
@@ -903,6 +937,9 @@ export class GameSimulation {
     this.activeMapProps = [];
     this.propRuntimeStates = new Map();
     this.solidPropBlockedKeys = new Set();
+    this.activeStables = [];
+    this.stablePropStates = new Map();
+    this.stableMounts = [];
     this.combatDecals = [];
     this.contextualDecorations = [];
     this.activeRuleset = null;
@@ -1872,62 +1909,266 @@ export class GameSimulation {
     return placed;
   }
 
-  public togglePetStance(): void {
-    if (this.phase !== 'playing' || this.deathCooldownMs > 0 || this.player.isJumping) return;
-    const pet = this.player.pet;
-    if (!pet) return;
-    if (pet.brTransportOnly && pet.fleeing) {
-      this.spawnFloater(
-        '¡SE ESCAPÓ!',
-        this.player.x + this.player.width / 2,
-        this.player.y - 6,
-        '#fbbf24',
-        (this.player.floorLevel ?? 0) as FloorLevel
-      );
+  public startMountActionPress(): void {
+    if (this.phase !== 'playing' || this.deathCooldownMs > 0 || this.player.isDead || this.player.isDowned) return;
+    if (this.player.ridingMinecartId) {
+      this.dismountMinecart(this.player, true);
       return;
+    }
+    if (this.mountMinecartForPlayer(this.player, true)) {
+      return;
+    }
+    if (this.player.pet) {
+      this.keyEHoldActive = true;
+      this.keyEHoldMs = 0;
+      this.keyEReleaseTriggered = false;
+      return;
+    }
+    this.tryClaimNearbyMountForPlayer(this.player, TILE_SIZE * 1.45);
+  }
+
+  public endMountActionPress(): void {
+    if (!this.keyEHoldActive) return;
+    const shouldTapToggle = !this.keyEReleaseTriggered && this.keyEHoldMs < this.HOLD_TO_RELEASE_MOUNT_MS;
+    this.keyEHoldActive = false;
+    this.keyEHoldMs = 0;
+    this.keyEReleaseTriggered = false;
+    if (
+      shouldTapToggle &&
+      this.phase === 'playing' &&
+      this.deathCooldownMs <= 0 &&
+      !this.player.isDead &&
+      !this.player.isDowned
+    ) {
+      if (this.player.pet) {
+        this.togglePetStance();
+      } else {
+        this.tryClaimNearbyMountForPlayer(this.player, TILE_SIZE * 1.45);
+      }
+    }
+    this.emitHud(true);
+  }
+
+  public togglePetStance(): void {
+    this.togglePetStanceForPlayer(this.player);
+  }
+
+  private togglePetStanceForPlayer(p: PlayerState): boolean {
+    if (this.phase !== 'playing' || this.deathCooldownMs > 0 || p.isJumping || p.isDead || p.isDowned) return false;
+    const pet = p.pet;
+    if (!pet) return false;
+    const isHuman = p.controlSlot !== 'ai';
+    if (pet.brTransportOnly && pet.fleeing) {
+      if (isHuman) {
+        this.spawnFloater(
+          '¡SE ESCAPÓ!',
+          p.x + p.width / 2,
+          p.y - 6,
+          '#fbbf24',
+          (p.floorLevel ?? 0) as FloorLevel
+        );
+      }
+      return false;
     }
     if (pet.status === 'injured') {
-      this.spawnFloater(
-        'MASCOTA HERIDA',
-        this.player.x + this.player.width / 2,
-        this.player.y - 6,
-        '#fb7185',
-        (this.player.floorLevel ?? 0) as FloorLevel
-      );
-      return;
+      if (isHuman) {
+        this.spawnFloater(
+          'MASCOTA HERIDA',
+          p.x + p.width / 2,
+          p.y - 6,
+          '#fb7185',
+          (p.floorLevel ?? 0) as FloorLevel
+        );
+      }
+      return false;
     }
     const res = togglePetMountedStance(pet);
-    if (!res.toggled) return;
-    this.player.mount = res.mounted ? 'beast' : null;
-    this.player.mountTransition = createMountTransitionState(
+    if (!res.toggled) return false;
+    p.mount = res.mounted ? 'beast' : null;
+    p.mountTransition = createMountTransitionState(
       res.mounted ? 'mount' : 'dismount',
-      this.player.dir
+      p.dir
     );
+    const ownerKey = p.id ?? 'p1';
     if (!res.mounted) {
-      pet.x = this.player.x;
-      pet.y = this.player.y;
-      pet.dir = this.player.dir;
+      pet.x = p.x;
+      pet.y = p.y;
+      pet.dir = p.dir;
     } else {
-      this.petOwnerTiles.delete(this.player.id ?? 'p1');
+      this.petOwnerTiles.delete(ownerKey);
+      pet.emote = 'happy';
+      pet.emoteTimerMs = 800;
     }
     const def = PET_VARIANTS[pet.variant];
     this.renderer.spawnBurstPx(
-      this.player.x + this.player.width / 2,
-      this.player.y + this.player.height,
+      p.x + p.width / 2,
+      p.y + p.height,
       def.accentColor,
       8,
       0.55,
-      (this.player.floorLevel ?? 0) as FloorLevel
+      (p.floorLevel ?? 0) as FloorLevel
     );
-    audioController.playSfx('click');
+    if (isHuman) {
+      audioController.playSfx('click');
+    }
     this.spawnFloater(
       res.mounted ? `${def.shortName} MONTADA` : `${def.shortName} SIGUIENDO`,
-      this.player.x + this.player.width / 2,
-      this.player.y - 8,
+      p.x + p.width / 2,
+      p.y - 8,
       def.bodyColor,
-      (this.player.floorLevel ?? 0) as FloorLevel
+      (p.floorLevel ?? 0) as FloorLevel
     );
-    this.emitHud(true);
+    if (p === this.player) {
+      this.emitHud(true);
+    }
+    return true;
+  }
+
+  private releasePetForPlayer(p: PlayerState, emitFx = true): boolean {
+    if (!p.pet || p.isJumping) return false;
+    const oldPet = p.pet;
+    const def = PET_VARIANTS[oldPet.variant];
+    const ownerKey = p.id ?? 'p1';
+    const floorLevel = (p.floorLevel ?? 0) as FloorLevel;
+    const wasMounted = Boolean(oldPet.mounted && oldPet.status === 'healthy');
+
+    // Place released mount at its dismounted spot or safely behind/at rider
+    let spawnX = oldPet.x;
+    let spawnY = oldPet.y;
+    if (wasMounted || floorLevel !== 0) {
+      const rearDirVec = DIR_VECTOR[OPPOSITE_DIR[p.dir]];
+      const pgx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
+      const pgy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+      const rearGx = pgx + rearDirVec.dx;
+      const rearGy = pgy + rearDirVec.dy;
+      const useRear =
+        floorLevel === 0 &&
+        this.tiles[rearGy]?.[rearGx] === TileType.EMPTY &&
+        !this.voidMask[rearGy]?.[rearGx] &&
+        !this.solidPropBlockedKeys.has(`${rearGx},${rearGy}`) &&
+        !this.hazardBlockedKeys.has(`${rearGx},${rearGy}`);
+      spawnX = (useRear ? rearGx : pgx) * TILE_SIZE + 8;
+      spawnY = (useRear ? rearGy : pgy) * TILE_SIZE + 8;
+    }
+
+    if (floorLevel === 0) {
+      const freeMount = createFreeMountFromPet(oldPet, spawnX, spawnY, p.id ?? 'p1');
+      freeMount.dir = OPPOSITE_DIR[p.dir];
+      this.stableMounts.push(freeMount);
+    }
+
+    p.pet = null;
+    p.mount = null;
+    p.mountTransition = wasMounted ? createMountTransitionState('dismount', p.dir) : null;
+    this.petOwnerTiles.delete(ownerKey);
+
+    if (emitFx) {
+      const fxX = spawnX + 16;
+      const fxY = spawnY + 16;
+      this.renderer.spawnBurstPx(fxX, fxY, def.accentColor, 14, 0.9, floorLevel as 0 | 1);
+      this.spawnFloater(`¡${def.shortName} LIBRE!`, fxX, spawnY - 8, def.accentColor, floorLevel);
+      if (p.controlSlot !== 'ai') {
+        audioController.playSfx('click');
+        this.callbacks.onToast({
+          icon: '🐾',
+          name: `${def.name} EN LIBERTAD`,
+          desc: 'Ahora camina libre por la arena. Podés montar otra montura cuando quieras.',
+          color: def.accentColor,
+        });
+      }
+    }
+    if (p === this.player) {
+      this.emitHud(true);
+    }
+    return true;
+  }
+
+  private claimMountForPlayer(p: PlayerState, m: PetState, stableIndex: number): void {
+    const def = PET_VARIANTS[m.variant];
+    const mx = m.x + 16;
+    const my = m.y + 16;
+    const canRideNow = m.status === 'healthy';
+
+    m.isFreeRoaming = false;
+    m.formerOwnerId = null;
+    m.reclaimCooldownMs = 0;
+    m.emote = 'happy';
+    m.emoteTimerMs = 1400;
+    m.x = p.x;
+    m.y = p.y;
+    m.dir = p.dir;
+    m.isMoving = false;
+    m.mounted = canRideNow;
+
+    if (this.gameMode === 'battleroyale') {
+      m.brTransportOnly = true;
+      m.staminaMs = m.staminaMs ?? BR_MOUNT_MAX_RIDE_MS;
+      m.maxStaminaMs = m.maxStaminaMs ?? BR_MOUNT_MAX_RIDE_MS;
+      m.hp = m.hp ?? BR_MOUNT_MAX_HP;
+      m.maxHp = m.maxHp ?? BR_MOUNT_MAX_HP;
+      m.fleeing = false;
+    }
+
+    p.pet = m;
+    p.mount = canRideNow ? 'beast' : null;
+    if (canRideNow) {
+      p.mountTransition = createMountTransitionState('mount', p.dir);
+    }
+    this.petOwnerTiles.delete(p.id ?? 'p1');
+    this.stableMounts.splice(stableIndex, 1);
+
+    this.renderer.spawnBurstPx(mx, my, def.bodyColor, 16, 1.0, 0);
+    this.spawnFloater(
+      m.wasClaimedBefore ? `¡${def.shortName} MONTADA!` : '¡MONTURA RECLAMADA!',
+      mx,
+      my - 20,
+      def.bodyColor,
+      0
+    );
+    if (p.controlSlot !== 'ai') {
+      audioController.playSfx('pickup');
+      this.callbacks.onToast({
+        icon: '🐾',
+        name: def.name,
+        desc: m.wasClaimedBefore
+          ? `¡Subiste a ${def.name}! ([E] seguir · Mantener [E] liberar)`
+          : '¡Montura reclamada! ([E] seguir · Mantener [E] liberar)',
+        color: def.bodyColor,
+        powerupId: petVariantToPowerupId(m.variant),
+      });
+    }
+    if (p === this.player) {
+      this.emitHud(true);
+    }
+  }
+
+  private findNearbyFreeMountForPlayer(
+    p: PlayerState,
+    maxDistPx: number
+  ): { mount: PetState; index: number; dist: number } | null {
+    if ((p.floorLevel ?? 0) !== 0 || this.stableMounts.length === 0) return null;
+    const px = p.x + p.width / 2;
+    const py = p.y + p.height / 2;
+    let best: { mount: PetState; index: number; dist: number } | null = null;
+    for (let i = 0; i < this.stableMounts.length; i++) {
+      const m = this.stableMounts[i];
+      if (m.formerOwnerId && p.id && m.formerOwnerId === p.id && (m.reclaimCooldownMs ?? 0) > 0) {
+        continue;
+      }
+      const dist = Math.hypot(px - (m.x + 16), py - (m.y + 16));
+      if (dist <= maxDistPx && (!best || dist < best.dist)) {
+        best = { mount: m, index: i, dist };
+      }
+    }
+    return best;
+  }
+
+  private tryClaimNearbyMountForPlayer(p: PlayerState, maxDistPx: number): boolean {
+    if (p.pet) return false;
+    const found = this.findNearbyFreeMountForPlayer(p, maxDistPx);
+    if (!found) return false;
+    this.claimMountForPlayer(p, found.mount, found.index);
+    return true;
   }
 
   public triggerDash(): void {
@@ -2398,6 +2639,7 @@ export class GameSimulation {
           connectedRooms: usingConnectedRooms,
           roomComposition: arenaGen?.roomComposition,
           wallTheme: biome.wallTheme,
+          allowStables: !isPvpMode && !isSurvival && !this.currentIsBoss,
         });
 
     if (activeMap) {
@@ -2523,6 +2765,50 @@ export class GameSimulation {
         ? generated.floorThemes.map((row) => [...row])
         : [];
     this.activeMapProps = activeMap?.props ? activeMap.props.map((p) => ({ ...p })) : [];
+    if (activeMap) {
+      if (activeMap.includeStables === false) {
+        this.activeStables = [];
+      } else {
+        const baseStables = activeMap.stables ?? [];
+        const manualProps = activeMap.stableProps ?? [];
+        if (manualProps.length > 0) {
+          const reservedKeys: string[] = manualProps.map((p) => `${p.gx},${p.gy}`);
+          const manualEstablishment: StableEstablishment = {
+            id: 'manual_stable_props',
+            kind: 'stable',
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            entranceTiles: [],
+            pathTiles: [],
+            props: manualProps,
+            biomeProps: [],
+            mounts: [],
+            reservedKeys,
+          };
+          this.activeStables = [...baseStables, manualEstablishment];
+        } else {
+          this.activeStables = baseStables;
+        }
+      }
+    } else {
+      this.activeStables = generated.stables ?? [];
+    }
+    this.stablePropStates = createStablePropRuntimeStates(this.activeStables);
+    this.stableMounts = [];
+    for (const est of this.activeStables) {
+      for (const mp of est.mounts) {
+        const mountPet = createPetState(
+          mp.variant,
+          mp.gx * TILE_SIZE + 8,
+          mp.gy * TILE_SIZE + 8,
+          mp.dir
+        );
+        mountPet.mounted = false;
+        this.stableMounts.push(mountPet);
+      }
+    }
     this.slowMoTimerMs = 0;
     this.slowMoScale = 1;
     this.geyserLaunchCombo = 0;
@@ -2865,6 +3151,10 @@ export class GameSimulation {
       const [dx, dy] = dk.split(',').map(Number);
       if (Number.isFinite(dx) && Number.isFinite(dy)) decoBlockedCells.push({ x: dx, y: dy });
     }
+    for (const sk of getAllStableReservedKeys(this.activeStables)) {
+      const [sx, sy] = sk.split(',').map(Number);
+      if (Number.isFinite(sx) && Number.isFinite(sy)) decoBlockedCells.push({ x: sx, y: sy });
+    }
 
     if (!activeMap?.props || activeMap.props.length === 0) {
       let seedNum = level * 7919;
@@ -2914,7 +3204,7 @@ export class GameSimulation {
     }
     this.combatDecals = [];
     this.propRuntimeStates = createPropRuntimeStates(this.activeMapProps);
-    this.solidPropBlockedKeys = getSolidPropBlockedKeys(this.propRuntimeStates);
+    this.rebuildSolidPropBlockedKeys();
     this.contextualDecorations = computeContextualWallDecorations({
       tiles: this.tiles,
       voidMask: this.voidMask,
@@ -3278,6 +3568,9 @@ export class GameSimulation {
 
   private clearAllInputs(): void {
     this.keysPressed.clear();
+    this.keyEHoldActive = false;
+    this.keyEHoldMs = 0;
+    this.keyEReleaseTriggered = false;
     this.dirOrder = [];
     this.p2DirOrder = [];
     this.touchVector.x = 0;
@@ -3391,13 +3684,7 @@ export class GameSimulation {
       } else if (code === 'Digit5' && !isInputTarget) {
         this.selectBombVariant('remote');
       } else if (code === 'KeyE' && !isInputTarget) {
-        if (this.player.ridingMinecartId) {
-          this.dismountMinecart(this.player, true);
-        } else if (this.mountMinecartForPlayer(this.player, true)) {
-          // Mounted minecart directly on the active rail tile
-        } else {
-          this.togglePetStance();
-        }
+        this.startMountActionPress();
       } else if (code === 'KeyC' && !isInputTarget) {
         this.toggleCameraMode();
       }
@@ -3406,6 +3693,9 @@ export class GameSimulation {
 
   private handleKeyUp(e: KeyboardEvent): void {
     this.keysPressed.delete(e.code);
+    if (e.code === 'KeyE') {
+      this.endMountActionPress();
+    }
     const mappedP1 = this.keyCodeToP1Dir(e.code);
     if (mappedP1 && !this.isDirHeldForPlayer(mappedP1, false)) {
       this.dirOrder = this.dirOrder.filter((d) => d !== mappedP1);
@@ -3496,6 +3786,12 @@ export class GameSimulation {
         const mgy = Math.floor((m.y + 16) / TILE_SIZE);
         rustlePropsNearEntity(this.propRuntimeStates, mgx, mgy, m.dir ?? 'right');
       }
+      for (const m of this.stableMounts) {
+        if (!m.isFreeRoaming || !m.isMoving) continue;
+        const mgx = Math.floor((m.x + 16) / TILE_SIZE);
+        const mgy = Math.floor((m.y + 16) / TILE_SIZE);
+        rustlePropsNearEntity(this.propRuntimeStates, mgx, mgy, m.dir ?? 'right');
+      }
       for (const e of this.enemies) {
         if (e.dying || (e.floorLevel ?? 0) !== 0) continue;
         const egx = Math.floor((e.x + e.width * 0.5) / TILE_SIZE);
@@ -3579,6 +3875,22 @@ export class GameSimulation {
       return;
     }
 
+    if (this.keyEHoldActive) {
+      if (!this.player.pet || this.player.isDead || this.player.isDowned || this.player.ridingMinecartId || this.deathCooldownMs > 0) {
+        this.keyEHoldActive = false;
+        this.keyEHoldMs = 0;
+        this.keyEReleaseTriggered = false;
+      } else {
+        this.keyEHoldMs += dtMs;
+        if (this.keyEHoldMs >= this.HOLD_TO_RELEASE_MOUNT_MS && !this.keyEReleaseTriggered) {
+          this.keyEReleaseTriggered = true;
+          this.keyEHoldActive = false;
+          this.keyEHoldMs = 0;
+          this.releasePetForPlayer(this.player, true);
+        }
+      }
+    }
+
     this.updateAllPlayers(simDtMs, simDtSec);
     this.updateMinecarts(simDtMs);
     this.updateAllPets(simDtMs, simDtSec);
@@ -3606,6 +3918,10 @@ export class GameSimulation {
       this.updateBrLooseMounts(simDtMs, simDtSec);
     }
 
+    if (this.stableMounts.length > 0 && this.deathCooldownMs <= 0) {
+      this.updateStableMounts(simDtMs, simDtSec);
+    }
+
     if (this.gameMode === 'ctf4v4' && this.ctfState && this.deathCooldownMs <= 0) {
       this.updateCtfMatch(simDtMs);
     }
@@ -3628,7 +3944,8 @@ export class GameSimulation {
     }
 
     this.hudThrottleMs += dtMs;
-    if (this.hudThrottleMs >= 100) {
+    const hudIntervalMs = this.keyEHoldActive ? 50 : 100;
+    if (this.hudThrottleMs >= hudIntervalMs) {
       this.hudThrottleMs = 0;
       this.emitHud(false);
     }
@@ -4204,7 +4521,9 @@ export class GameSimulation {
     const effective = this.getPlayerEffectiveMoveStats(p);
     const ownerSpeedPxPerSec = effective.speed * TILE_SIZE * 1.15;
     const ownerFloor = (p.floorLevel ?? 0) as FloorLevel;
-    stepPetFollowMovement({
+    const followDanger = this.bombs.length > 0 || this.explosions.length > 0 ? this.getDangerousTileSet(ownerFloor) : undefined;
+    const prevCycleStep = Math.floor(pet.walkCycle / Math.PI);
+    const followRes = stepPetFollowMovement({
       pet,
       tiles: this.getTilesForFloorLevel(ownerFloor),
       ownerX: p.x,
@@ -4216,7 +4535,17 @@ export class GameSimulation {
       dtSec,
       lastOwnerTile: ownerTileEntry.prev,
       solidPropKeys: this.getFloor0SolidPropKeys(ownerFloor),
+      dangerTiles: followDanger,
     });
+    if (followRes.moved && pet.isMoving && Math.floor(pet.walkCycle / Math.PI) !== prevCycleStep) {
+      this.renderer.spawnStepDustPx(
+        pet.x + 16,
+        pet.y + 30,
+        def.accentColor,
+        2,
+        ownerFloor as 0 | 1
+      );
+    }
 
     // Risk Mechanic: if INJURED pet is caught in explosion or enemy contact after grace i-frames, it is LOST!
     if (pet.status === 'injured' && pet.invincibleTimerMs <= 0 && !p.godMode) {
@@ -5021,6 +5350,8 @@ export class GameSimulation {
     bot.botTurnCommitMs = Math.max(0, (bot.botTurnCommitMs ?? 0) - dtMs);
     bot.botLoopRecoveryMs = Math.max(0, (bot.botLoopRecoveryMs ?? 0) - dtMs);
     bot.botDangerDelayMs = Math.max(0, (bot.botDangerDelayMs ?? 0) - dtMs);
+    bot.botMountSwitchCooldownMs = Math.max(0, (bot.botMountSwitchCooldownMs ?? 0) - dtMs);
+    bot.botMountAbilityCooldownMs = Math.max(0, (bot.botMountAbilityCooldownMs ?? 0) - dtMs);
 
     const botFloorLevel = (bot.floorLevel ?? 0) as FloorLevel;
     const botTiles = this.getTilesForFloorLevel(botFloorLevel);
@@ -5313,6 +5644,16 @@ export class GameSimulation {
         const ay = Math.floor((ally.y + ally.height / 2) / TILE_SIZE);
         return ax === bot.botObjective?.objectiveGx && ay === bot.botObjective?.objectiveGy;
       });
+    const hasStaleMountObjective =
+      bot.botObjective?.kind === 'mount' &&
+      !this.stableMounts.some((m) => {
+        if (m.formerOwnerId && bot.id && m.formerOwnerId === bot.id && (m.reclaimCooldownMs ?? 0) > 0) {
+          return false;
+        }
+        const mgx = Math.floor((m.x + 16) / TILE_SIZE);
+        const mgy = Math.floor((m.y + 16) / TILE_SIZE);
+        return Math.hypot(mgx - bot.botObjective!.objectiveGx, mgy - bot.botObjective!.objectiveGy) <= 2;
+      });
     const shouldPreemptForDownedAlly =
       downedAllies.length > 0 && bot.botObjective?.kind !== 'rescue';
     const ctfCarryingTeam =
@@ -5323,6 +5664,7 @@ export class GameSimulation {
     const mustReplan =
       inDanger ||
       hasStaleRescueObjective ||
+      hasStaleMountObjective ||
       shouldPreemptForDownedAlly ||
       Boolean(ctfCarryingTeam && tileChangedThisTick) ||
       (bot.botTurnCommitMs ?? 0) <= 0 ||
@@ -5361,7 +5703,7 @@ export class GameSimulation {
     type BotTarget = {
       gx: number;
       gy: number;
-      kind: 'rescue' | 'hostile' | 'item' | 'block' | 'support' | 'search';
+      kind: 'rescue' | 'hostile' | 'item' | 'block' | 'support' | 'search' | 'mount';
       objectiveGx: number;
       objectiveGy: number;
     };
@@ -5396,7 +5738,8 @@ export class GameSimulation {
         return;
       }
 
-      const priority = getBotTargetPriority(personality, kind);
+      const priorityKind: BotTargetKind = kind === 'mount' ? 'item' : kind;
+      const priority = getBotTargetPriority(personality, priorityKind);
       const distanceWeight = personality === 'tactician' && kind === 'hostile' ? 0.9 : 1;
       let coordinationPenalty = 0;
 
@@ -5557,6 +5900,47 @@ export class GameSimulation {
         : 0;
       const proximityBonus = distance <= 8 ? Math.max(8, 34 - distance * 3.5) : 0;
       addTarget(item.gx, item.gy, 'item', healingBonus + proximityBonus);
+    }
+
+    // Bots evaluate free/stable mounts to claim or upgrade to a preferred companion
+    if (
+      shouldPlanObjectives &&
+      !bot.ridingMinecartId &&
+      botFloorLevel === 0 &&
+      this.stableMounts.length > 0 &&
+      !hasReachableRescue
+    ) {
+      const reservedMountTiles = new Set<string>();
+      for (const other of this.players) {
+        if (other !== bot && other.controlSlot === 'ai' && other.botObjective?.kind === 'mount') {
+          reservedMountTiles.add(`${other.botObjective.gx},${other.botObjective.gy}`);
+        }
+      }
+      const mountPick = pickBestFreeMountTarget({
+        bot,
+        mounts: this.stableMounts,
+        routeDistance,
+        dangerTiles: dangerSet,
+        personality,
+        healthRatio,
+        gameMode: this.gameMode,
+        inDanger,
+        isStormRisk: botInStormRisk,
+        hasDownedAlly: downedAllies.length > 0,
+        isCtfUrgent: Boolean(
+          this.gameMode === 'ctf4v4' &&
+            this.ctfState &&
+            getPlayerCarriedFlagTeam(this.ctfState, bot.id)
+        ),
+        reservedMountTiles,
+      });
+      if (mountPick) {
+        const mountBonus = bot.pet ? 18 : Math.max(22, 46 - mountPick.distance * 2.5);
+        addTarget(mountPick.gx, mountPick.gy, 'mount', mountBonus, {
+          x: mountPick.gx,
+          y: mountPick.gy,
+        });
+      }
     }
 
     // Bots call a minecart when standing on or near rails if traveling to a distant non-rescue objective
@@ -6441,6 +6825,58 @@ export class GameSimulation {
       chosenDir = canContinueForward ? bot.dir : null;
     }
 
+    // Bot mount intelligence: walk dismounted with companion on calm phases, remount in danger/chase, and trigger mount abilities smartly
+    if (bot.pet) {
+      const botStealthNow =
+        botFloorLevel === 0 ? Boolean(getStealthVegetationStateAt(this.propRuntimeStates, gx, gy)) : false;
+      const distToObj = target ? Math.abs(target.gx - gx) + Math.abs(target.gy - gy) : 0;
+      const stanceDecision = decideBotMountStance({
+        bot,
+        inDanger,
+        botInStormRisk,
+        distToTarget: distToObj,
+        targetKind: target?.kind ?? null,
+        isInStealthBush: botStealthNow,
+        hasDownedAlly: downedAllies.length > 0,
+        isCtfUrgent: Boolean(isCtfFlagUrgent),
+        personality,
+        dtMs,
+        roll01: Math.random(),
+      });
+      bot.botMountStanceCooldownMs = stanceDecision.nextStanceCooldownMs;
+      bot.botMountWalkTimerMs = stanceDecision.nextWalkTimerMs;
+      if (
+        (stanceDecision.action === 'dismount' && bot.pet.mounted) ||
+        (stanceDecision.action === 'mount' && !bot.pet.mounted)
+      ) {
+        this.togglePetStanceForPlayer(bot);
+      }
+
+      if (bot.pet && bot.pet.status === 'healthy') {
+        const abilityDecision = decideBotPetAbility({
+          bot,
+          inDanger,
+          dangerTiles: dangerSet,
+          floorTiles: botTiles,
+          floorBombs: botBombs,
+          blockedKeys: this.getBlockedKeysWithSolidProps(this.hazardBlockedKeys, botFloorLevel),
+          enemies: botEnemies,
+          hostiles,
+          items: botItems,
+          botGx: gx,
+          botGy: gy,
+          gameMode: this.gameMode,
+        });
+        if (abilityDecision.trigger) {
+          if (abilityDecision.desiredDir) {
+            bot.dir = abilityDecision.desiredDir;
+          }
+          this.triggerDashForPlayer(bot);
+          bot.botMountAbilityCooldownMs = 1500;
+        }
+      }
+    }
+
     this.updateBomberMovement(bot, chosenDir, null, dtMs, dtSec);
   }
 
@@ -6843,6 +7279,11 @@ export class GameSimulation {
     const meta = POWERUP_META[item.powerupId];
     const appliedDesc = applyPowerupToPlayer(p, item.powerupId);
     const isEgg = item.powerupId.startsWith('MOUNT_') || item.powerupId.startsWith('PET_EGG_');
+
+    if (isEgg && p.pet) {
+      p.pet.emote = 'happy';
+      p.pet.emoteTimerMs = 1200;
+    }
 
     if (this.gameMode === 'battleroyale' && isEgg && p.pet) {
       p.pet.brTransportOnly = true;
@@ -7369,7 +7810,40 @@ export class GameSimulation {
 
     if (floorLevel === 0) {
       const reaction = reactPropsToBlast(this.propRuntimeStates, cells, TILE_SIZE, this.wallTheme);
-      this.solidPropBlockedKeys = getSolidPropBlockedKeys(this.propRuntimeStates);
+      const destroyedStableProps: Array<{ gx: number; gy: number; kind: StablePropKind }> = [];
+      reactStablePropsToBlast(this.stablePropStates, cells, destroyedStableProps);
+      this.rebuildSolidPropBlockedKeys();
+      // Spawn real loot from destroyed remnants in abandoned stables (zero improvised effects)
+      for (const dp of destroyedStableProps) {
+        if (!isAbandonedLootPropKind(dp.kind)) continue;
+        if (this.items.some((it) => it.gx === dp.gx && it.gy === dp.gy)) continue;
+        const roll = Math.random();
+        let dropId: PowerupId | null = null;
+        if (roll < 0.16) {
+          dropId = ABANDONED_STABLE_EGG_POOL[Math.floor(Math.random() * ABANDONED_STABLE_EGG_POOL.length)];
+        } else if (roll < 0.72) {
+          dropId = ABANDONED_STABLE_LOOT_POOL[Math.floor(Math.random() * ABANDONED_STABLE_LOOT_POOL.length)];
+        }
+        if (dropId) {
+          const meta = POWERUP_META[dropId];
+          this.items.push({
+            id: `stable_loot_${this.nextIdCounter++}`,
+            floorLevel: 0,
+            gx: dp.gx,
+            gy: dp.gy,
+            powerupId: dropId,
+            bobPhase: Math.random() * Math.PI * 2,
+            burnImmuneMs: ITEM_BURN_IMMUNE_MS,
+          });
+          this.spawnFloater(
+            meta.label,
+            (dp.gx + 0.5) * TILE_SIZE,
+            dp.gy * TILE_SIZE,
+            meta.color,
+            0
+          );
+        }
+      }
       for (const decal of reaction.decals) {
         pushCombatDecal(this.combatDecals, decal);
       }
@@ -7767,16 +8241,12 @@ export class GameSimulation {
           : 0.36;
     if (Math.random() > dropChance) return;
 
-    const mountPool: PowerupId[] = ['PET_EGG_AMBER', 'PET_EGG_CRIMSON', 'PET_EGG_CYAN', 'PET_EGG_EMERALD'];
+    // Mounts and pet eggs are exclusive to stables — never drop them from regular destructible blocks
     let powerupId: PowerupId;
     if (isBr) {
       // Leave major advantages (shields, special bombs, vision) to airdrops & golden chests!
       const brBasicPool: PowerupId[] = ['BOMB_UP', 'FIRE_UP', 'SPEED_UP'];
-      if (Math.random() < 0.16) {
-        powerupId = mountPool[Math.floor(Math.random() * mountPool.length)];
-      } else {
-        powerupId = brBasicPool[Math.floor(Math.random() * brBasicPool.length)];
-      }
+      powerupId = brBasicPool[Math.floor(Math.random() * brBasicPool.length)];
     } else {
       const commonPool: PowerupId[] = ['BOMB_UP', 'FIRE_UP', 'SPEED_UP', 'HEALTH_UP', 'SHIELD_UP', 'VISION_UP'];
       const tacticalPool: PowerupId[] = ['BOMB_PACK_PIERCE', 'BOMB_PACK_CRYO', 'BOMB_PACK_CLUSTER', 'BOMB_PACK_REMOTE'];
@@ -7786,12 +8256,10 @@ export class GameSimulation {
       }
 
       const roll = Math.random();
-      if (roll < 0.46) {
+      if (roll < 0.54) {
         powerupId = commonPool[Math.floor(Math.random() * commonPool.length)];
-      } else if (roll < 0.68) {
+      } else if (roll < 0.80) {
         powerupId = tacticalPool[Math.floor(Math.random() * tacticalPool.length)];
-      } else if (roll < 0.85) {
-        powerupId = mountPool[Math.floor(Math.random() * mountPool.length)];
       } else {
         powerupId = capPool[Math.floor(Math.random() * capPool.length)];
       }
@@ -10427,6 +10895,178 @@ export class GameSimulation {
     }
   }
 
+  private updateStableMounts(dtMs: number, dtSec: number): void {
+    const dangerTiles =
+      this.bombs.length > 0 || this.explosions.length > 0
+        ? this.getDangerousTileSet(0)
+        : undefined;
+
+    for (let i = this.stableMounts.length - 1; i >= 0; i--) {
+      const m = this.stableMounts[i];
+      stepPetRecovery(m, dtMs);
+
+      let st = this.stableMountIdleState.get(m);
+      if (!st) {
+        st = {
+          homeX: m.x,
+          homeY: m.y,
+          homeDir: m.dir,
+          timerMs: 900 + (i * 430) % 1200,
+          phase: 'rest',
+          stepSign: i % 2 === 0 ? 1 : -1,
+        };
+        this.stableMountIdleState.set(m, st);
+      }
+
+      if (m.isFreeRoaming) {
+        const prevStep = Math.floor(m.walkCycle / Math.PI);
+        const roamRes = stepFreeMountMovement({
+          mount: m,
+          tiles: this.tiles,
+          dtSec,
+          solidPropKeys: this.solidPropBlockedKeys,
+          dangerTiles,
+          blockedTileKeys: this.hazardBlockedKeys,
+        });
+        if (roamRes.moved && Math.floor(m.walkCycle / Math.PI) !== prevStep) {
+          this.renderer.spawnStepDustPx(
+            m.x + 16,
+            m.y + 30,
+            PET_VARIANTS[m.variant].accentColor,
+            1,
+            0
+          );
+        }
+      } else {
+        // Stable stall mount: dodge bombs immediately if threatened, otherwise rest/pace & glance at nearby players
+        const mgx = Math.floor((m.x + 16) / TILE_SIZE);
+        const mgy = Math.floor((m.y + 16) / TILE_SIZE);
+        const threatened = Boolean(dangerTiles?.has(`${mgx},${mgy}`));
+        if (threatened) {
+          stepFreeMountMovement({
+            mount: m,
+            tiles: this.tiles,
+            dtSec,
+            solidPropKeys: this.solidPropBlockedKeys,
+            dangerTiles,
+            blockedTileKeys: this.hazardBlockedKeys,
+          });
+        } else {
+          m.dangerAlert = false;
+          st.timerMs -= dtMs;
+          let nearPlayer: PlayerState | null = null;
+          let nearDist = TILE_SIZE * 3.2;
+          for (const p of this.players) {
+            if (p.isDead || (p.floorLevel ?? 0) !== 0) continue;
+            const dist = Math.hypot(p.x + p.width / 2 - (m.x + 16), p.y + p.height / 2 - (m.y + 16));
+            if (dist < nearDist) {
+              nearDist = dist;
+              nearPlayer = p;
+            }
+          }
+
+          if (nearPlayer) {
+            const dx = nearPlayer.x + nearPlayer.width / 2 - (m.x + 16);
+            const dy = nearPlayer.y + nearPlayer.height / 2 - (m.y + 16);
+            m.dir = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : dy < 0 ? 'up' : 'down';
+            m.isMoving = false;
+          } else {
+            if (st.timerMs <= 0) {
+              if (st.phase === 'rest') {
+                st.phase = 'pace';
+                st.timerMs = 680;
+                const offset = m.x - st.homeX;
+                if (Math.abs(offset) > 5) {
+                  st.stepSign = offset > 0 ? -1 : 1;
+                } else {
+                  st.stepSign = st.stepSign === 1 ? -1 : 1;
+                }
+                m.dir = st.stepSign > 0 ? 'right' : 'left';
+              } else {
+                st.phase = 'rest';
+                st.timerMs = 1500 + ((i * 310) % 900);
+                m.dir = st.homeDir;
+              }
+            }
+            if (st.phase === 'pace') {
+              const targetX = Math.max(st.homeX - 7, Math.min(st.homeX + 7, m.x + st.stepSign * 14 * dtSec));
+              m.x = targetX;
+              m.isMoving = true;
+              m.walkCycle += dtSec * 6.5;
+            } else {
+              m.isMoving = false;
+            }
+          }
+        }
+      }
+
+      const mx = m.x + 16;
+      const my = m.y + 16;
+      const mgx = Math.floor(mx / TILE_SIZE);
+      const mgy = Math.floor(my / TILE_SIZE);
+      for (const p of this.players) {
+        if (p.isDead || p.isDowned || (p.floorLevel ?? 0) !== 0) continue;
+        if (m.formerOwnerId && p.id && m.formerOwnerId === p.id && (m.reclaimCooldownMs ?? 0) > 0) {
+          continue;
+        }
+        const px = p.x + p.width / 2;
+        const py = p.y + p.height / 2;
+        if (Math.hypot(px - mx, py - my) > TILE_SIZE * 0.78) continue;
+
+        const def = PET_VARIANTS[m.variant];
+        // AI bot deliberately swapping to a preferred mount
+        if (
+          p.controlSlot === 'ai' &&
+          p.pet &&
+          p.botObjective?.kind === 'mount' &&
+          Math.hypot(p.botObjective.objectiveGx - mgx, p.botObjective.objectiveGy - mgy) <= 2 &&
+          (p.botMountSwitchCooldownMs ?? 0) <= 0
+        ) {
+          const oldVariant = p.pet.variant;
+          if (oldVariant !== m.variant || m.level > p.pet.level) {
+            this.releasePetForPlayer(p, true);
+            this.claimMountForPlayer(p, m, i);
+            p.botMountSwitchCooldownMs = 12000;
+            p.botObjective = undefined;
+            break;
+          }
+        }
+
+        // Unclaimed native stable mounts can still train matching companions (+60 XP)
+        if (!m.wasClaimedBefore && p.pet && p.pet.status === 'healthy' && p.pet.variant === m.variant) {
+          awardPetXp(p.pet, 60);
+          p.pet.emote = 'happy';
+          p.pet.emoteTimerMs = 1100;
+          this.stableMounts.splice(i, 1);
+          this.renderer.spawnBurstPx(mx, my, def.accentColor, 12, 0.9, 0);
+          this.spawnFloater('+60 XP MONTURA', mx, my - 18, def.bodyColor, 0);
+          if (p.controlSlot !== 'ai') {
+            audioController.playSfx('pickup');
+            this.callbacks.onToast({
+              icon: '🐾',
+              name: def.name,
+              desc: 'Tu montura entrenó en el establo (+60 XP).',
+              color: def.bodyColor,
+              powerupId: petVariantToPowerupId(m.variant),
+            });
+          }
+          if (p === this.player) this.emitHud(true);
+          break;
+        }
+
+        // Free-roaming or stable mounts can be claimed by any rider with no active companion
+        if (!p.pet) {
+          this.claimMountForPlayer(p, m, i);
+          if (p.controlSlot === 'ai') {
+            p.botMountSwitchCooldownMs = 8000;
+            if (p.botObjective?.kind === 'mount') p.botObjective = undefined;
+          }
+          break;
+        }
+      }
+    }
+  }
+
   private updateBrLooseMounts(dtMs: number, dtSec: number): void {
     if (this.brLooseMounts.length === 0) return;
     const storm = this.brState?.storm ?? null;
@@ -10669,6 +11309,9 @@ export class GameSimulation {
       minecarts: this.minecarts,
       mapProps: this.activeMapProps,
       propRuntimeStates: this.propRuntimeStates,
+      stables: this.activeStables,
+      stablePropStates: this.stablePropStates,
+      stableMounts: this.stableMounts,
       combatDecals: this.combatDecals,
       contextualDecorations: this.contextualDecorations,
       sonarPings: this.sonarPings,
@@ -10695,6 +11338,10 @@ export class GameSimulation {
               flags: this.ctfState.flags,
             }
           : null,
+      petReleaseHoldPct:
+        this.keyEHoldActive && this.player.pet
+          ? Math.min(1, this.keyEHoldMs / this.HOLD_TO_RELEASE_MOUNT_MS)
+          : 0,
     });
   }
 
@@ -12218,8 +12865,24 @@ export class GameSimulation {
                   : undefined,
               hp: pet.hp,
               maxHp: pet.maxHp,
+              releaseHoldPct:
+                this.keyEHoldActive && this.player.pet
+                  ? Math.round(Math.min(1, this.keyEHoldMs / this.HOLD_TO_RELEASE_MOUNT_MS) * 100)
+                  : 0,
             }
           : null,
+      nearbyFreeMount: (() => {
+        if (pet) return null;
+        const found = this.findNearbyFreeMountForPlayer(this.player, TILE_SIZE * 1.45);
+        if (!found) return null;
+        const fDef = PET_VARIANTS[found.mount.variant];
+        return {
+          variant: found.mount.variant,
+          name: fDef.name,
+          color: fDef.bodyColor,
+          level: found.mount.level,
+        };
+      })(),
       canKick: effective.canKick,
       capabilities: [...this.player.capabilities],
       isBossStage: this.currentIsBoss,
@@ -12397,8 +13060,8 @@ export class GameSimulation {
   private emitHud(force: boolean): void {
     const snap = this.getHudSnapshot();
     const petHash = snap.pet
-      ? `${snap.pet.variant}:${snap.pet.level}:${snap.pet.xp}:${snap.pet.status}:${snap.pet.mounted ? 1 : 0}:${snap.pet.recoverySecondsLeft}:${snap.pet.dangerAlert ? 1 : 0}`
-      : 'none';
+      ? `${snap.pet.variant}:${snap.pet.level}:${snap.pet.xp}:${snap.pet.status}:${snap.pet.mounted ? 1 : 0}:${snap.pet.recoverySecondsLeft}:${snap.pet.dangerAlert ? 1 : 0}:${Math.round((snap.pet.releaseHoldPct ?? 0) / 5)}`
+      : `none:${snap.nearbyFreeMount ? `${snap.nearbyFreeMount.variant}:${snap.nearbyFreeMount.level}` : '0'}`;
     const stockHash = `${snap.activeBombVariant}:${snap.activeRemoteCount}:${snap.bombStock.pierce},${snap.bombStock.cryo},${snap.bombStock.cluster},${snap.bombStock.remote}:${snap.equippedTrapKind ?? 'n'}:${snap.equippedTrapCharges ?? 0}`;
     const playersHash = snap.matchPlayers
       .map((mp) => `${mp.id}:${mp.score}:${mp.lives}:${mp.health}:${mp.downed ? 1 : 0}:${mp.eliminated ? 1 : 0}`)

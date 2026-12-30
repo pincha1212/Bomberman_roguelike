@@ -1623,4 +1623,121 @@ test('supports 13 silhouettes, large dimensions up to 200x200, multi-room balanc
   assert.equal(isCustomMapPlayable(standaloneRails), true);
 });
 
+test('generated maps block rails on walls/edges/closed barriers and keep terrace seams, liquid pools, and road ports clean', async () => {
+  const {
+    ORTHO_DIR_E,
+    ORTHO_DIR_N,
+    ORTHO_DIR_S,
+    ORTHO_DIR_W,
+    getOrthoTilePorts,
+    isLavaSurfaceKey,
+    isPreservableEdgeKey,
+    isSeparatedByTerrainEdge,
+    isWaterSurfaceKey,
+  } = await import('../engine/orthogonalAutotileAtlas');
 
+  const dirs = [
+    [0, -1, ORTHO_DIR_N],
+    [1, 0, ORTHO_DIR_E],
+    [0, 1, ORTHO_DIR_S],
+    [-1, 0, ORTHO_DIR_W],
+  ] as const;
+
+  for (const style of ['mixed', 'terrace_garden', 'oasis_bridges', 'ruins'] as const) {
+    for (let s = 1; s <= 5; s++) {
+      const base = createDefaultCustomMap(21, 17);
+      const gen = generateRandomMapLayers(
+        base,
+        { walls: true, floors: true, blocks: true, rails: true, decorate: true },
+        `guard-${s}`,
+        style
+      );
+      const rec = connectAllMapPaths(gen);
+      const railSet = new Set(gen.rails.map((r) => `${r.gx},${r.gy}`));
+
+      for (const r of gen.rails) {
+        assert.notEqual(gen.tiles[r.gy]?.[r.gx], TileType.WALL, `${style}/${s}: rail on wall (${r.gx},${r.gy})`);
+        assert.equal(
+          isPreservableEdgeKey(gen.platformOverlays?.[r.gy]?.[r.gx] ?? null),
+          false,
+          `${style}/${s}: rail on terrace edge (${r.gx},${r.gy})`
+        );
+        for (const [dx, dy, bit] of dirs) {
+          const nx = r.gx + dx;
+          const ny = r.gy + dy;
+          if (!railSet.has(`${nx},${ny}`)) continue;
+          assert.equal(
+            isSeparatedByTerrainEdge(
+              gen.floorTiles,
+              gen.floorRotations,
+              gen.platformOverlays,
+              r.gx,
+              r.gy,
+              nx,
+              ny,
+              bit,
+              gen.edgeStairs
+            ),
+            false,
+            `${style}/${s}: rails cross closed barrier (${r.gx},${r.gy})->(${nx},${ny})`
+          );
+        }
+      }
+
+      for (let y = 1; y < gen.height - 1; y++) {
+        for (let x = 1; x < gen.width - 1; x++) {
+          assert.equal(rec.floorTiles[y][x], gen.floorTiles[y][x], `${style}/${s}: reconnect drift at (${x},${y})`);
+          assert.equal(rec.floorRotations[y][x], gen.floorRotations[y][x], `${style}/${s}: rot drift at (${x},${y})`);
+          if (gen.voidMask?.[y]?.[x] || gen.tiles[y][x] === TileType.WALL) continue;
+          const fk = gen.floorTiles[y][x];
+          const ok = gen.platformOverlays?.[y]?.[x] ?? null;
+          const es = gen.edgeStairs?.[y]?.[x] ?? 0;
+
+          if (ok && isPreservableEdgeKey(ok)) {
+            const om = /_[a-z]_(\d+)_/.exec(ok)?.[1];
+            const fm = /_w_(\d+)_/.exec(fk ?? '')?.[1];
+            assert.notEqual(om, '0', `${style}/${s}: isolated 0-port edge box ${ok} at (${x},${y})`);
+            if (om && fm) {
+              assert.equal(Number(om) | es, Number(fm), `${style}/${s}: edge/floor mask mismatch ${ok}/${fk} es=${es} at (${x},${y})`);
+            }
+          }
+
+          if (ok === null && (isWaterSurfaceKey(fk) || isLavaSurfaceKey(fk))) {
+            const isWater = isWaterSurfaceKey(fk);
+            const same = dirs.filter(([dx, dy]) =>
+              isWater
+                ? isWaterSurfaceKey(gen.floorTiles[y + dy]?.[x + dx])
+                : isLavaSurfaceKey(gen.floorTiles[y + dy]?.[x + dx])
+            ).length;
+            assert.ok(same > 0, `${style}/${s}: isolated 1x1 liquid patch ${fk} at (${x},${y})`);
+          }
+
+          if (fk && !isWaterSurfaceKey(fk) && !isLavaSurfaceKey(fk) && !isPreservableEdgeKey(ok)) {
+            const ports = getOrthoTilePorts(fk, gen.floorRotations[y][x] ?? 0);
+            for (const [dx, dy, bit] of dirs) {
+              if (!(ports & bit)) continue;
+              const nx = x + dx;
+              const ny = y + dy;
+              if (gen.voidMask?.[ny]?.[nx] || gen.tiles[ny]?.[nx] === TileType.WALL) continue;
+              assert.equal(
+                isSeparatedByTerrainEdge(
+                  gen.floorTiles,
+                  gen.floorRotations,
+                  gen.platformOverlays,
+                  x,
+                  y,
+                  nx,
+                  ny,
+                  bit,
+                  gen.edgeStairs
+                ),
+                false,
+                `${style}/${s}: road port opens into closed barrier at (${x},${y})->(${nx},${ny})`
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+});

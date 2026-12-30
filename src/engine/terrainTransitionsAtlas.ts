@@ -20,7 +20,7 @@ import {
 
 export type TransitionRotation = 0 | 1 | 2 | 3;
 
-export const TRANSITION_TILESET_VERSION = '2.0.0';
+export const TRANSITION_TILESET_VERSION = '3.0.0';
 
 export type TransitionTileCategory = 'agua' | 'tierra' | 'piedra' | 'detalles';
 
@@ -187,6 +187,14 @@ export function isDirectionalBankTransition(key: string | null | undefined): boo
   );
 }
 
+/**
+ * Transitions that can be composited as alpha-transparent overlays on top of the
+ * preserved base autotile sprite so real stone bevels, joints, curves, and liquid ripples remain intact.
+ */
+export function isNonDestructiveOverlayTransition(key: string | null | undefined): boolean {
+  return isTransitionTileKey(key) && !isSelfContainedCorridorTransition(key);
+}
+
 export function getTransitionTileRegion(key: TransitionTileKey): TransitionTileRegion | undefined {
   return REGION_BY_KEY.get(key);
 }
@@ -241,9 +249,52 @@ function hashCell(x: number, y: number, seed = 0): number {
   return (h ^ (h >>> 16)) >>> 0;
 }
 
+type TerrainSurfaceFamily = 'water' | 'lava' | 'dirt' | 'cobble' | 'paving' | 'blend';
+
+/**
+ * Resolves the effective terrain family for both autotile keys (`path*`) and solid fills /
+ * legacy floor tileset keys (`pathFill_4..13`, `cobble_*`, `water_*`, `lava_*`, `dirt_*`).
+ * Bare grass tiles (`pathFill_0..3`, `grass_*`) intentionally return `null`.
+ */
+function resolveTerrainFamily(key: string | null | undefined): TerrainSurfaceFamily | null {
+  if (!key) return null;
+  const orthoFam = getOrthoFamilyFromKey(key);
+  if (
+    orthoFam === 'water' ||
+    orthoFam === 'lava' ||
+    orthoFam === 'dirt' ||
+    orthoFam === 'cobble' ||
+    orthoFam === 'paving' ||
+    orthoFam === 'blend'
+  ) {
+    return orthoFam;
+  }
+  if (key === 'pathFill_4' || key === 'pathFill_5' || key.startsWith('dirt_')) return 'dirt';
+  if (key === 'pathFill_6' || key === 'pathFill_7' || key.startsWith('cobble_')) return 'cobble';
+  if (key === 'pathFill_8' || key === 'pathFill_11') return 'paving';
+  if (key === 'pathFill_9' || key === 'pathFill_10' || key.startsWith('water_')) return 'water';
+  if (key === 'pathFill_12' || key === 'pathFill_13' || key.startsWith('lava_')) return 'lava';
+  return null;
+}
+
+function isBareGrassTileKey(key: string | null | undefined): boolean {
+  if (!key) return true;
+  return (
+    key === 'pathFill_0' ||
+    key === 'pathFill_1' ||
+    key === 'pathFill_2' ||
+    key === 'pathFill_3' ||
+    key.startsWith('grass_')
+  );
+}
+
 /**
  * Pure deterministic selector that enriches floor corridors, junctions, and shorelines
  * using scale-matched ortho-derived transition sprites across every terrain family.
+ *
+ * Returns `null` whenever no exact matching transition exists (for example multi-family
+ * junctions, rotated mismatches, caps/isolated hubs, or blend tiles) so tiles never receive
+ * cut-off or mismatched seams.
  *
  * Respects walls, voids, bridge/stair railings, and raised `pathEdge_*` terrain curbs
  * unless opened by a crossing `edgeStairs` doorway so seams never bleed through thin barriers.
@@ -272,11 +323,20 @@ export function pickOrganicTransitionForCell(params: {
   if (!baseKey) return null;
   if (baseKey.startsWith('trans') || baseKey.startsWith('debris_')) return null;
 
-  const fam = getOrthoFamilyFromKey(baseKey);
+  const fam = resolveTerrainFamily(baseKey);
+  if (fam === 'blend') return null;
+
   const h = hashCell(x, y, mapSalt);
   const pct = h % 100;
   const rot = ((h >>> 8) & 3) as TransitionRotation;
+  const selfRot = ((Math.trunc(floorRotations?.[y]?.[x] ?? 0) % 4) + 4) % 4;
   const isChannelSelf = fam === 'water' || fam === 'lava';
+  const isWideOrFill =
+    baseKey.startsWith('pathFill_') ||
+    baseKey.includes('_w_') ||
+    getOrthoFamilyFromKey(baseKey) === null;
+  const isCapOrIso = baseKey.includes('_cap_') || baseKey.endsWith('_iso');
+  const selfPorts = isWideOrFill ? 15 : getOrthoTilePorts(baseKey, selfRot);
 
   const canCrossAt = (nx: number, ny: number, dirBit: number): boolean => {
     if (ny < 0 || ny >= tiles.length || nx < 0 || nx >= (tiles[0]?.length ?? 0)) return false;
@@ -295,26 +355,23 @@ export function pickOrganicTransitionForCell(params: {
       { ignoreRailedPlatforms: isChannelSelf }
     );
   };
-  const famAt = (nx: number, ny: number, dirBit: number) =>
-    canCrossAt(nx, ny, dirBit) ? getOrthoFamilyFromKey(floorTiles[ny]?.[nx]) : null;
-  const isStoneFam = (f: ReturnType<typeof getOrthoFamilyFromKey>): boolean =>
-    f === 'paving' || f === 'cobble';
-  const isDirtFam = (f: ReturnType<typeof getOrthoFamilyFromKey>): boolean =>
-    f === 'dirt' || f === 'blend';
+  const famAt = (nx: number, ny: number, dirBit: number): TerrainSurfaceFamily | null =>
+    canCrossAt(nx, ny, dirBit) ? resolveTerrainFamily(floorTiles[ny]?.[nx]) : null;
+  const isBareGrassAt = (nx: number, ny: number, dirBit: number): boolean =>
+    canCrossAt(nx, ny, dirBit) && isBareGrassTileKey(floorTiles[ny]?.[nx]);
+  const isStoneFam = (f: TerrainSurfaceFamily | null): boolean => f === 'paving' || f === 'cobble';
+  const isDirtFam = (f: TerrainSurfaceFamily | null): boolean => f === 'dirt' || f === 'blend';
 
   const nFam = famAt(x, y - 1, ORTHO_DIR_N);
   const eFam = famAt(x + 1, y, ORTHO_DIR_E);
   const sFam = famAt(x, y + 1, ORTHO_DIR_S);
   const wFam = famAt(x - 1, y, ORTHO_DIR_W);
 
-  // 1. Water & Lava channels bordering land -> prioritize 1-side stone/cobble dock bank on open liquid edges
-  // (Closed canal shores on 1-tile channels already have natural grass margins matching their caps.)
-  if ((fam === 'water' || fam === 'lava') && !baseKey.includes('_cap_') && baseKey !== 'pathWater_iso' && baseKey !== 'pathLava_iso') {
+  // 1. Water & Lava channels / solid liquid fills bordering land -> exact 1-side dock bank on open liquid edges
+  // (Closed canal shores on 1-tile channels already carry natural grass margins matching their caps.)
+  if ((fam === 'water' || fam === 'lava') && !isCapOrIso) {
     const isLava = fam === 'lava';
-    const isWideOrFill = baseKey.startsWith('pathFill_') || baseKey.includes('_w_');
-    const selfRot = floorRotations?.[y]?.[x] ?? 0;
-    const selfPorts = isWideOrFill ? 15 : getOrthoTilePorts(baseKey, selfRot);
-    const checkStoneSide = (sideFam: ReturnType<typeof getOrthoFamilyFromKey>, dirBit: number): TransitionTileKey | null => {
+    const checkStoneSide = (sideFam: TerrainSurfaceFamily | null, dirBit: number): TransitionTileKey | null => {
       if (!isWideOrFill && (selfPorts & dirBit) === 0) return null;
       if (sideFam === 'paving') return isLava ? 'transLavaStoneBank' : 'transWaterStoneBank';
       if (sideFam === 'cobble') return isLava ? 'transLavaCobbleBank' : 'transWaterCobbleBank';
@@ -348,59 +405,58 @@ export function pickOrganicTransitionForCell(params: {
     return null;
   }
 
-  // 2. Paving transitions: cobble<->paving, paving<->dirt, moss corners, grass edge, cracks
-  if (fam === 'paving' && !baseKey.includes('_cap_') && baseKey !== 'pathPaving_iso') {
+  // 2. Paving transitions: exact single-side cobble<->paving / paving<->dirt, wide grass edges, oriented moss corners, cracks
+  if (fam === 'paving' && !isCapOrIso) {
     const isCobble = [nFam === 'cobble', eFam === 'cobble', sFam === 'cobble', wFam === 'cobble'];
     const isDirt = [isDirtFam(nFam), isDirtFam(eFam), isDirtFam(sFam), isDirtFam(wFam)];
     const isPav = [nFam === 'paving', eFam === 'paving', sFam === 'paving', wFam === 'paving'];
     const cobbleCount = isCobble.filter(Boolean).length;
     const dirtCount = isDirt.filter(Boolean).length;
     const pavCount = isPav.filter(Boolean).length;
+    const hasLiquidNeighbor = nFam === 'water' || nFam === 'lava' || eFam === 'water' || eFam === 'lava' || sFam === 'water' || sFam === 'lava' || wFam === 'water' || wFam === 'lava';
 
-    if (cobbleCount === 1 && dirtCount === 0) {
-      if (isCobble[3]) return { key: 'transCobblePaving', rotation: 0 };
-      if (isCobble[0]) return { key: 'transCobblePaving', rotation: 1 };
-      if (isCobble[1]) return { key: 'transCobblePaving', rotation: 2 };
-      if (isCobble[2]) return { key: 'transCobblePaving', rotation: 3 };
+    // Only emit single-side seam when there is strictly ONE differing road neighbor and the port is open.
+    // Multi-neighbor junctions return null so symmetric border blending in floorSpriteRegistry handles all sides cleanly.
+    if (cobbleCount === 1 && dirtCount === 0 && !hasLiquidNeighbor) {
+      if (isCobble[3] && (selfPorts & ORTHO_DIR_W) !== 0) return { key: 'transCobblePaving', rotation: 0 };
+      if (isCobble[0] && (selfPorts & ORTHO_DIR_N) !== 0) return { key: 'transCobblePaving', rotation: 1 };
+      if (isCobble[1] && (selfPorts & ORTHO_DIR_E) !== 0) return { key: 'transCobblePaving', rotation: 2 };
+      if (isCobble[2] && (selfPorts & ORTHO_DIR_S) !== 0) return { key: 'transCobblePaving', rotation: 3 };
     }
 
-    if (dirtCount === 1 && cobbleCount === 0) {
-      if (isDirt[2]) return { key: 'transPavingDirt', rotation: 0 };
-      if (isDirt[3]) return { key: 'transPavingDirt', rotation: 1 };
-      if (isDirt[0]) return { key: 'transPavingDirt', rotation: 2 };
-      if (isDirt[1]) return { key: 'transPavingDirt', rotation: 3 };
+    if (dirtCount === 1 && cobbleCount === 0 && !hasLiquidNeighbor) {
+      if (isDirt[2] && (selfPorts & ORTHO_DIR_S) !== 0) return { key: 'transPavingDirt', rotation: 0 };
+      if (isDirt[3] && (selfPorts & ORTHO_DIR_W) !== 0) return { key: 'transPavingDirt', rotation: 1 };
+      if (isDirt[0] && (selfPorts & ORTHO_DIR_N) !== 0) return { key: 'transPavingDirt', rotation: 2 };
+      if (isDirt[1] && (selfPorts & ORTHO_DIR_E) !== 0) return { key: 'transPavingDirt', rotation: 3 };
     }
 
-    if (cobbleCount >= 1) {
-      if (isCobble[3]) return { key: 'transCobblePaving', rotation: 0 };
-      if (isCobble[0]) return { key: 'transCobblePaving', rotation: 1 };
-      if (isCobble[1]) return { key: 'transCobblePaving', rotation: 2 };
-      if (isCobble[2]) return { key: 'transCobblePaving', rotation: 3 };
-    }
-
-    if (pavCount === 3 && cobbleCount === 0 && dirtCount === 0) {
-      if (canCrossAt(x, y + 1, ORTHO_DIR_S) && !isPav[2] && sFam === null && pct < 48) {
+    // Only soften a grass edge on wide/solid paving tiles where the outer side is genuinely bare grass.
+    if (isWideOrFill && pavCount === 3 && cobbleCount === 0 && dirtCount === 0 && pct < 42) {
+      if (!isPav[2] && isBareGrassAt(x, y + 1, ORTHO_DIR_S)) {
         return { key: 'transPavingGrassEdge', rotation: 0 };
       }
-      if (canCrossAt(x - 1, y, ORTHO_DIR_W) && !isPav[3] && wFam === null && pct < 48) {
+      if (!isPav[3] && isBareGrassAt(x - 1, y, ORTHO_DIR_W)) {
         return { key: 'transPavingGrassEdge', rotation: 1 };
       }
-      if (canCrossAt(x, y - 1, ORTHO_DIR_N) && !isPav[0] && nFam === null && pct < 48) {
+      if (!isPav[0] && isBareGrassAt(x, y - 1, ORTHO_DIR_N)) {
         return { key: 'transPavingGrassEdge', rotation: 2 };
       }
-      if (canCrossAt(x + 1, y, ORTHO_DIR_E) && !isPav[1] && eFam === null && pct < 48) {
+      if (!isPav[1] && isBareGrassAt(x + 1, y, ORTHO_DIR_E)) {
         return { key: 'transPavingGrassEdge', rotation: 3 };
       }
     }
 
     if (pavCount === 4) {
-      const hasMissingCorner =
-        famAt(x + 1, y - 1, 0) !== 'paving' ||
-        famAt(x + 1, y + 1, 0) !== 'paving' ||
-        famAt(x - 1, y + 1, 0) !== 'paving' ||
-        famAt(x - 1, y - 1, 0) !== 'paving';
-      if (hasMissingCorner && pct < 45) {
-        return { key: 'transPavingCornerMoss', rotation: rot };
+      // transPavingCornerMoss places moss at SW (rot=0); rotate CW: SW->0, NW->1, NE->2, SE->3
+      const missingCorners: TransitionRotation[] = [];
+      if (famAt(x - 1, y + 1, 0) !== 'paving') missingCorners.push(0);
+      if (famAt(x - 1, y - 1, 0) !== 'paving') missingCorners.push(1);
+      if (famAt(x + 1, y - 1, 0) !== 'paving') missingCorners.push(2);
+      if (famAt(x + 1, y + 1, 0) !== 'paving') missingCorners.push(3);
+      if (missingCorners.length > 0 && pct < 45) {
+        const pickedCorner = missingCorners[(h >>> 8) % missingCorners.length];
+        return { key: 'transPavingCornerMoss', rotation: pickedCorner };
       }
       if (pct < 18) return { key: 'transMossCracks', rotation: rot };
     }
@@ -408,7 +464,7 @@ export function pickOrganicTransitionForCell(params: {
   }
 
   // 3. Cobble weathering (inter-terrain cobble<->dirt seams are blended symmetrically at the tile border)
-  if (fam === 'cobble' && !baseKey.includes('_cap_') && baseKey !== 'pathCobble_iso') {
+  if (fam === 'cobble' && !isCapOrIso) {
     const allOpenLand =
       (isStoneFam(nFam) || isDirtFam(nFam)) &&
       (isStoneFam(eFam) || isDirtFam(eFam)) &&
@@ -421,34 +477,70 @@ export function pickOrganicTransitionForCell(params: {
   }
 
   // 4. Dirt corridors & open dirt plazas (cross-terrain seams handled symmetrically on the shared border)
-  if (fam === 'dirt') {
+  if (fam === 'dirt' && !isCapOrIso) {
     const isWideInterior =
       nFam === 'dirt' && eFam === 'dirt' && sFam === 'dirt' && wFam === 'dirt';
     if (isWideInterior) {
       if (pct < 16) return { key: 'transLeavesPebbles', rotation: rot };
       if (pct < 26) return { key: 'transDirtGrass_island', rotation: rot };
-      if (pct < 31) return { key: 'transShallowPuddle', rotation: rot };
       return null;
     }
-    if (baseKey === 'pathDirt_0' && pct < 40) {
+    if (isWideOrFill) return null;
+
+    // Straight dirt corridors: derive orientation from actual rotated ports (not raw tile key)
+    if (
+      selfPorts === (ORTHO_DIR_E | ORTHO_DIR_W) &&
+      nFam === null &&
+      sFam === null &&
+      pct < 40
+    ) {
       return { key: 'transGrassDirt_edge', rotation: (h & 1) === 0 ? 0 : 2 };
     }
-    if (baseKey === 'pathDirt_1' && pct < 40) {
+    if (
+      selfPorts === (ORTHO_DIR_N | ORTHO_DIR_S) &&
+      eFam === null &&
+      wFam === null &&
+      pct < 40
+    ) {
       return { key: 'transGrassDirt_edge', rotation: (h & 1) === 0 ? 1 : 3 };
     }
-    const isSharpCorner =
-      baseKey === 'pathDirt_2' || baseKey === 'pathDirt_3' || baseKey === 'pathDirt_4';
-    if (isSharpCorner && pct < 44) {
-      if (isDirtFam(eFam) && isDirtFam(sFam) && nFam === null && wFam === null) {
+
+    // Sharp 2-way dirt corners: verify actual rotated ports match the two open neighbor directions
+    if (pct < 44) {
+      if (
+        selfPorts === (ORTHO_DIR_E | ORTHO_DIR_S) &&
+        isDirtFam(eFam) &&
+        isDirtFam(sFam) &&
+        nFam === null &&
+        wFam === null
+      ) {
         return { key: 'transGrassDirt_corner', rotation: 0 };
       }
-      if (isDirtFam(sFam) && isDirtFam(wFam) && nFam === null && eFam === null) {
+      if (
+        selfPorts === (ORTHO_DIR_S | ORTHO_DIR_W) &&
+        isDirtFam(sFam) &&
+        isDirtFam(wFam) &&
+        nFam === null &&
+        eFam === null
+      ) {
         return { key: 'transGrassDirt_corner', rotation: 1 };
       }
-      if (isDirtFam(nFam) && isDirtFam(wFam) && eFam === null && sFam === null) {
+      if (
+        selfPorts === (ORTHO_DIR_N | ORTHO_DIR_W) &&
+        isDirtFam(nFam) &&
+        isDirtFam(wFam) &&
+        eFam === null &&
+        sFam === null
+      ) {
         return { key: 'transGrassDirt_corner', rotation: 2 };
       }
-      if (isDirtFam(nFam) && isDirtFam(eFam) && wFam === null && sFam === null) {
+      if (
+        selfPorts === (ORTHO_DIR_N | ORTHO_DIR_E) &&
+        isDirtFam(nFam) &&
+        isDirtFam(eFam) &&
+        wFam === null &&
+        sFam === null
+      ) {
         return { key: 'transGrassDirt_corner', rotation: 3 };
       }
     }
@@ -569,6 +661,8 @@ export function getTransitionConnectMaskForFamily(
 
 const spriteCache = new Map<TransitionTileKey, HTMLCanvasElement>();
 const themedSpriteCache = new Map<string, HTMLCanvasElement>();
+const overlaySpriteCache = new Map<TransitionTileKey, HTMLCanvasElement>();
+const themedOverlaySpriteCache = new Map<string, HTMLCanvasElement>();
 const dataUrlCache = new Map<TransitionTileKey, string>();
 const themedDataUrlCache = new Map<string, string>();
 let atlasVersion = 0;
@@ -645,6 +739,47 @@ function blendPixelBuffers(
   return canvas;
 }
 
+/**
+ * Builds an alpha-transparent overlay canvas containing only the transition feature pixels
+ * (and optional darkening rim shadow) so base autotiles retain their real bevels, joints, and ripples.
+ */
+function buildOverlayPixelBuffer(
+  overlay: Uint8ClampedArray,
+  maskFn: (x: number, y: number) => { alpha: number; rimShade?: number }
+): HTMLCanvasElement {
+  const { canvas, ctx } = makeCanvas(TILE_SIZE, TILE_SIZE);
+  const out = ctx.createImageData(TILE_SIZE, TILE_SIZE);
+  const od = out.data;
+
+  for (let y = 0; y < TILE_SIZE; y += 1) {
+    for (let x = 0; x < TILE_SIZE; x += 1) {
+      const idx = (y * TILE_SIZE + x) * 4;
+      const { alpha, rimShade = 1 } = maskFn(x, y);
+      const t = Math.max(0, Math.min(1, alpha));
+      const shadeStrength = Math.max(0, Math.min(1, 1 - rimShade));
+      if (t <= 0.002 && shadeStrength <= 0.002) continue;
+
+      if (t <= 0.002) {
+        // Pure edge-shadow darkening rim over preserved base pixels
+        od[idx] = 18;
+        od[idx + 1] = 20;
+        od[idx + 2] = 24;
+        od[idx + 3] = Math.round(shadeStrength * 255);
+      } else {
+        const outA = Math.min(1, t + (1 - t) * shadeStrength);
+        const shadeMix = outA > 0 ? (t * rimShade) / outA : 1;
+        const ovSrcA = overlay[idx + 3] / 255;
+        od[idx] = Math.max(0, Math.min(255, Math.round(overlay[idx] * shadeMix + 18 * (1 - t) * (shadeStrength / outA))));
+        od[idx + 1] = Math.max(0, Math.min(255, Math.round(overlay[idx + 1] * shadeMix + 20 * (1 - t) * (shadeStrength / outA))));
+        od[idx + 2] = Math.max(0, Math.min(255, Math.round(overlay[idx + 2] * shadeMix + 24 * (1 - t) * (shadeStrength / outA))));
+        od[idx + 3] = Math.max(0, Math.min(255, Math.round(outA * ovSrcA * 255)));
+      }
+    }
+  }
+  ctx.putImageData(out, 0, 0);
+  return canvas;
+}
+
 function cloneOrthoCanvas(key: OrthoTileKey): HTMLCanvasElement | null {
   const src = getRawOrthoTileSprite(key);
   if (!src) return null;
@@ -687,6 +822,15 @@ function bakeTransitionsFromOrthoAtlas(): void {
   const setSprite = (key: TransitionTileKey, canvas: HTMLCanvasElement | null) => {
     if (canvas) spriteCache.set(key, canvas);
   };
+  const setPair = (
+    key: TransitionTileKey,
+    base: Uint8ClampedArray,
+    overlay: Uint8ClampedArray,
+    maskFn: (x: number, y: number) => { alpha: number; rimShade?: number }
+  ) => {
+    spriteCache.set(key, blendPixelBuffers(base, overlay, maskFn));
+    overlaySpriteCache.set(key, buildOverlayPixelBuffer(overlay, maskFn));
+  };
 
   // Water & Lava end-caps and ponds strictly from real ortho liquid cap/iso sprites
   setSprite('transWaterCap_n', cloneOrthoCanvas('pathWater_cap_n'));
@@ -719,15 +863,12 @@ function bakeTransitionsFromOrthoAtlas(): void {
       return { alpha: fringe ? 0.72 : 0 };
     })
   );
-  setSprite(
-    'transDirtGrass_island',
-    blendPixelBuffers(dirt0, grass0, (x, y) => {
-      const d = Math.hypot(x - 23.5, y - 23.5) + waveOffset(Math.atan2(y - 23.5, x - 23.5) * 14, 7, 2.6);
-      const alpha = 1 - smoothAlpha(8, 13.5, d);
-      const rim = d >= 11 && d <= 14.5 ? 0.9 : 1;
-      return { alpha, rimShade: rim };
-    })
-  );
+  setPair('transDirtGrass_island', dirt0, grass0, (x, y) => {
+    const d = Math.hypot(x - 23.5, y - 23.5) + waveOffset(Math.atan2(y - 23.5, x - 23.5) * 14, 7, 2.6);
+    const alpha = 1 - smoothAlpha(8, 13.5, d);
+    const rim = d >= 11 && d <= 14.5 ? 0.9 : 1;
+    return { alpha, rimShade: rim };
+  });
   setSprite(
     'transDirtPebbles',
     blendPixelBuffers(grass0, dirtLight, (x, y) => {
@@ -739,128 +880,107 @@ function bakeTransitionsFromOrthoAtlas(): void {
     })
   );
 
-  // Stone paving <-> dirt (feathers near South border so neighbor tile continues seamlessly at 50%/50%)
-  setSprite(
-    'transPavingDirt',
-    blendPixelBuffers(paving0, dirt0, (x, y) => {
-      const startY = S - 12 + waveOffset(x, 21, 2.2);
-      const alpha = y >= startY ? 0.52 * smoothAlpha(startY, S - 1, y) : 0;
-      return { alpha };
-    })
-  );
+  // Stone paving <-> dirt (crisp serrated 5px border so stones never smear)
+  setPair('transPavingDirt', paving0, dirt0, (x, y) => {
+    const startY = S - 5.5 + waveOffset(x, 21, 1.5);
+    const t = y >= startY ? smoothAlpha(startY, S - 0.5, y) : 0;
+    const dither = (((x * 3 + y * 5) & 3) + 0.5) / 4;
+    const alpha = t > 0.65 ? 0.86 : t > 0.25 && dither < t * 1.15 ? 0.78 : 0;
+    return { alpha };
+  });
 
   // Cobble (left W) <-> Paving (right E) near West border
-  setSprite(
-    'transCobblePaving',
-    blendPixelBuffers(paving0, cobble0, (x, y) => {
-      const endX = 12 + waveOffset(y, 31, 2.2);
-      const alpha = x <= endX ? 0.52 * (1 - smoothAlpha(0, endX, x)) : 0;
-      return { alpha };
-    })
-  );
+  setPair('transCobblePaving', paving0, cobble0, (x, y) => {
+    const endX = 5.5 + waveOffset(y, 31, 1.5);
+    const t = x <= endX ? 1 - smoothAlpha(0, endX, x) : 0;
+    const dither = (((x * 3 + y * 5) & 3) + 0.5) / 4;
+    const alpha = t > 0.65 ? 0.86 : t > 0.25 && dither < t * 1.15 ? 0.78 : 0;
+    return { alpha };
+  });
 
   // Cobble (top N) <-> Dirt (bottom S) near South border
-  setSprite(
-    'transCobbleDirt',
-    blendPixelBuffers(cobble0, dirt0, (x, y) => {
-      const startY = S - 12 + waveOffset(x, 41, 2.2);
-      const alpha = y >= startY ? 0.52 * smoothAlpha(startY, S - 1, y) : 0;
-      return { alpha };
-    })
-  );
+  setPair('transCobbleDirt', cobble0, dirt0, (x, y) => {
+    const startY = S - 5.5 + waveOffset(x, 41, 1.5);
+    const t = y >= startY ? smoothAlpha(startY, S - 0.5, y) : 0;
+    const dither = (((x * 3 + y * 5) & 3) + 0.5) / 4;
+    const alpha = t > 0.65 ? 0.86 : t > 0.25 && dither < t * 1.15 ? 0.78 : 0;
+    return { alpha };
+  });
 
-  // Paving corner moss & grass edge
-  setSprite(
-    'transPavingCornerMoss',
-    blendPixelBuffers(paving0, grass1, (x, y) => {
-      const d = Math.hypot(x - 6, y - 41) + waveOffset(x - y, 17, 2.2);
-      return { alpha: (1 - smoothAlpha(7, 13, d)) * 0.88 };
-    })
-  );
-  setSprite(
-    'transPavingGrassEdge',
-    blendPixelBuffers(paving0, grass1, (x, y) => {
-      const seam = 31 + waveOffset(x, 29, 3.5);
-      const alpha = smoothAlpha(seam - 2.2, seam + 2.4, y);
-      const rim = Math.abs(y - seam) < 1.5 ? 0.88 : 1;
-      return { alpha, rimShade: rim };
-    })
-  );
-  setSprite(
-    'transCobbleGrassEdge',
-    blendPixelBuffers(cobble0, grass1, (x, y) => {
-      const seam = 31 + waveOffset(x, 37, 3.4);
-      const alpha = smoothAlpha(seam - 2.2, seam + 2.4, y);
-      const rim = Math.abs(y - seam) < 1.5 ? 0.88 : 1;
-      return { alpha, rimShade: rim };
-    })
-  );
+  // Paving corner moss & grass edge (SW corner at rot=0)
+  setPair('transPavingCornerMoss', paving0, grass1, (x, y) => {
+    const d = Math.hypot(x - 6, y - 41) + waveOffset(x - y, 17, 2.2);
+    return { alpha: (1 - smoothAlpha(7, 13, d)) * 0.88 };
+  });
+  setPair('transPavingGrassEdge', paving0, grass1, (x, y) => {
+    const seam = S - 11 + waveOffset(x, 29, 2.8);
+    const alpha = smoothAlpha(seam - 2.0, seam + 2.2, y);
+    const rim = Math.abs(y - seam) < 1.5 ? 0.88 : 1;
+    return { alpha, rimShade: rim };
+  });
+  setPair('transCobbleGrassEdge', cobble0, grass1, (x, y) => {
+    const seam = S - 11 + waveOffset(x, 37, 2.8);
+    const alpha = smoothAlpha(seam - 2.0, seam + 2.2, y);
+    const rim = Math.abs(y - seam) < 1.5 ? 0.88 : 1;
+    return { alpha, rimShade: rim };
+  });
 
-  // Shoreline embankment builder (compact N dock/bank rim over water or lava)
-  const buildBankSprite = (
+  // Shoreline embankment builder (compact N dock/bank rim over water or lava matching slim autotile shore width)
+  const setBankPair = (
+    key: TransitionTileKey,
     dryPixels: Uint8ClampedArray,
     liquidPixels: Uint8ClampedArray,
     seed: number,
     isLava: boolean
-  ) =>
-    blendPixelBuffers(liquidPixels, dryPixels, (x, y) => {
-      const bankLine = 9.5 + waveOffset(x, seed, 2.0);
-      const alpha = 1 - smoothAlpha(bankLine - 1.4, bankLine + 1.5, y);
-      const onRim = y >= bankLine - 1.4 && y <= bankLine + 2.2;
-      const rim = onRim ? (isLava ? 0.74 : 0.78) : 1;
+  ) => {
+    setPair(key, liquidPixels, dryPixels, (x, y) => {
+      const bankLine = 5.5 + waveOffset(x, seed, 1.4);
+      const alpha = 1 - smoothAlpha(bankLine - 1.1, bankLine + 1.2, y);
+      const onRim = y >= bankLine - 1.1 && y <= bankLine + 1.8;
+      const rim = onRim ? (isLava ? 0.76 : 0.82) : 1;
       return { alpha, rimShade: rim };
     });
+  };
 
-  setSprite('transWaterStoneBank', buildBankSprite(paving0, water0, 51, false));
-  setSprite('transWaterCobbleBank', buildBankSprite(cobble0, water0, 53, false));
-  setSprite('transWaterDirtBank', buildBankSprite(dirt0, water0, 57, false));
-  setSprite('transLavaStoneBank', buildBankSprite(paving0, lava0, 61, true));
-  setSprite('transLavaCobbleBank', buildBankSprite(cobble0, lava0, 63, true));
-  setSprite('transLavaDirtBank', buildBankSprite(dirt0, lava0, 67, true));
+  setBankPair('transWaterStoneBank', paving0, water0, 51, false);
+  setBankPair('transWaterCobbleBank', cobble0, water0, 53, false);
+  setBankPair('transWaterDirtBank', dirt0, water0, 57, false);
+  setBankPair('transLavaStoneBank', paving0, lava0, 61, true);
+  setBankPair('transLavaCobbleBank', cobble0, lava0, 63, true);
+  setBankPair('transLavaDirtBank', dirt0, lava0, 67, true);
 
   // Subtle surface weathering details matched strictly to ortho stone/cobble/dirt scale
-  setSprite(
-    'transCobbleMossWeather',
-    blendPixelBuffers(cobble0, grass1, (x, y) => {
-      const m1 = Math.hypot(x - 14, y - 18) + waveOffset(x, 71, 1.1);
-      const m2 = Math.hypot(x - 34, y - 32) + waveOffset(y, 73, 1.1);
-      const a = Math.max(1 - smoothAlpha(1.6, 3.8, m1), 1 - smoothAlpha(1.4, 3.4, m2)) * 0.72;
-      return { alpha: a };
-    })
-  );
-  setSprite(
-    'transMossCracks',
-    blendPixelBuffers(paving0, grass1, (x, y) => {
-      const m1 = Math.hypot(x - 24, y - 15) + waveOffset(x, 79, 0.9);
-      const m2 = Math.hypot(x - 12, y - 35) + waveOffset(y, 83, 0.9);
-      const a = Math.max(1 - smoothAlpha(1.4, 3.4, m1), 1 - smoothAlpha(1.4, 3.2, m2)) * 0.68;
-      return { alpha: a };
-    })
-  );
-  setSprite(
-    'transLeavesPebbles',
-    blendPixelBuffers(dirt0, cobbleLight, (x, y) => {
-      const p1 = Math.hypot(x - 16, y - 17);
-      const p2 = Math.hypot(x - 31, y - 28);
-      const p3 = Math.hypot(x - 21, y - 36);
-      const a = Math.max(1 - smoothAlpha(1.6, 3.5, p1), 1 - smoothAlpha(1.8, 3.8, p2), 1 - smoothAlpha(1.3, 3.0, p3)) * 0.85;
-      return { alpha: a };
-    })
-  );
-  setSprite(
-    'transShallowPuddle',
-    blendPixelBuffers(dirt0, water0, (x, y) => {
-      const dx = (x - 24) / 1.18;
-      const dy = (y - 24) / 0.88;
-      const d = Math.hypot(dx, dy) + waveOffset(Math.atan2(dy, dx) * 12, 91, 2.1);
-      const alpha = (1 - smoothAlpha(6.5, 10.5, d)) * 0.86;
-      const rim = d >= 8.5 && d <= 11.5 ? 0.86 : 1;
-      return { alpha, rimShade: rim };
-    })
-  );
+  setPair('transCobbleMossWeather', cobble0, grass1, (x, y) => {
+    const m1 = Math.hypot(x - 14, y - 18) + waveOffset(x, 71, 1.1);
+    const m2 = Math.hypot(x - 34, y - 32) + waveOffset(y, 73, 1.1);
+    const a = Math.max(1 - smoothAlpha(1.6, 3.8, m1), 1 - smoothAlpha(1.4, 3.4, m2)) * 0.72;
+    return { alpha: a };
+  });
+  setPair('transMossCracks', paving0, grass1, (x, y) => {
+    const m1 = Math.hypot(x - 24, y - 15) + waveOffset(x, 79, 0.9);
+    const m2 = Math.hypot(x - 12, y - 35) + waveOffset(y, 83, 0.9);
+    const a = Math.max(1 - smoothAlpha(1.4, 3.4, m1), 1 - smoothAlpha(1.4, 3.2, m2)) * 0.68;
+    return { alpha: a };
+  });
+  setPair('transLeavesPebbles', dirt0, cobbleLight, (x, y) => {
+    const p1 = Math.hypot(x - 16, y - 17);
+    const p2 = Math.hypot(x - 31, y - 28);
+    const p3 = Math.hypot(x - 21, y - 36);
+    const a = Math.max(1 - smoothAlpha(1.6, 3.5, p1), 1 - smoothAlpha(1.8, 3.8, p2), 1 - smoothAlpha(1.3, 3.0, p3)) * 0.85;
+    return { alpha: a };
+  });
+  setPair('transShallowPuddle', dirt0, water0, (x, y) => {
+    const dx = (x - 24) / 1.18;
+    const dy = (y - 24) / 0.88;
+    const d = Math.hypot(dx, dy) + waveOffset(Math.atan2(dy, dx) * 12, 91, 2.1);
+    const alpha = (1 - smoothAlpha(6.5, 10.5, d)) * 0.86;
+    const rim = d >= 8.5 && d <= 11.5 ? 0.86 : 1;
+    return { alpha, rimShade: rim };
+  });
 
   dataUrlCache.clear();
   themedSpriteCache.clear();
+  themedOverlaySpriteCache.clear();
   themedDataUrlCache.clear();
   atlasVersion += 1;
   for (const listener of versionListeners) {
@@ -942,6 +1062,21 @@ export function getTransitionTileDataUrl(
   }
 }
 
+function getTransitionOverlaySprite(
+  key: TransitionTileKey,
+  floorTheme: WallThemeId = 'stone'
+): HTMLCanvasElement | null {
+  ensureTransitionTilesetLoaded();
+  const base = overlaySpriteCache.get(key) ?? null;
+  if (!base || floorTheme === 'stone') return base;
+  const cacheKey = `${floorTheme}|${key}`;
+  const cached = themedOverlaySpriteCache.get(cacheKey);
+  if (cached) return cached;
+  const baked = bakeRemappedFloorCanvas(base, floorTheme, getRemapOptionsForTransitionKey(key));
+  themedOverlaySpriteCache.set(cacheKey, baked);
+  return baked;
+}
+
 export function drawTransitionTileSprite2D(
   ctx: CanvasRenderingContext2D,
   key: TransitionTileKey,
@@ -952,6 +1087,37 @@ export function drawTransitionTileSprite2D(
   floorTheme: WallThemeId = 'stone'
 ): boolean {
   const sprite = getTransitionTileSprite(key, floorTheme);
+  if (!sprite) return false;
+  const turns = ((Math.trunc(rotation) % 4) + 4) % 4;
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  if (turns === 0) {
+    ctx.drawImage(sprite, Math.round(pxX), Math.round(pyY), size, size);
+  } else {
+    const cx = Math.round(pxX) + size / 2;
+    const cy = Math.round(pyY) + size / 2;
+    ctx.translate(cx, cy);
+    ctx.rotate((turns * Math.PI) / 2);
+    ctx.drawImage(sprite, -size / 2, -size / 2, size, size);
+  }
+  ctx.restore();
+  return true;
+}
+
+/**
+ * Draws only the alpha-transparent overlay patch/seam/embankment of a transition sprite
+ * so underlying base autotile pixels remain preserved. Returns false when no overlay sprite exists.
+ */
+export function drawTransitionOverlaySprite2D(
+  ctx: CanvasRenderingContext2D,
+  key: TransitionTileKey,
+  pxX: number,
+  pyY: number,
+  rotation = 0,
+  size = TILE_SIZE,
+  floorTheme: WallThemeId = 'stone'
+): boolean {
+  const sprite = getTransitionOverlaySprite(key, floorTheme);
   if (!sprite) return false;
   const turns = ((Math.trunc(rotation) % 4) + 4) % 4;
   ctx.save();

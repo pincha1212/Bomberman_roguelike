@@ -6,6 +6,7 @@ import {
   PET_VARIANTS,
   applyPetEggPickup,
   awardPetXp,
+  createFreeMountFromPet,
   createPetState,
   getPetEffectiveBonuses,
   getPetRecoveryDurationMs,
@@ -22,6 +23,7 @@ import {
   findPetNextPathTile,
   findPetRearTile,
   getTileBehind,
+  stepFreeMountMovement,
   stepPetFollowMovement,
 } from './petMovement';
 import { canOccupyRect } from './rules';
@@ -422,3 +424,104 @@ test('bot and player injured mounts follow consistently, clear invulnerability, 
   assert.equal(botPet.x, tileTopLeft(3, 3).x);
   assert.equal(botPet.y, tileTopLeft(3, 3).y);
 });
+
+test('dismounted companion dodges dangerTiles around owner instead of sitting in a bomb blast', () => {
+  const arena = createGrid([
+    '#####',
+    '#...#',
+    '#...#',
+    '#...#',
+    '#####',
+  ]);
+  const ownerPos = tileTopLeft(2, 2); // facing right -> normal rear tile is (1,2)
+  const petPos = tileTopLeft(1, 2);
+  const pet = createPetState('emerald', petPos.x, petPos.y, 'right');
+  pet.mounted = false;
+
+  const dangerTiles = new Set<string>(['1,2']);
+  let safeTargetSeen = false;
+  for (let frame = 0; frame < 90; frame++) {
+    const res = stepPetFollowMovement({
+      pet,
+      tiles: arena,
+      ownerX: ownerPos.x,
+      ownerY: ownerPos.y,
+      ownerWidth: PET_BODY_SIZE,
+      ownerHeight: PET_BODY_SIZE,
+      ownerDir: 'right',
+      dtSec: 1 / 60,
+      dangerTiles,
+    });
+    if (!dangerTiles.has(`${res.targetTile.x},${res.targetTile.y}`)) {
+      safeTargetSeen = true;
+    }
+    if (res.arrived) break;
+  }
+
+  assert.equal(safeTargetSeen, true);
+  const petGx = Math.floor((pet.x + PET_BODY_SIZE / 2) / TILE_SIZE);
+  const petGy = Math.floor((pet.y + PET_BODY_SIZE / 2) / TILE_SIZE);
+  assert.equal(dangerTiles.has(`${petGx},${petGy}`), false);
+});
+
+test('released mounts preserve progression, decrement reclaim cooldown, roam cardinally, and dodge bombs', () => {
+  const pet = createPetState('crimson', tileTopLeft(2, 2).x, tileTopLeft(2, 2).y, 'left');
+  awardPetXp(pet, PET_LEVEL_XP_THRESHOLDS[1]);
+  const released = createFreeMountFromPet(pet, tileTopLeft(2, 2).x, tileTopLeft(2, 2).y, 'p1');
+
+  assert.equal(released.level, 2);
+  assert.equal(released.mounted, false);
+  assert.equal(released.isFreeRoaming, true);
+  assert.equal(released.wasClaimedBefore, true);
+  assert.equal(released.formerOwnerId, 'p1');
+  assert.ok((released.reclaimCooldownMs ?? 0) > 0);
+  assert.equal(released.emote, 'free');
+
+  stepPetRecovery(released, 2000);
+  assert.equal(released.reclaimCooldownMs, 0);
+  assert.equal(released.formerOwnerId, null);
+  assert.equal(released.emote, null);
+
+  const arena = createGrid([
+    '#######',
+    '#.....#',
+    '#..B..#',
+    '#.....#',
+    '#.....#',
+    '#######',
+  ]);
+
+  // Place mount at (2, 3) and mark (2, 3) as dangerous -> mount flees strictly cardinally to safe tile
+  released.x = tileTopLeft(2, 3).x;
+  released.y = tileTopLeft(2, 3).y;
+  const dangerTiles = new Set<string>(['2,3']);
+  let dodged = false;
+  for (let frame = 0; frame < 90; frame++) {
+    const prevX = released.x;
+    const prevY = released.y;
+    const res = stepFreeMountMovement({
+      mount: released,
+      tiles: arena,
+      dtSec: 1 / 60,
+      dangerTiles,
+    });
+    const dx = Math.abs(released.x - prevX);
+    const dy = Math.abs(released.y - prevY);
+    assert.ok(dx === 0 || dy === 0, 'Free-roam mount should never move diagonally');
+    assert.equal(
+      canOccupyRect(arena, released.x, released.y, PET_BODY_SIZE, PET_BODY_SIZE, { canFly: false, bombs: [], insetPx: 2 }),
+      true
+    );
+    if (res.dodgingDanger) dodged = true;
+    const gx = Math.floor((released.x + PET_BODY_SIZE / 2) / TILE_SIZE);
+    const gy = Math.floor((released.y + PET_BODY_SIZE / 2) / TILE_SIZE);
+    if (!dangerTiles.has(`${gx},${gy}`)) {
+      break;
+    }
+  }
+  assert.equal(dodged, true);
+  const finalGx = Math.floor((released.x + PET_BODY_SIZE / 2) / TILE_SIZE);
+  const finalGy = Math.floor((released.y + PET_BODY_SIZE / 2) / TILE_SIZE);
+  assert.equal(dangerTiles.has(`${finalGx},${finalGy}`), false);
+});
+

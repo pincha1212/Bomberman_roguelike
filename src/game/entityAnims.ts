@@ -466,19 +466,36 @@ export function computeBeastAnimFrame(params: {
   isDashing?: boolean;
   isJumping?: boolean;
   isInjured?: boolean;
+  dangerAlert?: boolean;
+  isHappy?: boolean;
+  isReleasing?: boolean;
+  seedOffset?: number;
   timeMs: number;
 }): BeastAnimFrame {
-  const { dir, walkCycle, isMoving, isDashing = false, isJumping = false, isInjured = false, timeMs } = params;
+  const {
+    dir,
+    walkCycle,
+    isMoving,
+    isDashing = false,
+    isJumping = false,
+    isInjured = false,
+    dangerAlert = false,
+    isHappy = false,
+    isReleasing = false,
+    seedOffset = 0,
+    timeMs,
+  } = params;
+  const localTimeMs = timeMs + seedOffset;
 
   if (isInjured) {
     // Soft exhausted breathing slump while recovering
-    const breath = Math.sin(timeMs * 0.006);
+    const breath = Math.sin(localTimeMs * 0.006);
     return {
       frameIndex: 0,
       offsetY: 4 + Math.max(0, breath) * 1.2,
       scaleX: 1.04 + breath * 0.025,
       scaleY: 0.84 - breath * 0.03,
-      rotRad: -0.14 + Math.sin(timeMs * 0.004) * 0.03,
+      rotRad: -0.14 + Math.sin(localTimeMs * 0.004) * 0.03,
     };
   }
 
@@ -493,28 +510,77 @@ export function computeBeastAnimFrame(params: {
   }
 
   if (isMoving) {
-    const speedMult = isDashing ? 1.8 : 1.35;
+    const speedMult = isDashing ? 1.85 : 1.4;
     const frameIndex = ((Math.floor(walkCycle * speedMult) % 4) + 4) % 4;
     const strideWave = Math.sin(walkCycle * (isDashing ? 2.4 : 2.0));
-    const bounce = Math.abs(Math.cos(walkCycle * (isDashing ? 1.2 : 1.0)));
+    const bounce = Math.abs(Math.cos(walkCycle * (isDashing ? 1.25 : 1.05)));
     const sideLean = dir === 'left' ? -1 : dir === 'right' ? 1 : 0;
     return {
       frameIndex,
-      offsetY: -bounce * (isDashing ? 4.2 : 2.8),
-      scaleX: 1 + (1 - bounce) * (isDashing ? 0.09 : 0.05),
-      scaleY: 1 - (1 - bounce) * (isDashing ? 0.07 : 0.04),
-      rotRad: sideLean * (isDashing ? 0.085 : 0.035) + strideWave * (sideLean === 0 ? 0.014 : 0.012),
+      offsetY: -bounce * (isDashing ? 4.8 : 3.4),
+      scaleX: 1 + (0.45 - bounce) * (isDashing ? 0.13 : 0.085),
+      scaleY: 1 - (0.45 - bounce) * (isDashing ? 0.11 : 0.075),
+      rotRad: sideLean * (isDashing ? 0.095 : 0.045) + strideWave * (sideLean === 0 ? 0.032 : 0.02),
     };
   }
 
-  // Calm idle animation: steady stance on frame 0 with gentle breathing (no wandering leg/facing flips)
-  const breath = Math.sin(timeMs * 0.005);
+  // Nervous danger reaction: tense crouch-shiver when a bomb threatens nearby
+  if (dangerAlert) {
+    const shiver = Math.sin(localTimeMs * 0.032);
+    const hop = Math.abs(Math.sin(localTimeMs * 0.014)) * 2.4;
+    return {
+      frameIndex: shiver > 0.25 ? 1 : 0,
+      offsetY: -hop,
+      scaleX: 1.05 - shiver * 0.035,
+      scaleY: 0.95 + shiver * 0.04,
+      rotRad: shiver * 0.075,
+    };
+  }
+
+  // Releasing / preparing to trot free: eager springy crouch
+  if (isReleasing) {
+    const tremble = Math.sin(localTimeMs * 0.026);
+    return {
+      frameIndex: tremble > 0 ? 1 : 0,
+      offsetY: 1.2 - Math.abs(tremble) * 1.6,
+      scaleX: 1.06,
+      scaleY: 0.93,
+      rotRad: tremble * 0.06,
+    };
+  }
+
+  // Happy emote burst: playful double-hop
+  if (isHappy) {
+    const bounce = Math.abs(Math.sin(localTimeMs * 0.015));
+    return {
+      frameIndex: bounce > 0.55 ? 2 : 1,
+      offsetY: -bounce * 4.5,
+      scaleX: 1 + (0.45 - bounce) * 0.09,
+      scaleY: 1 - (0.45 - bounce) * 0.09,
+      rotRad: Math.sin(localTimeMs * 0.01) * 0.06,
+    };
+  }
+
+  // Living multi-beat idle animation: breathing, weight-shift sway, paw-shift, and occasional sniff/playful hop
+  const breath = Math.sin(localTimeMs * 0.0048);
+  const sway = Math.sin(localTimeMs * 0.0024 + 0.8);
+  const idleCycle = (((localTimeMs % 3800) + 3800) % 3800) / 3800;
+  const pawShift = idleCycle >= 0.74 && idleCycle <= 0.88;
+  const longCycle = (((localTimeMs % 6400) + 6400) % 6400) / 6400;
+  const sniffPulse =
+    longCycle >= 0.18 && longCycle <= 0.34
+      ? Math.sin(((longCycle - 0.18) / 0.16) * Math.PI * 2) * 0.045
+      : 0;
+  const playHop =
+    longCycle >= 0.52 && longCycle <= 0.62
+      ? Math.sin(((longCycle - 0.52) / 0.1) * Math.PI) * 2.6
+      : 0;
   return {
-    frameIndex: 0,
-    offsetY: breath * 0.5,
-    scaleX: 1 + breath * 0.018,
-    scaleY: 1 - breath * 0.02,
-    rotRad: 0,
+    frameIndex: playHop > 0.8 ? 2 : pawShift ? 1 : 0,
+    offsetY: -(breath * 0.5 + 0.5) * 1.65 - (pawShift ? 0.6 : 0) - playHop,
+    scaleX: 1 + breath * 0.038 + (playHop > 0.5 ? -0.03 : 0),
+    scaleY: 1 - breath * 0.044 + (playHop > 0.5 ? 0.045 : 0),
+    rotRad: sway * 0.028 + sniffPulse,
   };
 }
 

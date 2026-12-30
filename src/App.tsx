@@ -329,6 +329,8 @@ export const App: React.FC = () => {
             onTouchPrimary={() => simRef.current?.triggerPrimaryAction()}
             onTouchDash={() => simRef.current?.triggerDash()}
             onToggleMountOrCart={() => simRef.current?.togglePetStance()}
+            onMountPressStart={() => simRef.current?.startMountActionPress()}
+            onMountPressEnd={() => simRef.current?.endMountActionPress()}
             onSpectateStep={(step) => simRef.current?.cycleSpectatorTarget(step)}
             onQuickRematch={restartCurrentSession}
           />

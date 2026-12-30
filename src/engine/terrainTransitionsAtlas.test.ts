@@ -610,7 +610,13 @@ test('transGrassDirt_corner aligns its open E|S ports and rotations across all f
     [TileType.EMPTY, TileType.EMPTY, TileType.EMPTY],
   ];
 
-  const cases: Array<{ grid: string[][]; expectedRot: number; expectedPorts: number; label: string }> = [
+  const cases: Array<{
+    grid: string[][];
+    rotations?: number[][];
+    expectedRot: number;
+    expectedPorts: number;
+    label: string;
+  }> = [
     {
       label: 'E|S (pathDirt_2)',
       grid: [
@@ -648,6 +654,11 @@ test('transGrassDirt_corner aligns its open E|S ports and rotations across all f
         ['pathFill_0', 'pathDirt_4', 'pathDirt_0'],
         ['pathFill_0', 'pathFill_0', 'pathFill_0'],
       ],
+      rotations: [
+        [0, 0, 0],
+        [0, 1, 0],
+        [0, 0, 0],
+      ],
       expectedRot: 3,
       expectedPorts: ORTHO_DIR_N | ORTHO_DIR_E,
     },
@@ -663,6 +674,7 @@ test('transGrassDirt_corner aligns its open E|S ports and rotations across all f
     for (let salt = 0; salt < 40; salt++) {
       const pick = pickOrganicTransitionForCell({
         floorTiles: c.grid,
+        floorRotations: c.rotations,
         tiles: empty3x3,
         x: 1,
         y: 1,
@@ -674,6 +686,205 @@ test('transGrassDirt_corner aligns its open E|S ports and rotations across all f
       }
     }
     assert.equal(sawCorner, true, `Expected transGrassDirt_corner for ${c.label}`);
+  }
+});
+
+test('transition audit v3: respects tile rotations, solid pathFill neighbors, single-neighbor seams, oriented moss, and pathBlend_0 preservation', async () => {
+  const { computeOrthoBoardReconnectUpdates, computeOrthoNeighborsRefresh } = await import('./orthogonalAutotileAtlas');
+  const { getSeamlessTerrainCacheKey } = await import('./floorSpriteRegistry');
+  const { generateBiomeFloorLayers } = await import('../game/mapBiomeGenerator');
+  const { createDefaultCustomMap, applyMapShapePreset } = await import('../game/mapEditor');
+
+  const empty3x3 = [
+    [TileType.EMPTY, TileType.EMPTY, TileType.EMPTY],
+    [TileType.EMPTY, TileType.EMPTY, TileType.EMPTY],
+    [TileType.EMPTY, TileType.EMPTY, TileType.EMPTY],
+  ];
+
+  // 1. Rotated pathDirt_0@1 (vertical N|S) emits vertical transGrassDirt_edge (rot 1 or 3), never horizontal (0/2)
+  let sawVertEdge = false;
+  for (let salt = 0; salt < 40; salt++) {
+    const pick = pickOrganicTransitionForCell({
+      floorTiles: [
+        ['pathFill_0', 'pathDirt_1', 'pathFill_0'],
+        ['pathFill_0', 'pathDirt_0', 'pathFill_0'],
+        ['pathFill_0', 'pathDirt_1', 'pathFill_0'],
+      ],
+      floorRotations: [
+        [0, 0, 0],
+        [0, 1, 0],
+        [0, 0, 0],
+      ],
+      tiles: empty3x3,
+      x: 1,
+      y: 1,
+      mapSalt: salt,
+    });
+    if (pick) {
+      assert.equal(pick.key, 'transGrassDirt_edge');
+      assert.ok(pick.rotation === 1 || pick.rotation === 3, `Expected vertical edge rot 1/3, got ${pick.rotation}`);
+      sawVertEdge = true;
+    }
+  }
+  assert.equal(sawVertEdge, true);
+
+  // 2. Unrotated pathDirt_4@0 (ports N|W) with N|E neighbors returns null (no mismatched cut corner)
+  for (let salt = 0; salt < 40; salt++) {
+    const mismatch = pickOrganicTransitionForCell({
+      floorTiles: [
+        ['pathFill_0', 'pathDirt_1', 'pathFill_0'],
+        ['pathFill_0', 'pathDirt_4', 'pathDirt_0'],
+        ['pathFill_0', 'pathFill_0', 'pathFill_0'],
+      ],
+      tiles: empty3x3,
+      x: 1,
+      y: 1,
+      mapSalt: salt,
+    });
+    assert.equal(mismatch, null);
+  }
+
+  // 3. Multi-different-neighbor paving cell (cobble W + dirt S) returns null instead of single-side seam
+  for (let salt = 0; salt < 40; salt++) {
+    const multi = pickOrganicTransitionForCell({
+      floorTiles: [
+        ['pathFill_0', 'pathPaving_1', 'pathFill_0'],
+        ['pathCobble_0', 'pathPaving_6', 'pathPaving_0'],
+        ['pathFill_0', 'pathDirt_1', 'pathFill_0'],
+      ],
+      tiles: empty3x3,
+      x: 1,
+      y: 1,
+      mapSalt: salt,
+    });
+    assert.equal(multi, null);
+  }
+
+  // 4. Solid pathFill_4 (dirt) on South of wide paving blocks transPavingGrassEdge and supports liquid banks on pathFill_9
+  for (let salt = 0; salt < 40; salt++) {
+    const pavingNextToFillDirt = pickOrganicTransitionForCell({
+      floorTiles: [
+        ['pathFill_8', 'pathFill_8', 'pathFill_8'],
+        ['pathFill_8', 'pathFill_8', 'pathFill_8'],
+        ['pathFill_8', 'pathFill_4', 'pathFill_8'],
+      ],
+      tiles: empty3x3,
+      x: 1,
+      y: 1,
+      mapSalt: salt,
+    });
+    assert.notEqual(pavingNextToFillDirt?.key, 'transPavingGrassEdge');
+  }
+
+  const waterFillBank = pickOrganicTransitionForCell({
+    floorTiles: [
+      ['pathFill_0', 'pathFill_8', 'pathFill_0'],
+      ['pathFill_9', 'pathFill_9', 'pathFill_9'],
+      ['pathFill_9', 'pathFill_9', 'pathFill_9'],
+    ],
+    tiles: empty3x3,
+    x: 1,
+    y: 1,
+  });
+  assert.deepEqual(waterFillBank, { key: 'transWaterStoneBank', rotation: 0 });
+
+  // 5. Narrow T-junction pathPaving_5/6 never receives a deep grass-bite transPavingGrassEdge notch
+  for (let salt = 0; salt < 40; salt++) {
+    const tj = pickOrganicTransitionForCell({
+      floorTiles: [
+        ['pathFill_0', 'pathPaving_1', 'pathFill_0'],
+        ['pathPaving_0', 'pathPaving_5', 'pathPaving_0'],
+        ['pathFill_0', 'pathFill_0', 'pathFill_0'],
+      ],
+      tiles: empty3x3,
+      x: 1,
+      y: 1,
+      mapSalt: salt,
+    });
+    assert.equal(tj, null);
+  }
+
+  // 6. Oriented transPavingCornerMoss points straight at the sole missing diagonal corner (NE -> rot 2)
+  let sawMoss = false;
+  for (let salt = 0; salt < 40; salt++) {
+    const moss = pickOrganicTransitionForCell({
+      floorTiles: [
+        ['pathFill_8', 'pathFill_8', 'pathFill_0'],
+        ['pathFill_8', 'pathFill_8', 'pathFill_8'],
+        ['pathFill_8', 'pathFill_8', 'pathFill_8'],
+      ],
+      tiles: empty3x3,
+      x: 1,
+      y: 1,
+      mapSalt: salt,
+    });
+    if (moss?.key === 'transPavingCornerMoss') {
+      assert.equal(moss.rotation, 2, 'Expected NE missing corner moss at rotation 2');
+      sawMoss = true;
+    }
+  }
+  assert.equal(sawMoss, true);
+
+  // 7. pathBlend_0 rotation is preserved in both reconnect and neighbor refresh passes
+  const blendGrid = [
+    ['pathFill_0', 'pathDirt_1', 'pathFill_0'],
+    ['pathFill_0', 'pathBlend_0', 'pathFill_0'],
+    ['pathFill_0', 'pathCobble_1', 'pathFill_0'],
+  ];
+  const blendRots = [
+    [0, 0, 0],
+    [0, 1, 0],
+    [0, 0, 0],
+  ];
+  const reconnectBlend = computeOrthoBoardReconnectUpdates(blendGrid, undefined, { floorRotations: blendRots });
+  const blendCenter = reconnectBlend.find((u) => u.gx === 1 && u.gy === 1);
+  assert.deepEqual(blendCenter && { key: blendCenter.key, rotation: blendCenter.rotation }, {
+    key: 'pathBlend_0',
+    rotation: 1,
+  });
+
+  const refreshBlend = computeOrthoNeighborsRefresh(blendGrid, 1, 0, undefined, { floorRotations: blendRots });
+  const refreshCenter = refreshBlend.find((u) => u.gx === 1 && u.gy === 1);
+  assert.deepEqual(refreshCenter && { key: refreshCenter.key, rotation: refreshCenter.rotation }, {
+    key: 'pathBlend_0',
+    rotation: 1,
+  });
+
+  // Side-aware cache key sees cobble on East side of pathBlend_0@0 and dirt on West side
+  const cobbleEastOfBlend = getSeamlessTerrainCacheKey({
+    floorTiles: [['pathDirt_0', 'pathBlend_0', 'pathCobble_0']],
+    floorRotations: [[0, 0, 0]],
+    tiles: [[TileType.EMPTY, TileType.EMPTY, TileType.EMPTY]],
+    x: 2,
+    y: 0,
+    floorTheme: 'stone',
+  });
+  assert.ok(cobbleEastOfBlend && cobbleEastOfBlend.includes('|-,-,-,-|'), `Expected seamless cobble side next to pathBlend_0@0, got ${cobbleEastOfBlend}`);
+
+  // 8. generateBiomeFloorLayers output matches computeOrthoBoardReconnectUpdates with 0 diffs
+  for (const style of ['mixed', 'classic', 'terrace_garden', 'oasis_bridges', 'ruins'] as const) {
+    const arena = applyMapShapePreset(createDefaultCustomMap(23, 19), 'cross');
+    const layers = generateBiomeFloorLayers(arena.tiles, arena.voidMask, style, `parity-${style}-cross`, {
+      hazardKind: 'mixed',
+    });
+    const updates = computeOrthoBoardReconnectUpdates(layers.floorTiles, arena.voidMask, {
+      isBlockedCell: (x, y) => arena.tiles[y]?.[x] === TileType.WALL,
+      floorRotations: layers.floorRotations,
+      platformOverlays: layers.platformOverlays,
+      edgeStairs: layers.edgeStairs,
+    });
+    for (const u of updates) {
+      assert.equal(
+        layers.floorTiles[u.gy][u.gx],
+        u.key,
+        `Key drift in ${style} at (${u.gx},${u.gy}): ${layers.floorTiles[u.gy][u.gx]} !== ${u.key}`
+      );
+      assert.equal(
+        ((layers.floorRotations[u.gy][u.gx] ?? 0) % 4 + 4) % 4,
+        u.rotation,
+        `Rot drift in ${style} at (${u.gx},${u.gy})`
+      );
+    }
   }
 });
 

@@ -512,6 +512,8 @@ interface PlayingHudProps {
   onTouchPrimary: () => void;
   onTouchDash: () => void;
   onToggleMountOrCart?: () => void;
+  onMountPressStart?: () => void;
+  onMountPressEnd?: () => void;
   onSpectateStep?: (step: -1 | 1) => void;
   onQuickRematch?: () => void;
 }
@@ -536,6 +538,8 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
   onTouchPrimary,
   onTouchDash,
   onToggleMountOrCart,
+  onMountPressStart,
+  onMountPressEnd,
   onSpectateStep,
   onQuickRematch,
 }) => {
@@ -800,18 +804,37 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
       {/* Explicit Touch Action Buttons (Mobile Only) */}
       {!isSpectating && (
         <div className="fixed bottom-16 right-4 z-20 hidden [@media(hover:none)_and_(pointer:coarse)]:flex items-end gap-2.5">
-          {(hud.onRailForMinecartMount || hud.minecart || (hud.pet && hud.pet.status === 'healthy' && !hud.pet.fleeing)) && (
+          {(hud.onRailForMinecartMount || hud.minecart || (hud.pet && !hud.pet.fleeing) || hud.nearbyFreeMount) && (
             <button
               type="button"
               tabIndex={-1}
               onTouchStart={(e) => {
                 e.stopPropagation();
-                onToggleMountOrCart?.();
+                if (onMountPressStart) onMountPressStart();
+                else onToggleMountOrCart?.();
+              }}
+              onTouchEnd={(e) => {
+                e.stopPropagation();
+                onMountPressEnd?.();
+              }}
+              onTouchCancel={(e) => {
+                e.stopPropagation();
+                onMountPressEnd?.();
               }}
               className="w-12 h-12 rounded-full bg-amber-500/80 border-2 border-amber-200 text-[#0b101d] font-mono-tabular text-[9px] font-extrabold shadow-xl active:scale-95 flex flex-col items-center justify-center"
-              aria-label="Montar o llamar vagoneta"
+              aria-label="Montar, desmontar o mantener para liberar"
             >
-              <span>{hud.minecart ? 'BAJAR' : hud.onRailForMinecartMount ? 'VAGÓN' : 'MONTAR'}</span>
+              <span>
+                {hud.minecart
+                  ? 'BAJAR'
+                  : hud.onRailForMinecartMount
+                    ? 'VAGÓN'
+                    : hud.nearbyFreeMount
+                      ? 'MONTAR'
+                      : hud.pet?.mounted
+                        ? 'SEGUIR'
+                        : 'MONTAR'}
+              </span>
             </button>
           )}
           {hud.gameMode !== 'battleroyale' && (
@@ -845,7 +868,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
       )}
 
       {/* Compact Active Capabilities, CTF Carrier / Class Badge, Minecart Mount & Pet Action Strip */}
-      {!isSpectating && (activeSkills.length > 0 || hud.carryingBomb || hud.ctf || pet || hud.minecart || hud.onRailForMinecartMount) && (
+      {!isSpectating && (activeSkills.length > 0 || hud.carryingBomb || hud.ctf || pet || hud.nearbyFreeMount || hud.minecart || hud.onRailForMinecartMount) && (
         <div className="fixed bottom-14 sm:bottom-3 left-3 z-20 pointer-events-none flex flex-wrap items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#11182c]/92 border border-[#2b3b64] font-mono-tabular text-[10px] font-bold text-sky-300 shadow-lg">
           {hud.ctf && (
             <span
@@ -890,8 +913,23 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
               {hud.capabilities.includes('THROW') ? 'LANZAR [ESPACIO]' : 'SOLTAR [ESPACIO]'}
             </span>
           )}
+          {!pet && hud.nearbyFreeMount && !hud.minecart && !hud.onRailForMinecartMount && (
+            <span className="inline-flex items-center gap-1.5" style={{ color: hud.nearbyFreeMount.color }}>
+              <span>[E] MONTAR {hud.nearbyFreeMount.name.toUpperCase()}</span>
+            </span>
+          )}
           {pet &&
-            (pet.status === 'healthy' ? (
+            ((pet.releaseHoldPct ?? 0) > 0 ? (
+              <span className="inline-flex items-center gap-2 text-rose-300">
+                <span>LIBERANDO {pet.shortName}...</span>
+                <span className="w-14 h-1.5 rounded-full bg-slate-900 border border-rose-400/60 overflow-hidden inline-block">
+                  <span
+                    className="block h-full bg-rose-400"
+                    style={{ width: `${Math.min(100, pet.releaseHoldPct ?? 0)}%` }}
+                  />
+                </span>
+              </span>
+            ) : pet.status === 'healthy' ? (
               <span className="inline-flex items-center gap-1.5" style={{ color: pet.color }}>
                 {pet.brTransportOnly ? (
                   <span>TRANSPORTE {pet.staminaPct !== undefined ? `${pet.staminaPct}%` : ''}</span>
@@ -902,12 +940,16 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
                   <>
                     <span className="text-slate-400">·</span>
                     <span className="text-slate-300">{pet.mounted ? '[E] SEGUIR' : '[E] MONTAR'}</span>
+                    <span className="text-slate-500">·</span>
+                    <span className="text-rose-300/90">[Mant. E] LIBERAR</span>
                   </>
                 )}
               </span>
             ) : (
-              <span className="text-rose-300">
-                ¡{pet.shortName} HERIDA · {pet.recoverySecondsLeft}s!
+              <span className="inline-flex items-center gap-1.5 text-rose-300">
+                <span>¡{pet.shortName} HERIDA · {pet.recoverySecondsLeft}s!</span>
+                <span className="text-slate-500">·</span>
+                <span className="text-rose-200">[Mant. E] LIBERAR</span>
               </span>
             ))}
           {activeSkills.map((skill) => (
@@ -1220,7 +1262,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
               <span><strong className="text-slate-200">Q / 1-5</strong> Tipo</span>
               <span><strong className="text-slate-200">R</strong> Detonar</span>
               <span><strong className="text-slate-200">SHIFT/X</strong> Dash/Hab.</span>
-              <span><strong className="text-slate-200">E</strong> Mascota / Vagón</span>
+              <span><strong className="text-slate-200">E / Mant.E</strong> Montar / Liberar</span>
               <span><strong className="text-slate-200">C</strong> Cámara</span>
               <span><strong className="text-slate-200">I / M / P</strong> Info/Son/Pau</span>
             </div>

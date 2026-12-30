@@ -152,6 +152,8 @@ import {
   getLavaBubbleFrames,
   getWaterRippleFrames,
 } from './propSprites';
+import { drawStablesLayer2D } from './stableSprites';
+import type { StableEstablishment, StablePropRuntimeState } from '../game/stables';
 import {
   classifyFloorSurface,
   getSolidPropBlockedKeys,
@@ -215,6 +217,9 @@ export interface RenderFrameInput {
   minecarts?: MinecartEntity[];
   mapProps?: MapProp[];
   propRuntimeStates?: ReadonlyMap<string, PropRuntimeState>;
+  stables?: StableEstablishment[];
+  stablePropStates?: ReadonlyMap<string, StablePropRuntimeState>;
+  stableMounts?: PetState[];
   combatDecals?: CombatDecal[];
   contextualDecorations?: ContextualWallAttachment[];
   forceBlastPreview?: boolean;
@@ -234,6 +239,7 @@ export interface RenderFrameInput {
     looseMounts?: PetState[];
   } | null;
   ctf?: CtfRenderState | null;
+  petReleaseHoldPct?: number;
 }
 
 const TERRAIN_PADDING_TILES = 7;
@@ -677,7 +683,7 @@ export class CanvasGameRenderer {
           }
         };
         if (railingKey) {
-          if (customFloorKey && isWaterSurfaceKey(customFloorKey)) {
+          if (customFloorKey && (isWaterSurfaceKey(customFloorKey) || isLavaSurfaceKey(customFloorKey))) {
             drawAnyFloorSpriteTile2D(
               tCtx,
               customFloorKey,
@@ -1325,7 +1331,7 @@ export class CanvasGameRenderer {
             }
           };
           if (railingKey) {
-            if (customFloorKey && isWaterSurfaceKey(customFloorKey)) {
+            if (customFloorKey && (isWaterSurfaceKey(customFloorKey) || isLavaSurfaceKey(customFloorKey))) {
               drawAnyFloorSpriteTile2D(
                 tCtx,
                 customFloorKey,
@@ -1993,6 +1999,23 @@ export class CanvasGameRenderer {
       );
     }
 
+    // 3a.24 Stable ground straw bedding & biome-coherent abandoned flora
+    const stables = input.stables;
+    const stablePropStates = input.stablePropStates;
+    const stableMounts = input.stableMounts;
+    if (stables && stables.length > 0) {
+      drawStablesLayer2D(ctx, stables, 'ground', {
+        runtimeStates: stablePropStates,
+        animTimeMs,
+        wallTheme,
+        wallThemes,
+        floorTheme,
+        floorThemes,
+        accessMask,
+        gridW,
+      });
+    }
+
     // 3a.25 Ground-level, wall-mounted, & standing low biome props (rendered below bombs, enemies, bosses & darkness visor)
     if (mapProps.length > 0) {
       const propOpts = {
@@ -2006,6 +2029,21 @@ export class CanvasGameRenderer {
       drawMapProps2D(ctx, mapProps, 'ground', animTimeMs, accessMask, gridW, propOpts);
       drawMapProps2D(ctx, mapProps, 'wall', animTimeMs, accessMask, gridW, propOpts);
       drawMapProps2D(ctx, mapProps, 'low', animTimeMs, accessMask, gridW, propOpts);
+    }
+
+    // 3a.26 Standing stable fences, gate-post lanterns, troughs, hay bales, tool racks & saddle stands
+    if (stables && stables.length > 0) {
+      drawStablesLayer2D(ctx, stables, 'low', {
+        runtimeStates: stablePropStates,
+        animTimeMs,
+        wallTheme,
+        wallThemes,
+        floorTheme,
+        floorThemes,
+        accessMask,
+        gridW,
+        tiles: input.tiles,
+      });
     }
 
     // 3a.3 CTF 4v4 Team Base Pedestals & Zones
@@ -3227,14 +3265,18 @@ export class CanvasGameRenderer {
             return;
           }
 
+          const bpReleaseHoldPct =
+            bp === input.player || (bp.id && input.player.id && bp.id === input.player.id)
+              ? (input.petReleaseHoldPct ?? 0)
+              : 0;
           const showLoosePet = Boolean(bp.pet && (!bp.pet.mounted || bp.pet.status === 'injured'));
           if (showLoosePet && bp.pet && bp.pet.y < bp.y) {
-            drawCompanionPet2D(ctx, bp.pet, animTimeMs);
-            drawPlayer2D(ctx, bp, animTimeMs, isMultiMode);
+            drawCompanionPet2D(ctx, bp.pet, animTimeMs, bpReleaseHoldPct);
+            drawPlayer2D(ctx, bp, animTimeMs, isMultiMode, 0);
           } else {
-            drawPlayer2D(ctx, bp, animTimeMs, isMultiMode);
+            drawPlayer2D(ctx, bp, animTimeMs, isMultiMode, showLoosePet ? 0 : bpReleaseHoldPct);
             if (showLoosePet && bp.pet) {
-              drawCompanionPet2D(ctx, bp.pet, animTimeMs);
+              drawCompanionPet2D(ctx, bp.pet, animTimeMs, bpReleaseHoldPct);
             }
           }
 
@@ -3332,6 +3374,68 @@ export class CanvasGameRenderer {
             ctx.restore();
           }
         }
+      }
+    }
+
+    // 11a.5 Existing & free-roaming mounts resting in stables or wandering the arena
+    if (stableMounts && stableMounts.length > 0) {
+      for (const mount of stableMounts) {
+        if (accessMask && !isRectMaskAccessible(accessMask, gridW, gridH, mount.x, mount.y, 32, 32)) {
+          continue;
+        }
+        const mAlpha = !isPlayingVision
+          ? 1
+          : computePlayerVisibilityAlpha({
+              tiles: floorTilesFor(0),
+              observers,
+              rx: mount.x,
+              ry: mount.y,
+              rw: 32,
+              rh: 32,
+            });
+        if (mAlpha <= 0.02) continue;
+        const mGx = Math.floor((mount.x + 16) / TILE_SIZE);
+        const mGy = Math.floor((mount.y + 16) / TILE_SIZE);
+        const mountStealthCover =
+          !forceBlastPreview && propRuntimeStates
+            ? getStealthVegetationStateAt(propRuntimeStates, mGx, mGy)
+            : null;
+        if (mountStealthCover) {
+          const mVis = resolveStealthVisibility({
+            subject: 'mount_loose',
+            observerInStealth,
+            nearestStealthObserverDistTiles: getNearestStealthObsDistTiles(mount.x + 16, mount.y + 16),
+            targetRustling: mountStealthCover.rustleTimerMs > 0,
+          });
+          const peekMount = mount;
+          if (mVis.mode === 'silhouette' && mAlpha * mVis.silhouetteAlpha > 0.02) {
+            const silAlpha = mAlpha * mVis.silhouetteAlpha;
+            stealthOverlayDraws.push(() => {
+              ctx.save();
+              ctx.globalAlpha = silAlpha;
+              drawCompanionPet2D(ctx, peekMount, animTimeMs);
+              ctx.restore();
+            });
+          }
+          if (mVis.showBeastCrest) {
+            const crestAlpha = mAlpha * mVis.crestAlpha;
+            stealthBeastPeeks.push(() => {
+              ctx.save();
+              ctx.beginPath();
+              ctx.rect(peekMount.x - 10, peekMount.y - 20, 52, 24);
+              ctx.clip();
+              ctx.globalAlpha = crestAlpha;
+              drawCompanionPet2D(ctx, peekMount, animTimeMs);
+              ctx.restore();
+            });
+          }
+          continue;
+        }
+
+        ctx.save();
+        ctx.globalAlpha = mAlpha;
+        drawCompanionPet2D(ctx, mount, animTimeMs);
+        ctx.restore();
       }
     }
 

@@ -1993,7 +1993,7 @@ export interface TerrainEdgeSeparationOptions {
   ignoreRailedPlatforms?: boolean;
 }
 
-function getThinBarrierClosedMaskAt(
+export function getThinBarrierClosedMaskAt(
   floorTiles: readonly (readonly (string | null)[])[],
   rotations: readonly (readonly number[])[] | undefined,
   platformOverlays: readonly (readonly (string | null)[])[] | undefined,
@@ -2168,7 +2168,7 @@ function isRoadAutotileFamily(family: OrthoAutotileFamily | null | undefined): b
   return Boolean(family && ROAD_AUTOTILE_FAMILIES.has(family));
 }
 
-function applyRoadBoundaryFlush(
+export function applyRoadBoundaryFlush(
   rawCardMask: number,
   cx: number,
   cy: number,
@@ -2195,7 +2195,7 @@ function applyRoadBoundaryFlush(
   return mask;
 }
 
-function isOutOfBoundsOrBlocked(
+export function isOutOfBoundsOrBlocked(
   x: number,
   y: number,
   width: number,
@@ -2206,7 +2206,7 @@ function isOutOfBoundsOrBlocked(
   return Boolean(isBlockedCell?.(x, y));
 }
 
-function applyChannelBoundaryFlush(
+export function applyChannelBoundaryFlush(
   rawCardMask: number,
   cx: number,
   cy: number,
@@ -2494,6 +2494,25 @@ function resolvePreferredStraightBridgeVariant(
     if ((prefVert && resVert) || (prefHoriz && resHoriz)) {
       return { key: preferredKey as OrthoTileKey, rotation: preferredRotation, mask: resolved.mask };
     }
+  }
+  return resolved;
+}
+
+function resolvePreferredBlendVariant(
+  resolved: ResolvedOrthoTile,
+  preferredKey: string | null | undefined,
+  preferredRotation: 0 | 1 | 2 | 3,
+  family: OrthoAutotileFamily,
+  cardMask: number,
+  cornerMask: number
+): ResolvedOrthoTile {
+  if (family !== 'blend' || preferredKey !== 'pathBlend_0' || cornerMask !== 0) {
+    return resolved;
+  }
+  const rot = normalizeTileRotation(preferredRotation);
+  const prefPorts = getOrthoTilePorts('pathBlend_0', rot);
+  if (prefPorts === (cardMask & 15)) {
+    return { key: 'pathBlend_0', rotation: rot, mask: cardMask & 15 };
   }
   return resolved;
 }
@@ -2809,6 +2828,16 @@ export function computeOrthoAutotileUpdates(
         cellFamily
       );
     }
+    if (cellFamily === 'blend') {
+      return resolvePreferredBlendVariant(
+        resolved,
+        preferredKey,
+        normalizeTileRotation(preferredRotation),
+        cellFamily,
+        cardMask,
+        cornerMask
+      );
+    }
     return resolved;
   };
 
@@ -3106,7 +3135,9 @@ export function computeOrthoNeighborsRefresh(
       const resolved = resolveOrthoBlobAutotile(cellFamily, mask, cornerMask, cx, cy);
       const finalResolved = isPlatformFamily(cellFamily)
         ? resolvePreferredStraightBridgeVariant(resolved, existingKey, existingRot, cellFamily)
-        : resolved;
+        : cellFamily === 'blend'
+          ? resolvePreferredBlendVariant(resolved, existingKey, existingRot, cellFamily, mask, cornerMask)
+          : resolved;
       updates.push({ gx: cx, gy: cy, key: finalResolved.key, rotation: finalResolved.rotation });
     }
   }
@@ -3471,7 +3502,9 @@ export function computeOrthoBoardReconnectUpdates(
           const resolved = resolveOrthoBlobAutotile(cellFamily, mask, cornerMask, x, y);
           const finalResolved = isPlatformFamily(cellFamily)
             ? resolvePreferredStraightBridgeVariant(resolved, existingKey, existingRot, cellFamily)
-            : resolved;
+            : cellFamily === 'blend'
+              ? resolvePreferredBlendVariant(resolved, existingKey, existingRot, cellFamily, mask, cornerMask)
+              : resolved;
           workingTiles[y][x] = finalResolved.key;
           workingRotations[y][x] = finalResolved.rotation;
           updates.push({ gx: x, gy: y, key: finalResolved.key, rotation: finalResolved.rotation });

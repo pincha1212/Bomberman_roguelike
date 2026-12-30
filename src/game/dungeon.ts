@@ -11,7 +11,6 @@ import {
   generateMinecartTrackNetwork,
   getReservedRailCorridorKeys,
 } from './minecart';
-import { petVariantToPowerupId, pickPetEggVariantForLevel } from './pets';
 import { getWorldBiomeByTheme, getWorldBiomeForLevel } from './powerups';
 import {
   BOT_CARDINAL_STEPS,
@@ -42,6 +41,14 @@ import {
   buildTerrainBarrierGrid,
   directionToOrthoBit,
 } from './terrainBarriers';
+import {
+  applyStableConnectorPathsToFloors,
+  buildSingleStableEstablishment,
+  generateStableEstablishments,
+  getAllStableReservedKeys,
+  verifyStableAccessibility,
+  type StableEstablishment,
+} from './stables';
 import {
   CustomRailTile,
   Direction,
@@ -692,11 +699,13 @@ export function generateArcadeStage(params: {
   connectedRooms?: boolean;
   roomComposition?: RoomCompositionArchetype;
   wallTheme?: WallThemeId;
+  allowStables?: boolean;
 }): GeneratedMapData {
   const { seed, level } = params;
   const isBoss = params.isBoss ?? isBossStage(level);
   const playerCount = Math.max(1, Math.min(8, Math.floor(params.playerCount ?? 1)));
   const isEightPlayerArena = playerCount >= 8;
+  const allowStables = params.allowStables ?? (!isBoss && !isEightPlayerArena);
   const rng = createRng(`${seed}|level:${level}|${isBoss ? 'boss' : 'stage'}`);
   const biome = params.wallTheme ? getWorldBiomeByTheme(params.wallTheme) : getWorldBiomeForLevel(level);
   const wallTheme = biome.wallTheme;
@@ -804,12 +813,274 @@ export function generateArcadeStage(params: {
       }
     }
 
+    // Place campaign-only stables as discoverable wings off non-start rooms (sealed behind breakable blocks & fog-of-war)
+    const roomStables: StableEstablishment[] = [];
+    if (allowStables && !isBoss) {
+      const wantKinds: Array<'stable' | 'abandoned_stable'> =
+        wallTheme === 'volcanic' || wallTheme === 'obsidian' || wallTheme === 'ice'
+          ? ['abandoned_stable', 'stable']
+          : ['stable', 'abandoned_stable'];
+      const candidateRooms = layout.rooms
+        .filter((rm) => rm.role !== 'start')
+        .sort((a, b) => b.w * b.h - a.w * a.h);
+      const usedStableRects: Array<{ x: number; y: number; w: number; h: number }> = [];
+
+      const isRectAllVoidFree = (rx0: number, ry0: number, rw: number, rh: number): boolean => {
+        if (rx0 < 1 || ry0 < 1 || rx0 + rw > layout.width - 1 || ry0 + rh > layout.height - 1) return false;
+        for (const u of usedStableRects) {
+          if (rx0 < u.x + u.w + 1 && rx0 + rw + 1 > u.x && ry0 < u.y + u.h + 1 && ry0 + rh + 1 > u.y) {
+            return false;
+          }
+        }
+        for (let py = ry0; py < ry0 + rh; py++) {
+          for (let px = rx0; px < rx0 + rw; px++) {
+            if (!voidMask[py]?.[px]) return false;
+          }
+        }
+        return true;
+      };
+
+      const tryPlaceInsideRoom = (
+        kind: 'stable' | 'abandoned_stable',
+        idx: number
+      ): StableEstablishment | null => {
+        for (const rm of candidateRooms) {
+          const innerW = rm.w - 2;
+          const innerH = rm.h - 2;
+          const sizes: Array<{ sz: 'large' | 'compact'; w: number; h: number }> = [];
+          if (innerW >= 7 && innerH >= 6) sizes.push({ sz: 'large', w: 7, h: 6 });
+          if (innerW >= 6 && innerH >= 5) sizes.push({ sz: 'compact', w: 6, h: 5 });
+          const doorSet = new Set(rm.doorways.map((d) => key(d.x, d.y)));
+          for (const { sz, w, h } of sizes) {
+            const ox = rm.x + 1 + Math.floor((innerW - w) / 2);
+            const oy = rm.y + 1 + Math.floor((innerH - h) / 2);
+            const overlapsUsed = usedStableRects.some(
+              (u) => ox < u.x + u.w + 1 && ox + w + 1 > u.x && oy < u.y + u.h + 1 && oy + h + 1 > u.y
+            );
+            if (overlapsUsed) continue;
+            let blocked = false;
+            for (let ry = oy; ry < oy + h && !blocked; ry++) {
+              for (let rx = ox; rx < ox + w; rx++) {
+                if (
+                  tiles[ry]?.[rx] === TileType.WALL ||
+                  voidMask[ry]?.[rx] ||
+                  corridorKeys.has(key(rx, ry)) ||
+                  doorSet.has(key(rx, ry)) ||
+                  isHazardousFloorKey(floorTiles[ry]?.[rx] ?? null, platformOverlays[ry]?.[rx] ?? null)
+                ) {
+                  blocked = true;
+                  break;
+                }
+              }
+            }
+            if (blocked) continue;
+            const built = buildSingleStableEstablishment({
+              kind,
+              x: ox,
+              y: oy,
+              size: sz,
+              biome: wallTheme,
+              width: layout.width,
+              height: layout.height,
+              tiles,
+              voidMask,
+              floorTiles,
+              platformOverlays,
+              seed: `${seed}|room-in-${kind}-${idx}-${level}`,
+            });
+            if (!built || !verifyStableAccessibility(built)) continue;
+            // Verify room's doorways aren't sealed off by the stable's solid props
+            const solidStable = new Set(
+              built.props
+                .filter((p) => p.kind !== 'straw_bedding' && p.kind !== 'straw_bedding_rotten')
+                .map((p) => key(p.gx, p.gy))
+            );
+            let blocksDoor = false;
+            for (const d of rm.doorways) {
+              for (const [ddx, ddy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+                const nx = d.x + ddx;
+                const ny = d.y + ddy;
+                if (nx > rm.x && nx < rm.x + rm.w - 1 && ny > rm.y && ny < rm.y + rm.h - 1) {
+                  if (solidStable.has(key(nx, ny))) {
+                    blocksDoor = true;
+                  }
+                }
+              }
+            }
+            if (blocksDoor) continue;
+            // Clear any destructible blocks inside the stable footprint so it stays walkable
+            for (let ry = oy; ry < oy + h; ry++) {
+              for (let rx = ox; rx < ox + w; rx++) {
+                if (tiles[ry]?.[rx] === TileType.BLOCK) tiles[ry][rx] = TileType.EMPTY;
+              }
+            }
+            // Note: keep a breakable BLOCK right across the doorway entrance row if none exists? Better: leave open inside room,
+            // since room doorways themselves are behind blocks & fog-of-war!
+            usedStableRects.push({ x: ox, y: oy, w, h });
+            return built;
+          }
+        }
+        return null;
+      };
+
+      for (let idx = 0; idx < wantKinds.length; idx++) {
+        const kind = wantKinds[idx];
+        let placedEst: StableEstablishment | null = null;
+        for (const rm of candidateRooms) {
+          if (placedEst) break;
+          const sizes: Array<{ sz: 'large' | 'compact'; w: number; h: number }> = [
+            { sz: 'large', w: 7, h: 6 },
+            { sz: 'compact', w: 6, h: 5 },
+          ];
+          for (const { sz, w, h } of sizes) {
+            if (placedEst) break;
+            const placements: Array<{
+              ox: number;
+              oy: number;
+              doorCells: GridPoint[];
+            }> = [
+              {
+                ox: Math.max(1, Math.min(layout.width - w - 1, rm.cx - Math.floor(w / 2))),
+                oy: rm.y + rm.h + 1,
+                doorCells: [
+                  { x: Math.max(rm.x + 1, Math.min(rm.x + rm.w - 2, rm.cx)), y: rm.y + rm.h - 1 },
+                  { x: Math.max(rm.x + 1, Math.min(rm.x + rm.w - 2, rm.cx)), y: rm.y + rm.h },
+                ],
+              },
+              {
+                ox: Math.max(1, Math.min(layout.width - w - 1, rm.cx - Math.floor(w / 2))),
+                oy: rm.y - h - 1,
+                doorCells: [
+                  { x: Math.max(rm.x + 1, Math.min(rm.x + rm.w - 2, rm.cx)), y: rm.y - 1 },
+                  { x: Math.max(rm.x + 1, Math.min(rm.x + rm.w - 2, rm.cx)), y: rm.y },
+                ],
+              },
+              {
+                ox: rm.x + rm.w + 1,
+                oy: Math.max(1, Math.min(layout.height - h - 1, rm.cy - Math.floor(h / 2))),
+                doorCells: [
+                  { x: rm.x + rm.w - 1, y: rm.cy },
+                  { x: rm.x + rm.w, y: rm.cy },
+                ],
+              },
+              {
+                ox: rm.x - w - 1,
+                oy: Math.max(1, Math.min(layout.height - h - 1, rm.cy - Math.floor(h / 2))),
+                doorCells: [
+                  { x: rm.x, y: rm.cy },
+                  { x: rm.x - 1, y: rm.cy },
+                ],
+              },
+            ];
+            for (const cand of placements) {
+              if (!isRectAllVoidFree(cand.ox, cand.oy, w, h)) continue;
+              const validDoors = cand.doorCells.every(
+                (dc) => dc.x > 0 && dc.y > 0 && dc.x < layout.width - 1 && dc.y < layout.height - 1
+              );
+              if (!validDoors) continue;
+              const isNorthWing = cand.oy + h + 1 === rm.y;
+              const isSouthWing = cand.oy === rm.y + rm.h + 1;
+              const isEastWing = cand.ox === rm.x + rm.w + 1;
+
+              const apronBottom = Math.min(layout.height - 2, cand.oy + h);
+              for (let ry = cand.oy; ry <= apronBottom; ry++) {
+                for (let rx = cand.ox; rx < cand.ox + w; rx++) {
+                  voidMask[ry][rx] = false;
+                  collisionVoidMask[ry][rx] = false;
+                  tiles[ry][rx] = TileType.EMPTY;
+                  floorTiles[ry][rx] = 'pathDirt_15';
+                  platformOverlays[ry][rx] = null;
+                  hazardBlockedKeys.delete(key(rx, ry));
+                }
+              }
+              // Seal doorway into the wing with a breakable BLOCK so players must explore and blast inside
+              const sxTarget = cand.ox + Math.floor(w / 2);
+              const syTarget = isNorthWing ? cand.oy + h : isSouthWing ? cand.oy : cand.oy + Math.floor(h / 2);
+              let cxWalk = cand.doorCells[0].x;
+              let cyWalk = cand.doorCells[0].y;
+              for (let guard = 0; guard < 18; guard++) {
+                voidMask[cyWalk][cxWalk] = false;
+                collisionVoidMask[cyWalk][cxWalk] = false;
+                floorTiles[cyWalk][cxWalk] = 'pathDirt_15';
+                platformOverlays[cyWalk][cxWalk] = null;
+                hazardBlockedKeys.delete(key(cxWalk, cyWalk));
+                tiles[cyWalk][cxWalk] = guard === 1 ? TileType.BLOCK : TileType.EMPTY;
+                if (cxWalk === sxTarget && cyWalk === syTarget) break;
+                if (cyWalk !== syTarget) cyWalk += cyWalk < syTarget ? 1 : -1;
+                else if (cxWalk !== sxTarget) cxWalk += cxWalk < sxTarget ? 1 : -1;
+              }
+              if (isSouthWing) {
+                for (let rx = cand.ox; rx < cand.ox + w; rx++) {
+                  if (cand.oy - 1 > 0) {
+                    voidMask[cand.oy - 1][rx] = false;
+                    collisionVoidMask[cand.oy - 1][rx] = false;
+                    tiles[cand.oy - 1][rx] = TileType.EMPTY;
+                    floorTiles[cand.oy - 1][rx] = 'pathDirt_15';
+                  }
+                }
+              }
+              if (!isNorthWing) {
+                // Guarantee a clean side walkaround down to the south entrance apron
+                const wrapX = isEastWing ? cand.ox - 1 : cand.ox + w < layout.width - 1 ? cand.ox + w : cand.ox - 1;
+                if (wrapX >= 1 && wrapX < layout.width - 1) {
+                  for (let ry = Math.max(1, cand.oy); ry <= apronBottom; ry++) {
+                    voidMask[ry][wrapX] = false;
+                    collisionVoidMask[ry][wrapX] = false;
+                    tiles[ry][wrapX] = TileType.EMPTY;
+                    floorTiles[ry][wrapX] = 'pathDirt_15';
+                    platformOverlays[ry][wrapX] = null;
+                    hazardBlockedKeys.delete(key(wrapX, ry));
+                  }
+                }
+              }
+
+              const built = buildSingleStableEstablishment({
+                kind,
+                x: cand.ox,
+                y: cand.oy,
+                size: sz,
+                biome: wallTheme,
+                width: layout.width,
+                height: layout.height,
+                tiles,
+                voidMask,
+                floorTiles,
+                platformOverlays,
+                seed: `${seed}|wing-${kind}-${idx}-${level}`,
+              });
+              if (built && verifyStableAccessibility(built)) {
+                placedEst = built;
+                usedStableRects.push({ x: cand.ox, y: cand.oy, w, h: h + 1 });
+                break;
+              }
+            }
+          }
+        }
+        if (!placedEst) {
+          placedEst = tryPlaceInsideRoom(kind, idx);
+        }
+        if (placedEst) roomStables.push(placedEst);
+      }
+
+      if (roomStables.length > 0) {
+        applyStableConnectorPathsToFloors({
+          stables: roomStables,
+          floorTiles,
+          platformOverlays,
+          tiles,
+          voidMask,
+        });
+      }
+    }
+    const roomStableReserved = getAllStableReservedKeys(roomStables);
+
     const openCandidates: GridPoint[] = [];
     const blockCells: GridPoint[] = [];
     for (let y = 1; y < layout.height - 1; y++) {
       for (let x = 1; x < layout.width - 1; x++) {
         if (voidMask[y]?.[x]) continue;
         const k = key(x, y);
+        if (roomStableReserved.has(k)) continue;
         if (tiles[y][x] === TileType.BLOCK && !hazardBlockedKeys.has(k)) {
           blockCells.push({ x, y });
         } else if (
@@ -846,18 +1117,10 @@ export function generateArcadeStage(params: {
 
     const itemSpawns: Array<{ gx: number; gy: number; powerupId: PowerupId }> = [];
     if (blockCells.length > 0) {
-      const mountCell = rng.pick(blockCells);
-      if (mountCell) {
-        itemSpawns.push({
-          gx: mountCell.x,
-          gy: mountCell.y,
-          powerupId: petVariantToPowerupId(pickPetEggVariantForLevel(seed, level)),
-        });
-      }
-      const rest = blockCells.filter((b) => !mountCell || b.x !== mountCell.x || b.y !== mountCell.y);
-      const visionCell = rng.pick(rest);
+      // Mounts and pet eggs are exclusive to stables — never pre-seed them inside regular blocks
+      const visionCell = rng.pick(blockCells);
       if (visionCell) itemSpawns.push({ gx: visionCell.x, gy: visionCell.y, powerupId: 'VISION_UP' });
-      const rest2 = rest.filter((b) => !visionCell || b.x !== visionCell.x || b.y !== visionCell.y);
+      const rest2 = blockCells.filter((b) => !visionCell || b.x !== visionCell.x || b.y !== visionCell.y);
       const powerCell = rng.pick(rest2);
       if (powerCell) {
         itemSpawns.push({
@@ -914,6 +1177,7 @@ export function generateArcadeStage(params: {
       enemySpawns,
       itemSpawns,
       trampolines: trampolineSpawns,
+      ...(roomStables.length > 0 ? { stables: roomStables } : {}),
     };
   }
 
@@ -969,7 +1233,45 @@ export function generateArcadeStage(params: {
     ? new Set<string>()
     : getLandmarkCourtyardPillars(width, height, style, hashSeed(`${seed}|pillars:${level}`));
 
-  const reservedOpenKeys = new Set<string>([...candidateRailKeys, ...landmarkOpenPillars]);
+  // Reserve open courtyards for rural stables & abandoned stables BEFORE pillar unions
+  // so generated arcade stages naturally feature spacious, accessible stable clearings.
+  const cxCenterPre = Math.floor(width / 2);
+  const cyCenterPre = Math.floor(height / 2);
+  const preStableBlocked: GridPoint[] = [];
+  for (const rk of candidateRailKeys) {
+    const [rx, ry] = rk.split(',').map(Number);
+    if (Number.isFinite(rx) && Number.isFinite(ry)) preStableBlocked.push({ x: rx, y: ry });
+  }
+  if (isBoss) {
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        preStableBlocked.push({ x: cxCenterPre + dx, y: cyCenterPre + dy });
+      }
+    }
+  }
+  const plannedStables: StableEstablishment[] =
+    allowStables && !isBoss
+      ? generateStableEstablishments({
+          width,
+          height,
+          tiles,
+          voidMask,
+          blockedCells: preStableBlocked,
+          spawnPoints: allCornerSpawns,
+          seed: `${seed}|stables:${level}`,
+          wallTheme,
+          maxCount: 2,
+          allowBlocks: false,
+        })
+      : [];
+  const plannedStableKeys = getAllStableReservedKeys(plannedStables);
+  for (const est of plannedStables) {
+    for (const et of est.entranceTiles) {
+      plannedStableKeys.add(key(et.x, et.y + 1));
+    }
+  }
+
+  const reservedOpenKeys = new Set<string>([...candidateRailKeys, ...landmarkOpenPillars, ...plannedStableKeys]);
 
   buildBombermanPillarUnions({
     tiles,
@@ -1009,7 +1311,7 @@ export function generateArcadeStage(params: {
       if (r.kind === 'ramp' || r.kind === 'aerial' || r.elevation !== 0) continue;
       if (r.gx <= 0 || r.gy <= 0 || r.gx >= width - 1 || r.gy >= height - 1) continue;
       if (voidMask[r.gy]?.[r.gx] || tiles[r.gy]?.[r.gx] !== TileType.EMPTY) continue;
-      if (safeKeys.has(key(r.gx, r.gy))) continue;
+      if (safeKeys.has(key(r.gx, r.gy)) || plannedStableKeys.has(key(r.gx, r.gy))) continue;
       if (validRailKeySet.has(key(r.gx, r.gy))) continue;
       const piece = railConnectionsToEditorPiece(r.connections, r.kind);
       if (piece) {
@@ -1030,6 +1332,7 @@ export function generateArcadeStage(params: {
       spawnSafePoints: allCornerSpawns,
       isBoss,
       railCoords: validRailKeySet,
+      reservedFlatKeys: plannedStableKeys,
     }
   );
   const { floorTiles, floorRotations, platformOverlays } = floorResult;
@@ -1040,8 +1343,87 @@ export function generateArcadeStage(params: {
     platformOverlays,
   });
 
-  // Populate context-aware destructible crates (automatically avoids spawns, rails, rail gaps, stairs/bridges, and water/lava!)
-  const reservedRailAndGapKeys = new Set<string>([...candidateRailKeys, ...validRailKeySet]);
+  // Validate planned stables against final walls, voids, rails, bridges, stairs & hazards.
+  // Clear any non-bridge/non-stair minor hazard inside a planned courtyard back to dirt so the stable sits on dry rural ground.
+  const cxCenter = Math.floor(width / 2);
+  const cyCenter = Math.floor(height / 2);
+  const stables: StableEstablishment[] = plannedStables
+    .filter((est) => {
+      for (let ry = est.y; ry < est.y + est.height; ry++) {
+        for (let rx = est.x; rx < est.x + est.width; rx++) {
+          if (tiles[ry]?.[rx] === TileType.WALL || voidMask[ry]?.[rx]) return false;
+          if (validRailKeySet.has(key(rx, ry))) return false;
+          const fk = floorTiles[ry]?.[rx] ?? null;
+          const ok = platformOverlays[ry]?.[rx] ?? null;
+          if (isBridgeFloorKey(ok) || isBridgeFloorKey(fk)) return false;
+        }
+      }
+      for (const et of est.entranceTiles) {
+        const ay = et.y + 1;
+        if (ay >= height - 1) return false;
+        if (tiles[ay]?.[et.x] === TileType.WALL || voidMask[ay]?.[et.x]) return false;
+        if (validRailKeySet.has(key(et.x, ay))) return false;
+        const afk = floorTiles[ay]?.[et.x] ?? null;
+        const aok = platformOverlays[ay]?.[et.x] ?? null;
+        if (isBridgeFloorKey(aok) || isBridgeFloorKey(afk)) return false;
+      }
+      return true;
+    })
+    .map((est) => {
+      const prunedPath: GridPoint[] = [];
+      for (const pt of est.pathTiles) {
+        if (pt.x <= 0 || pt.y <= 0 || pt.x >= width - 1 || pt.y >= height - 1) break;
+        if (tiles[pt.y]?.[pt.x] === TileType.WALL || voidMask[pt.y]?.[pt.x]) break;
+        if (validRailKeySet.has(key(pt.x, pt.y))) break;
+        const fk = floorTiles[pt.y]?.[pt.x] ?? null;
+        const ok = platformOverlays[pt.y]?.[pt.x] ?? null;
+        if (isBridgeFloorKey(ok) || isBridgeFloorKey(fk)) break;
+        if (isHazardousFloorKey(fk, ok)) break;
+        prunedPath.push(pt);
+      }
+      const nextReserved: string[] = [];
+      for (let ry = est.y; ry < est.y + est.height; ry++) {
+        for (let rx = est.x; rx < est.x + est.width; rx++) {
+          nextReserved.push(key(rx, ry));
+        }
+      }
+      for (const pt of prunedPath) nextReserved.push(key(pt.x, pt.y));
+      return {
+        ...est,
+        pathTiles: prunedPath,
+        reservedKeys: nextReserved,
+      };
+    });
+  const stableReservedKeys = getAllStableReservedKeys(stables);
+  if (stables.length > 0) {
+    // Ensure dry dirt floor inside each verified stable clearing before applying connector paths
+    for (const est of stables) {
+      for (let ry = est.y; ry < est.y + est.height; ry++) {
+        for (let rx = est.x; rx < est.x + est.width; rx++) {
+          if (isHazardousFloorKey(floorTiles[ry]?.[rx], platformOverlays[ry]?.[rx])) {
+            floorTiles[ry][rx] = 'pathDirt_15';
+            platformOverlays[ry][rx] = null;
+          }
+        }
+      }
+      for (const et of est.entranceTiles) {
+        if (et.y + 1 < height - 1 && isHazardousFloorKey(floorTiles[et.y + 1]?.[et.x], platformOverlays[et.y + 1]?.[et.x])) {
+          floorTiles[et.y + 1][et.x] = 'pathDirt_15';
+          platformOverlays[et.y + 1][et.x] = null;
+        }
+      }
+    }
+    applyStableConnectorPathsToFloors({
+      stables,
+      floorTiles,
+      platformOverlays,
+      tiles,
+      voidMask,
+    });
+  }
+
+  // Populate context-aware destructible crates (automatically avoids spawns, rails, rail gaps, stairs/bridges, water/lava, and stables!)
+  const reservedRailAndGapKeys = new Set<string>([...candidateRailKeys, ...validRailKeySet, ...stableReservedKeys]);
   const blockedTilesGrid = generateStructuredBlocksGrid(
     tiles,
     voidMask,
@@ -1051,12 +1433,14 @@ export function generateArcadeStage(params: {
     reservedRailAndGapKeys,
     `${seed}|blocks:${level}`
   );
-  const cxCenter = Math.floor(width / 2);
-  const cyCenter = Math.floor(height / 2);
   for (let y = 1; y < height - 1; y++) {
     for (let x = 1; x < width - 1; x++) {
       if (tiles[y][x] === TileType.WALL || voidMask[y]?.[x]) continue;
       if (isBoss && Math.abs(x - cxCenter) <= 2 && Math.abs(y - cyCenter) <= 2) {
+        tiles[y][x] = TileType.EMPTY;
+        continue;
+      }
+      if (stableReservedKeys.has(key(x, y))) {
         tiles[y][x] = TileType.EMPTY;
         continue;
       }
@@ -1091,7 +1475,7 @@ export function generateArcadeStage(params: {
     for (let x = 1; x < width - 1; x++) {
       if (voidMask[y]?.[x] || tiles[y][x] !== TileType.EMPTY) continue;
       const k = key(x, y);
-      if (!reachable.has(k) || safeKeys.has(k) || hazardBlockedKeys.has(k)) continue;
+      if (!reachable.has(k) || safeKeys.has(k) || hazardBlockedKeys.has(k) || stableReservedKeys.has(k)) continue;
       openCandidates.push({ x, y });
     }
   }
@@ -1192,29 +1576,27 @@ export function generateArcadeStage(params: {
   }
   const itemSpawns: Array<{ gx: number; gy: number; powerupId: PowerupId }> = [];
   if (blockCells.length > 0) {
-    const nearBlocks = blockCells.filter(
-      (b) => Math.abs(b.x - playerSpawn.x) + Math.abs(b.y - playerSpawn.y) <= 8
-    );
-    const mountCell = rng.pick(nearBlocks.length > 0 ? nearBlocks : blockCells);
-    if (mountCell) {
-      const stagePetVariant = pickPetEggVariantForLevel(seed, level);
-      itemSpawns.push({
-        gx: mountCell.x,
-        gy: mountCell.y,
-        powerupId: petVariantToPowerupId(stagePetVariant),
-      });
-    }
-
-    const otherBlocks = blockCells.filter((b) => !mountCell || b.x !== mountCell.x || b.y !== mountCell.y);
-    const nearVisionBlocks = otherBlocks.filter(
+    // Mounts and pet eggs are exclusive to stables — never pre-seed them inside regular blocks
+    const nearVisionBlocks = blockCells.filter(
       (b) => Math.abs(b.x - playerSpawn.x) + Math.abs(b.y - playerSpawn.y) <= 7
     );
-    const visionCell = rng.pick(nearVisionBlocks.length > 0 ? nearVisionBlocks : otherBlocks);
+    const visionCell = rng.pick(nearVisionBlocks.length > 0 ? nearVisionBlocks : blockCells);
     if (visionCell) {
       itemSpawns.push({ gx: visionCell.x, gy: visionCell.y, powerupId: 'VISION_UP' });
     }
 
-    const remainingBlocks = otherBlocks.filter((b) => !visionCell || b.x !== visionCell.x || b.y !== visionCell.y);
+    const otherBlocks = blockCells.filter((b) => !visionCell || b.x !== visionCell.x || b.y !== visionCell.y);
+    const bonusCell = rng.pick(otherBlocks);
+    if (bonusCell) {
+      const bonusPool: PowerupId[] = ['BOMB_UP', 'FIRE_UP', 'SPEED_UP', 'HEALTH_UP', 'SHIELD_UP'];
+      itemSpawns.push({
+        gx: bonusCell.x,
+        gy: bonusCell.y,
+        powerupId: rng.pick(bonusPool) ?? 'BOMB_UP',
+      });
+    }
+
+    const remainingBlocks = otherBlocks.filter((b) => !bonusCell || b.x !== bonusCell.x || b.y !== bonusCell.y);
     const classicCell = rng.pick(remainingBlocks);
     if (classicCell) {
       const stagePowerPool: PowerupId[] = ['BOMB_UP', 'FIRE_UP', 'SPEED_UP', 'KICK', 'GRAB', 'VISION_UP'];
@@ -1449,6 +1831,7 @@ export function generateArcadeStage(params: {
     platformOverlays,
     ...(edgeStairs ? { edgeStairs } : {}),
     rails: validRails,
+    ...(stables.length > 0 ? { stables } : {}),
     spawnPoints: verifiedSpawns,
     castleLayout: null,
     platform: null,

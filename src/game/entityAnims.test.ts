@@ -70,8 +70,12 @@ test('computeDefeatPose produces readable multi-stage animations for players, bo
 
 test('computeBeastAnimFrame keeps idle breathing alive and leans smoothly during gallop/dash/jump', () => {
   const idleA = computeBeastAnimFrame({ dir: 'right', walkCycle: 0, isMoving: false, timeMs: 100 });
-  const idleB = computeBeastAnimFrame({ dir: 'right', walkCycle: 0, isMoving: false, timeMs: 600 });
-  assert.notEqual(idleA.scaleY, idleB.scaleY, 'Idle mount should breathe subtly');
+  const idleB = computeBeastAnimFrame({ dir: 'right', walkCycle: 0, isMoving: false, timeMs: 650 });
+  const idlePaw = computeBeastAnimFrame({ dir: 'down', walkCycle: 0, isMoving: false, timeMs: 3000 });
+  assert.notEqual(idleA.scaleY, idleB.scaleY, 'Idle mount should breathe visibly');
+  assert.notEqual(idleA.rotRad, idleB.rotRad, 'Idle mount should subtly shift weight instead of freezing rigidly');
+  assert.ok(Math.abs(idleA.offsetY - idleB.offsetY) > 0.3, 'Idle mount breathing chest lift should span more than sub-pixel noise');
+  assert.equal(idlePaw.frameIndex, 1, 'Idle mount occasionally shifts paw frame naturally');
 
   const dashRight = computeBeastAnimFrame({
     dir: 'right',
@@ -81,6 +85,15 @@ test('computeBeastAnimFrame keeps idle breathing alive and leans smoothly during
     timeMs: 300,
   });
   assert.ok(dashRight.rotRad > 0.05, 'Rightward dashing mount should lean forward');
+
+  const walkDown = computeBeastAnimFrame({
+    dir: 'down',
+    walkCycle: 0.8,
+    isMoving: true,
+    isDashing: false,
+    timeMs: 300,
+  });
+  assert.ok(Math.abs(walkDown.rotRad) > 0.02, 'Frontal gallop should include visible hip/shoulder swagger');
 
   const jumpPose = computeBeastAnimFrame({
     dir: 'left',
@@ -99,6 +112,37 @@ test('computeBeastAnimFrame keeps idle breathing alive and leans smoothly during
     timeMs: 300,
   });
   assert.ok(injured.scaleY < 0.9, 'Injured mount rests in a lowered slump');
+
+  const alerted = computeBeastAnimFrame({
+    dir: 'down',
+    walkCycle: 0,
+    isMoving: false,
+    dangerAlert: true,
+    timeMs: 420,
+  });
+  assert.ok(alerted.offsetY <= 0 && Math.abs(alerted.rotRad) > 0, 'Alerted mount trembles visibly');
+
+  const happy = computeBeastAnimFrame({
+    dir: 'right',
+    walkCycle: 0,
+    isMoving: false,
+    isHappy: true,
+    timeMs: 180,
+  });
+  assert.ok(happy.offsetY < -0.5, 'Happy mount hops playfully');
+
+  const releasing = computeBeastAnimFrame({
+    dir: 'left',
+    walkCycle: 0,
+    isMoving: false,
+    isReleasing: true,
+    timeMs: 240,
+  });
+  assert.ok(releasing.scaleX > 1.0 && releasing.scaleY < 1.0, 'Releasing mount crouches eagerly');
+
+  const seededA = computeBeastAnimFrame({ dir: 'down', walkCycle: 0, isMoving: false, seedOffset: 0, timeMs: 500 });
+  const seededB = computeBeastAnimFrame({ dir: 'down', walkCycle: 0, isMoving: false, seedOffset: 1700, timeMs: 500 });
+  assert.notEqual(seededA.rotRad, seededB.rotRad, 'Different mount seedOffsets desync idle breathing naturally');
 });
 
 test('mount and dismount transitions arc smoothly and clear cleanly after duration', () => {

@@ -5,13 +5,17 @@ import {
   ORTHO_DIR_N,
   ORTHO_DIR_S,
   ORTHO_DIR_W,
+  applyChannelBoundaryFlush,
+  applyRoadBoundaryFlush,
   buildEffectiveEdgeGrid,
   computeOrthoCornerMask,
   computeOrthoMask,
   getOrthoFamilyFromKey,
+  getThinBarrierClosedMaskAt,
   isBridgeFloorKey,
   isEdgeAutotileFamily,
   isHazardousFloorKey,
+  isOutOfBoundsOrBlocked,
   isPlatformFamily,
   isPreservableEdgeKey,
   isSeparatedByTerrainEdge,
@@ -109,6 +113,8 @@ export interface GenerateBiomeFloorOptions {
   isBoss?: boolean;
   railCoords?: ReadonlySet<string>;
   edgeStairs?: (number | null)[][];
+  /** Coordinates reserved as flat dry open terrain (e.g., rural stables) free of raised borders, stairs, and hazard pockets. */
+  reservedFlatKeys?: ReadonlySet<string>;
 }
 
 export interface CampaignStageBlueprint {
@@ -749,18 +755,20 @@ export function generateBiomeFloorLayers(
         : families[Math.floor(rng() * families.length)] ?? 'dirt';
     const isOpen = (x: number, y: number) =>
       inBounds(x, y, width, height) && !isVoid(voidMask, x, y) && tiles[y][x] !== TileType.WALL;
+    const isWallBlocked = (nx: number, ny: number): boolean => tiles[ny]?.[nx] === TileType.WALL;
     for (let y = 0; y < height; y += 1) {
       for (let x = 0; x < width; x += 1) {
         if (isVoid(voidMask, x, y)) continue;
         if (tiles[y][x] === TileType.WALL) {
           floorTiles[y][x] = baseFillForFamily(fam, x, y);
         } else {
-          const card = computeOrthoMask({
+          const rawCard = computeOrthoMask({
             north: isOpen(x, y - 1),
             east: isOpen(x + 1, y),
             south: isOpen(x, y + 1),
             west: isOpen(x - 1, y),
           });
+          const card = applyRoadBoundaryFlush(rawCard, x, y, width, height, isWallBlocked, 0);
           const corners = computeOrthoCornerMask(card, {
             northEast: isOpen(x + 1, y - 1),
             southEast: isOpen(x + 1, y + 1),
@@ -947,6 +955,7 @@ export function generateBiomeFloorLayers(
   for (let y = cyInt - hubRy; y <= cyInt + hubRy; y += 1) {
     for (let x = cxInt - hubRx; x <= cxInt + hubRx; x += 1) {
       if (!isCellActiveOpen(x, y)) continue;
+      if (options.reservedFlatKeys?.has(`${x},${y}`)) continue;
       const cornerDist = Math.abs(x - cxInt) === hubRx && Math.abs(y - cyInt) === hubRy;
       if (cornerDist && minDim >= 18) continue;
       rawHubSet.add(`${x},${y}`);
@@ -982,6 +991,7 @@ export function generateBiomeFloorLayers(
       for (let x = ox - searchRx; x <= ox + searchRx; x += 1) {
         if (x <= 1 || y <= 1 || x >= width - 2 || y >= height - 2) continue;
         if (!isCellActiveOpen(x, y)) continue;
+        if (options.reservedFlatKeys?.has(`${x},${y}`)) continue;
         if (overlayIntent[y][x] !== null) continue;
         const distHubX = Math.abs(x - cxInt) - hubRx;
         const distHubY = Math.abs(y - cyInt) - hubRy;
@@ -1080,6 +1090,7 @@ export function generateBiomeFloorLayers(
         const oy = ny + dy;
         if (groupSet.has(`${nx},${ny}`)) continue;
         if (!isCellActiveOpen(nx, ny) || !isCellActiveOpen(ox, oy)) continue;
+        if (options.reservedFlatKeys?.has(`${nx},${ny}`)) continue;
         if (overlayIntent[ny][nx] !== null) continue;
         // Require straight plateau flank on at least one lateral side and clear ramp flanks outside
         const hasFlankIn =
@@ -1131,6 +1142,7 @@ export function generateBiomeFloorLayers(
           const oy = ny + dy;
           if (groupSet.has(`${nx},${ny}`)) continue;
           if (!isCellActiveOpen(nx, ny) || !isCellActiveOpen(ox, oy)) continue;
+          if (options.reservedFlatKeys?.has(`${nx},${ny}`)) continue;
           if (overlayIntent[ny][nx] !== null) continue;
           if (placedDoorways.some((d) => Math.abs(d.x - nx) + Math.abs(d.y - ny) < 2)) continue;
           fallbackCandidates.push({ x: nx, y: ny });
@@ -1204,6 +1216,7 @@ export function generateBiomeFloorLayers(
       if (overlayIntent[y][x] !== null || landmarkSet.has(`${x},${y}`)) return true;
       if (doorwayApronSet.has(`${x},${y}`)) return true;
       if (options.railCoords?.has(`${x},${y}`)) return true;
+      if (options.reservedFlatKeys?.has(`${x},${y}`)) return true;
       if (options.isBoss && Math.abs(x - cxInt) <= 3 && Math.abs(y - cyInt) <= 3) return true;
       return spawnList.some((sp) => Math.abs(sp.x - x) + Math.abs(sp.y - y) <= 2);
     };
@@ -1683,6 +1696,8 @@ export function generateBiomeFloorLayers(
   const isRoadLandFamily = (f: OrthoAutotileFamily): boolean =>
     f === 'dirt' || f === 'cobble' || f === 'paving' || f === 'blend';
 
+  const isWallBlocked = (nx: number, ny: number): boolean => tiles[ny]?.[nx] === TileType.WALL;
+
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
       if (isVoid(voidMask, x, y)) continue;
@@ -1741,17 +1756,43 @@ export function generateBiomeFloorLayers(
         return isRoadLandFamily(cellFam) && isRoadLandFamily(nFam);
       };
 
-      const card = computeOrthoMask({
+      const rawCard = computeOrthoMask({
         north: connectsFloor(x, y - 1, ORTHO_DIR_N),
         east: connectsFloor(x + 1, y, ORTHO_DIR_E),
         south: connectsFloor(x, y + 1, ORTHO_DIR_S),
         west: connectsFloor(x - 1, y, ORTHO_DIR_W),
       });
+      const selfClosedMask = getThinBarrierClosedMaskAt(
+        tempHazardGrid,
+        floorRotations,
+        platformOverlays,
+        generatedEdgeStairs,
+        x,
+        y,
+        isChannel
+      );
+      const card = isChannel
+        ? applyChannelBoundaryFlush(rawCard, x, y, width, height, isWallBlocked, selfClosedMask)
+        : isRoadLandFamily(cellFam)
+          ? applyRoadBoundaryFlush(rawCard, x, y, width, height, isWallBlocked, selfClosedMask)
+          : rawCard;
+      const diagMerge = (dx: -1 | 1, dy: -1 | 1): boolean => {
+        if (
+          isChannel &&
+          rawCard !== 0 &&
+          !(selfClosedMask & (dx > 0 ? ORTHO_DIR_E : ORTHO_DIR_W)) &&
+          !(selfClosedMask & (dy > 0 ? ORTHO_DIR_S : ORTHO_DIR_N)) &&
+          isOutOfBoundsOrBlocked(x + dx, y + dy, width, height, isWallBlocked)
+        ) {
+          return true;
+        }
+        return connectsFloor(x + dx, y + dy, 0);
+      };
       const corners = computeOrthoCornerMask(card, {
-        northEast: connectsFloor(x + 1, y - 1, 0),
-        southEast: connectsFloor(x + 1, y + 1, 0),
-        southWest: connectsFloor(x - 1, y + 1, 0),
-        northWest: connectsFloor(x - 1, y - 1, 0),
+        northEast: (card & (ORTHO_DIR_N | ORTHO_DIR_E)) === (ORTHO_DIR_N | ORTHO_DIR_E) && diagMerge(1, -1),
+        southEast: (card & (ORTHO_DIR_S | ORTHO_DIR_E)) === (ORTHO_DIR_S | ORTHO_DIR_E) && diagMerge(1, 1),
+        southWest: (card & (ORTHO_DIR_S | ORTHO_DIR_W)) === (ORTHO_DIR_S | ORTHO_DIR_W) && diagMerge(-1, 1),
+        northWest: (card & (ORTHO_DIR_N | ORTHO_DIR_W)) === (ORTHO_DIR_N | ORTHO_DIR_W) && diagMerge(-1, -1),
       });
       const res = resolveOrthoBlobAutotile(cellFam, card, corners, x, y);
       floorTiles[y][x] = res.key;

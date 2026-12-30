@@ -160,6 +160,27 @@ import {
   subscribePropSpritesReady,
 } from '../engine/propSprites';
 import {
+  getFenceAutotileDataUrl,
+  getGatePostLanternDataUrl,
+  getStablePropDataUrl,
+  getStableSpriteVersion,
+  subscribeStableSpritesReady,
+} from '../engine/stableSprites';
+import {
+  STABLE_PROP_DEFS,
+  STABLE_PROP_META,
+  STABLE_PROP_ORDER,
+  isBrokenStablePropKind,
+  isFenceConnectablePropKind,
+  isFencePropKind,
+  isGatePostPropKind,
+  resolveFenceConnectionMask,
+  resolveLocalBiomeAt,
+  resolveStableLocalBiome,
+  type StableEstablishmentKind,
+  type StablePropKind,
+} from '../game/stables';
+import {
   encodeMapShareCode,
   exportMapToJson,
   type CommunityRecommendedMode,
@@ -299,6 +320,8 @@ export const MapEditor: React.FC<MapEditorProps> = ({
   const [selectedTransitionCategory, setSelectedTransitionCategory] = useState<TransitionTileCategory | 'all'>('all');
   const [selectedFloorKey, setSelectedFloorKey] = useState<AnyFloorTileKey>('pathDirt_0');
   const [selectedPropKind, setSelectedPropKind] = useState<MapPropKind>('lantern');
+  const [selectedStableKind, setSelectedStableKind] = useState<StableEstablishmentKind>('stable');
+  const [selectedStablePropKind, setSelectedStablePropKind] = useState<StablePropKind>('fence_h');
   const [selectedConveyorDir, setSelectedConveyorDir] = useState<Direction>('right');
   const [selectedConveyorSpeed, setSelectedConveyorSpeed] = useState<number>(112);
   const [selectedTrapKind, setSelectedTrapKind] = useState<PressureTrapKind>('boost');
@@ -351,6 +374,7 @@ export const MapEditor: React.FC<MapEditorProps> = ({
   const [atlasVersion, setAtlasVersion] = useState<number>(() => getCombinedFloorTilesetVersion());
   const [boardSpriteVer, setBoardSpriteVer] = useState<number>(() => getBoardSpriteVersion());
   const [propSpriteVer, setPropSpriteVer] = useState<number>(() => getPropSpriteVersion());
+  const [stableSpriteVer, setStableSpriteVer] = useState<number>(() => getStableSpriteVersion());
 
   const mapRef = useRef<CustomMapData>(map);
   mapRef.current = map;
@@ -396,10 +420,15 @@ export const MapEditor: React.FC<MapEditorProps> = ({
     const unsubProps = subscribePropSpritesReady(() => {
       setPropSpriteVer(getPropSpriteVersion());
     });
+    setStableSpriteVer(getStableSpriteVersion());
+    const unsubStables = subscribeStableSpritesReady(() => {
+      setStableSpriteVer(getStableSpriteVersion());
+    });
     return () => {
       unsubFloor();
       unsubBoard();
       unsubProps();
+      unsubStables();
     };
   }, []);
 
@@ -1010,6 +1039,89 @@ export const MapEditor: React.FC<MapEditorProps> = ({
     return lookup;
   }, [map.tiles, map.voidMask, map.customSpawns]);
 
+  const stableTileMap = useMemo(() => {
+    const lookup = new Map<
+      string,
+      {
+        ground?: StablePropKind;
+        low?: StablePropKind;
+        fenceMask?: number;
+        hasMount?: boolean;
+        kind: StableEstablishmentKind;
+        biome: WallThemeId;
+      }
+    >();
+    const connectableKeys = new Set<string>();
+    const fallbackTheme = map.wallTheme ?? 'moss';
+    for (const est of map.stables ?? []) {
+      const estBiome = resolveStableLocalBiome(
+        est,
+        map.wallThemes ?? null,
+        map.floorThemes ?? null,
+        fallbackTheme
+      );
+      for (const p of est.props) {
+        const def = STABLE_PROP_DEFS[p.kind];
+        if (!def) continue;
+        const k = `${p.gx},${p.gy}`;
+        const cur = lookup.get(k) ?? { kind: est.kind, biome: estBiome };
+        cur[def.layer] = p.kind;
+        cur.biome = estBiome;
+        lookup.set(k, cur);
+        if (def.layer === 'low' && isFenceConnectablePropKind(p.kind)) {
+          connectableKeys.add(k);
+        }
+      }
+      for (const m of est.mounts) {
+        const k = `${m.gx},${m.gy}`;
+        const cur = lookup.get(k) ?? { kind: est.kind, biome: estBiome };
+        cur.hasMount = true;
+        cur.biome = estBiome;
+        lookup.set(k, cur);
+      }
+    }
+    for (const p of map.stableProps ?? []) {
+      const def = STABLE_PROP_DEFS[p.kind];
+      if (!def) continue;
+      const kind: StableEstablishmentKind =
+        STABLE_PROP_META[p.kind].group === 'abandoned' ? 'abandoned_stable' : 'stable';
+      const propBiome = resolveLocalBiomeAt(
+        p.gx,
+        p.gy,
+        map.wallThemes ?? null,
+        map.floorThemes ?? null,
+        fallbackTheme
+      );
+      const k = `${p.gx},${p.gy}`;
+      const cur = lookup.get(k) ?? { kind, biome: propBiome };
+      cur[def.layer] = p.kind;
+      cur.biome = propBiome;
+      lookup.set(k, cur);
+      if (def.layer === 'low' && isFenceConnectablePropKind(p.kind)) {
+        connectableKeys.add(k);
+      }
+    }
+    const hasConnectable = (gx: number, gy: number) => connectableKeys.has(`${gx},${gy}`);
+    for (const [k, entry] of lookup.entries()) {
+      if (entry.low && isFenceConnectablePropKind(entry.low)) {
+        const [gx, gy] = k.split(',').map(Number);
+        entry.fenceMask = resolveFenceConnectionMask(gx, gy, hasConnectable, map.tiles);
+      }
+    }
+    return lookup;
+  }, [map.stables, map.stableProps, map.tiles, map.wallTheme, map.wallThemes, map.floorThemes]);
+
+  const stableUrls = useMemo(() => {
+    void stableSpriteVer;
+    const urls = new Map<StablePropKind, string>();
+    const theme = map.wallTheme ?? 'moss';
+    for (const kind of Object.keys(STABLE_PROP_DEFS) as StablePropKind[]) {
+      const url = getStablePropDataUrl(kind, theme);
+      if (url) urls.set(kind, url);
+    }
+    return urls;
+  }, [stableSpriteVer, map.wallTheme]);
+
   const computeEditedMap = (
     current: CustomMapData,
     x: number,
@@ -1026,6 +1138,8 @@ export const MapEditor: React.FC<MapEditorProps> = ({
       selectedFloorTheme,
       selectedPropKind,
       selectedPropBrushSize: propBrushSize,
+      selectedStableKind,
+      selectedStablePropKind,
       selectedConveyorDir,
       selectedConveyorSpeed,
       selectedTrapKind,
@@ -1171,6 +1285,9 @@ export const MapEditor: React.FC<MapEditorProps> = ({
     }
     if (genLayers.blocks) parts.push('Bloques');
     if (genLayers.decorate) parts.push('Decoración');
+    if (next.includeStables !== false && (next.stables?.length ?? 0) > 0) {
+      parts.push(`Establos (${next.stables!.length})`);
+    }
     applyImmediate(next);
     setSizeDraft({ width: next.width, height: next.height });
     setStatus(`Mapa (${label}) generado: ${parts.join(' + ') || 'Silueta actualizada'}.`);
@@ -2628,6 +2745,180 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                 })}
               </div>
 
+              {/* Stable Establishments & Individual Components */}
+              <div className="mt-2.5 border-t border-slate-800 pt-2">
+                <div className="mb-1 flex items-center justify-between text-[9.5px] font-bold uppercase tracking-wider text-amber-300">
+                  <span>Establos</span>
+                  <span className="font-mono text-slate-400">
+                    {(map.stables ?? []).length}
+                    {(map.stableProps ?? []).length > 0 ? ` · ${(map.stableProps ?? []).length} pzas` : ''}
+                  </span>
+                </div>
+                <label className="mb-1.5 flex cursor-pointer items-center justify-between gap-2 border-y border-slate-800/80 py-1 text-[10px] text-slate-300">
+                  <span className="whitespace-nowrap">Incluir en mapa</span>
+                  <input
+                    type="checkbox"
+                    checked={map.includeStables !== false}
+                    onChange={(e) => {
+                      const enabled = e.target.checked;
+                      const current = mapRef.current;
+                      applyImmediate({
+                        ...current,
+                        includeStables: enabled ? undefined : false,
+                      });
+                      if (
+                        !enabled &&
+                        (mode === 'stable' ||
+                          mode === 'eraseStable' ||
+                          mode === 'stableProp' ||
+                          mode === 'eraseStableProp')
+                      ) {
+                        setMode('paint');
+                      }
+                      setStatus(
+                        enabled
+                          ? 'Establos y componentes activados para este mapa.'
+                          : 'Establos desactivados: no se cargarán al jugar (tus piezas siguen guardadas).'
+                      );
+                    }}
+                    className="h-3.5 w-3.5 accent-amber-400"
+                  />
+                </label>
+
+                {map.includeStables !== false ? (
+                  <>
+                    <div className="grid grid-cols-3 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditScope('all');
+                          setSelectedStableKind('stable');
+                          setMode('stable');
+                          setStatus('Haz clic en un espacio libre (6x5 o 7x6) para colocar un establo con monturas.');
+                        }}
+                        className={`whitespace-nowrap rounded border px-1.5 py-1 text-[9.5px] font-bold transition focus-visible:outline-2 focus-visible:outline-amber-400 ${
+                          mode === 'stable' && selectedStableKind === 'stable'
+                            ? 'border-amber-400 bg-amber-500/25 text-amber-100'
+                            : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-600'
+                        }`}
+                      >
+                        Establo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditScope('all');
+                          setSelectedStableKind('abandoned_stable');
+                          setMode('stable');
+                          setStatus('Haz clic en un espacio libre (6x5 o 7x6) para colocar un establo abandonado.');
+                        }}
+                        className={`whitespace-nowrap rounded border px-1.5 py-1 text-[9.5px] font-bold transition focus-visible:outline-2 focus-visible:outline-amber-400 ${
+                          mode === 'stable' && selectedStableKind === 'abandoned_stable'
+                            ? 'border-amber-400 bg-amber-500/25 text-amber-100'
+                            : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-600'
+                        }`}
+                      >
+                        Abandonado
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditScope('all');
+                          setMode('eraseStable');
+                          setStatus('Haz clic sobre cualquier casilla de un establo para eliminarlo completo.');
+                        }}
+                        className={`whitespace-nowrap rounded border px-1.5 py-1 text-[9.5px] font-bold transition focus-visible:outline-2 focus-visible:outline-rose-400 ${
+                          mode === 'eraseStable'
+                            ? 'border-rose-400 bg-rose-500/25 text-rose-100'
+                            : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-600'
+                        }`}
+                      >
+                        Borrar
+                      </button>
+                    </div>
+
+                    {/* All 21 individual stable components */}
+                    <div className="mt-2 border-t border-slate-800/80 pt-1.5">
+                      <div className="mb-1 flex items-center justify-between gap-1">
+                        <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                          Componentes ({STABLE_PROP_ORDER.length})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditScope('all');
+                            setMode('eraseStableProp');
+                            setStatus('Haz clic sobre una pieza individual del establo para borrarla.');
+                          }}
+                          className={`whitespace-nowrap rounded border px-1.5 py-0.5 text-[9px] font-bold transition focus-visible:outline-2 focus-visible:outline-rose-400 ${
+                            mode === 'eraseStableProp'
+                              ? 'border-rose-400 bg-rose-500/25 text-rose-100'
+                              : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-600'
+                          }`}
+                        >
+                          Borrar pieza
+                        </button>
+                      </div>
+
+                      {(['intact', 'abandoned'] as const).map((group) => {
+                        const items = STABLE_PROP_ORDER.filter((k) => STABLE_PROP_META[k].group === group);
+                        return (
+                          <div key={group} className="mb-1.5 last:mb-0">
+                            <div className="mb-0.5 text-[8.5px] font-bold uppercase tracking-wider text-slate-500">
+                              {group === 'intact' ? `Intactos (${items.length})` : `Abandonados (${items.length})`}
+                            </div>
+                            <div className="grid grid-cols-4 gap-1">
+                              {items.map((kind) => {
+                                const def = STABLE_PROP_DEFS[kind];
+                                const meta = STABLE_PROP_META[kind];
+                                const active = mode === 'stableProp' && selectedStablePropKind === kind;
+                                const url = stableUrls.get(kind);
+                                return (
+                                  <button
+                                    key={kind}
+                                    type="button"
+                                    onClick={() => {
+                                      setEditScope('all');
+                                      setSelectedStablePropKind(kind);
+                                      setMode('stableProp');
+                                      const layerHint = def.layer === 'ground' ? 'suelo' : 'objeto sólido';
+                                      setStatus(`Pieza de establo: ${meta.label} (${layerHint}). Haz clic en el mapa para colocarla.`);
+                                    }}
+                                    title={`${meta.label} (${def.layer === 'ground' ? 'suelo' : 'objeto'})`}
+                                    aria-label={`Componente de establo ${meta.label}`}
+                                    className={`flex flex-col items-center justify-center rounded-md border p-1 transition focus-visible:outline-2 focus-visible:outline-amber-400 ${
+                                      active
+                                        ? 'border-amber-300 bg-amber-500/25 shadow-sm'
+                                        : 'border-slate-800 bg-slate-950 hover:border-slate-600'
+                                    }`}
+                                  >
+                                    {url && (
+                                      <img
+                                        src={url}
+                                        alt=""
+                                        className="h-6 w-6 object-contain"
+                                        style={{ imageRendering: 'pixelated' }}
+                                      />
+                                    )}
+                                    <span className="mt-0.5 max-w-full truncate text-[7.5px] font-bold text-slate-300">
+                                      {meta.label}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-[9.5px] leading-snug text-slate-500">
+                    Desactivado: no se cargarán establos ni piezas individuales al jugar.
+                  </p>
+                )}
+              </div>
+
               {/* Density & Scoped Auto-Decorate */}
               <div className="mt-2.5 border-t border-slate-800 pt-2">
                 <div className="mb-1 flex items-center justify-between text-[9.5px] font-bold uppercase tracking-wider text-slate-400">
@@ -3578,7 +3869,12 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                       .join(', ');
 
                     const activeOverlay = railingKey ?? (floorKey && isTransparentFloorOverlayKey(floorKey) ? floorKey : null);
-                    const showBaseGrass = !cellVoid && (!floorUrl || (Boolean(activeOverlay) && (!railingKey || !floorKey)));
+                    const showBaseGrass =
+                      !cellVoid &&
+                      (!floorUrl ||
+                        (Boolean(activeOverlay) &&
+                          !isWaterSurfaceKey(floorKey) &&
+                          !isLavaSurfaceKey(floorKey)));
                     const preferOrthoGrass = mapUsesOrthoFloor || isOrthoTileKey(activeOverlay);
                     const baseGrassUrl = showBaseGrass
                       ? ((preferOrthoGrass ? spriteUrls.get(`${cellFloorTheme}|${pickOrthoGrassKey(x, y)}`) : null) ??
@@ -3587,9 +3883,6 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                           null)
                       : null;
 
-                    const cellIsHazard =
-                      !cellVoid && isHazardousFloorKey(floorKey, railingKey);
-                    const cellIsLavaHazard = cellIsHazard && isLavaSurfaceKey(floorKey);
                     const inShapePreview = previewCellKeys.has(`${x},${y}`);
 
                     return (
@@ -3750,6 +4043,61 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                             />
                           );
                         })()}
+                        {!cellVoid && (() => {
+                          const st = stableTileMap.get(`${x},${y}`);
+                          if (!st) return null;
+                          const theme = st.biome ?? map.wallTheme ?? 'moss';
+                          const groundUrl = st.ground
+                            ? (theme === (map.wallTheme ?? 'moss') ? stableUrls.get(st.ground) : getStablePropDataUrl(st.ground, theme))
+                            : undefined;
+                          const lowKind = st.low;
+                          const lowUrl = lowKind
+                            ? (theme === (map.wallTheme ?? 'moss') ? stableUrls.get(lowKind) : getStablePropDataUrl(lowKind, theme))
+                            : undefined;
+                          const disabledDim = map.includeStables === false ? 'opacity-30 grayscale' : '';
+                          const mask = st.fenceMask ?? 0;
+                          const isGate = lowKind ? isGatePostPropKind(lowKind) : false;
+                          const isFence = lowKind ? isFencePropKind(lowKind) : false;
+                          const broken = lowKind ? isBrokenStablePropKind(lowKind) : false;
+                          const cenitalUrl = isGate
+                            ? getGatePostLanternDataUrl(mask, broken, theme)
+                            : isFence
+                              ? getFenceAutotileDataUrl(mask, broken, theme)
+                              : '';
+                          const resolvedLowUrl = cenitalUrl || lowUrl;
+                          return (
+                            <>
+                              {groundUrl && (
+                                <img
+                                  src={groundUrl}
+                                  alt=""
+                                  aria-hidden="true"
+                                  draggable={false}
+                                  className={`pointer-events-none absolute inset-0 h-full w-full object-cover ${disabledDim}`}
+                                  style={{ imageRendering: 'pixelated' }}
+                                />
+                              )}
+                              {resolvedLowUrl && (
+                                <img
+                                  src={resolvedLowUrl}
+                                  alt=""
+                                  aria-hidden="true"
+                                  draggable={false}
+                                  className={`pointer-events-none absolute inset-0 z-[2] h-full w-full ${isFence || isGate ? 'object-fill' : 'object-contain'} ${disabledDim}`}
+                                  style={{ imageRendering: 'pixelated' }}
+                                />
+                              )}
+                              {st.hasMount && (
+                                <span
+                                  aria-hidden="true"
+                                  className={`pointer-events-none absolute inset-[18%] z-[4] flex items-center justify-center rounded-full border border-amber-300/90 bg-amber-950/75 text-[8px] font-black text-amber-200 ${disabledDim}`}
+                                >
+                                  M
+                                </span>
+                              )}
+                            </>
+                          );
+                        })()}
                         {(!cellVoid || cellBridgedVoid) &&
                           tile !== TileType.EMPTY &&
                           !(cellBridgedVoid && tile === TileType.WALL) &&
@@ -3827,17 +4175,6 @@ export const MapEditor: React.FC<MapEditorProps> = ({
                               {railSymbol(rail.kind, rail.rotation)}
                             </span>
                           )
-                        )}
-                        {cellIsHazard && (
-                          <span
-                            aria-hidden="true"
-                            className={
-                              'pointer-events-none absolute inset-0 ' +
-                              (cellIsLavaHazard
-                                ? 'bg-orange-500/8 shadow-[inset_0_0_0_1px_rgba(251,146,60,0.28)]'
-                                : 'bg-sky-500/5 shadow-[inset_0_0_0_1px_rgba(56,189,248,0.22)]')
-                            }
-                          />
                         )}
                         {inShapePreview && (
                           <span

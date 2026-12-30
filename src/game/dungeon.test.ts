@@ -175,12 +175,10 @@ test('single-arena campaign levels eliminate twin boards and vary sizes, carved 
       );
     }
 
-    // Every level pre-seeds a variant pet egg inside a destructible block on safe land
-    const petEggIds = new Set(['PET_EGG_AMBER', 'PET_EGG_CRIMSON', 'PET_EGG_CYAN', 'PET_EGG_EMERALD']);
+    // Mounts and pet eggs are exclusive to stables — never pre-seeded inside regular destructible blocks
+    const petEggIds = new Set(['MOUNT_BEAST', 'PET_EGG_AMBER', 'PET_EGG_CRIMSON', 'PET_EGG_CYAN', 'PET_EGG_EMERALD']);
     const mountSpawn = map.itemSpawns.find((it) => petEggIds.has(it.powerupId));
-    assert.ok(mountSpawn, `Level ${level} must pre-seed a variant pet egg`);
-    assert.equal(map.tiles[mountSpawn.gy][mountSpawn.gx], TileType.BLOCK);
-    assert.equal(hazardKeys.has(`${mountSpawn.gx},${mountSpawn.gy}`), false);
+    assert.equal(mountSpawn, undefined, `Level ${level} must not spawn pet eggs outside stables`);
 
     // Every trampoline spawns strictly on open, walkable non-hazard EMPTY floor
     assert.ok(map.trampolines.length >= 2, `Level ${level} should generate trampolines`);

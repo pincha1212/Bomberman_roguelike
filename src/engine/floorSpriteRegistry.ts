@@ -40,11 +40,13 @@ import {
 import {
   type OrganicTransitionPick,
   type TransitionTileKey,
+  drawTransitionOverlaySprite2D,
   drawTransitionTileSprite2D,
   getTransitionTileDataUrl,
   getTransitionTileRegion,
   getTransitionTilesetVersion,
   isDirectionalBankTransition,
+  isNonDestructiveOverlayTransition,
   isSelfContainedCorridorTransition,
   isTransitionTileKey,
   resolveRealLiquidCapOverride,
@@ -427,29 +429,42 @@ export function drawEdgeStairsOverlay2D(
     const sy = 2;
     const sw = TILE_SIZE - 18;
     const sh = TILE_SIZE - 4;
+    const rx = Math.round(x);
+    const ry = Math.round(y);
+    const rw = Math.round(w);
+    const rh = Math.round(h);
     ctx.save();
     ctx.imageSmoothingEnabled = false;
-    // Grounded outer shadow cheeks so steps read cleanly raised above the border lip
-    ctx.fillStyle = 'rgba(2, 6, 23, 0.58)';
-    ctx.fillRect(Math.round(x - 1.5), Math.round(y), Math.round(w + 3), Math.round(h + 1));
-    ctx.drawImage(src, sx, sy, sw, sh, Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+    // Crisp south drop shadow only (never darken under the stair treads like a hollow grate)
+    ctx.fillStyle = 'rgba(4, 7, 15, 0.34)';
+    ctx.fillRect(rx + 1, ry + rh, rw - 2, 2);
+    // Solid sunlit stair riser backing so treads look carved and opaque
+    ctx.fillStyle = isWood ? '#78492a' : '#64748b';
+    ctx.fillRect(rx, ry, rw, rh);
+    ctx.drawImage(src, sx, sy, sw, sh, rx, ry, rw, rh);
     // Crisp side stringer lips + subtle stone/wood contrast outline
-    ctx.strokeStyle = isWood ? 'rgba(69, 34, 15, 0.92)' : 'rgba(15, 23, 42, 0.85)';
+    ctx.strokeStyle = isWood ? 'rgba(69, 34, 15, 0.92)' : 'rgba(15, 23, 42, 0.78)';
     ctx.lineWidth = Math.max(1, Math.round(size / 36));
-    ctx.strokeRect(Math.round(x) + 0.5, Math.round(y) + 0.5, Math.round(w) - 1, Math.round(h) - 1);
-    ctx.fillStyle = isWood ? 'rgba(253, 230, 138, 0.24)' : 'rgba(241, 245, 249, 0.22)';
-    ctx.fillRect(Math.round(x + 1), Math.round(y + 1), Math.max(1, Math.round(w - 2)), Math.max(1, Math.round(size / 24)));
+    ctx.strokeRect(rx + 0.5, ry + 0.5, rw - 1, rh - 1);
+    ctx.fillStyle = isWood ? 'rgba(253, 230, 138, 0.28)' : 'rgba(241, 245, 249, 0.28)';
+    ctx.fillRect(rx + 1, ry + 1, Math.max(1, rw - 2), Math.max(1, Math.round(size / 24)));
     ctx.restore();
   };
 
   const drawHorizontalRamp = (x: number, y: number, w: number, h: number) => {
+    const rx = Math.round(x);
+    const ry = Math.round(y);
+    const rw = Math.round(w);
+    const rh = Math.round(h);
     ctx.save();
     ctx.imageSmoothingEnabled = false;
-    ctx.fillStyle = 'rgba(2, 6, 23, 0.58)';
-    ctx.fillRect(Math.round(x), Math.round(y - 1.5), Math.round(w + 1), Math.round(h + 3));
+    ctx.fillStyle = 'rgba(4, 7, 15, 0.34)';
+    ctx.fillRect(rx, ry + rh, rw, 2);
+    ctx.fillStyle = isWood ? '#78492a' : '#64748b';
+    ctx.fillRect(rx, ry, rw, rh);
     if (isWood && horizSrc) {
       // Real horizontal wood stairs already have vertical step treads across X
-      ctx.drawImage(horizSrc, 2, 9, TILE_SIZE - 4, TILE_SIZE - 18, Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+      ctx.drawImage(horizSrc, 2, 9, TILE_SIZE - 4, TILE_SIZE - 18, rx, ry, rw, rh);
     } else if (vertSrc) {
       // Rotate real stone stair treads 90° so risers run cleanly perpendicular to E/W crossing
       const cx = x + w / 2;
@@ -460,11 +475,11 @@ export function drawEdgeStairsOverlay2D(
       ctx.drawImage(vertSrc, 9, 2, TILE_SIZE - 18, TILE_SIZE - 4, -h / 2, -w / 2, h, w);
       ctx.restore();
     }
-    ctx.strokeStyle = isWood ? 'rgba(69, 34, 15, 0.92)' : 'rgba(15, 23, 42, 0.85)';
+    ctx.strokeStyle = isWood ? 'rgba(69, 34, 15, 0.92)' : 'rgba(15, 23, 42, 0.78)';
     ctx.lineWidth = Math.max(1, Math.round(size / 36));
-    ctx.strokeRect(Math.round(x) + 0.5, Math.round(y) + 0.5, Math.round(w) - 1, Math.round(h) - 1);
-    ctx.fillStyle = isWood ? 'rgba(253, 230, 138, 0.24)' : 'rgba(241, 245, 249, 0.22)';
-    ctx.fillRect(Math.round(x + 1), Math.round(y + 1), Math.max(1, Math.round(size / 24)), Math.max(1, Math.round(h - 2)));
+    ctx.strokeRect(rx + 0.5, ry + 0.5, rw - 1, rh - 1);
+    ctx.fillStyle = isWood ? 'rgba(253, 230, 138, 0.28)' : 'rgba(241, 245, 249, 0.28)';
+    ctx.fillRect(rx + 1, ry + 1, Math.max(1, Math.round(size / 24)), Math.max(1, rh - 2));
     ctx.restore();
   };
 
@@ -804,15 +819,26 @@ function getOrBuildFusedTransitionCanvas(
   if (!drewBase) return null;
 
   fusedTransCtx.clearRect(0, 0, TILE_SIZE, TILE_SIZE);
-  const drewTrans = drawAnyFloorSpriteTile2D(
-    fusedTransCtx,
-    transKey,
-    0,
-    0,
-    tRot,
-    TILE_SIZE,
-    floorTheme
-  );
+  const useOverlay = isTransitionTileKey(transKey) && isNonDestructiveOverlayTransition(transKey);
+  const drewTrans = useOverlay
+    ? drawTransitionOverlaySprite2D(
+        fusedTransCtx,
+        transKey,
+        0,
+        0,
+        tRot,
+        TILE_SIZE,
+        floorTheme
+      ) || drawAnyFloorSpriteTile2D(fusedTransCtx, transKey, 0, 0, tRot, TILE_SIZE, floorTheme)
+    : drawAnyFloorSpriteTile2D(
+        fusedTransCtx,
+        transKey,
+        0,
+        0,
+        tRot,
+        TILE_SIZE,
+        floorTheme
+      );
   if (!drewTrans) return null;
 
   const out = document.createElement('canvas');
@@ -996,6 +1022,45 @@ export function getLogicalTerrainSurface(
   return null;
 }
 
+function rotateSingleOrthoDirCW(dirBit: number, rotation = 0): number {
+  const turns = ((Math.trunc(rotation) % 4) + 4) % 4;
+  let out = dirBit & 15;
+  for (let i = 0; i < turns; i += 1) {
+    if (out === ORTHO_DIR_N) out = ORTHO_DIR_E;
+    else if (out === ORTHO_DIR_E) out = ORTHO_DIR_S;
+    else if (out === ORTHO_DIR_S) out = ORTHO_DIR_W;
+    else if (out === ORTHO_DIR_W) out = ORTHO_DIR_N;
+  }
+  return out;
+}
+
+/**
+ * Side-aware surface lookup that respects `pathBlend_0` orientation:
+ * at `rot=0`, `pathBlend_0` has dirt on West and cobble on East (rotated CW by `floorRotations`).
+ */
+function getLogicalTerrainSurfaceFacingSide(
+  floorTiles: readonly (readonly (string | null)[])[] | undefined,
+  floorRotations: readonly (readonly number[])[] | undefined,
+  platformOverlays: readonly (readonly (string | null)[])[] | undefined,
+  tiles: readonly (readonly TileType[])[],
+  voidMask: readonly (readonly boolean[])[] | undefined,
+  x: number,
+  y: number,
+  facingSideBit: number
+): LogicalTerrainSurface | null {
+  const baseSurf = getLogicalTerrainSurface(floorTiles, platformOverlays, tiles, voidMask, x, y);
+  if (!baseSurf) return null;
+  const key = floorTiles?.[y]?.[x] ?? null;
+  if (key === 'pathBlend_0' && facingSideBit !== 0) {
+    const rot = ((Math.trunc(floorRotations?.[y]?.[x] ?? 0) % 4) + 4) % 4;
+    const dirtSide = rotateSingleOrthoDirCW(ORTHO_DIR_W, rot);
+    const cobbleSide = rotateSingleOrthoDirCW(ORTHO_DIR_E, rot);
+    if (facingSideBit === cobbleSide) return 'cobble';
+    if (facingSideBit === dirtSide) return 'dirt';
+  }
+  return baseSurf;
+}
+
 function getSolidFillKeyForSurface(surface: LogicalTerrainSurface): OrthoTileKey {
   switch (surface) {
     case 'paving':
@@ -1106,7 +1171,16 @@ export function getSeamlessTerrainCacheKey(params: SeamlessTerrainCellParams): s
     ) {
       return '-';
     }
-    const nSurf = getLogicalTerrainSurface(floorTiles, platformOverlays, tiles, voidMask, nx, ny);
+    const nSurf = getLogicalTerrainSurfaceFacingSide(
+      floorTiles,
+      floorRotations,
+      platformOverlays,
+      tiles,
+      voidMask,
+      nx,
+      ny,
+      oppEdgeBit
+    );
     if (!nSurf) return '-';
     const nTheme = resolveNeighborTheme(params, nx, ny);
     const nKey = floorTiles?.[ny]?.[nx] ?? null;
@@ -1174,7 +1248,16 @@ export function getSeamlessTerrainCacheKey(params: SeamlessTerrainCellParams): s
     ) {
       return null;
     }
-    return getLogicalTerrainSurface(floorTiles, platformOverlays, tiles, voidMask, nx, ny);
+    return getLogicalTerrainSurfaceFacingSide(
+      floorTiles,
+      floorRotations,
+      platformOverlays,
+      tiles,
+      voidMask,
+      nx,
+      ny,
+      dirBit === ORTHO_DIR_N ? ORTHO_DIR_S : dirBit === ORTHO_DIR_E ? ORTHO_DIR_W : dirBit === ORTHO_DIR_S ? ORTHO_DIR_N : dirBit === ORTHO_DIR_W ? ORTHO_DIR_E : 0
+    );
   };
 
   const nSurfRaw = cardinalSurfIfPassable(x, y - 1, ORTHO_DIR_N);
@@ -1289,7 +1372,16 @@ export function getSeamlessTerrainCanvas(params: SeamlessTerrainCellParams): HTM
     ) {
       return null;
     }
-    const nSurf = getLogicalTerrainSurface(floorTiles, platformOverlays, tiles, voidMask, nx, ny);
+    const nSurf = getLogicalTerrainSurfaceFacingSide(
+      floorTiles,
+      floorRotations,
+      platformOverlays,
+      tiles,
+      voidMask,
+      nx,
+      ny,
+      oppEdgeBit
+    );
     if (!nSurf) return null;
     const nTheme = resolveNeighborTheme(params, nx, ny);
     const nKey = floorTiles?.[ny]?.[nx] ?? null;
@@ -1414,7 +1506,16 @@ export function getSeamlessTerrainCanvas(params: SeamlessTerrainCellParams): HTM
     ) {
       return null;
     }
-    return getLogicalTerrainSurface(floorTiles, platformOverlays, tiles, voidMask, nx, ny);
+    return getLogicalTerrainSurfaceFacingSide(
+      floorTiles,
+      floorRotations,
+      platformOverlays,
+      tiles,
+      voidMask,
+      nx,
+      ny,
+      dirBit === ORTHO_DIR_N ? ORTHO_DIR_S : dirBit === ORTHO_DIR_E ? ORTHO_DIR_W : dirBit === ORTHO_DIR_S ? ORTHO_DIR_N : dirBit === ORTHO_DIR_W ? ORTHO_DIR_E : 0
+    );
   };
 
   const nSurfRaw = cardinalSurfIfPassable(x, y - 1, ORTHO_DIR_N);
@@ -1472,21 +1573,30 @@ export function getSeamlessTerrainCanvas(params: SeamlessTerrainCellParams): HTM
   const evalEdgeBlend = (
     dist: number,
     parallelCoord: number,
+    pxCoord: number,
+    pyCoord: number,
     seed: number,
     isBank: boolean,
-    isGrassOnRoad = false
+    isGrassOnRoad = false,
+    bankScale = 1
   ): { w: number; rim: number } => {
     if (isBank) {
-      const limit = 10.5 + seamWave(parallelCoord, seed, 1.8);
-      const w = 1 - smoothFeather(limit - 1.4, limit + 1.4, dist);
-      const rim = dist >= limit - 1.4 && dist <= limit + 2.0 ? 0.78 : 1;
+      const limit = (5.5 + seamWave(parallelCoord, seed, 1.3)) * bankScale;
+      if (limit <= 0.8) return { w: 0, rim: 1 };
+      const w = 1 - smoothFeather(limit - 1.1, limit + 1.1, dist);
+      const rim = dist >= limit - 1.1 && dist <= limit + 1.6 ? 0.82 : 1;
       return { w, rim };
     }
-    const reach = isGrassOnRoad ? 7.5 + seamWave(parallelCoord, seed, 2.0) : 9.0 + seamWave(parallelCoord, seed, 2.2);
+    const reach = isGrassOnRoad ? 5.5 + seamWave(parallelCoord, seed, 1.5) : 4.5 + seamWave(parallelCoord, seed, 1.4);
     if (dist >= reach) return { w: 0, rim: 1 };
     const t = 1 - dist / reach;
-    const peak = isGrassOnRoad ? 0.68 : 0.52;
-    const w = peak * (t * t * (3 - 2 * t));
+    const dither = (((pxCoord * 3 + pyCoord * 5 + seed) & 3) + 0.5) / 4;
+    if (isGrassOnRoad) {
+      const w = t > 0.65 ? 0.84 : t > 0.28 && dither < t * 1.15 ? 0.72 : 0;
+      return { w, rim: 1 };
+    }
+    // Crisp pixel-interlocking dither between road types instead of blurry alpha wash
+    const w = t > 0.68 ? 0.86 : t > 0.26 && dither < t * 1.2 ? 0.78 : 0;
     return { w, rim: 1 };
   };
 
@@ -1532,17 +1642,30 @@ export function getSeamlessTerrainCanvas(params: SeamlessTerrainCellParams): HTM
         if (isGrassPixel) {
           // Preserve green grass margin identity: only blend across different biome themes
           if (cfg.grassSpec && cfg.grassSpec.theme !== floorTheme) {
-            const res = evalEdgeBlend(dist, parallelCoord, seed, false, false);
+            const res = evalEdgeBlend(dist, parallelCoord, px, py, seed, false, false);
             mixWith(cfg.grassSpec, res.w, 1);
           }
           return;
         }
 
         if (cfg.isBank) {
-          // Only add liquid bank embankment where liquid reaches the edge (not over existing grass banks!)
+          // Taper shoreline smoothly where water meets neighboring grass margins so corners never step flat
           if (selfBorderGrass && selfBorderGrass[parallelCoord] === 1) return;
+          let nearGrass = 0;
+          if (selfBorderGrass) {
+            for (let off = 1; off <= 4; off++) {
+              if (
+                (parallelCoord - off >= 0 && selfBorderGrass[parallelCoord - off] === 1) ||
+                (parallelCoord + off < TILE_SIZE && selfBorderGrass[parallelCoord + off] === 1)
+              ) {
+                nearGrass = Math.max(nearGrass, (5 - off) / 4);
+                break;
+              }
+            }
+          }
+          const bankScale = 1 - nearGrass * 0.65;
           if (cfg.roadSpec) {
-            const res = evalEdgeBlend(dist, parallelCoord, seed, true, false);
+            const res = evalEdgeBlend(dist, parallelCoord, px, py, seed, true, false, bankScale);
             mixWith(cfg.roadSpec, res.w, res.rim);
           }
           return;
@@ -1550,17 +1673,17 @@ export function getSeamlessTerrainCanvas(params: SeamlessTerrainCellParams): HTM
 
         if (nColGrass) {
           if (cfg.grassSpec && (selfIsSolidFill || cfg.grassSpec.theme !== floorTheme)) {
-            const res = evalEdgeBlend(dist, parallelCoord, seed, false, true);
+            const res = evalEdgeBlend(dist, parallelCoord, px, py, seed, false, true);
             mixWith(cfg.grassSpec, res.w, 1);
           }
           return;
         }
 
         if (cfg.roadSpec) {
-          const res = evalEdgeBlend(dist, parallelCoord, seed, false, false);
+          const res = evalEdgeBlend(dist, parallelCoord, px, py, seed, false, false);
           mixWith(cfg.roadSpec, res.w, res.rim);
         } else if (cfg.grassSpec && (selfIsSolidFill || cfg.grassSpec.theme !== floorTheme)) {
-          const res = evalEdgeBlend(dist, parallelCoord, seed, false, true);
+          const res = evalEdgeBlend(dist, parallelCoord, px, py, seed, false, true);
           mixWith(cfg.grassSpec, res.w, 1);
         }
       };
@@ -1571,21 +1694,26 @@ export function getSeamlessTerrainCanvas(params: SeamlessTerrainCellParams): HTM
       applySide(cfgE, TILE_SIZE - 1 - px, py, seedE, selfProfile?.edgeE ?? null);
 
       if (!isGrassPixel && isDryRoadSurface(selfSurf)) {
+        const cornerDither = (((px * 3 + py * 5) & 3) + 0.5) / 4;
         if (cNW) {
           const d = Math.hypot(px, py);
-          if (d < 9.5) mixWith(cNW, 0.42 * (1 - smoothFeather(1, 9.5, d)), 1);
+          const ct = 1 - d / 5.5;
+          if (ct > 0.25 && (ct > 0.65 || cornerDither < ct * 1.15)) mixWith(cNW, 0.78, 1);
         }
         if (cNE) {
           const d = Math.hypot(TILE_SIZE - 1 - px, py);
-          if (d < 9.5) mixWith(cNE, 0.42 * (1 - smoothFeather(1, 9.5, d)), 1);
+          const ct = 1 - d / 5.5;
+          if (ct > 0.25 && (ct > 0.65 || cornerDither < ct * 1.15)) mixWith(cNE, 0.78, 1);
         }
         if (cSW) {
           const d = Math.hypot(px, TILE_SIZE - 1 - py);
-          if (d < 9.5) mixWith(cSW, 0.42 * (1 - smoothFeather(1, 9.5, d)), 1);
+          const ct = 1 - d / 5.5;
+          if (ct > 0.25 && (ct > 0.65 || cornerDither < ct * 1.15)) mixWith(cSW, 0.78, 1);
         }
         if (cSE) {
           const d = Math.hypot(TILE_SIZE - 1 - px, TILE_SIZE - 1 - py);
-          if (d < 9.5) mixWith(cSE, 0.42 * (1 - smoothFeather(1, 9.5, d)), 1);
+          const ct = 1 - d / 5.5;
+          if (ct > 0.25 && (ct > 0.65 || cornerDither < ct * 1.15)) mixWith(cSE, 0.78, 1);
         }
       }
 

@@ -471,50 +471,36 @@ function buildWallAtlasFromImage(rawImage: HTMLImageElement): WallSpriteAtlas | 
 
   const vertMidSlice = sliceCanvasRegion(vertStrip, 6 * sxScale, 254 * syScale, 208 * sxScale, 288 * syScale);
 
-  // Choose ONE consistent brick wall texture family for all connected walls
-  // and use the remaining textures (stones[0..5], vertStrip, topSquares) as surface variants & texturizers
+  // Choose ONE consistent brick wall masonry family for all connected walls from horizSlices[0..3]
+  // (avoid mixing corner-shadowed topLeftSq/topRightSq or dark bottom rims into interior connected runs)
   const connectedVariants: HTMLCanvasElement[] = [
     buildSeamlessWallTextureVariant(
       horizSlices[1],
       stones[0],
       tileRes,
-      { left: 0.04, top: 0.11, right: 0.04, bottom: 0.12 },
-      0.24
+      { left: 0.04, top: 0.06, right: 0.04, bottom: 0.28 },
+      0.14
     ),
     buildSeamlessWallTextureVariant(
       horizSlices[2],
       stones[1 % stones.length],
       tileRes,
-      { left: 0.04, top: 0.11, right: 0.04, bottom: 0.12 },
-      0.24
+      { left: 0.04, top: 0.06, right: 0.04, bottom: 0.28 },
+      0.14
     ),
     buildSeamlessWallTextureVariant(
       horizSlices[0],
-      stones[2 % stones.length],
+      horizSlices[2],
       tileRes,
-      { left: 0.11, top: 0.11, right: 0.04, bottom: 0.12 },
-      0.26
+      { left: 0.1, top: 0.06, right: 0.04, bottom: 0.28 },
+      0.16
     ),
     buildSeamlessWallTextureVariant(
       horizSlices[3],
-      stones[3 % stones.length],
+      horizSlices[1],
       tileRes,
-      { left: 0.04, top: 0.11, right: 0.11, bottom: 0.12 },
-      0.26
-    ),
-    buildSeamlessWallTextureVariant(
-      topLeftSq,
-      vertMidSlice,
-      tileRes,
-      { left: 0.10, top: 0.11, right: 0.10, bottom: 0.12 },
-      0.28
-    ),
-    buildSeamlessWallTextureVariant(
-      topRightSq,
-      stones[4 % stones.length],
-      tileRes,
-      { left: 0.10, top: 0.11, right: 0.10, bottom: 0.12 },
-      0.25
+      { left: 0.04, top: 0.06, right: 0.1, bottom: 0.28 },
+      0.16
     ),
   ];
 
@@ -924,6 +910,11 @@ function buildNormalizedPet4x4Atlas(
   for (let dr = 0; dr < rows; dr++) {
     const picks = rowPicks[dr];
     if (!picks) continue;
+    const frameBounds: Array<{ pick: PetCellPick; bounds: PixelBounds; ry: number; bw: number; bh: number } | null> = [];
+    let maxRowBw = 1;
+    let maxRowBh = 1;
+    let maxRelBottom = 0;
+
     for (let dc = 0; dc < cols; dc++) {
       const pick = picks[dc] ?? picks[0];
       const rx = pick.srcCol * cellW + padX;
@@ -931,15 +922,34 @@ function buildNormalizedPet4x4Atlas(
       const rw = Math.max(1, cellW - padX * 2);
       const rh = Math.max(1, cellH - padY * 2);
       const bounds = getOpaqueBounds(keyed, rx, ry, rw, rh);
-      if (!bounds) continue;
+      if (!bounds) {
+        frameBounds.push(null);
+        continue;
+      }
       const bw = bounds.maxX - bounds.minX + 1;
       const bh = bounds.maxY - bounds.minY + 1;
-      const pad = 2;
-      const scale = Math.min((dstCell - pad * 2) / bw, (dstCell - pad * 2) / bh);
-      const dw = Math.max(1, Math.round(bw * scale));
-      const dh = Math.max(1, Math.round(bh * scale));
+      if (bw > maxRowBw) maxRowBw = bw;
+      if (bh > maxRowBh) maxRowBh = bh;
+      const relBottom = bounds.maxY - ry;
+      if (relBottom > maxRelBottom) maxRelBottom = relBottom;
+      frameBounds.push({ pick, bounds, ry, bw, bh });
+    }
+
+    const pad = 2;
+    // Share a consistent scale across all 4 frames in the same directional row so stride silhouettes never warp size
+    const rowScale = Math.min((dstCell - pad * 2) / maxRowBw, (dstCell - pad * 2) / maxRowBh);
+
+    for (let dc = 0; dc < cols; dc++) {
+      const fb = frameBounds[dc];
+      if (!fb) continue;
+      const { pick, bounds, ry, bw, bh } = fb;
+      const dw = Math.max(1, Math.round(bw * rowScale));
+      const dh = Math.max(1, Math.round(bh * rowScale));
+      const relBottom = bounds.maxY - ry;
+      // Preserve gentle natural paw lift between stride frames without allowing sheet misalignment jitter
+      const pawLiftPx = Math.min(3, Math.max(0, Math.round((maxRelBottom - relBottom) * rowScale)));
       const ox = dc * dstCell + Math.round((dstCell - dw) / 2);
-      const oy = dr * dstCell + Math.round(dstCell - pad - dh);
+      const oy = dr * dstCell + Math.round(dstCell - pad - dh - pawLiftPx);
 
       if (pick.flipX) {
         aCtx.save();
@@ -4342,6 +4352,19 @@ function drawDefeatOverlay2D(
   ctx.restore();
 }
 
+function getVariantAnimSeedOffset(variant: PetVariantId): number {
+  switch (variant) {
+    case 'amber':
+      return 350;
+    case 'crimson':
+      return 1150;
+    case 'cyan':
+      return 2050;
+    case 'emerald':
+      return 2950;
+  }
+}
+
 export function drawAuthenticBeastSprite(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -4357,6 +4380,10 @@ export function drawAuthenticBeastSprite(
     isDashing?: boolean;
     isJumping?: boolean;
     isInjured?: boolean;
+    dangerAlert?: boolean;
+    isHappy?: boolean;
+    isReleasing?: boolean;
+    seedOffset?: number;
     timeMs?: number;
     extraOffsetY?: number;
     extraScaleX?: number;
@@ -4374,6 +4401,10 @@ export function drawAuthenticBeastSprite(
     isDashing: animOpts?.isDashing,
     isJumping: animOpts?.isJumping,
     isInjured: animOpts?.isInjured,
+    dangerAlert: animOpts?.dangerAlert,
+    isHappy: animOpts?.isHappy,
+    isReleasing: animOpts?.isReleasing,
+    seedOffset: animOpts?.seedOffset,
     timeMs: animOpts?.timeMs ?? 0,
   });
 
@@ -4400,7 +4431,7 @@ export function drawAuthenticBeastSprite(
     ctx.filter = 'saturate(0.55) brightness(0.92)';
   }
 
-  ctx.translate(Math.round(cx), Math.round(feetBaseY + totalOffsetY));
+  ctx.translate(cx, feetBaseY + totalOffsetY);
   if (rot !== 0) {
     ctx.rotate(rot);
   }
@@ -4453,10 +4484,84 @@ function drawPetLevelCrown(ctx: CanvasRenderingContext2D, cx: number, topY: numb
   ctx.restore();
 }
 
+function drawPetEmoteBubble2D(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  topY: number,
+  emote: NonNullable<PetState['emote']>,
+  timeMs: number,
+  accentColor: string
+): void {
+  const bob = Math.sin(timeMs * 0.014) * 2.2;
+  const y = topY + bob;
+  ctx.save();
+  if (emote === 'happy') {
+    // Crisp heart + mini sparkle
+    ctx.fillStyle = '#0b1020';
+    ctx.beginPath();
+    ctx.arc(cx, y, 7.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fb7185';
+    ctx.beginPath();
+    ctx.arc(cx - 2.2, y - 1.2, 2.3, 0, Math.PI * 2);
+    ctx.arc(cx + 2.2, y - 1.2, 2.3, 0, Math.PI * 2);
+    ctx.moveTo(cx - 4.3, y - 0.5);
+    ctx.lineTo(cx, y + 4);
+    ctx.lineTo(cx + 4.3, y - 0.5);
+    ctx.fill();
+  } else if (emote === 'free') {
+    // Wind sparkles celebrating freedom
+    for (let i = 0; i < 3; i++) {
+      const phase = ((timeMs * 0.004 + i * 0.33) % 1);
+      const sx = cx + Math.sin(i * 2.2 + phase * 4) * 9;
+      const sy = y - phase * 10;
+      ctx.globalAlpha = Math.max(0, 1 - phase);
+      ctx.fillStyle = i === 1 ? '#fde047' : accentColor;
+      ctx.fillRect(Math.round(sx - 1.5), Math.round(sy - 1.5), 3, 3);
+    }
+  } else if (emote === 'curious') {
+    ctx.fillStyle = '#0b1020';
+    ctx.beginPath();
+    ctx.arc(cx, y, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fde047';
+    ctx.font = 'bold 10px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('?', cx, y + 0.5);
+  }
+  ctx.restore();
+}
+
+export function drawReleaseHoldRing2D(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  pct: number,
+  accentColor: string
+): void {
+  const clamped = Math.max(0, Math.min(1, pct));
+  if (clamped <= 0.01) return;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
+  ctx.lineWidth = 4.5;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 24, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = clamped >= 0.82 ? '#fb7185' : accentColor;
+  ctx.lineWidth = 2.8;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 24, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * clamped);
+  ctx.stroke();
+  ctx.restore();
+}
+
 export function drawCompanionPet2D(
   ctx: CanvasRenderingContext2D,
   pet: PetState,
-  timeMs: number
+  timeMs: number,
+  releaseHoldPct = 0
 ): void {
   const def = PET_VARIANTS[pet.variant];
   const isInjured = pet.status === 'injured';
@@ -4465,10 +4570,14 @@ export function drawCompanionPet2D(
 
   const cx = pet.x + 16;
   const feetY = pet.y + 34;
-  const idleBob = pet.isMoving ? Math.abs(Math.cos(pet.walkCycle)) * 2.2 : Math.sin(timeMs * 0.006) * 1.1;
+  const seedOffset = getVariantAnimSeedOffset(pet.variant);
+  const idleBob = pet.isMoving ? Math.abs(Math.cos(pet.walkCycle)) * 2.2 : Math.sin((timeMs + seedOffset) * 0.006) * 1.1;
   const scale = isInjured ? 0.78 : 0.9;
   const alpha = isInjured ? 0.82 : 1;
   const isHit = pet.hitFlashMs > 0 && Math.floor(timeMs / 45) % 2 === 0;
+  const hasActiveEmote = Boolean(pet.emote && (pet.emoteTimerMs ?? 0) > 0 && !isInjured);
+  const isHappy = Boolean(hasActiveEmote && (pet.emote === 'happy' || pet.emote === 'free'));
+  const isReleasing = releaseHoldPct > 0.02;
 
   ctx.save();
   // Grounded oval shadow
@@ -4476,6 +4585,18 @@ export function drawCompanionPet2D(
   ctx.beginPath();
   ctx.ellipse(cx, feetY + 2, isInjured ? 14 : 17, 5, 0, 0, Math.PI * 2);
   ctx.fill();
+
+  // Subtle inviting ring beneath free-roaming mounts ready to claim
+  if (pet.isFreeRoaming && !isInjured && !pet.brTransportOnly) {
+    const roamPulse = 0.22 + 0.12 * Math.sin((timeMs + seedOffset) * 0.007);
+    ctx.strokeStyle = def.accentColor;
+    ctx.globalAlpha = roamPulse;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.ellipse(cx, feetY + 1, 18, 6, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
 
   // Variant energy ring when ability recently fired or Lv.3 Alfa
   if (pet.abilityFlashMs > 0 || (pet.level >= 3 && !isInjured)) {
@@ -4512,6 +4633,10 @@ export function drawCompanionPet2D(
     scale,
     {
       isInjured,
+      dangerAlert: Boolean(pet.dangerAlert && !isInjured),
+      isHappy,
+      isReleasing,
+      seedOffset,
       timeMs,
       extraScaleX: injuredPose?.scaleX ?? 1,
       extraScaleY: injuredPose?.scaleY ?? 1,
@@ -4570,6 +4695,12 @@ export function drawCompanionPet2D(
   // Danger alert exclamation if nearby hot bomb threatens
   if (pet.dangerAlert) {
     drawPetDangerAlertBadge(ctx, cx + 12, feetY - 44, timeMs);
+  } else if (hasActiveEmote && pet.emote && pet.emote !== 'alert') {
+    drawPetEmoteBubble2D(ctx, cx, feetY - 48, pet.emote, timeMs, def.accentColor);
+  }
+
+  if (releaseHoldPct > 0.02) {
+    drawReleaseHoldRing2D(ctx, cx, feetY - 18, releaseHoldPct, def.accentColor);
   }
 
   ctx.restore();
@@ -4944,6 +5075,9 @@ function drawMountedHeroAndBeast2D(
     isGhost?: boolean;
     mountTransition?: PlayerState['mountTransition'];
     riderBumpRotRad?: number;
+    dangerAlert?: boolean;
+    isHappy?: boolean;
+    isReleasing?: boolean;
   }
 ): void {
   const {
@@ -4965,23 +5099,29 @@ function drawMountedHeroAndBeast2D(
     isGhost = false,
     mountTransition = null,
     riderBumpRotRad = 0,
+    dangerAlert = false,
+    isHappy = false,
+    isReleasing = false,
   } = params;
   const layout = getMountedRiderLayout(dir, isMoving, walkCycle, petVariant);
   const transitionPose = !isGhost && mountTransition ? computeMountTransitionPose(mountTransition) : null;
+  const idleBreath = Math.sin(timeMs * 0.0048);
+  const idleSway = Math.sin(timeMs * 0.0024 + 0.8);
   const hopBob = isGhost
     ? 0
     : isJumping
       ? -2
       : isMoving
-        ? Math.abs(Math.cos(walkCycle)) * 2.4
-        : Math.sin(timeMs * 0.006) * 0.85;
+        ? Math.abs(Math.cos(walkCycle * (isDashing ? 1.25 : 1.05))) * (isDashing ? 3.2 : 2.5)
+        : (idleBreath * 0.5 + 0.5) * 1.5;
   const riderLagBob = isGhost
     ? 0
     : isJumping
       ? -2
       : isMoving
-        ? Math.abs(Math.cos(walkCycle - 0.35)) * 2.0
-        : hopBob * 0.9;
+        ? Math.abs(Math.cos(walkCycle - 0.35)) * 2.2
+        : (Math.sin(timeMs * 0.0048 - 0.5) * 0.5 + 0.5) * 1.35;
+  const idleRiderSway = !isMoving && !isGhost ? idleSway * 0.022 : 0;
 
   const riderX = cx + layout.riderOffsetX + (transitionPose?.heroOffsetX ?? 0);
   const riderFeetY =
@@ -5043,7 +5183,7 @@ function drawMountedHeroAndBeast2D(
       charId,
       effectivePose,
       layout.riderScale,
-      layout.gallopLeanRad + (transitionPose?.heroRotRad ?? 0) + riderBumpRotRad
+      layout.gallopLeanRad + idleRiderSway + (transitionPose?.heroRotRad ?? 0) + riderBumpRotRad
     );
     if (!isGhost) {
       drawCharacterCrestOverlay(ctx, charId, riderX, riderFeetY - 40, dir, timeMs);
@@ -5066,6 +5206,10 @@ function drawMountedHeroAndBeast2D(
       {
         isDashing,
         isJumping,
+        dangerAlert,
+        isHappy,
+        isReleasing,
+        seedOffset: getVariantAnimSeedOffset(petVariant),
         timeMs,
         extraOffsetY: transitionPose?.beastOffsetY ?? 0,
         extraScaleX: transitionPose?.beastScaleX ?? 1,
@@ -5096,7 +5240,8 @@ export function drawPlayer2D(
   ctx: CanvasRenderingContext2D,
   player: PlayerState,
   timeMs: number,
-  showMultiBadge = false
+  showMultiBadge = false,
+  releaseHoldPct = 0
 ): void {
   if (player.isDead && !player.isDowned) {
     const defeatRemaining = player.defeatTimerMs ?? 0;
@@ -5432,6 +5577,14 @@ export function drawPlayer2D(
     const riderX = cx + layout.riderOffsetX;
     const riderFeetY = effectiveCy + layout.riderFeetOffsetY;
 
+    const mountedEmoteActive = Boolean(
+      activeMountedPet?.emote && (activeMountedPet.emoteTimerMs ?? 0) > 0
+    );
+    const mountedHappy = Boolean(
+      mountedEmoteActive &&
+        (activeMountedPet?.emote === 'happy' || activeMountedPet?.emote === 'free')
+    );
+
     drawMountedHeroAndBeast2D(ctx, {
       cx,
       effectiveCy,
@@ -5450,6 +5603,9 @@ export function drawPlayer2D(
       timeMs,
       mountTransition: player.mountTransition,
       riderBumpRotRad: bumpPose?.riderExtraRotRad ?? 0,
+      dangerAlert: Boolean(activeMountedPet?.dangerAlert),
+      isHappy: mountedHappy,
+      isReleasing: releaseHoldPct > 0.02,
     });
 
     if (activePose.mode === 'kick' || activePose.mode === 'throwRelease' || activePose.mode === 'grab') {
@@ -5469,6 +5625,18 @@ export function drawPlayer2D(
     }
     if (activeMountedPet?.dangerAlert) {
       drawPetDangerAlertBadge(ctx, cx + 16, effectiveCy - 28, timeMs);
+    } else if (mountedEmoteActive && activeMountedPet?.emote && activeMountedPet.emote !== 'alert') {
+      drawPetEmoteBubble2D(
+        ctx,
+        cx + 14,
+        effectiveCy - 34,
+        activeMountedPet.emote,
+        timeMs,
+        petDef.accentColor
+      );
+    }
+    if (releaseHoldPct > 0.02) {
+      drawReleaseHoldRing2D(ctx, cx, effectiveCy - 2, releaseHoldPct, petDef.accentColor);
     }
   } else {
     const dismountPose =

@@ -745,7 +745,7 @@ export const BIOME_BOARD_THEMES: Record<WallThemeId, BiomeBoardTheme> = {
     wallFrontA: '#45513c',
     wallFrontB: '#333d2c',
     wallFrontMortar: '#21291c',
-    wallLipHighlight: '#4ade80',
+    wallLipHighlight: '#5f9a60',
     wallAccent: '#22c55e',
     wallBeaconGlow: 'rgba(74, 222, 128, 0.44)',
     wallBeaconCore: '#bbf7d0',
@@ -1490,7 +1490,7 @@ export function drawModernWallTile2D(
       const southTex = southArr && southArr.length > 0 ? southArr[seed % southArr.length] : null;
       if (southTex) {
         ctx.drawImage(southTex, 0, 0, southTex.width, southTex.height, x0, y0 + capH, s, frontFaceH);
-        ctx.fillStyle = 'rgba(6, 10, 20, 0.24)';
+        ctx.fillStyle = 'rgba(6, 10, 20, 0.16)';
         ctx.fillRect(x0, y0 + capH, s, frontFaceH);
       } else {
         const southSrcY = Math.max(0, tex.height - Math.round(tex.height * (frontFaceH / s)));
@@ -1505,15 +1505,13 @@ export function drawModernWallTile2D(
           s,
           frontFaceH
         );
-        ctx.fillStyle = 'rgba(6, 10, 20, 0.38)';
+        ctx.fillStyle = 'rgba(6, 10, 20, 0.28)';
         ctx.fillRect(x0, y0 + capH, s, frontFaceH);
       }
-      ctx.fillStyle = pal.wallLipHighlight;
-      ctx.globalAlpha = 0.65;
-      ctx.fillRect(x0, y0 + capH - 2, s, 2);
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = OUTLINE;
-      ctx.fillRect(x0, y0 + capH, s, 1.5);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+      ctx.fillRect(x0, y0 + capH - 1, s, 1);
+      ctx.fillStyle = 'rgba(6, 10, 20, 0.42)';
+      ctx.fillRect(x0, y0 + capH, s, 1);
     }
     ctx.restore();
   } else {
@@ -1566,34 +1564,37 @@ export function drawModernWallTile2D(
   }
 
   // Outer silhouettes & directional 2.5D bevels strictly on exposed edges
-  const b = 2;
+  const b = hasRealAtlas ? 1 : 2;
+  const edgeOutline = hasRealAtlas ? 'rgba(11, 16, 32, 0.72)' : OUTLINE;
   if (!connN) {
     const lx = connW ? 0 : b;
     const rx = connE ? 0 : b;
     ctx.fillStyle = pal.wallTopBevel;
-    ctx.fillRect(x0 + lx, y0 + b, s - lx - rx, 2.5);
-    ctx.fillStyle = OUTLINE;
+    ctx.globalAlpha = hasRealAtlas ? 0.24 : 1;
+    ctx.fillRect(x0 + lx, y0 + b, s - lx - rx, hasRealAtlas ? 1.5 : 2.5);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = edgeOutline;
     ctx.fillRect(x0, y0, s, b);
   }
   if (!connS) {
-    ctx.fillStyle = OUTLINE;
+    ctx.fillStyle = edgeOutline;
     ctx.fillRect(x0, y0 + s - b, s, b);
   }
   if (!connW) {
     const ty = connN ? 0 : b;
     ctx.fillStyle = pal.wallTopBevel;
-    ctx.globalAlpha = 0.65;
-    ctx.fillRect(x0 + b, y0 + ty, 2, capH - ty - (connS ? 0 : 1));
+    ctx.globalAlpha = hasRealAtlas ? 0.22 : 0.65;
+    ctx.fillRect(x0 + b, y0 + ty, hasRealAtlas ? 1.5 : 2, capH - ty - (connS ? 0 : 1));
     ctx.globalAlpha = 1;
-    ctx.fillStyle = OUTLINE;
+    ctx.fillStyle = edgeOutline;
     ctx.fillRect(x0, y0, b, s);
   }
   if (!connE) {
     ctx.fillStyle = pal.wallFrontB;
-    ctx.globalAlpha = 0.55;
-    ctx.fillRect(x0 + s - b - 2, y0 + (connN ? 0 : b), 2, s - (connN ? 0 : b) - (connS ? 0 : b));
+    ctx.globalAlpha = hasRealAtlas ? 0.28 : 0.55;
+    ctx.fillRect(x0 + s - b - 1.5, y0 + (connN ? 0 : b), 1.5, s - (connN ? 0 : b) - (connS ? 0 : b));
     ctx.globalAlpha = 1;
-    ctx.fillStyle = OUTLINE;
+    ctx.fillStyle = edgeOutline;
     ctx.fillRect(x0 + s - b, y0, b, s);
   }
 

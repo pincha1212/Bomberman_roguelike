@@ -1,5 +1,6 @@
 import type { AnyFloorTileKey } from '../engine/floorSpriteRegistry';
 import type { OrthoTileKey } from '../engine/orthogonalAutotileAtlas';
+import type { StableEstablishment } from './stables';
 
 export const TILE_SIZE = 48;
 
@@ -57,6 +58,12 @@ export interface PetState {
   maxFleeTimerMs?: number;
   hp?: number;
   maxHp?: number;
+  isFreeRoaming?: boolean;
+  wasClaimedBefore?: boolean;
+  reclaimCooldownMs?: number;
+  formerOwnerId?: string | null;
+  emote?: 'happy' | 'free' | 'alert' | 'curious' | null;
+  emoteTimerMs?: number;
 }
 
 export interface SonarPing {
@@ -280,10 +287,14 @@ export interface PlayerState {
   botLoopRecoveryMs?: number;
   botDangerDelayMs?: number;
   botWasInDanger?: boolean;
+  botMountStanceCooldownMs?: number;
+  botMountWalkTimerMs?: number;
+  botMountSwitchCooldownMs?: number;
+  botMountAbilityCooldownMs?: number;
   botObjective?: {
     gx: number;
     gy: number;
-    kind: 'rescue' | 'hostile' | 'item' | 'block' | 'support' | 'search';
+    kind: 'rescue' | 'hostile' | 'item' | 'block' | 'support' | 'search' | 'mount';
     objectiveGx: number;
     objectiveGy: number;
   };
@@ -740,6 +751,7 @@ export interface GeneratedMapData {
   platformOverlays?: (OrthoTileKey | null)[][];
   edgeStairs?: (number | null)[][];
   rails?: CustomRailTile[];
+  stables?: StableEstablishment[];
   spawnPoints?: GridPoint[];
   castleLayout?: CastleCourtyardLayout | null;
   platform?: RaisedPlatformLayer | null;
@@ -798,6 +810,13 @@ export interface HudSnapshot {
     staminaPct?: number;
     hp?: number;
     maxHp?: number;
+    releaseHoldPct?: number;
+  } | null;
+  nearbyFreeMount?: {
+    variant: PetVariantId;
+    name: string;
+    color: string;
+    level: 1 | 2 | 3;
   } | null;
   canKick: boolean;
   capabilities: CapabilityId[];

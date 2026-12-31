@@ -106,6 +106,7 @@ import {
   drawBossTelegraphZone2D,
   drawCompanionPet2D,
   drawConveyorBelt2D,
+  drawCurePickup2D,
   drawEnemy2D,
   drawExplosion2D,
   drawFloaters2D,
@@ -2430,7 +2431,9 @@ export class CanvasGameRenderer {
       ctx.save();
       if (itemOffsetX !== 0 || itemOffsetY !== 0) ctx.translate(itemOffsetX, itemOffsetY);
       ctx.globalAlpha = alpha;
-      if (item.isSkull) {
+      if (item.isCure) {
+        drawCurePickup2D(ctx, item, animTimeMs);
+      } else if (item.isSkull) {
         drawSkullPickup2D(ctx, item, animTimeMs);
       } else {
         drawPickup2D(ctx, item, animTimeMs);
@@ -3859,50 +3862,18 @@ export class CanvasGameRenderer {
       }
     }
 
-    // 12a.3 Infection vegetation rustle cues rendered strictly with VFX sprites (strictly inside visor only)
-    if (infection && infection.rustleAlerts.length > 0 && phase !== 'title' && !forceBlastPreview) {
+    // 12a.3 Survivor self-rustle visual cue inside own visor (infected arena-wide 3s alerts render above darkness mask below)
+    if (infection && !infection.localIsInfected && infection.rustleAlerts.length > 0 && phase !== 'title' && !forceBlastPreview) {
       for (let i = 0; i < infection.rustleAlerts.length; i++) {
         const alert = infection.rustleAlerts[i];
-        const isSelfAlert = alert.sourcePlayerId === (player.id ?? 'p1');
-        if (!infection.localIsInfected && !isSelfAlert) continue;
+        if (alert.sourcePlayerId !== (player.id ?? 'p1')) continue;
         const ax = (alert.gx + 0.5) * TILE_SIZE;
         const ay = (alert.gy + 0.5) * TILE_SIZE;
-        if (!isSelfAlert) {
-          const inVisor =
-            computePlayerVisibilityAlpha({
-              tiles,
-              observers,
-              rx: ax - 6,
-              ry: ay - 6,
-              rw: 12,
-              rh: 12,
-            }) > 0.06;
-          if (!inVisor) continue;
-        }
-        if (
-          infection.localIsInfected &&
-          primaryInfectedInVeg &&
-          !isSelfAlert &&
-          !isPointInInfectedForwardCone({
-            originX: px,
-            originY: py,
-            dir: primaryViewPlayer.dir,
-            targetX: ax,
-            targetY: ay,
-            maxDistPx: INFECTION_INFECTED_VEG_FORWARD_TILES * TILE_SIZE,
-            tiles,
-            propStates: propRuntimeStates,
-            solidPropKeys,
-          })
-        ) {
-          continue;
-        }
         const lifeRatio = Math.max(0, Math.min(1, alert.remainingMs / Math.max(1, alert.maxLifeMs)));
         const wavePhase = ((animTimeMs * 0.0014 + i * 0.37) % 1);
-        const spriteTint = infection.localIsInfected ? '#fb7185' : '#a3e635';
-        const ringRadius = 18 + wavePhase * (infection.localIsInfected ? 44 : 26);
-        drawVfxRingSprite(ctx, ax, ay, ringRadius, spriteTint, (1 - wavePhase) * lifeRatio * (infection.localIsInfected ? 0.78 : 0.45));
-        drawVfxSmokeSprite(ctx, ax, ay - 6 - wavePhase * 12, 22 + wavePhase * 14, wavePhase, spriteTint, (1 - wavePhase) * lifeRatio * 0.55);
+        const ringRadius = 18 + wavePhase * 26;
+        drawVfxRingSprite(ctx, ax, ay, ringRadius, '#a3e635', (1 - wavePhase) * lifeRatio * 0.45);
+        drawVfxSmokeSprite(ctx, ax, ay - 6 - wavePhase * 12, 22 + wavePhase * 14, wavePhase, '#a3e635', (1 - wavePhase) * lifeRatio * 0.55);
       }
     }
 
@@ -3967,6 +3938,22 @@ export class CanvasGameRenderer {
     // Drawn AFTER all terrain, radial darkness gradients, dynamic light bounce, and entities so zero difuminado or glow leaks.
     if (isPlayingVision && accessMask) {
       this.renderUnreachableBlackMask(ctx, accessMask, gridW, gridH, worldW, worldH);
+    }
+
+    // 12c.2 Infected 3-second vegetation movement alert pings rendered OVER darkness mask
+    // so infected players receive vegetation alerts across the arena (zero ping when survivors stay still).
+    if (infection && infection.localIsInfected && infection.rustleAlerts.length > 0 && phase !== 'title' && !forceBlastPreview) {
+      for (let i = 0; i < infection.rustleAlerts.length; i++) {
+        const alert = infection.rustleAlerts[i];
+        if (alert.sourcePlayerId === (player.id ?? 'p1')) continue;
+        const ax = (alert.gx + 0.5) * TILE_SIZE;
+        const ay = (alert.gy + 0.5) * TILE_SIZE;
+        const lifeRatio = Math.max(0, Math.min(1, alert.remainingMs / Math.max(1, alert.maxLifeMs)));
+        const wavePhase = ((animTimeMs * 0.0016 + i * 0.37) % 1);
+        const ringRadius = 22 + wavePhase * 48;
+        drawVfxRingSprite(ctx, ax, ay, ringRadius, '#fb7185', (1 - wavePhase) * lifeRatio * 0.85);
+        drawVfxSmokeSprite(ctx, ax, ay - 6 - wavePhase * 12, 24 + wavePhase * 14, wavePhase, '#fb7185', (1 - wavePhase) * lifeRatio * 0.65);
+      }
     }
 
     if (isPlayingVision) {

@@ -194,9 +194,10 @@ export function stopOwnedSlidingBombs<
  * Determines whether an exposed pickup (powerup OR skull curse) should be destroyed by an active explosion.
  */
 export function shouldExplosionBurnPickup(
-  pickup: { burnImmuneMs?: number; isSkull?: boolean },
+  pickup: { burnImmuneMs?: number; isSkull?: boolean; isCure?: boolean },
   itemBurnEnabled: boolean
 ): boolean {
+  if (pickup.isCure) return false;
   if (!itemBurnEnabled) return false;
   if ((pickup.burnImmuneMs ?? 0) > 0) return false;
   return true;

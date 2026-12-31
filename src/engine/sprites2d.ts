@@ -3628,6 +3628,73 @@ export function drawPickup2D(ctx: CanvasRenderingContext2D, item: ItemPickup, ti
   ctx.restore();
 }
 
+export function drawCurePickup2D(ctx: CanvasRenderingContext2D, item: ItemPickup, timeMs: number): void {
+  const bob = Math.sin(timeMs * 0.006 + item.bobPhase) * 3;
+  const px = item.gx * TILE_SIZE;
+  const py = item.gy * TILE_SIZE;
+  const cx = px + TILE_SIZE / 2;
+  const cy = py + TILE_SIZE / 2 + bob;
+  const pulse = 0.5 + 0.5 * Math.sin(timeMs * 0.008);
+
+  ctx.save();
+  // Ground shadow & pulsing cyan beacon ring
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+  ctx.beginPath();
+  ctx.ellipse(cx, py + TILE_SIZE - 5, 16, 4.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = `rgba(34, 211, 238, ${(0.45 + pulse * 0.45).toFixed(3)})`;
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 19 + pulse * 3.5, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Outer card frame
+  const card = 36;
+  const x0 = cx - card / 2;
+  const y0 = cy - card / 2;
+  ctx.fillStyle = OUTLINE;
+  drawRoundedRect(ctx, x0 - 2, y0 - 2, card + 4, card + 4, 10);
+  ctx.fill();
+
+  const frameGrad = ctx.createLinearGradient(x0, y0, x0 + card, y0 + card);
+  frameGrad.addColorStop(0, '#22d3ee');
+  frameGrad.addColorStop(1, '#10b981');
+  ctx.fillStyle = frameGrad;
+  drawRoundedRect(ctx, x0, y0, card, card, 8);
+  ctx.fill();
+
+  ctx.fillStyle = '#06202a';
+  drawRoundedRect(ctx, x0 + 3.5, y0 + 3.5, card - 7, card - 7, 6);
+  ctx.fill();
+
+  // Glowing antidote vial & medical cross inside
+  const vialGrad = ctx.createLinearGradient(cx, cy - 11, cx, cy + 11);
+  vialGrad.addColorStop(0, '#a5f3fc');
+  vialGrad.addColorStop(0.55, '#22d3ee');
+  vialGrad.addColorStop(1, '#10b981');
+  ctx.fillStyle = vialGrad;
+  drawRoundedRect(ctx, cx - 7, cy - 8, 14, 17, 5);
+  ctx.fill();
+
+  // Vial neck & metallic cap
+  ctx.fillStyle = '#e2e8f0';
+  drawRoundedRect(ctx, cx - 4.5, cy - 12, 9, 4.5, 2);
+  ctx.fill();
+
+  // Crisp white medical cross
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(cx - 1.8, cy - 4.5, 3.6, 10);
+  ctx.fillRect(cx - 4.8, cy - 1.5, 9.6, 3.6);
+
+  // Specular sparkle
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  ctx.beginPath();
+  ctx.arc(cx - 3.5, cy - 5, 1.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
 export const POWERUP_SPRITE_URLS: Partial<Record<PowerupId, string>> = {
   BOMB_UP: publicAsset('assets/sprites/powerup-bomb-up-96.png'),
   FIRE_UP: publicAsset('assets/sprites/powerup-fire-up-96.png'),

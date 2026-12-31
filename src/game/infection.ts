@@ -43,9 +43,16 @@ export const INFECTION_TRANSFORM_IMMUNE_MS = 900;
 export const INFECTION_CONTACT_RADIUS_TILES = 0.78;
 export const INFECTION_BUSH_BUMP_REVEAL_TILES = 0.92;
 export const INFECTION_HEARING_RADIUS_TILES = 4.8;
+export const INFECTION_VEG_ALERT_INTERVAL_MS = 3000;
+export const INFECTION_VEG_ALERT_HEARING_TILES = 36;
+export const INFECTION_BOMB_SOUND_HEARING_TILES = 16;
+export const INFECTION_BOMB_SOUND_TTL_MS = 4500;
 export const INFECTION_CONTAGION_HEARING_TILES = 6.5;
 export const INFECTION_AWARENESS_BROADCAST_TILES = 3.5;
-export const INFECTION_INVESTIGATE_HOLD_MS = 3200;
+export const INFECTION_INVESTIGATE_HOLD_MS = 4500;
+export const INFECTION_THREAT_MEMORY_MS = 3800;
+export const INFECTION_SURVIVOR_NEAR_HEAR_TILES = 3.2;
+export const INFECTION_EARLY_FLEE_CORRIDOR_TILES = 5.5;
 
 export const INFECTION_VEG_INITIAL_COVERAGE_RATIO = 0.14;
 export const INFECTION_VEG_MAX_COVERAGE_RATIO = 0.34;
@@ -53,7 +60,7 @@ export const INFECTION_VEG_SPREAD_INTERVAL_MS = 4200;
 export const INFECTION_VEG_LATE_SPREAD_INTERVAL_MS = 7500;
 export const INFECTION_VEG_SPREAD_BATCH_BASE = 2;
 
-export const INFECTION_RUSTLE_ALERT_TTL_MS = 3800;
+export const INFECTION_RUSTLE_ALERT_TTL_MS = 2600;
 
 export type InfectionPhaseId =
   | 'searching_box'
@@ -66,6 +73,7 @@ export type InfectionBotTask =
   | 'explore_sector'
   | 'hide_in_bush'
   | 'flee_zombie'
+  | 'collect_cure'
   | 'patrol';
 
 export interface InfectionBotMoveMemory {
@@ -90,6 +98,29 @@ export interface InfectionRustleAlert {
   sourcePlayerId: string;
 }
 
+export interface InfectionSoundAlert {
+  id: number;
+  gx: number;
+  gy: number;
+  remainingMs: number;
+  sourcePlayerId?: string;
+}
+
+export interface TrackedInfectedThreat {
+  infectedId: string;
+  x: number;
+  y: number;
+  gx: number;
+  gy: number;
+  predGx: number;
+  predGy: number;
+  vx: number;
+  vy: number;
+  dir: Direction;
+  lastSeenAtMs: number;
+  confidence: number;
+}
+
 export interface InfectionMatchState {
   phase: InfectionPhaseId;
   totalPlayers: number;
@@ -99,6 +130,15 @@ export interface InfectionMatchState {
   infectionStarted: boolean;
   infectedBoxGx: number;
   infectedBoxGy: number;
+  cureBoxGx: number;
+  cureBoxGy: number;
+  cureHidden: boolean;
+  cureRevealed: boolean;
+  cureCollected: boolean;
+  cureItemGx: number;
+  cureItemGy: number;
+  cureCollectorId: string | null;
+  knownCureTile: GridPoint | null;
   awareOfInfectionIds: Set<string>;
   vegSpreadTimerMs: number;
   vegCoverageRatio: number;
@@ -108,15 +148,19 @@ export interface InfectionMatchState {
   totalContagions: number;
   totalKnockdowns: number;
   rustleAlerts: InfectionRustleAlert[];
+  soundAlerts: InfectionSoundAlert[];
+  vegMoveAlertAccumMs: Map<string, number>;
   nextAlertId: number;
   botInvestigateTargets: Map<
     string,
-    { gx: number; gy: number; remainingMs: number; sourceAlertId?: number; kind?: 'sight' | 'rustle' }
+    { gx: number; gy: number; remainingMs: number; sourceAlertId?: number; kind?: 'sight' | 'rustle' | 'sound' }
   >;
   botBushHoldTimers: Map<string, number>;
   botChasedPlayerIds: Map<string, string>;
   botChasedEnteredMs: Map<string, number>;
   botMoveState: Map<string, InfectionBotMoveMemory>;
+  botTrackedThreats: Map<string, Map<string, TrackedInfectedThreat>>;
+  botVisitedSectors: Map<string, Map<number, number>>;
   completeDelayMs: number;
 }
 
@@ -132,6 +176,15 @@ export function createInfectionState(
     infectionStarted: false,
     infectedBoxGx: -1,
     infectedBoxGy: -1,
+    cureBoxGx: -1,
+    cureBoxGy: -1,
+    cureHidden: false,
+    cureRevealed: false,
+    cureCollected: false,
+    cureItemGx: -1,
+    cureItemGy: -1,
+    cureCollectorId: null,
+    knownCureTile: null,
     awareOfInfectionIds: new Set<string>(),
     vegSpreadTimerMs: INFECTION_VEG_SPREAD_INTERVAL_MS,
     vegCoverageRatio: 0,
@@ -141,12 +194,16 @@ export function createInfectionState(
     totalContagions: 0,
     totalKnockdowns: 0,
     rustleAlerts: [],
+    soundAlerts: [],
+    vegMoveAlertAccumMs: new Map<string, number>(),
     nextAlertId: 1,
     botInvestigateTargets: new Map(),
     botBushHoldTimers: new Map(),
     botChasedPlayerIds: new Map(),
     botChasedEnteredMs: new Map(),
     botMoveState: new Map(),
+    botTrackedThreats: new Map(),
+    botVisitedSectors: new Map(),
     completeDelayMs: 0,
   };
 }
@@ -337,14 +394,16 @@ export function pushRustleAlert(
   gy: number,
   sourcePlayerId: string
 ): InfectionRustleAlert | null {
-  // Refresh existing alert on the same or immediately adjacent tile to keep HUD clean
+  // Refresh existing alert for this player with a fresh id so infected bots re-lock onto new tile
   const existing = state.rustleAlerts.find(
     (a) => Math.abs(a.gx - gx) <= 1 && Math.abs(a.gy - gy) <= 1 && a.sourcePlayerId === sourcePlayerId
   );
   if (existing) {
+    existing.id = state.nextAlertId++;
     existing.gx = gx;
     existing.gy = gy;
     existing.remainingMs = INFECTION_RUSTLE_ALERT_TTL_MS;
+    existing.maxLifeMs = INFECTION_RUSTLE_ALERT_TTL_MS;
     return existing;
   }
   const alert: InfectionRustleAlert = {
@@ -360,6 +419,117 @@ export function pushRustleAlert(
     state.rustleAlerts.shift();
   }
   return alert;
+}
+
+export function stepSurvivorVegetationAlert(params: {
+  state: InfectionMatchState;
+  playerId: string;
+  gx: number;
+  gy: number;
+  isMoving: boolean;
+  isInfected: boolean;
+  isDead: boolean;
+  isKnockedDown: boolean;
+  inVegetation: boolean;
+  dtMs: number;
+}): boolean {
+  const {
+    state,
+    playerId,
+    gx,
+    gy,
+    isMoving,
+    isInfected,
+    isDead,
+    isKnockedDown,
+    inVegetation,
+    dtMs,
+  } = params;
+  if (isInfected || isDead || isKnockedDown) {
+    state.vegMoveAlertAccumMs.delete(playerId);
+    return false;
+  }
+  if (!inVegetation) {
+    const prev = state.vegMoveAlertAccumMs.get(playerId) ?? 0;
+    if (prev > 0) {
+      const decayed = Math.max(0, prev - Math.max(0, dtMs) * 0.8);
+      if (decayed <= 0) state.vegMoveAlertAccumMs.delete(playerId);
+      else state.vegMoveAlertAccumMs.set(playerId, decayed);
+    }
+    return false;
+  }
+  // Stationary survivors inside vegetation NEVER alert the infected
+  if (!isMoving) {
+    return false;
+  }
+  const next = (state.vegMoveAlertAccumMs.get(playerId) ?? 0) + Math.max(0, dtMs);
+  if (next >= INFECTION_VEG_ALERT_INTERVAL_MS) {
+    state.vegMoveAlertAccumMs.set(playerId, next - INFECTION_VEG_ALERT_INTERVAL_MS);
+    pushRustleAlert(state, gx, gy, playerId);
+    return true;
+  }
+  state.vegMoveAlertAccumMs.set(playerId, next);
+  return false;
+}
+
+export function pushSoundAlert(
+  state: InfectionMatchState,
+  gx: number,
+  gy: number,
+  sourcePlayerId?: string
+): InfectionSoundAlert {
+  const existing = state.soundAlerts.find(
+    (a) => Math.abs(a.gx - gx) <= 1 && Math.abs(a.gy - gy) <= 1
+  );
+  if (existing) {
+    existing.id = state.nextAlertId++;
+    existing.gx = gx;
+    existing.gy = gy;
+    existing.remainingMs = INFECTION_BOMB_SOUND_TTL_MS;
+    existing.sourcePlayerId = sourcePlayerId;
+    return existing;
+  }
+  const alert: InfectionSoundAlert = {
+    id: state.nextAlertId++,
+    gx,
+    gy,
+    remainingMs: INFECTION_BOMB_SOUND_TTL_MS,
+    sourcePlayerId,
+  };
+  state.soundAlerts.push(alert);
+  if (state.soundAlerts.length > 16) {
+    state.soundAlerts.shift();
+  }
+  return alert;
+}
+
+export function stepSoundAlerts(alerts: InfectionSoundAlert[], dtMs: number): void {
+  if (dtMs <= 0 || alerts.length === 0) return;
+  for (let i = alerts.length - 1; i >= 0; i--) {
+    alerts[i].remainingMs -= dtMs;
+    if (alerts[i].remainingMs <= 0) {
+      alerts.splice(i, 1);
+    }
+  }
+}
+
+export function findNearestSoundAlert(
+  alerts: readonly InfectionSoundAlert[],
+  fromGx: number,
+  fromGy: number,
+  maxDistTiles = INFECTION_BOMB_SOUND_HEARING_TILES
+): InfectionSoundAlert | null {
+  let best: InfectionSoundAlert | null = null;
+  let bestDist = maxDistTiles;
+  for (let i = 0; i < alerts.length; i++) {
+    const a = alerts[i];
+    const d = Math.hypot(a.gx - fromGx, a.gy - fromGy);
+    if (d <= bestDist) {
+      bestDist = d;
+      best = a;
+    }
+  }
+  return best;
 }
 
 export function stepRustleAlerts(
@@ -454,6 +624,26 @@ export function pickInfectedBoxFromTiles(
   if (blocks.length === 0) {
     return { x: Math.floor((tiles[0]?.length ?? 3) / 2), y: Math.floor(tiles.length / 2) };
   }
+  return blocks[Math.floor(rng() * blocks.length)] ?? blocks[0];
+}
+
+export function pickCureBoxFromTiles(
+  tiles: readonly (readonly TileType[])[],
+  exclude?: GridPoint | null,
+  rng: () => number = Math.random
+): GridPoint | null {
+  const blocks: GridPoint[] = [];
+  for (let gy = 1; gy < tiles.length - 1; gy++) {
+    const row = tiles[gy];
+    if (!row) continue;
+    for (let gx = 1; gx < row.length - 1; gx++) {
+      if (row[gx] === TileType.BLOCK) {
+        if (exclude && exclude.x === gx && exclude.y === gy) continue;
+        blocks.push({ x: gx, y: gy });
+      }
+    }
+  }
+  if (blocks.length === 0) return null;
   return blocks[Math.floor(rng() * blocks.length)] ?? blocks[0];
 }
 
@@ -621,9 +811,16 @@ export function computeInfectionStandings(
       | 'contagionsMade'
     >
   >,
-  elapsedMs: number
+  elapsedMs: number,
+  cureCollectorId?: string | null
 ): MatchStanding[] {
   const sorted = [...players].sort((a, b) => {
+    // Cure collector ranks #1 when survivors cure the infection
+    if (cureCollectorId) {
+      const aCured = a.id === cureCollectorId;
+      const bCured = b.id === cureCollectorId;
+      if (aCured !== bCured) return aCured ? -1 : 1;
+    }
     // Longest survivor ranks #1 (survivors still clean rank ahead of all infected)
     const aAlive = !a.isInfected;
     const bAlive = !b.isInfected;
@@ -693,6 +890,7 @@ export function findBfsNextStepForInfection(params: {
   currentDirection?: Direction | null;
   recentTiles?: readonly string[];
   softPenaltyKeys?: ReadonlySet<string>;
+  threatDistField?: Int16Array | null;
 }): Direction | null {
   const {
     tiles,
@@ -705,6 +903,7 @@ export function findBfsNextStepForInfection(params: {
     currentDirection = null,
     recentTiles = [],
     softPenaltyKeys,
+    threatDistField = null,
   } = params;
   if (startGx === goalGx && startGy === goalGy) return null;
   const h = tiles.length;
@@ -723,6 +922,16 @@ export function findBfsNextStepForInfection(params: {
     { dx: 0, dy: -1, dir: 'up' },
   ];
 
+  const threatPenaltyFor = (idx: number, stepCount: number): number => {
+    if (!threatDistField) return 0;
+    const tDist = threatDistField[idx];
+    if (tDist < 0) return 0;
+    if (tDist <= stepCount) return 24;
+    if (tDist === stepCount + 1) return 8;
+    if (tDist === stepCount + 2) return 2.5;
+    return 0;
+  };
+
   const startDist = Math.abs(startGx - goalGx) + Math.abs(startGy - goalGy);
   const goalIdx = goalGy * w + goalGx;
   const bestCost = new Float64Array(w * h);
@@ -730,7 +939,7 @@ export function findBfsNextStepForInfection(params: {
   const startIdx = startGy * w + startGx;
   bestCost[startIdx] = 0;
 
-  const queue: Array<{ gx: number; gy: number; firstDir: Direction; cost: number }> = [];
+  const queue: Array<{ gx: number; gy: number; firstDir: Direction; cost: number; steps: number }> = [];
   let bestApproach: { gx: number; gy: number; firstDir: Direction; dist: number; cost: number } | null = null;
 
   for (const d of dirs) {
@@ -745,9 +954,10 @@ export function findBfsNextStepForInfection(params: {
     const momentumBonus = currentDirection && d.dir === currentDirection ? -0.12 : 0;
     const recentPenalty = (recentCounts.get(key) ?? 0) * 2.4;
     const softPenalty = softPenaltyKeys?.has(key) ? 2.2 : 0;
-    const stepCost = Math.max(0.2, 1 + reversePenalty + momentumBonus + recentPenalty + softPenalty);
+    const trajPenalty = threatPenaltyFor(idx, 1);
+    const stepCost = Math.max(0.2, 1 + reversePenalty + momentumBonus + recentPenalty + softPenalty + trajPenalty);
     bestCost[idx] = stepCost;
-    queue.push({ gx: nx, gy: ny, firstDir: d.dir, cost: stepCost });
+    queue.push({ gx: nx, gy: ny, firstDir: d.dir, cost: stepCost, steps: 1 });
   }
 
   let processed = 0;
@@ -785,10 +995,11 @@ export function findBfsNextStepForInfection(params: {
       const idx = ny * w + nx;
       const recentPenalty = (recentCounts.get(key) ?? 0) * 1.6;
       const softPenalty = softPenaltyKeys?.has(key) ? 2.2 : 0;
-      const nextCost = cur.cost + 1 + recentPenalty + softPenalty;
+      const trajPenalty = threatPenaltyFor(idx, cur.steps + 1);
+      const nextCost = cur.cost + 1 + recentPenalty + softPenalty + trajPenalty;
       if (nextCost < bestCost[idx]) {
         bestCost[idx] = nextCost;
-        queue.push({ gx: nx, gy: ny, firstDir: cur.firstDir, cost: nextCost });
+        queue.push({ gx: nx, gy: ny, firstDir: cur.firstDir, cost: nextCost, steps: cur.steps + 1 });
       }
     }
   }
@@ -1022,6 +1233,8 @@ export function selectInfectedExploreGoal(params: {
   blockedKeys?: ReadonlySet<string>;
   prevGoalGx?: number | null;
   prevGoalGy?: number | null;
+  visitedSectors?: ReadonlyMap<number, number> | null;
+  elapsedMs?: number;
   rng?: () => number;
   maxNodes?: number;
 }): { goalGx: number; goalGy: number; nextDir: Direction | null } {
@@ -1033,6 +1246,8 @@ export function selectInfectedExploreGoal(params: {
     blockedKeys,
     prevGoalGx = null,
     prevGoalGy = null,
+    visitedSectors = null,
+    elapsedMs = 0,
     rng = Math.random,
     maxNodes = 900,
   } = params;
@@ -1113,6 +1328,31 @@ export function selectInfectedExploreGoal(params: {
       : distantAny.length > 0
         ? distantAny
         : poolBase;
+
+  if (visitedSectors && pool.length > 1) {
+    // Prefer least-recently visited sectors and areas bordering intact blocks (where survivors mine for the cure)
+    const scored = pool.map((c) => {
+      const sec = sectorOf(c.gx, c.gy);
+      const lastVisit = visitedSectors.get(sec) ?? -Infinity;
+      const staleness = lastVisit === -Infinity ? 100000 : Math.max(0, elapsedMs - lastVisit);
+      let adjBlocks = 0;
+      for (const d of dirs) {
+        if (tiles[c.gy + d.dy]?.[c.gx + d.dx] === TileType.BLOCK) adjBlocks += 1;
+      }
+      return {
+        c,
+        score: staleness + adjBlocks * 850 + rng() * 1400,
+      };
+    });
+    scored.sort((a, b) => b.score - a.score);
+    const topSlice = scored.slice(0, Math.max(1, Math.min(4, Math.ceil(scored.length * 0.2))));
+    const chosen = topSlice[Math.floor(rng() * topSlice.length)]?.c ?? scored[0].c;
+    return {
+      goalGx: chosen.gx,
+      goalGy: chosen.gy,
+      nextDir: chosen.firstDir,
+    };
+  }
 
   const chosen = pool[Math.floor(rng() * pool.length)] ?? pool[0];
   return {
@@ -1609,6 +1849,7 @@ export function findBfsToBreakableBlock(params: {
   maxNodes?: number;
   currentDirection?: Direction | null;
   recentTiles?: readonly string[];
+  threatDistField?: Int16Array | null;
 }): {
   nextDir: Direction | null;
   targetGx: number | null;
@@ -1628,6 +1869,7 @@ export function findBfsToBreakableBlock(params: {
     maxNodes = 260,
     currentDirection = null,
     recentTiles = [],
+    threatDistField = null,
   } = params;
   const h = tiles.length;
   const w = tiles[0]?.length ?? 0;
@@ -1644,6 +1886,16 @@ export function findBfsToBreakableBlock(params: {
 
   const isNextToBlock = (gx: number, gy: number): boolean =>
     dirs.some((d) => tiles[gy + d.dy]?.[gx + d.dx] === TileType.BLOCK);
+
+  const threatPenaltyFor = (idx: number, stepCount: number): number => {
+    if (!threatDistField) return 0;
+    const tDist = threatDistField[idx];
+    if (tDist < 0) return 0;
+    if (tDist <= stepCount) return 24;
+    if (tDist === stepCount + 1) return 8;
+    if (tDist === stepCount + 2) return 2.5;
+    return 0;
+  };
 
   // Check if standing right next to a destructible block AND we have a safe escape.
   // Never emit `escapeDir` as `nextDir` here: otherwise when bomb placement is on cooldown
@@ -1687,7 +1939,14 @@ export function findBfsToBreakableBlock(params: {
     visited[ny * w + nx] = 1;
     const reversePenalty = currentDirection && d.dir === OPPOSITE_INFECTION_DIR[currentDirection] ? 0.65 : 0;
     const recentPenalty = (recentCounts.get(key) ?? 0) * 1.8;
-    queue.push({ gx: nx, gy: ny, firstDir: d.dir, dist: 1, cost: 1 + reversePenalty + recentPenalty });
+    const trajPenalty = threatPenaltyFor(ny * w + nx, 1);
+    queue.push({
+      gx: nx,
+      gy: ny,
+      firstDir: d.dir,
+      dist: 1,
+      cost: 1 + reversePenalty + recentPenalty + trajPenalty,
+    });
   }
 
   let best: {
@@ -1733,12 +1992,13 @@ export function findBfsToBreakableBlock(params: {
       if (visited[idx]) continue;
       visited[idx] = 1;
       const recentPenalty = (recentCounts.get(key) ?? 0) * 1.4;
+      const trajPenalty = threatPenaltyFor(idx, cur.dist + 1);
       queue.push({
         gx: nx,
         gy: ny,
         firstDir: cur.firstDir,
         dist: cur.dist + 1,
-        cost: cur.cost + 1 + recentPenalty,
+        cost: cur.cost + 1 + recentPenalty + trajPenalty,
       });
     }
   }
@@ -1754,3 +2014,521 @@ export function findBfsToBreakableBlock(params: {
   }
   return { nextDir: null, targetGx: null, targetGy: null, adjacentNow: false, escapeDir: null };
 }
+
+const DIR_TO_DELTA: Record<Direction, { dx: number; dy: number }> = {
+  right: { dx: 1, dy: 0 },
+  left: { dx: -1, dy: 0 },
+  down: { dx: 0, dy: 1 },
+  up: { dx: 0, dy: -1 },
+};
+
+/**
+ * Predicts 1-2 tiles forward along an infected entity's heading over passable empty tiles
+ * so survivors anticipate movement trajectories rather than reacting only to current tile.
+ */
+export function predictInfectedForwardTile(params: {
+  tiles: readonly (readonly TileType[])[];
+  gx: number;
+  gy: number;
+  dir: Direction;
+  stepsAhead?: number;
+  blockedKeys?: ReadonlySet<string>;
+}): GridPoint {
+  const { tiles, gx, gy, dir, stepsAhead = 1, blockedKeys } = params;
+  const h = tiles.length;
+  const w = tiles[0]?.length ?? 0;
+  const dv = DIR_TO_DELTA[dir];
+  let cx = gx;
+  let cy = gy;
+  for (let s = 0; s < stepsAhead; s++) {
+    const nx = cx + dv.dx;
+    const ny = cy + dv.dy;
+    if (nx <= 0 || ny <= 0 || nx >= w - 1 || ny >= h - 1) break;
+    if (tiles[ny]?.[nx] !== TileType.EMPTY) break;
+    if (blockedKeys?.has(`${nx},${ny}`)) break;
+    cx = nx;
+    cy = ny;
+  }
+  return { x: cx, y: cy };
+}
+
+/**
+ * Continuously updates a survivor's tracked infected threat map using:
+ * - Direct survivor LOS within survivor vision range
+ * - Close-range footstep hearing around corners/pillars (<= INFECTION_SURVIVOR_NEAR_HEAR_TILES)
+ * - Allied survivor sight callouts within broadcast distance
+ * - Short-term predictive dead-reckoning when an infected briefly ducks behind a pillar
+ */
+export function updateTrackedInfectedThreats(params: {
+  tracker: Map<string, TrackedInfectedThreat>;
+  observer: Pick<PlayerState, 'id' | 'x' | 'y' | 'width' | 'height'>;
+  players: ReadonlyArray<
+    Pick<PlayerState, 'id' | 'x' | 'y' | 'width' | 'height' | 'dir' | 'isInfected' | 'isDead' | 'isMoving' | 'knockdownTimerMs'>
+  >;
+  tiles: readonly (readonly TileType[])[];
+  propStates?: ReadonlyMap<string, PropRuntimeState> | null;
+  solidPropKeys?: ReadonlySet<string> | null;
+  blockedKeys?: ReadonlySet<string>;
+  elapsedMs: number;
+  tileSize?: number;
+}): TrackedInfectedThreat[] {
+  const {
+    tracker,
+    observer,
+    players,
+    tiles,
+    propStates,
+    solidPropKeys,
+    blockedKeys,
+    elapsedMs,
+    tileSize = 48,
+  } = params;
+  const obsCx = observer.x + observer.width * 0.5;
+  const obsCy = observer.y + observer.height * 0.5;
+
+  const activeInfectedById = new Map<string, (typeof players)[number]>();
+  for (const p of players) {
+    if (!p.isInfected || p.isDead || (p.knockdownTimerMs ?? 0) > 0) continue;
+    activeInfectedById.set(p.id ?? 'inf', p);
+  }
+
+  // Remove stale or knocked-down/non-infected threats
+  for (const [id, entry] of tracker.entries()) {
+    if (!activeInfectedById.has(id) || elapsedMs - entry.lastSeenAtMs > INFECTION_THREAT_MEMORY_MS) {
+      tracker.delete(id);
+    }
+  }
+
+  // Collect nearby active allies for shared callouts
+  const nearbyAllies: Array<(typeof players)[number]> = [];
+  for (const p of players) {
+    if (p.id === observer.id || p.isDead || p.isInfected) continue;
+    const acx = p.x + p.width * 0.5;
+    const acy = p.y + p.height * 0.5;
+    if (Math.hypot(acx - obsCx, acy - obsCy) / tileSize <= 6.0) {
+      nearbyAllies.push(p);
+    }
+  }
+
+  for (const [infId, inf] of activeInfectedById.entries()) {
+    const icx = inf.x + inf.width * 0.5;
+    const icy = inf.y + inf.height * 0.5;
+    const igx = Math.floor(icx / tileSize);
+    const igy = Math.floor(icy / tileSize);
+    const inBush = Boolean(getStealthVegetationStateAt(propStates, igx, igy));
+    const dist = Math.hypot(icx - obsCx, icy - obsCy) / tileSize;
+
+    const hiddenStationaryInBush = inBush && !inf.isMoving && dist > INFECTION_BUSH_BUMP_REVEAL_TILES;
+    const directLos =
+      !hiddenStationaryInBush &&
+      dist <= INFECTION_SURVIVOR_VISION_RANGE_TILES &&
+      (dist <= 1.2 || hasLineOfSight(tiles, obsCx, obsCy, icx, icy, solidPropKeys ?? undefined));
+    const nearMovingHear =
+      Boolean(inf.isMoving) && dist <= INFECTION_SURVIVOR_NEAR_HEAR_TILES;
+
+    let allySaw = false;
+    if (!directLos && !nearMovingHear && !hiddenStationaryInBush) {
+      for (const ally of nearbyAllies) {
+        const acx = ally.x + ally.width * 0.5;
+        const acy = ally.y + ally.height * 0.5;
+        const ad = Math.hypot(icx - acx, icy - acy) / tileSize;
+        if (
+          ad <= INFECTION_SURVIVOR_VISION_RANGE_TILES &&
+          hasLineOfSight(tiles, acx, acy, icx, icy, solidPropKeys ?? undefined)
+        ) {
+          allySaw = true;
+          break;
+        }
+      }
+    }
+
+    if (directLos || nearMovingHear || allySaw) {
+      const dv = DIR_TO_DELTA[inf.dir];
+      const pred = inf.isMoving
+        ? predictInfectedForwardTile({
+            tiles,
+            gx: igx,
+            gy: igy,
+            dir: inf.dir,
+            stepsAhead: 1,
+            blockedKeys,
+          })
+        : { x: igx, y: igy };
+      tracker.set(infId, {
+        infectedId: infId,
+        x: icx,
+        y: icy,
+        gx: igx,
+        gy: igy,
+        predGx: pred.x,
+        predGy: pred.y,
+        vx: inf.isMoving ? dv.dx : 0,
+        vy: inf.isMoving ? dv.dy : 0,
+        dir: inf.dir,
+        lastSeenAtMs: elapsedMs,
+        confidence: directLos ? 1.0 : 0.85,
+      });
+    } else {
+      const prev = tracker.get(infId);
+      if (prev) {
+        const ageMs = Math.max(0, elapsedMs - prev.lastSeenAtMs);
+        prev.confidence = Math.max(0.15, 1 - ageMs / INFECTION_THREAT_MEMORY_MS);
+        const steps = prev.vx !== 0 || prev.vy !== 0 ? Math.min(2, 1 + Math.floor(ageMs / 650)) : 0;
+        const pred = predictInfectedForwardTile({
+          tiles,
+          gx: prev.gx,
+          gy: prev.gy,
+          dir: prev.dir,
+          stepsAhead: steps,
+          blockedKeys,
+        });
+        prev.predGx = pred.x;
+        prev.predGy = pred.y;
+      }
+    }
+  }
+
+  return Array.from(tracker.values());
+}
+
+/**
+ * Computes minimum corridor step distance from ANY tracked infected threat
+ * (seeding both their known tile and 1-tile predicted forward tile) across the grid.
+ */
+export function computeMultiThreatDistanceField(params: {
+  tiles: readonly (readonly TileType[])[];
+  threats: ReadonlyArray<{ gx: number; gy: number; predGx?: number; predGy?: number }>;
+  blockedKeys?: ReadonlySet<string>;
+  maxDist?: number;
+}): Int16Array {
+  const { tiles, threats, blockedKeys, maxDist = 16 } = params;
+  const h = tiles.length;
+  const w = tiles[0]?.length ?? 0;
+  const distField = new Int16Array(w * h);
+  distField.fill(-1);
+  if (h === 0 || w === 0 || threats.length === 0) return distField;
+
+  const dirs: ReadonlyArray<{ dx: number; dy: number }> = [
+    { dx: 1, dy: 0 },
+    { dx: -1, dy: 0 },
+    { dx: 0, dy: 1 },
+    { dx: 0, dy: -1 },
+  ];
+
+  const queue: Array<{ gx: number; gy: number; dist: number }> = [];
+  const seed = (sx: number, sy: number, d0: number): void => {
+    if (sx < 0 || sy < 0 || sx >= w || sy >= h) return;
+    if (tiles[sy]?.[sx] !== TileType.EMPTY) return;
+    const idx = sy * w + sx;
+    if (distField[idx] === -1 || d0 < distField[idx]) {
+      distField[idx] = d0;
+      queue.push({ gx: sx, gy: sy, dist: d0 });
+    }
+  };
+
+  for (const t of threats) {
+    seed(t.gx, t.gy, 0);
+    if (
+      typeof t.predGx === 'number' &&
+      typeof t.predGy === 'number' &&
+      (t.predGx !== t.gx || t.predGy !== t.gy)
+    ) {
+      // Seed predicted forward position with cost 1 (anticipated in 1 step)
+      seed(t.predGx, t.predGy, 1);
+    }
+  }
+
+  let head = 0;
+  while (head < queue.length) {
+    const cur = queue[head++];
+    if (cur.dist >= maxDist) continue;
+    for (const d of dirs) {
+      const nx = cur.gx + d.dx;
+      const ny = cur.gy + d.dy;
+      if (nx <= 0 || ny <= 0 || nx >= w - 1 || ny >= h - 1) continue;
+      if (tiles[ny]?.[nx] !== TileType.EMPTY) continue;
+      if (blockedKeys?.has(`${nx},${ny}`)) continue;
+      const idx = ny * w + nx;
+      const nextDist = cur.dist + 1;
+      if (distField[idx] === -1 || nextDist < distField[idx]) {
+        distField[idx] = nextDist;
+        queue.push({ gx: nx, gy: ny, dist: nextDist });
+      }
+    }
+  }
+
+  return distField;
+}
+
+/**
+ * Predictive multi-threat BFS escape planner:
+ * - Tracks `minMarginAlongPath = min(threatDistField[tile] - myStep)` along every branch
+ *   so survivors never walk through choke points where an infected can intercept them.
+ * - Strongly rejects dead-end 1-exit traps and rewards multi-branch intersections.
+ */
+export function findPredictiveSafeFleeDirection(params: {
+  tiles: readonly (readonly TileType[])[];
+  startGx: number;
+  startGy: number;
+  threatDistField: Int16Array;
+  threats: ReadonlyArray<{ gx: number; gy: number; predGx?: number; predGy?: number }>;
+  blockedKeys?: ReadonlySet<string>;
+  dangerKeys?: ReadonlySet<string>;
+  propStates?: ReadonlyMap<string, PropRuntimeState> | null;
+  currentDirection?: Direction | null;
+  maxDepth?: number;
+}): {
+  dir: Direction | null;
+  bestMargin: number;
+  safeExitCount: number;
+} {
+  const {
+    tiles,
+    startGx,
+    startGy,
+    threatDistField,
+    threats,
+    blockedKeys,
+    dangerKeys,
+    propStates,
+    currentDirection = null,
+    maxDepth = 10,
+  } = params;
+  const h = tiles.length;
+  const w = tiles[0]?.length ?? 0;
+  if (h === 0 || w === 0 || threats.length === 0) {
+    return { dir: null, bestMargin: 99, safeExitCount: 0 };
+  }
+
+  const dirs: ReadonlyArray<{ dx: number; dy: number; dir: Direction }> = [
+    { dx: 1, dy: 0, dir: 'right' },
+    { dx: -1, dy: 0, dir: 'left' },
+    { dx: 0, dy: 1, dir: 'down' },
+    { dx: 0, dy: -1, dir: 'up' },
+  ];
+
+  const isPassable = (tx: number, ty: number): boolean => {
+    if (tx <= 0 || ty <= 0 || tx >= w - 1 || ty >= h - 1) return false;
+    if (tiles[ty]?.[tx] !== TileType.EMPTY) return false;
+    const key = `${tx},${ty}`;
+    if (blockedKeys?.has(key) || dangerKeys?.has(key)) return false;
+    return true;
+  };
+
+  const countOpenExits = (tx: number, ty: number): number => {
+    let exits = 0;
+    for (const d of dirs) {
+      if (isPassable(tx + d.dx, ty + d.dy)) exits += 1;
+    }
+    return exits;
+  };
+
+  const minEuclidThreatDist = (tx: number, ty: number): number => {
+    let best = Infinity;
+    for (const t of threats) {
+      const d1 = Math.hypot(tx - t.gx, ty - t.gy);
+      if (d1 < best) best = d1;
+      if (typeof t.predGx === 'number' && typeof t.predGy === 'number') {
+        const d2 = Math.hypot(tx - t.predGx, ty - t.predGy);
+        if (d2 < best) best = d2;
+      }
+    }
+    return best;
+  };
+
+  const bestSeenMargin = new Int16Array(w * h);
+  bestSeenMargin.fill(-32768);
+  const queue: Array<{
+    gx: number;
+    gy: number;
+    firstDir: Direction;
+    dist: number;
+    minMargin: number;
+  }> = [];
+
+  for (const d of dirs) {
+    const nx = startGx + d.dx;
+    const ny = startGy + d.dy;
+    if (!isPassable(nx, ny)) continue;
+    const idx = ny * w + nx;
+    const td = threatDistField[idx] >= 0 ? threatDistField[idx] : 16;
+    const margin = td - 1;
+    bestSeenMargin[idx] = margin;
+    queue.push({ gx: nx, gy: ny, firstDir: d.dir, dist: 1, minMargin: margin });
+  }
+
+  let head = 0;
+  let bestDir: Direction | null = queue[0]?.firstDir ?? null;
+  let bestScore = -Infinity;
+  let bestMarginOut = -99;
+  const safeFirstDirs = new Set<Direction>();
+
+  while (head < queue.length) {
+    const cur = queue[head++];
+    const idx = cur.gy * w + cur.gx;
+    if (cur.minMargin < bestSeenMargin[idx]) continue;
+
+    const td = threatDistField[idx] >= 0 ? threatDistField[idx] : 16;
+    const euclidDist = minEuclidThreatDist(cur.gx, cur.gy);
+    const exits = countOpenExits(cur.gx, cur.gy);
+
+    if (cur.minMargin >= 2 && exits >= 2) {
+      safeFirstDirs.add(cur.firstDir);
+    }
+
+    const interceptPenalty = cur.minMargin <= 0 ? -600 + cur.minMargin * 100 : cur.minMargin === 1 ? -18 : 0;
+    const deadEndPenalty = exits <= 1 ? -12 : exits >= 3 ? 3.2 : 0.8;
+    const bushBonus =
+      cur.minMargin >= 2 && euclidDist >= 4.0 && getStealthVegetationStateAt(propStates, cur.gx, cur.gy)
+        ? 1.1
+        : 0;
+    const momentumBonus = currentDirection && cur.firstDir === currentDirection ? 0.25 : 0;
+
+    const score =
+      interceptPenalty +
+      cur.minMargin * 3.5 +
+      td * 1.4 +
+      euclidDist * 0.65 +
+      cur.dist * 0.35 +
+      deadEndPenalty +
+      bushBonus +
+      momentumBonus;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestDir = cur.firstDir;
+      bestMarginOut = cur.minMargin;
+    }
+
+    if (cur.dist >= maxDepth) continue;
+    for (const d of dirs) {
+      const nx = cur.gx + d.dx;
+      const ny = cur.gy + d.dy;
+      if (!isPassable(nx, ny)) continue;
+      const nIdx = ny * w + nx;
+      const nTd = threatDistField[nIdx] >= 0 ? threatDistField[nIdx] : 16;
+      const nextStep = cur.dist + 1;
+      const nextMargin = Math.min(cur.minMargin, nTd - nextStep);
+      if (nextMargin > bestSeenMargin[nIdx]) {
+        bestSeenMargin[nIdx] = nextMargin;
+        queue.push({
+          gx: nx,
+          gy: ny,
+          firstDir: cur.firstDir,
+          dist: nextStep,
+          minMargin: nextMargin,
+        });
+      }
+    }
+  }
+
+  return {
+    dir: bestDir,
+    bestMargin: bestMarginOut,
+    safeExitCount: safeFirstDirs.size,
+  };
+}
+
+/**
+ * Evaluates whether a survivor should initiate an early predictive escape
+ * based on tracked infected locations, predicted headings, and corridor choke margin.
+ */
+export function assessSurvivorDangerAndEscape(params: {
+  tiles: readonly (readonly TileType[])[];
+  startGx: number;
+  startGy: number;
+  threats: ReadonlyArray<TrackedInfectedThreat>;
+  threatDistField: Int16Array;
+  inBush: boolean;
+  isAware: boolean;
+  threatHasDirectViewOnMe: boolean;
+  nearestThreatDistTiles: number | null;
+}): { shouldFlee: boolean; shouldHoldStealth: boolean } {
+  const {
+    tiles,
+    startGx,
+    startGy,
+    threats,
+    threatDistField,
+    inBush,
+    isAware,
+    threatHasDirectViewOnMe,
+    nearestThreatDistTiles,
+  } = params;
+  const h = tiles.length;
+  const w = tiles[0]?.length ?? 0;
+  if (h === 0 || w === 0 || threats.length === 0) {
+    return { shouldFlee: false, shouldHoldStealth: false };
+  }
+
+  const myThreatSteps = threatDistField[startGy * w + startGx];
+  const threatNearCorridor = myThreatSteps >= 0 && myThreatSteps <= Math.ceil(INFECTION_EARLY_FLEE_CORRIDOR_TILES);
+
+  // Check if a tracked threat is moving directly toward us or predicting onto/next to our tile
+  let approachingOrIntercepting = false;
+  for (const t of threats) {
+    const dEuclid = Math.hypot(t.gx - startGx, t.gy - startGy);
+    const dPred = Math.hypot(t.predGx - startGx, t.predGy - startGy);
+    if (dPred < dEuclid - 0.1 || dPred <= 2.4 || dEuclid <= 4.2) {
+      approachingOrIntercepting = true;
+      break;
+    }
+  }
+
+  if (inBush) {
+    // Hold silent bush stealth ONLY if zombie is not about to bump/spot/predict onto us
+    const predTooClose = threats.some(
+      (t) => Math.hypot(t.predGx - startGx, t.predGy - startGy) <= 1.65
+    );
+    const bumpRisk = nearestThreatDistTiles !== null && nearestThreatDistTiles <= 1.35;
+    const directSpot =
+      threatHasDirectViewOnMe && nearestThreatDistTiles !== null && nearestThreatDistTiles <= 2.8;
+    if (!bumpRisk && !directSpot && !predTooClose && isAware) {
+      return { shouldFlee: false, shouldHoldStealth: true };
+    }
+    if (bumpRisk || directSpot || (predTooClose && myThreatSteps >= 0 && myThreatSteps <= 2)) {
+      return { shouldFlee: true, shouldHoldStealth: false };
+    }
+  }
+
+  // Outside bush: escape proactively whenever a zombie is within early flee corridor radius or closing in
+  let openExits = 0;
+  for (const dv of Object.values(DIR_TO_DELTA)) {
+    if (tiles[startGy + dv.dy]?.[startGx + dv.dx] === TileType.EMPTY) openExits += 1;
+  }
+  const deadEndEarly = openExits <= 1 && myThreatSteps >= 0 && myThreatSteps <= 7;
+  const shouldFlee =
+    deadEndEarly ||
+    (myThreatSteps >= 0 && myThreatSteps <= 4) ||
+    (threatNearCorridor && approachingOrIntercepting);
+
+  return { shouldFlee, shouldHoldStealth: false };
+}
+
+/**
+ * Computes an intercept target 1 tile ahead of a moving survivor for Infected pursuit.
+ */
+export function computeInfectedInterceptTile(params: {
+  tiles: readonly (readonly TileType[])[];
+  observerGx: number;
+  observerGy: number;
+  targetGx: number;
+  targetGy: number;
+  targetDir: Direction;
+  targetMoving: boolean;
+  blockedKeys?: ReadonlySet<string>;
+}): GridPoint {
+  const { tiles, observerGx, observerGy, targetGx, targetGy, targetDir, targetMoving, blockedKeys } = params;
+  if (!targetMoving || Math.abs(observerGx - targetGx) + Math.abs(observerGy - targetGy) <= 1) {
+    return { x: targetGx, y: targetGy };
+  }
+  return predictInfectedForwardTile({
+    tiles,
+    gx: targetGx,
+    gy: targetGy,
+    dir: targetDir,
+    stepsAhead: 1,
+    blockedKeys,
+  });
+}
+

@@ -249,16 +249,16 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   </div>
                   <div className="grid grid-cols-3 gap-1 text-[9px] leading-tight">
                     <div className="px-2 py-1 rounded-lg bg-[#0b101d] border border-[#243150] text-slate-300">
-                      <div className="font-bold text-lime-300">Caja secreta</div>
-                      <div>Cualquier caja del tablero puede iniciar la plaga.</div>
+                      <div className="font-bold text-cyan-300">Cura oculta</div>
+                      <div>Al salir el Paciente 0, la cura se oculta en un bloque aleatorio.</div>
                     </div>
                     <div className="px-2 py-1 rounded-lg bg-[#0b101d] border border-[#243150] text-slate-300">
-                      <div className="font-bold text-rose-300">Equipo vs Zombi</div>
-                      <div>Bombers se ven en arbustos; zombi ve hasta 3c adelante.</div>
+                      <div className="font-bold text-rose-300">Caza y escape</div>
+                      <div>Stats iguales. Zombis cazan y Bombers rompen bloques buscando la cura.</div>
                     </div>
                     <div className="px-2 py-1 rounded-lg bg-[#0b101d] border border-[#243150] text-slate-300">
-                      <div className="font-bold text-emerald-300">Mecha larga</div>
-                      <div>Bombas de 4.6s derriban. Quedate quieto.</div>
+                      <div className="font-bold text-emerald-300">Arbustos 3s</div>
+                      <div>Si te movés en vegetación alertás cada 3s; quieto sos invisible.</div>
                     </div>
                   </div>
                 </div>

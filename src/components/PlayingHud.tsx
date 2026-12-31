@@ -233,12 +233,16 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
                   }
                 >
                   {hud.infection.phase === 'complete'
-                    ? 'INFECCIÓN COMPLETA'
-                    : hud.infection.phase === 'last_survivor'
-                      ? 'ÚLTIMO SUPERVIVIENTE'
-                      : hud.infection.phase === 'searching_box'
-                        ? 'Abriendo cajas'
-                        : 'En curso'}
+                    ? hud.infection.cureCollected
+                      ? 'CURA ACTIVADA'
+                      : 'INFECCIÓN COMPLETA'
+                    : hud.infection.cureRevealed
+                      ? '¡CURA REVELADA!'
+                      : hud.infection.phase === 'last_survivor'
+                        ? 'ÚLTIMO SUPERVIVIENTE'
+                        : hud.infection.phase === 'searching_box'
+                          ? 'Abriendo cajas'
+                          : 'Buscando cura'}
                 </span>
                 <span className="text-slate-600">·</span>
                 <span className="text-slate-400">

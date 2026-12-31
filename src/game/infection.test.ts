@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  assessSurvivorDangerAndEscape,
   buildInfectionGreenArena,
   canPlaceBombInInfection,
+  computeInfectedInterceptTile,
   computeInfectedVegForwardVisor,
   computeInfectionStandings,
+  computeMultiThreatDistanceField,
   computeVegetationCoverage,
   createInfectionState,
   estimateApproximateRustleTarget,
@@ -12,6 +15,7 @@ import {
   findBfsToBreakableBlock,
   findInfectedVisibleTarget,
   findNearestRustleAlert,
+  findPredictiveSafeFleeDirection,
   findSafeFleeDirectionForInfection,
   getInfectedVegForwardTileBox,
   getInfectionSpawnPoints,
@@ -22,11 +26,15 @@ import {
   INFECTION_BOMB_FUSE_MS,
   INFECTION_MAP_HEIGHT,
   INFECTION_MAP_WIDTH,
+  INFECTION_SURVIVOR_NEAR_HEAR_TILES,
   INFECTION_SURVIVOR_SPEED,
   INFECTION_SURVIVOR_VISION_RANGE_TILES,
+  INFECTION_THREAT_MEMORY_MS,
+  INFECTION_VEG_ALERT_INTERVAL_MS,
   INFECTION_VEG_MAX_COVERAGE_RATIO,
   isInfectionContactValid,
   isPointInInfectedForwardCone,
+  pickCureBoxFromTiles,
   pickInfectedBoxFromTiles,
   pickVegetationSpreadTiles,
   pushRustleAlert,
@@ -35,6 +43,9 @@ import {
   selectReachableInfectionGoal,
   shouldSurvivorHoldBushStealth,
   stepRustleAlerts,
+  stepSurvivorVegetationAlert,
+  type TrackedInfectedThreat,
+  updateTrackedInfectedThreats,
 } from './infection';
 import { TILE_SIZE, TileType } from './types';
 import { createPropRuntimeStates, getStealthVegetationStateAt } from './mapProps';
@@ -786,4 +797,330 @@ test('survivor bush stealth holds still unless exposed and BFS flee avoids dead-
   });
   assert.equal(fleeDir, 'down');
 });
+
+test('pickCureBoxFromTiles hides the Cure inside an existing destructible block excluding infectedBox, and cureCollector ranks #1', () => {
+  const arena = buildInfectionGreenArena('cure-seed', 15, 13);
+  const curePos = pickCureBoxFromTiles(arena.tiles, arena.infectedBox, () => 0.5);
+  assert.ok(curePos !== null, 'Expected a valid destructible block for the hidden Cure');
+  assert.equal(arena.tiles[curePos.y]?.[curePos.x], TileType.BLOCK);
+  assert.ok(curePos.x !== arena.infectedBox.x || curePos.y !== arena.infectedBox.y);
+
+  // Empty arena with zero blocks returns null (runtime falls back to open floor)
+  const emptyTiles: TileType[][] = Array.from({ length: 5 }, (_, gy) =>
+    Array.from({ length: 5 }, (_, gx) => (gx === 0 || gy === 0 || gx === 4 || gy === 4 ? TileType.WALL : TileType.EMPTY))
+  );
+  assert.equal(pickCureBoxFromTiles(emptyTiles, null), null);
+
+  // Cure collector takes rank #1 ahead of other survivors
+  const standings = computeInfectionStandings(
+    [
+      {
+        id: 'p1',
+        name: 'SurvivorA',
+        characterId: 'classic',
+        team: 'none',
+        score: 400,
+        kills: 0,
+        deaths: 0,
+        isInfected: false,
+        knockdownsScored: 3,
+        contagionsMade: 0,
+      },
+      {
+        id: 'p2',
+        name: 'HeroB',
+        characterId: 'volt',
+        team: 'none',
+        score: 250,
+        kills: 0,
+        deaths: 0,
+        isInfected: false,
+        knockdownsScored: 1,
+        contagionsMade: 0,
+      },
+      {
+        id: 'p3',
+        name: 'ZombieZero',
+        characterId: 'titan',
+        team: 'none',
+        score: 300,
+        kills: 2,
+        deaths: 0,
+        isInfected: true,
+        infectedAtMs: 8000,
+        infectionOrder: 1,
+        knockdownsScored: 0,
+        contagionsMade: 2,
+      },
+    ],
+    45000,
+    'p2'
+  );
+  assert.equal(standings[0].id, 'p2');
+  assert.equal(standings[0].rank, 1);
+  assert.equal(standings[2].id, 'p3');
+});
+
+test('vegetation alerts infected strictly every 3 seconds of movement and stays silent while stationary', () => {
+  assert.equal(INFECTION_VEG_ALERT_INTERVAL_MS, 3000);
+  const state = createInfectionState(8);
+
+  // Stationary inside vegetation for 10 seconds -> zero alerts
+  for (let i = 0; i < 20; i++) {
+    const emitted = stepSurvivorVegetationAlert({
+      state,
+      playerId: 'p1',
+      gx: 4,
+      gy: 4,
+      isMoving: false,
+      isInfected: false,
+      isDead: false,
+      isKnockedDown: false,
+      inVegetation: true,
+      dtMs: 500,
+    });
+    assert.equal(emitted, false);
+  }
+  assert.equal(state.rustleAlerts.length, 0);
+
+  // Moving inside vegetation accumulates: 2999ms -> no alert yet
+  const before3s = stepSurvivorVegetationAlert({
+    state,
+    playerId: 'p1',
+    gx: 4,
+    gy: 4,
+    isMoving: true,
+    isInfected: false,
+    isDead: false,
+    isKnockedDown: false,
+    inVegetation: true,
+    dtMs: 2999,
+  });
+  assert.equal(before3s, false);
+  assert.equal(state.rustleAlerts.length, 0);
+
+  // Crossing 3000ms emits 1 alert
+  const at3s = stepSurvivorVegetationAlert({
+    state,
+    playerId: 'p1',
+    gx: 5,
+    gy: 4,
+    isMoving: true,
+    isInfected: false,
+    isDead: false,
+    isKnockedDown: false,
+    inVegetation: true,
+    dtMs: 1,
+  });
+  assert.equal(at3s, true);
+  assert.equal(state.rustleAlerts.length, 1);
+  const firstAlertId = state.rustleAlerts[0].id;
+
+  // Stopping immediately freezes timer (never fires even after 5s stationary)
+  for (let i = 0; i < 10; i++) {
+    assert.equal(
+      stepSurvivorVegetationAlert({
+        state,
+        playerId: 'p1',
+        gx: 5,
+        gy: 4,
+        isMoving: false,
+        isInfected: false,
+        isDead: false,
+        isKnockedDown: false,
+        inVegetation: true,
+        dtMs: 500,
+      }),
+      false
+    );
+  }
+  assert.equal(state.rustleAlerts[0].id, firstAlertId);
+
+  // Resuming movement for another 3000ms emits second alert refresh
+  const at6s = stepSurvivorVegetationAlert({
+    state,
+    playerId: 'p1',
+    gx: 6,
+    gy: 4,
+    isMoving: true,
+    isInfected: false,
+    isDead: false,
+    isKnockedDown: false,
+    inVegetation: true,
+    dtMs: 3000,
+  });
+  assert.equal(at6s, true);
+  assert.ok(state.rustleAlerts[0].id > firstAlertId);
+});
+
+test('survivor threat tracker remembers and predicts infected forward path across pillar occlusion', () => {
+  const tiles: TileType[][] = Array.from({ length: 9 }, (_, gy) =>
+    Array.from({ length: 9 }, (_, gx) =>
+      gx === 0 || gy === 0 || gx === 8 || gy === 8 ? TileType.WALL : TileType.EMPTY
+    )
+  );
+  const tracker = new Map<string, TrackedInfectedThreat>();
+  const observer = {
+    id: 'surv1',
+    x: 6 * TILE_SIZE + 8,
+    y: 4 * TILE_SIZE + 8,
+    width: 32,
+    height: 32,
+  };
+  const zombie = {
+    id: 'z1',
+    x: 2 * TILE_SIZE + 8,
+    y: 4 * TILE_SIZE + 8,
+    width: 32,
+    height: 32,
+    dir: 'right' as const,
+    isInfected: true,
+    isDead: false,
+    isMoving: true,
+    knockdownTimerMs: 0,
+  };
+
+  // Clear LOS at t=1000 -> locked and predicted 1 tile ahead (3, 4)
+  const seen = updateTrackedInfectedThreats({
+    tracker,
+    observer,
+    players: [observer as never, zombie],
+    tiles,
+    elapsedMs: 1000,
+    tileSize: TILE_SIZE,
+  });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].gx, 2);
+  assert.equal(seen[0].gy, 4);
+  assert.equal(seen[0].predGx, 3);
+  assert.equal(seen[0].predGy, 4);
+
+  // Occlude LOS behind wall at (4,4) at t=1800 -> still remembered and extrapolated forward up to 2 steps
+  tiles[4][4] = TileType.WALL;
+  const occluded = updateTrackedInfectedThreats({
+    tracker,
+    observer,
+    players: [observer as never, zombie],
+    tiles,
+    elapsedMs: 1800,
+    tileSize: TILE_SIZE,
+  });
+  assert.equal(occluded.length, 1);
+  assert.ok(occluded[0].predGx >= 3);
+
+  // Past memory timeout -> drops stale unverified threat
+  const expired = updateTrackedInfectedThreats({
+    tracker,
+    observer,
+    players: [observer as never, { ...zombie, x: 1 * TILE_SIZE + 8, y: 1 * TILE_SIZE + 8 }],
+    tiles,
+    elapsedMs: 1000 + INFECTION_THREAT_MEMORY_MS + 100,
+    tileSize: TILE_SIZE,
+  });
+  assert.equal(expired.length, 0);
+
+  // Nearby moving zombie around a corner within hearing range is still heard
+  tiles[4][4] = TileType.EMPTY;
+  tiles[3][5] = TileType.WALL;
+  const nearCorner = updateTrackedInfectedThreats({
+    tracker,
+    observer,
+    players: [
+      observer as never,
+      {
+        ...zombie,
+        x: (6 - Math.floor(INFECTION_SURVIVOR_NEAR_HEAR_TILES - 0.5)) * TILE_SIZE + 8,
+        y: 3 * TILE_SIZE + 8,
+      },
+    ],
+    tiles,
+    elapsedMs: 6000,
+    tileSize: TILE_SIZE,
+  });
+  assert.equal(nearCorner.length, 1);
+});
+
+test('predictive escape avoids interception choke points and initiates early flight before contact', () => {
+  // Arena where going 'right' leads into an approaching/blocking zombie at (5,3) while 'down' opens safe space
+  const tiles: TileType[][] = Array.from({ length: 9 }, (_, gy) =>
+    Array.from({ length: 9 }, (_, gx) =>
+      gx === 0 || gy === 0 || gx === 8 || gy === 8 ? TileType.WALL : TileType.EMPTY
+    )
+  );
+  // Dead-end pocket if going 'up'
+  tiles[1][2] = TileType.WALL;
+  tiles[1][4] = TileType.WALL;
+
+  const threats: TrackedInfectedThreat[] = [
+    {
+      infectedId: 'z1',
+      x: 1.5 * TILE_SIZE,
+      y: 3.5 * TILE_SIZE,
+      gx: 1,
+      gy: 3,
+      predGx: 2,
+      predGy: 3,
+      vx: 1,
+      vy: 0,
+      dir: 'right',
+      lastSeenAtMs: 1000,
+      confidence: 1,
+    },
+    {
+      infectedId: 'z2',
+      x: 5.5 * TILE_SIZE,
+      y: 3.5 * TILE_SIZE,
+      gx: 5,
+      gy: 3,
+      predGx: 4,
+      predGy: 3,
+      vx: -1,
+      vy: 0,
+      dir: 'left',
+      lastSeenAtMs: 1000,
+      confidence: 1,
+    },
+  ];
+  const distField = computeMultiThreatDistanceField({
+    tiles,
+    threats,
+  });
+
+  // Survivor at (3,3) is pinched horizontally by z1 (heading right) and z2 (heading left)
+  const assess = assessSurvivorDangerAndEscape({
+    tiles,
+    startGx: 3,
+    startGy: 3,
+    threats,
+    threatDistField: distField,
+    inBush: false,
+    isAware: true,
+    threatHasDirectViewOnMe: true,
+    nearestThreatDistTiles: 2.0,
+  });
+  assert.equal(assess.shouldFlee, true);
+
+  const flee = findPredictiveSafeFleeDirection({
+    tiles,
+    startGx: 3,
+    startGy: 3,
+    threatDistField: distField,
+    threats,
+  });
+  assert.equal(flee.dir, 'down', `Expected open multi-exit 'down' escape away from pinch, got ${flee.dir}`);
+  assert.ok(flee.bestMargin >= 2);
+
+  // Verify intercept tile anticipates moving target 1 tile ahead
+  const intercept = computeInfectedInterceptTile({
+    tiles,
+    observerGx: 1,
+    observerGy: 3,
+    targetGx: 3,
+    targetGy: 3,
+    targetDir: 'down',
+    targetMoving: true,
+  });
+  assert.deepEqual(intercept, { x: 3, y: 4 });
+});
+
 

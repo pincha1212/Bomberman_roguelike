@@ -499,6 +499,7 @@ export interface ItemPickup {
   powerupId: PowerupId;
   bobPhase: number;
   isSkull?: boolean;
+  isCure?: boolean;
   curseId?: import('./classicMechanics').SkullCurseId;
   burnImmuneMs?: number;
 }
@@ -973,6 +974,8 @@ export interface InfectionHudSnapshot {
   patientZeroName: string | null;
   totalKnockdowns: number;
   totalContagions: number;
+  cureRevealed?: boolean;
+  cureCollected?: boolean;
 }
 
 export interface EscortHudSnapshot {
@@ -1139,4 +1142,5 @@ export interface GameSummary {
   lastSurvivorName?: string;
   infectionTotalKnockdowns?: number;
   infectionVegCoveragePct?: number;
+  infectionCuredByName?: string;
 }

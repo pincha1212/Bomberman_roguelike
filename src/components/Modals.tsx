@@ -148,7 +148,9 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
               ? 'MAPA PERSONALIZADO'
               : 'PARTIDA FINALIZADA';
   const headline = isInfection
-    ? 'INFECCIÓN COMPLETA'
+    ? summary.infectionCuredByName
+      ? '¡INFECCIÓN ERRADICADA!'
+      : 'INFECCIÓN COMPLETA'
     : isBattleRoyale
       ? summary.victory || brRank === 1
         ? '¡VICTORIA ROYALE!'
@@ -266,8 +268,14 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                         </span>
                       )}
                       {isLast && !isPatientZero && (
-                        <span className="text-[9px] font-bold px-1 rounded bg-amber-500/20 text-amber-300 shrink-0">
-                          ÚLTIMO
+                        <span
+                          className={`text-[9px] font-bold px-1 rounded shrink-0 ${
+                            summary.infectionCuredByName
+                              ? 'bg-cyan-500/20 text-cyan-300'
+                              : 'bg-amber-500/20 text-amber-300'
+                          }`}
+                        >
+                          {summary.infectionCuredByName ? 'CURA' : 'ÚLTIMO'}
                         </span>
                       )}
                     </div>

@@ -12031,7 +12031,7 @@ export class GameSimulation {
           goalGx,
           goalGy,
           blockedKeys: patrolBlocked,
-          maxNodes: 900,
+          maxNodes: 1200,
           currentDirection: bot.dir,
           recentTiles: pathHistory,
         });
@@ -12071,7 +12071,7 @@ export class GameSimulation {
           });
           ms.goalGx = explored.goalGx;
           ms.goalGy = explored.goalGy;
-          ms.taskTimerMs = 4500 + Math.random() * 3500;
+          ms.taskTimerMs = 7000 + Math.random() * 4500;
           moveDir = explored.nextDir;
         }
         if (!moveDir && ms.goalGx !== null && ms.goalGy !== null) {
@@ -12082,7 +12082,7 @@ export class GameSimulation {
             goalGx: ms.goalGx,
             goalGy: ms.goalGy,
             blockedKeys: patrolBlocked,
-            maxNodes: 900,
+            maxNodes: 1200,
             currentDirection: bot.dir,
             recentTiles: pathHistory,
           });
@@ -12263,8 +12263,18 @@ export class GameSimulation {
       return;
     }
 
+    // Once the cure is active, survivors stop choosing random stealth tasks and coordinate around its hidden block.
+    const seekingCure = inf.cureAvailable && inf.cureBlockGx >= 0 && inf.cureBlockGy >= 0;
+    if (seekingCure) {
+      ms.task = 'break_blocks';
+      ms.taskTimerMs = 60000;
+      ms.hideMs = 0;
+      ms.biasGx = inf.cureBlockGx;
+      ms.biasGy = inf.cureBlockGy;
+    }
+
     // 3. Quiet stealth hold in bush once aware (do not pace, rustle, or jump out unnecessarily)
-    if (isAware && inBush && ms.hideMs > 0) {
+    if (!seekingCure && isAware && inBush && ms.hideMs > 0) {
       ms.hideMs = Math.max(0, ms.hideMs - dtMs);
       ms.dir = null;
       bot.botNoProgressMs = 0;
@@ -12303,7 +12313,7 @@ export class GameSimulation {
     };
 
     // 4. Rotate varied tactical tasks using strictly reachable areas
-    if (ms.taskTimerMs <= 0 || ms.task === 'flee_zombie') {
+    if (!seekingCure && (ms.taskTimerMs <= 0 || ms.task === 'flee_zombie')) {
       const roll = Math.random();
       if (!isAware) {
         ms.task = roll < 0.65 ? 'break_blocks' : 'explore_sector';
@@ -12337,7 +12347,7 @@ export class GameSimulation {
 
     // Task A: Break blocks safely without ping-ponging left-right during bomb cooldown
     if (ms.task === 'break_blocks') {
-      const plan = findBfsToBreakableBlock({
+      let plan = findBfsToBreakableBlock({
         tiles: this.tiles,
         startGx: gx,
         startGy: gy,
@@ -12346,9 +12356,26 @@ export class GameSimulation {
         dangerKeys: dangerSet,
         biasGx: ms.biasGx,
         biasGy: ms.biasGy,
+        targetBlockGx: seekingCure ? inf.cureBlockGx : undefined,
+        targetBlockGy: seekingCure ? inf.cureBlockGy : undefined,
         currentDirection: bot.dir,
         recentTiles: pathHistory,
       });
+      // If destructible walls separate the survivor from the cure, clear a route first.
+      if (seekingCure && !plan.adjacentNow && !plan.nextDir) {
+        plan = findBfsToBreakableBlock({
+          tiles: this.tiles,
+          startGx: gx,
+          startGy: gy,
+          bombRange: INFECTION_SURVIVOR_RANGE,
+          blockedKeys: combinedBlocked,
+          dangerKeys: dangerSet,
+          biasGx: inf.cureBlockGx,
+          biasGy: inf.cureBlockGy,
+          currentDirection: bot.dir,
+          recentTiles: pathHistory,
+        });
+      }
       if (plan.adjacentNow && plan.escapeDir) {
         if (canPlaceBombNow) {
           const placed = this.placeBomb(

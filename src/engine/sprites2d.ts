@@ -23,7 +23,6 @@ import { INFECTION_KNOCKDOWN_DURATION_MS } from '../game/infection';
 import { drawCastleArrowTile2D } from './castleCourtyardSprites';
 import {
   drawRealTrapSprite2D,
-  drawTrapCooldownBadge2D,
   getTrapTerrainPalette,
   type TrapTerrainContext,
 } from './trapSpriteAtlas';
@@ -7217,8 +7216,6 @@ export function drawPressureTrap2D(
       ctx.globalCompositeOperation = 'lighter';
       ctx.fillStyle = `rgba(110, 231, 183, ${(0.18 + 0.16 * pulse).toFixed(3)})`;
       ctx.fillRect(px + pad, py + pad, plateSize, plateSize);
-    } else if (trap.phase === 'cooldown') {
-      drawTrapCooldownBadge2D(ctx, cx, cy, TILE_SIZE, trap.timerMs, cooldownMs || 2200, animTimeMs, '#34d399');
     }
     ctx.restore();
     return;
@@ -7269,16 +7266,6 @@ export function drawPressureTrap2D(
     ctx.strokeStyle = 'rgba(100, 116, 139, 0.72)';
     ctx.lineWidth = 1.4;
     ctx.strokeRect(px + pad, py + pad, drawSize, drawSize);
-    drawTrapCooldownBadge2D(
-      ctx,
-      cx,
-      cy,
-      TILE_SIZE,
-      trap.timerMs,
-      cooldownMs || 2400,
-      animTimeMs,
-      isFrost ? '#38bdf8' : '#fb7185'
-    );
   } else if (trap.phase === 'warning') {
     const pulse = 0.55 + 0.45 * Math.sin(animTimeMs * 0.028);
     ctx.globalCompositeOperation = 'lighter';

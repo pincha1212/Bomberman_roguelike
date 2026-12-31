@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  DEFAULT_HOT_POTATO_CONFIG,
   HOT_POTATO_BASE_SPEED,
   HOT_POTATO_BLAST_RANGE_TILES,
   HOT_POTATO_CARRIER_SPEED,
+  HOT_POTATO_CONCRETE_MAPS,
   HOT_POTATO_MAP_HEIGHT,
   HOT_POTATO_MAP_WIDTH,
   HOT_POTATO_STARTING_LIVES,
   HOT_POTATO_THROW_TILES,
   applyHotPotatoTransfer,
   buildHotPotatoArena,
-  canRecoverDroppedHotPotato,
   computeHotPotatoBlastCells,
   computeHotPotatoStandings,
   computeHotPotatoThrowTrajectory,
@@ -19,9 +20,12 @@ import {
   findHotPotatoBlastRangeHit,
   findHotPotatoFlightHit,
   getHotPotatoRoundFuseMs,
+  normalizeHotPotatoConfig,
+  resetHotPotatoBombForCarriedState,
+  resolveHotPotatoMapId,
   resolveHotPotatoOutcome,
 } from './hotPotato';
-import { PlayerState, TILE_SIZE, TileType } from './types';
+import { BombEntity, PlayerState, TILE_SIZE, TileType } from './types';
 
 function makePlayer(overrides: Partial<PlayerState> & { id: string }): PlayerState {
   const gx = 1;
@@ -39,7 +43,7 @@ function makePlayer(overrides: Partial<PlayerState> & { id: string }): PlayerSta
     dir: overrides.dir ?? 'right',
     isMoving: false,
     walkCycle: 0,
-    speed: 1.44,
+    speed: HOT_POTATO_BASE_SPEED,
     health: 1,
     maxHealth: 1,
     livesLeft: overrides.livesLeft ?? HOT_POTATO_STARTING_LIVES,
@@ -74,9 +78,10 @@ function makePlayer(overrides: Partial<PlayerState> & { id: string }): PlayerSta
 }
 
 describe('Papa Caliente (hotPotato)', () => {
-  it('generates classic 19x15 Bomberman arenas with full alternating pillars, zero blocks, and connected corner spawns', () => {
-    for (const seed of ['a', 'b', 'c', 'd', 'e', 'f']) {
-      const arena = buildHotPotatoArena(seed);
+  it('generates all 5 classic 19x15 obstacle arenas with zero blocks and full spawn connectivity', () => {
+    for (const mapId of HOT_POTATO_CONCRETE_MAPS) {
+      const arena = buildHotPotatoArena(`seed-${mapId}`, mapId);
+      assert.equal(arena.mapId, mapId);
       assert.equal(arena.width, HOT_POTATO_MAP_WIDTH);
       assert.equal(arena.height, HOT_POTATO_MAP_HEIGHT);
       assert.equal(arena.width, 19);
@@ -88,16 +93,14 @@ describe('Papa Caliente (hotPotato)', () => {
         for (let x = 0; x < arena.width; x++) {
           assert.notEqual(arena.tiles[y][x], TileType.BLOCK, 'no destructible blocks allowed');
           if (x > 0 && y > 0 && x < arena.width - 1 && y < arena.height - 1) {
-            if (x % 2 === 0 && y % 2 === 0) {
-              assert.equal(arena.tiles[y][x], TileType.WALL, `expected classic pillar at (${x},${y})`);
-              interiorPillars += 1;
-            } else {
-              assert.equal(arena.tiles[y][x], TileType.EMPTY, `expected open corridor at (${x},${y})`);
-            }
+            if (arena.tiles[y][x] === TileType.WALL) interiorPillars += 1;
           }
         }
       }
-      assert.equal(interiorPillars, 48);
+      assert.ok(interiorPillars >= 12, `expected obstacle walls in ${mapId}, got ${interiorPillars}`);
+      if (mapId === 'classic') {
+        assert.equal(interiorPillars, 48);
+      }
 
       for (const sp of arena.spawnPoints) {
         assert.equal(arena.tiles[sp.y][sp.x], TileType.EMPTY);
@@ -126,24 +129,50 @@ describe('Papa Caliente (hotPotato)', () => {
       }
 
       for (const sp of arena.spawnPoints) {
-        assert.ok(visited.has(`${sp.x},${sp.y}`), `spawn (${sp.x},${sp.y}) must be reachable`);
+        assert.ok(visited.has(`${sp.x},${sp.y}`), `${mapId}: spawn (${sp.x},${sp.y}) must be reachable`);
       }
     }
+
+    const picked = new Set(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((s) => resolveHotPotatoMapId('auto', s)));
+    assert.ok(picked.size >= 2, 'auto map selector should vary arenas across seeds');
+  });
+
+  it('normalizes configurable fuse, blast range, and map options while enforcing 1 life per bomber', () => {
+    assert.equal(HOT_POTATO_STARTING_LIVES, 1);
+    assert.equal(DEFAULT_HOT_POTATO_CONFIG.lives, 1);
+
+    const fallback = normalizeHotPotatoConfig({
+      lives: Number.NaN,
+      fuseSec: -10,
+      blastRange: 99,
+      mapId: 'invalid' as unknown as 'classic',
+    });
+    assert.equal(fallback.lives, 1);
+    assert.equal(fallback.fuseSec, 5);
+    assert.equal(fallback.blastRange, 5);
+    assert.equal(fallback.mapId, DEFAULT_HOT_POTATO_CONFIG.mapId);
+
+    const custom = normalizeHotPotatoConfig({ lives: 3, fuseSec: 18, blastRange: 4, mapId: 'fortress' });
+    assert.deepEqual(custom, { lives: 1, fuseSec: 18, blastRange: 4, mapId: 'fortress' });
+  });
+
+  it('keeps the configured 22s default fuse constant across every round instead of getting harder', () => {
+    assert.equal(DEFAULT_HOT_POTATO_CONFIG.fuseSec, 22);
+    const f1 = getHotPotatoRoundFuseMs(1, DEFAULT_HOT_POTATO_CONFIG.fuseSec);
+    const f2 = getHotPotatoRoundFuseMs(2, DEFAULT_HOT_POTATO_CONFIG.fuseSec);
+    const f3 = getHotPotatoRoundFuseMs(3, DEFAULT_HOT_POTATO_CONFIG.fuseSec);
+    const f9 = getHotPotatoRoundFuseMs(9, DEFAULT_HOT_POTATO_CONFIG.fuseSec);
+    assert.equal(f1, 22000);
+    assert.equal(f1, f2);
+    assert.equal(f2, f3);
+    assert.equal(f3, f9);
+
+    assert.equal(getHotPotatoRoundFuseMs(4, 16), 16000);
   });
 
   it('matches normal arcade Bomberman speed with slight carrier tension boost', () => {
-    assert.ok(HOT_POTATO_BASE_SPEED >= 2.85, `Expected normal Bomberman speed, got ${HOT_POTATO_BASE_SPEED}`);
-    assert.ok(HOT_POTATO_CARRIER_SPEED > HOT_POTATO_BASE_SPEED, 'Carrier should move slightly brisker than runners');
-  });
-
-  it('decreases fuse across rounds and clamps safely', () => {
-    const f1 = getHotPotatoRoundFuseMs(1);
-    const f2 = getHotPotatoRoundFuseMs(2);
-    const f3 = getHotPotatoRoundFuseMs(3);
-    const f4 = getHotPotatoRoundFuseMs(4);
-    const f9 = getHotPotatoRoundFuseMs(9);
-    assert.ok(f1 > f2 && f2 > f3 && f3 > f4);
-    assert.equal(f4, f9);
+    assert.ok(HOT_POTATO_BASE_SPEED >= 2.85);
+    assert.ok(HOT_POTATO_CARRIER_SPEED > HOT_POTATO_BASE_SPEED);
   });
 
   it('computes cardinal throw trajectory up to 4 tiles and stops before walls', () => {
@@ -200,35 +229,6 @@ describe('Papa Caliente (hotPotato)', () => {
     );
   });
 
-  it('allows only the current owner to recover or grab a dropped potato on the same or facing tile after cooldown', () => {
-    const state = createInitialHotPotatoState('p1', 1);
-    state.bombStatus = 'dropped';
-    state.droppedGx = 4;
-    state.droppedGy = 4;
-    state.droppedPx = 4.5 * TILE_SIZE;
-    state.droppedPy = 4.5 * TILE_SIZE;
-    state.recoverCooldownMs = 0;
-
-    const ownerAtDrop = makePlayer({ id: 'p1', x: 4 * TILE_SIZE, y: 4 * TILE_SIZE });
-    const rivalAtDrop = makePlayer({ id: 'p2', x: 4 * TILE_SIZE, y: 4 * TILE_SIZE });
-
-    assert.equal(canRecoverDroppedHotPotato({ state, player: rivalAtDrop }), false);
-    assert.equal(canRecoverDroppedHotPotato({ state, player: ownerAtDrop }), true);
-
-    const ownerFacingDrop = makePlayer({ id: 'p1', x: 3 * TILE_SIZE, y: 4 * TILE_SIZE, dir: 'right' });
-    const ownerFacingAway = makePlayer({ id: 'p1', x: 3 * TILE_SIZE, y: 4 * TILE_SIZE, dir: 'left' });
-    const rivalFacingDrop = makePlayer({ id: 'p2', x: 3 * TILE_SIZE, y: 4 * TILE_SIZE, dir: 'right' });
-
-    assert.equal(canRecoverDroppedHotPotato({ state, player: ownerFacingDrop }), false);
-    assert.equal(canRecoverDroppedHotPotato({ state, player: ownerFacingDrop, allowFacingTile: true }), true);
-    assert.equal(canRecoverDroppedHotPotato({ state, player: ownerFacingAway, allowFacingTile: true }), false);
-    assert.equal(canRecoverDroppedHotPotato({ state, player: rivalFacingDrop, allowFacingTile: true }), false);
-
-    state.recoverCooldownMs = 100;
-    assert.equal(canRecoverDroppedHotPotato({ state, player: ownerAtDrop }), false);
-    assert.equal(canRecoverDroppedHotPotato({ state, player: ownerFacingDrop, allowFacingTile: true }), false);
-  });
-
   it('computes classic + blast range cells stopping cleanly at walls and transfers to rivals inside the cross', () => {
     const tiles = Array.from({ length: 9 }, (_, y) =>
       Array.from({ length: 9 }, (_, x) =>
@@ -241,7 +241,6 @@ describe('Papa Caliente (hotPotato)', () => {
     assert.ok(openCells.some((c) => c.gx === 4 && c.gy === 2 && c.isTip));
     assert.ok(openCells.some((c) => c.gx === 6 && c.gy === 4 && c.isTip));
 
-    // Place a solid pillar to block the east arm immediately
     tiles[4][5] = TileType.WALL;
     const blockedCells = computeHotPotatoBlastCells(tiles, 4, 4, HOT_POTATO_BLAST_RANGE_TILES);
     assert.ok(!blockedCells.some((c) => c.gx === 5 && c.gy === 4));
@@ -254,7 +253,6 @@ describe('Papa Caliente (hotPotato)', () => {
     const rivalJumping = makePlayer({ id: 'p5', x: 3 * TILE_SIZE, y: 4 * TILE_SIZE, isJumping: true });
     const rivalDead = makePlayer({ id: 'p6', x: 4 * TILE_SIZE, y: 5 * TILE_SIZE, isDead: true });
 
-    // Only blocked/self/inactive players -> null
     assert.equal(
       findHotPotatoBlastRangeHit({
         tiles,
@@ -266,7 +264,6 @@ describe('Papa Caliente (hotPotato)', () => {
       null
     );
 
-    // Off-axis rival inside the north arm of the + blast cross gets hit
     const hit = findHotPotatoBlastRangeHit({
       tiles,
       originGx: 4,
@@ -278,37 +275,105 @@ describe('Papa Caliente (hotPotato)', () => {
     assert.ok(hit && hit.cells.length > 1);
   });
 
-  it('transfers ownership and awards pass stats on direct hit', () => {
-    const state = createInitialHotPotatoState('p1', 1);
+  it('keeps fuse ticking across transfers, strips carrier dash, restores runner dash, and rejects invalid handoffs', () => {
+    const state = createInitialHotPotatoState('p1', 1, { fuseSec: 18, blastRange: 3, mapId: 'classic' });
     state.bombId = 'hp-bomb-1';
-    state.bombStatus = 'thrown';
-    const p1 = makePlayer({ id: 'p1', carryingBombId: 'hp-bomb-1', score: 0 });
-    const p2 = makePlayer({ id: 'p2', carryingBombId: null, score: 0 });
+    state.fuseMs = 950; // Nearly exploding!
 
-    applyHotPotatoTransfer({ state, previousOwner: p1, newOwner: p2 });
+    const p1 = makePlayer({ id: 'p1', carryingBombId: 'hp-bomb-1', score: 0, dashEnergy: 0 });
+    const p2 = makePlayer({ id: 'p2', carryingBombId: null, score: 0, x: 5 * TILE_SIZE, y: 4 * TILE_SIZE, dashEnergy: 80 });
+    p2.isDashing = true;
+    p2.dashTimerMs = 120;
+    const p3 = makePlayer({ id: 'p3', carryingBombId: 'stale-ghost-bomb' });
+    const dead = makePlayer({ id: 'p4', isDead: true });
 
+    // Reject self-transfer and dead-target transfer safely
+    assert.equal(applyHotPotatoTransfer({ state, previousOwner: p1, newOwner: p1, allPlayers: [p1, p2, p3, dead] }), false);
+    assert.equal(applyHotPotatoTransfer({ state, previousOwner: p1, newOwner: dead, allPlayers: [p1, p2, p3, dead] }), false);
+    assert.equal(state.fuseMs, 950);
+    assert.equal(state.totalPasses, 0);
+
+    // Valid transfer keeps fuse ticking continuously, strips new carrier's dash, and restores previous owner's dash
+    const ok = applyHotPotatoTransfer({
+      state,
+      previousOwner: p1,
+      newOwner: p2,
+      allPlayers: [p1, p2, p3, dead],
+    });
+    assert.equal(ok, true);
     assert.equal(state.ownerId, 'p2');
     assert.equal(state.lastThrowerId, 'p1');
     assert.equal(state.bombStatus, 'carried');
+    assert.equal(state.fuseMs, 950);
+    assert.equal(state.fuseTotalMs, 18000);
     assert.equal(state.totalPasses, 1);
     assert.equal(p1.hotPotatoPasses, 1);
     assert.equal(p1.score, 100);
     assert.equal(p1.carryingBombId, null);
+    assert.equal(p1.dashEnergy, p1.maxDashEnergy);
+    assert.equal(p2.isDashing, false);
+    assert.equal(p2.dashTimerMs, 0);
+    assert.equal(p2.dashEnergy, 0);
+    assert.equal(p3.carryingBombId, null);
     assert.equal(p2.carryingBombId, 'hp-bomb-1');
+
+    // Bomb sanitizer wipes all stale flight/bounce/conveyor residue
+    const dirtyBomb = {
+      id: 'hp-bomb-1',
+      owner: 'player',
+      ownerPlayerId: 'p1',
+      ownerTeam: 'none',
+      variant: 'classic',
+      floorLevel: 0,
+      gx: 1,
+      gy: 1,
+      px: 10,
+      py: 10,
+      range: 3,
+      timerMs: 950,
+      fuseTotalMs: 18000,
+      state: 'THROWN',
+      vx: 9,
+      vy: -4,
+      passThroughOwners: ['p1'],
+      startPx: 40,
+      startPy: 40,
+      targetGx: 8,
+      targetGy: 8,
+      throwDir: 'right',
+      arcProgress: 0.72,
+      arcDurationMs: 280,
+      maxArcHeight: 42,
+      bounceTimerMs: 140,
+      bounceDurationMs: 280,
+      conveyorCarryDir: 'left',
+      isHotPotato: true,
+    } as BombEntity;
+    resetHotPotatoBombForCarriedState(dirtyBomb, p2, state.fuseMs, state.fuseTotalMs);
+    assert.equal(dirtyBomb.state, 'CARRIED');
+    assert.equal(dirtyBomb.ownerPlayerId, 'p2');
+    assert.equal(dirtyBomb.timerMs, 950);
+    assert.equal(dirtyBomb.arcProgress, undefined);
+    assert.equal(dirtyBomb.targetGx, undefined);
+    assert.equal(dirtyBomb.throwDir, undefined);
+    assert.equal(dirtyBomb.bounceTimerMs, 0);
+    assert.equal(dirtyBomb.conveyorCarryDir, null);
+    assert.equal(dirtyBomb.px, p2.x + p2.width / 2);
+    assert.equal(dirtyBomb.py, p2.y + p2.height / 2);
   });
 
-  it('bot carrier throws when aligned, owner recovers dropped potato, and rival dodges incoming flight', () => {
+  it('bot carrier throws directly or by configured blast cross, and rival dodges incoming infinite throws', () => {
     const tiles = Array.from({ length: 9 }, (_, y) =>
       Array.from({ length: 11 }, (_, x) =>
         x === 0 || y === 0 || x === 10 || y === 8 ? TileType.WALL : TileType.EMPTY
       )
     );
 
-    // 1. Aligned carrier throws directly at rival
-    const carrierState = createInitialHotPotatoState('b1', 1);
+    const carrierState = createInitialHotPotatoState('b1', 1, { blastRange: 2 });
     carrierState.throwLockoutMs = 0;
-    const b1 = makePlayer({ id: 'b1', x: 2 * TILE_SIZE, y: 4 * TILE_SIZE });
-    const p2 = makePlayer({ id: 'p2', x: 5 * TILE_SIZE, y: 4 * TILE_SIZE });
+    carrierState.fuseMs = 1500;
+    const b1 = makePlayer({ id: 'b1', x: 2 * TILE_SIZE, y: 4 * TILE_SIZE, dashEnergy: 100 });
+    const p2 = makePlayer({ id: 'p2', x: 5 * TILE_SIZE, y: 4 * TILE_SIZE, dashEnergy: 100 });
     const throwDecision = decideHotPotatoBotAction({
       bot: b1,
       players: [b1, p2],
@@ -317,36 +382,10 @@ describe('Papa Caliente (hotPotato)', () => {
     });
     assert.equal(throwDecision.wantThrow, true);
     assert.equal(throwDecision.throwDir, 'right');
+    assert.equal(throwDecision.wantDash, false);
 
-    // 2a. Owner of dropped potato detours around body-blocking rival p2 at (5,4)
-    const droppedState = createInitialHotPotatoState('b1', 1);
-    droppedState.bombStatus = 'dropped';
-    droppedState.droppedGx = 6;
-    droppedState.droppedGy = 4;
-    droppedState.droppedPx = 6.5 * TILE_SIZE;
-    droppedState.droppedPy = 4.5 * TILE_SIZE;
-    const blockedRecover = decideHotPotatoBotAction({
-      bot: b1,
-      players: [b1, p2],
-      tiles,
-      state: droppedState,
-    });
-    assert.ok(blockedRecover.moveDir === 'up' || blockedRecover.moveDir === 'down');
-
-    // 2b. Owner takes the direct horizontal line when rival is out of the corridor
-    const p2Aside = makePlayer({ id: 'p2', x: 5 * TILE_SIZE, y: 2 * TILE_SIZE });
-    const recoverDecision = decideHotPotatoBotAction({
-      bot: b1,
-      players: [b1, p2Aside],
-      tiles,
-      state: droppedState,
-    });
-    assert.equal(recoverDecision.moveDir, 'right');
-    assert.equal(recoverDecision.wantThrow, false);
-
-    // 3. Rival dodges laterally from incoming thrown potato
-    const flyingState = createInitialHotPotatoState('b1', 1);
-    flyingState.bombStatus = 'thrown';
+    // Rival dodges laterally with dash from any incoming shot even while carrier still holds the potato
+    const flyingState = createInitialHotPotatoState('b1', 1, { blastRange: 2 });
     const dodgeDecision = decideHotPotatoBotAction({
       bot: p2,
       players: [b1, p2],
@@ -360,12 +399,12 @@ describe('Papa Caliente (hotPotato)', () => {
       },
     });
     assert.ok(dodgeDecision.moveDir === 'up' || dodgeDecision.moveDir === 'down');
+    assert.equal(dodgeDecision.wantDash, true);
 
-    // 4. Carrying bot throws when landing tile's + blast range catches a rival around a pillar corner
-    const cornerTiles = buildHotPotatoArena('corner-test').tiles;
-    const cornerState = createInitialHotPotatoState('b1', 1);
+    // Carrying bot throws when landing tile's + blast range catches a rival around a pillar corner
+    const cornerTiles = buildHotPotatoArena('corner-test', 'classic').tiles;
+    const cornerState = createInitialHotPotatoState('b1', 1, { blastRange: 2 });
     cornerState.throwLockoutMs = 0;
-    // b1 at (1,3) throwing right lands at (5,3); rival at (5,1) is 2 tiles north inside the blast cross
     const b1Corner = makePlayer({ id: 'b1', x: 1 * TILE_SIZE, y: 3 * TILE_SIZE });
     const rivalCorner = makePlayer({ id: 'p2', x: 5 * TILE_SIZE, y: 1 * TILE_SIZE });
     const cornerThrow = decideHotPotatoBotAction({

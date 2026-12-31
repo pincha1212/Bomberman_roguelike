@@ -22,6 +22,13 @@ import {
   getArenaPresetsForMode,
   type ArenaMapSelection,
 } from '../game/arenaConfig';
+import {
+  HOT_POTATO_BLAST_RANGE_OPTIONS,
+  HOT_POTATO_FUSE_OPTIONS,
+  HOT_POTATO_MAP_OPTIONS,
+  getHotPotatoMapDef,
+  type HotPotatoConfig,
+} from '../game/hotPotato';
 import { WORLD_BIOMES } from '../game/powerups';
 import { AuthBar } from './AuthBar';
 import { CharacterAvatar, FullscreenIcon, TitleEmblem, TrophyIcon } from './GameIcons';
@@ -47,6 +54,8 @@ interface TitleScreenProps {
   ctfMapId: CtfMapLayoutId;
   ctfTargetCaptures: number;
   escortPlayerTeam: EscortTeamId;
+  hotPotatoConfig: HotPotatoConfig;
+  onChangeHotPotatoConfig: (patch: Partial<HotPotatoConfig>) => void;
   onSelectEscortTeam: (team: EscortTeamId) => void;
   onSelectQuality: (q: QualityLevel) => void;
   onSelectMode: (mode: GameModeId) => void;
@@ -89,6 +98,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   ctfMapId,
   ctfTargetCaptures,
   escortPlayerTeam,
+  hotPotatoConfig,
+  onChangeHotPotatoConfig,
   onSelectEscortTeam,
   onSelectQuality,
   onSelectMode,
@@ -267,25 +278,119 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 </div>
               )}
 
-              {/* PAPA CALIENTE Fixed Pure Rules Note */}
+              {/* PAPA CALIENTE Configurable Rules & Arena Selector */}
               {selectedMode === 'hotpotato' && (
-                <div className="pt-1.5 border-t border-[#243150] flex flex-col gap-1" role="note" aria-label="Reglas de Papa Caliente">
-                  <div className="flex items-center justify-between text-[9.5px] font-mono-tabular">
-                    <span className="font-bold uppercase tracking-wider text-orange-300">Reglas puras</span>
-                    <span className="text-slate-300">4 Bombers · 2 vidas · Mecha decreciente</span>
+                <div className="pt-2 border-t border-[#243150] flex flex-col gap-2" role="group" aria-label="Configuración de Papa Caliente">
+                  <div className="flex items-center justify-between gap-2 text-[9.5px] font-mono-tabular">
+                    <span className="font-bold uppercase tracking-wider text-orange-300">Configuración de Papa Caliente</span>
+                    <span className="text-slate-300">La mecha corre toda la ronda</span>
                   </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div className="flex flex-col gap-1">
+                      <span className="text-[9.5px] font-bold uppercase tracking-wider text-slate-400">Vidas</span>
+                      <div
+                        className="py-1 px-2 rounded-md font-mono-tabular text-[10px] font-bold border bg-orange-500/15 border-orange-400/60 text-orange-200 text-center"
+                        aria-label="1 vida por Bomberman"
+                      >
+                        1 vida · Eliminación
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-1">
+                      <span className="text-[9.5px] font-bold uppercase tracking-wider text-slate-400">Mecha</span>
+                      <div className="flex items-center gap-1" role="radiogroup" aria-label="Duración de la mecha">
+                        {HOT_POTATO_FUSE_OPTIONS.map((opt) => {
+                          const active = hotPotatoConfig.fuseSec === opt;
+                          return (
+                            <button
+                              key={opt}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              onClick={() => onChangeHotPotatoConfig({ fuseSec: opt })}
+                              className={`flex-1 py-1 rounded-md font-mono-tabular text-[10px] font-bold border transition cursor-pointer ${
+                                active
+                                  ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                                  : 'bg-[#0b101d] border-[#243150] text-slate-400 hover:border-slate-600'
+                              }`}
+                            >
+                              {opt}s
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-1">
+                      <span className="text-[9.5px] font-bold uppercase tracking-wider text-slate-400">Rango onda (+)</span>
+                      <div className="flex items-center gap-1" role="radiogroup" aria-label="Rango de explosión de transferencia">
+                        {HOT_POTATO_BLAST_RANGE_OPTIONS.map((opt) => {
+                          const active = hotPotatoConfig.blastRange === opt;
+                          return (
+                            <button
+                              key={opt}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              onClick={() => onChangeHotPotatoConfig({ blastRange: opt })}
+                              className={`flex-1 py-1 rounded-md font-mono-tabular text-[10px] font-bold border transition cursor-pointer ${
+                                active
+                                  ? 'bg-rose-500/20 border-rose-400 text-rose-200'
+                                  : 'bg-[#0b101d] border-[#243150] text-slate-400 hover:border-slate-600'
+                              }`}
+                            >
+                              +{opt}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[9.5px] font-bold uppercase tracking-wider text-slate-400">Mapa y obstáculos</span>
+                      <span className="text-[9px] text-slate-400 truncate">
+                        {getHotPotatoMapDef(hotPotatoConfig.mapId).desc}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-1" role="radiogroup" aria-label="Mapa de Papa Caliente">
+                      {HOT_POTATO_MAP_OPTIONS.map((opt) => {
+                        const active = hotPotatoConfig.mapId === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            title={opt.desc}
+                            onClick={() => onChangeHotPotatoConfig({ mapId: opt.id })}
+                            className={`px-2 py-1 rounded-md text-[9.5px] font-bold border transition cursor-pointer truncate ${
+                              active
+                                ? 'bg-orange-500/20 border-orange-400 text-orange-200'
+                                : 'bg-[#0b101d] border-[#243150] text-slate-400 hover:border-slate-600'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <div className="grid grid-cols-3 gap-1 text-[9px] leading-tight">
                     <div className="px-2 py-1 rounded-lg bg-[#0b101d] border border-[#243150] text-slate-300">
-                      <div className="font-bold text-orange-300">Lanzamiento o rango</div>
-                      <div>Se pasa por impacto directo o dentro del rango de explosión (+) al caer.</div>
+                      <div className="font-bold text-orange-300">Tiros infinitos</div>
+                      <div>El portador lanza sin parar y no tiene dash; quienes escapan sí conservan su dash.</div>
                     </div>
                     <div className="px-2 py-1 rounded-lg bg-[#0b101d] border border-[#243150] text-slate-300">
-                      <div className="font-bold text-rose-300">Agarre exclusivo</div>
-                      <div>Solo el portador puede agarrarla con ESPACIO o al pisarla si cae vacía.</div>
+                      <div className="font-bold text-rose-300">Impacto o onda (+)</div>
+                      <div>Se transfiere al pegar directo o dentro de +{hotPotatoConfig.blastRange} casillas al caer.</div>
                     </div>
                     <div className="px-2 py-1 rounded-lg bg-[#0b101d] border border-[#243150] text-slate-300">
-                      <div className="font-bold text-amber-300">Sin contacto rival</div>
-                      <div>Chocar con otro jugador nunca transfiere la papa caliente.</div>
+                      <div className="font-bold text-amber-300">Mecha por ronda</div>
+                      <div>Corre {hotPotatoConfig.fuseSec}s sin reiniciarse al pasarla; vuelve a empezar en cada nueva ronda.</div>
                     </div>
                   </div>
                 </div>
@@ -1077,7 +1182,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             aria-label="Controles Papa Caliente: WASD, Espacio, Shift, C"
           >
             <span><strong className="text-slate-200">WASD</strong> Mover</span>
-            <span><strong className="text-orange-300">ESPACIO</strong> Lanzar / Recoger</span>
+            <span><strong className="text-orange-300">ESPACIO</strong> Lanzar papa (infinito)</span>
             <span><strong className="text-slate-200">SHIFT</strong> Impulso</span>
             <span><strong className="text-slate-200">C</strong> Cámara</span>
           </div>

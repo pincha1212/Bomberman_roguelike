@@ -340,19 +340,17 @@ import {
   type TrackedInfectedThreat,
 } from '../game/infection';
 import {
+  DEFAULT_HOT_POTATO_CONFIG,
   HOT_POTATO_BASE_SPEED,
   HOT_POTATO_BLAST_RANGE_TILES,
   HOT_POTATO_CARRIER_SPEED,
   HOT_POTATO_LOCKOUT_MS,
   HOT_POTATO_MAP_HEIGHT,
   HOT_POTATO_MAP_WIDTH,
-  HOT_POTATO_RECOVER_COOLDOWN_MS,
   HOT_POTATO_ROUND_BREAK_MS,
-  HOT_POTATO_STARTING_LIVES,
   HOT_POTATO_THROW_TILES,
   applyHotPotatoTransfer,
   buildHotPotatoArena,
-  canRecoverDroppedHotPotato,
   computeHotPotatoBlastCells,
   computeHotPotatoStandings,
   computeHotPotatoThrowTrajectory,
@@ -360,8 +358,15 @@ import {
   decideHotPotatoBotAction,
   findHotPotatoBlastRangeHit,
   findHotPotatoFlightHit,
+  getHotPotatoMapDef,
   getHotPotatoRoundFuseMs,
+  loadSavedHotPotatoConfig,
+  normalizeHotPotatoConfig,
+  resetHotPotatoBombForCarriedState,
+  resolveHotPotatoMapId,
   resolveHotPotatoOutcome,
+  type HotPotatoConcreteMapId,
+  type HotPotatoConfig,
   type HotPotatoMatchState,
 } from '../game/hotPotato';
 import {
@@ -713,6 +718,8 @@ export class GameSimulation {
   private infectionState: InfectionMatchState | null = null;
   private hotPotatoState: HotPotatoMatchState | null = null;
   private hotPotatoSpawns: Array<{ x: number; y: number }> = [];
+  private hotPotatoConfig: HotPotatoConfig = loadSavedHotPotatoConfig();
+  private hotPotatoResolvedMapId: HotPotatoConcreteMapId = 'classic';
   private escortPlayerTeam: EscortTeamId = 'alpha';
   private escortAct: EscortActNumber = 1;
   private escortPhase: EscortPhase = 'playing';
@@ -1183,7 +1190,7 @@ export class GameSimulation {
       bombRange: isInfection
         ? INFECTION_SURVIVOR_RANGE
         : isHotPotato
-          ? 2
+          ? this.hotPotatoConfig.blastRange
           : isBr
             ? 1
             : this.activeRuleset
@@ -1194,7 +1201,7 @@ export class GameSimulation {
       hasShield: isSingleHitMode || isInfection || isHotPotato ? false : st.startsWithShield,
       mount: null,
       pet: null,
-      capabilities: isHotPotato ? ['GRAB', 'THROW'] : [],
+      capabilities: isHotPotato ? ['THROW'] : [],
       dashEnergy: isInfection ? 0 : 100,
       maxDashEnergy: 100,
       isDashing: false,
@@ -1328,6 +1335,7 @@ export class GameSimulation {
     ctfMapId?: CtfMapLayoutId;
     ctfTargetCaptures?: number;
     escortPlayerTeam?: EscortTeamId;
+    hotPotatoConfig?: Partial<HotPotatoConfig>;
   }): void {
     let characterChanged = false;
     let skinChanged = false;
@@ -1362,6 +1370,12 @@ export class GameSimulation {
     }
     if (cfg.escortPlayerTeam === 'alpha' || cfg.escortPlayerTeam === 'beta') {
       this.escortPlayerTeam = cfg.escortPlayerTeam;
+    }
+    if (cfg.hotPotatoConfig) {
+      this.hotPotatoConfig = normalizeHotPotatoConfig({
+        ...this.hotPotatoConfig,
+        ...cfg.hotPotatoConfig,
+      });
     }
     if (this.phase === 'title' && (characterChanged || skinChanged)) {
       this.player.characterId = this.selectedCharacterId;
@@ -1436,6 +1450,7 @@ export class GameSimulation {
           ctfMapId?: CtfMapLayoutId;
           ctfTargetCaptures?: number;
           escortPlayerTeam?: EscortTeamId;
+          hotPotatoConfig?: Partial<HotPotatoConfig>;
         }
   ): void {
     this.clearAllInputs();
@@ -1451,6 +1466,14 @@ export class GameSimulation {
     }
     if (opts.escortPlayerTeam === 'alpha' || opts.escortPlayerTeam === 'beta') {
       this.escortPlayerTeam = opts.escortPlayerTeam;
+    }
+    if (opts.hotPotatoConfig) {
+      this.hotPotatoConfig = normalizeHotPotatoConfig({
+        ...this.hotPotatoConfig,
+        ...opts.hotPotatoConfig,
+      });
+    } else if (opts.gameMode === 'hotpotato') {
+      this.hotPotatoConfig = loadSavedHotPotatoConfig();
     }
     if (opts.gameMode) this.gameMode = opts.gameMode;
     const isCtfMode = this.gameMode === 'ctf4v4';
@@ -1520,13 +1543,11 @@ export class GameSimulation {
     const effectiveLives =
       isSquadClassMode
         ? 99
-        : this.gameMode === 'battleroyale' || isInfectionMode
+        : this.gameMode === 'battleroyale' || isInfectionMode || isHotPotatoMode
           ? 1
-          : isHotPotatoMode
-            ? HOT_POTATO_STARTING_LIVES
-            : this.activeRuleset
-              ? this.activeRuleset.startingLives
-              : modeDef.startingLives;
+          : this.activeRuleset
+            ? this.activeRuleset.startingLives
+            : modeDef.startingLives;
     const effectiveDurationMs =
       isFixedPureMode || this.gameMode === 'battleroyale'
         ? 0
@@ -2713,6 +2734,12 @@ export class GameSimulation {
   private triggerDashForPlayer(p: PlayerState): void {
     if (this.phase !== 'playing' || this.deathCooldownMs > 0 || p.isDead || p.isDowned) return;
     if (this.gameMode === 'infection') return;
+    if (this.gameMode === 'hotpotato' && this.hotPotatoState?.ownerId === (p.id ?? 'p1')) {
+      if (p.controlSlot !== 'ai') {
+        this.spawnFloater('¡SIN DASH!', p.x + p.width / 2, p.y - 10, '#fb923c', (p.floorLevel ?? 0) as FloorLevel);
+      }
+      return;
+    }
     if ((p.silencedTimerMs ?? 0) > 0) {
       if (p.controlSlot !== 'ai') {
         this.spawnFloater('¡SILENCIADO!', p.x + p.width / 2, p.y - 10, '#e879f9', (p.floorLevel ?? 0) as FloorLevel);
@@ -3180,7 +3207,9 @@ export class GameSimulation {
 
     const generated = isHotPotatoMode
       ? (() => {
-          const hpArena = buildHotPotatoArena(stageSeed);
+          const resolvedMap = resolveHotPotatoMapId(this.hotPotatoConfig.mapId, stageSeed);
+          const hpArena = buildHotPotatoArena(stageSeed, resolvedMap);
+          this.hotPotatoResolvedMapId = hpArena.mapId;
           hotPotatoArenaData = hpArena;
           const hpTheme: WallThemeId = biome.wallTheme;
           return {
@@ -3658,9 +3687,9 @@ export class GameSimulation {
       }
       if (isHotPotatoMode) {
         bp.maxBombs = 0;
-        bp.bombRange = 2;
+        bp.bombRange = this.hotPotatoConfig.blastRange;
         bp.speed = HOT_POTATO_BASE_SPEED;
-        bp.capabilities = ['GRAB', 'THROW'];
+        bp.capabilities = ['THROW'];
         bp.visionLevel = 4;
         bp.hasShield = false;
         bp.pet = null;
@@ -5725,7 +5754,7 @@ export class GameSimulation {
       const isOwner = Boolean(this.hotPotatoState && p.id && this.hotPotatoState.ownerId === p.id);
       return {
         maxBombs: 0,
-        bombRange: 2,
+        bombRange: this.hotPotatoState?.blastRange ?? this.hotPotatoConfig.blastRange,
         speed: isOwner ? HOT_POTATO_CARRIER_SPEED : HOT_POTATO_BASE_SPEED,
         canKick: false,
         visionTilesBonus: 8,
@@ -6015,7 +6044,9 @@ export class GameSimulation {
     }
 
     const petBonuses = getPetEffectiveBonuses(p.pet);
-    if (p.dashEnergy < p.maxDashEnergy && !p.isDashing && !p.isJumping) {
+    const isHotPotatoCarrier =
+      this.gameMode === 'hotpotato' && this.hotPotatoState?.ownerId === (p.id ?? 'p1');
+    if (!isHotPotatoCarrier && p.dashEnergy < p.maxDashEnergy && !p.isDashing && !p.isJumping) {
       p.dashEnergy = Math.min(p.maxDashEnergy, p.dashEnergy + dtSec * petBonuses.dashRegenPerSec);
     }
 
@@ -9790,10 +9821,12 @@ export class GameSimulation {
   }
 
   private applyExplosionDamage(exp: ExplosionEntity): void {
+    const dmg = exp.damage ?? 1;
+    // Visual-only pulses (damage <= 0) and Hot Potato blasts must never damage or kill players directly
+    if (dmg <= 0 || this.gameMode === 'hotpotato') return;
     const cellKeys = new Set(exp.cells.map((c) => `${c.gx},${c.gy}`));
     if (!exp.hitTargetIds) exp.hitTargetIds = new Set<string>();
     const hits = exp.hitTargetIds;
-    const dmg = exp.damage ?? 1;
     const floorLevel = (exp.floorLevel ?? 0) as FloorLevel;
 
     // Burn exposed items (including skulls, never the Infection Cure) caught in explosion fire
@@ -14214,7 +14247,7 @@ export class GameSimulation {
                       this.tiles,
                       aimTraj.landingGx,
                       aimTraj.landingGy,
-                      HOT_POTATO_BLAST_RANGE_TILES
+                      hp.blastRange ?? this.hotPotatoConfig.blastRange ?? HOT_POTATO_BLAST_RANGE_TILES
                     ).map((c) => ({ gx: c.gx, gy: c.gy }))
                   : [];
               return {
@@ -14238,17 +14271,53 @@ export class GameSimulation {
     });
   }
 
+  private createHotPotatoBombEntity(
+    bombId: string,
+    owner: PlayerState,
+    fuseMs: number,
+    fuseTotalMs: number
+  ): BombEntity {
+    const startPx = owner.x + owner.width / 2;
+    const startPy = owner.y + owner.height / 2;
+    return {
+      id: bombId,
+      owner: 'player',
+      ownerPlayerId: owner.id ?? 'p1',
+      ownerTeam: 'none',
+      variant: 'classic',
+      floorLevel: 0,
+      gx: Math.floor(startPx / TILE_SIZE),
+      gy: Math.floor(startPy / TILE_SIZE),
+      px: startPx,
+      py: startPy,
+      range: this.hotPotatoState?.blastRange ?? this.hotPotatoConfig.blastRange,
+      timerMs: fuseMs,
+      fuseTotalMs,
+      state: 'CARRIED',
+      vx: 0,
+      vy: 0,
+      passThroughOwners: [],
+      isHotPotato: true,
+    };
+  }
+
   private startHotPotatoRound(round: number): void {
     const alive = this.players.filter((pl) => !pl.isDead);
     if (alive.length <= 1) return;
 
-    // Remove previous Hot Potato bomb if any
+    // Remove previous Hot Potato bomb and any lingering pulse visuals
     this.bombs = this.bombs.filter((b) => !b.isHotPotato);
+    this.explosions = this.explosions.filter((e) => !e.id.startsWith('hp_pulse_'));
+    this.playerMoveMomentum.clear();
+    this.playerLastMoveDir.clear();
     for (const pl of this.players) {
       pl.carryingBombId = null;
+      pl.actionAnim = null;
       pl.isDowned = false;
       pl.isDashing = false;
+      pl.dashTimerMs = 0;
       pl.isJumping = false;
+      pl.jumpProgress = 0;
       pl.dashEnergy = pl.maxDashEnergy;
       pl.isInvincible = true;
       pl.invincibleTimerMs = 850;
@@ -14275,11 +14344,14 @@ export class GameSimulation {
     const chosenIdx = Math.floor(Math.random() * alive.length);
     const firstOwner = alive[chosenIdx] ?? alive[0];
     const ownerId = firstOwner.id ?? 'p1';
+    const fuseTotalMs = getHotPotatoRoundFuseMs(round, this.hotPotatoConfig.fuseSec);
 
     if (!this.hotPotatoState) {
-      this.hotPotatoState = createInitialHotPotatoState(ownerId, round);
+      this.hotPotatoState = createInitialHotPotatoState(ownerId, round, {
+        ...this.hotPotatoConfig,
+        resolvedMapId: this.hotPotatoResolvedMapId,
+      });
     } else {
-      const fuseTotalMs = getHotPotatoRoundFuseMs(round);
       this.hotPotatoState.round = round;
       this.hotPotatoState.phase = 'playing';
       this.hotPotatoState.roundBreakMs = 0;
@@ -14288,54 +14360,45 @@ export class GameSimulation {
       this.hotPotatoState.lastThrowerId = null;
       this.hotPotatoState.fuseMs = fuseTotalMs;
       this.hotPotatoState.fuseTotalMs = fuseTotalMs;
+      this.hotPotatoState.blastRange = this.hotPotatoConfig.blastRange;
+      this.hotPotatoState.mapId = this.hotPotatoResolvedMapId;
       this.hotPotatoState.throwLockoutMs = HOT_POTATO_LOCKOUT_MS;
       this.hotPotatoState.recoverCooldownMs = 0;
       this.hotPotatoState.bombId = null;
+      const startPx = firstOwner.x + firstOwner.width / 2;
+      const startPy = firstOwner.y + firstOwner.height / 2;
+      this.hotPotatoState.droppedPx = startPx;
+      this.hotPotatoState.droppedPy = startPy;
+      this.hotPotatoState.droppedGx = Math.floor(startPx / TILE_SIZE);
+      this.hotPotatoState.droppedGy = Math.floor(startPy / TILE_SIZE);
     }
 
     const bombId = `hot_potato_${round}_${this.nextIdCounter++}`;
-    const startPx = firstOwner.x + firstOwner.width / 2;
-    const startPy = firstOwner.y + firstOwner.height / 2;
-    const fuseTotalMs = this.hotPotatoState.fuseTotalMs;
-    const bomb: BombEntity = {
-      id: bombId,
-      owner: 'player',
-      ownerPlayerId: ownerId,
-      ownerTeam: 'none',
-      variant: 'classic',
-      floorLevel: 0,
-      gx: Math.floor(startPx / TILE_SIZE),
-      gy: Math.floor(startPy / TILE_SIZE),
-      px: startPx,
-      py: startPy,
-      range: 1,
-      timerMs: fuseTotalMs,
-      fuseTotalMs,
-      state: 'CARRIED',
-      vx: 0,
-      vy: 0,
-      passThroughOwners: [],
-      isHotPotato: true,
-    };
+    const bomb = this.createHotPotatoBombEntity(bombId, firstOwner, fuseTotalMs, fuseTotalMs);
     this.hotPotatoState.bombId = bombId;
     this.bombs.push(bomb);
     firstOwner.carryingBombId = bombId;
+    firstOwner.dashEnergy = 0;
 
-    this.emitWorldRingPx(startPx, startPy, '#fb923c', 52, 0.4, 0);
+    const mapLabel = getHotPotatoMapDef(this.hotPotatoState.mapId).label;
+    this.emitWorldRingPx(bomb.px, bomb.py, '#fb923c', 52, 0.4, 0);
     this.spawnFloater(
       round === 1 ? '¡PAPA CALIENTE!' : `¡RONDA ${round}!`,
-      startPx,
+      bomb.px,
       firstOwner.y - 16,
       '#fb923c',
       0
     );
     this.callbacks.onToast({
       icon: '!',
-      name: round === 1 ? 'PAPA CALIENTE' : `RONDA ${round} · MECHA ${(fuseTotalMs / 1000).toFixed(0)}s`,
+      name:
+        round === 1
+          ? `PAPA CALIENTE · ${mapLabel.toUpperCase()}`
+          : `RONDA ${round} · MECHA ${Math.round(fuseTotalMs / 1000)}s`,
       desc:
         firstOwner.controlSlot !== 'ai'
-          ? '¡Tienes la papa! Acerta un lanzamiento directo con [ESPACIO]'
-          : `${firstOwner.name} recibe la papa caliente. ¡Esquivá el lanzamiento!`,
+          ? '¡Tienes la papa! Tiros infinitos: pasala por impacto o rango (+) con [ESPACIO]'
+          : `${firstOwner.name} recibe la papa (${Math.round(fuseTotalMs / 1000)}s). ¡Esquivá los tiros!`,
       color: '#fb923c',
     });
     this.emitHud(true);
@@ -14345,83 +14408,76 @@ export class GameSimulation {
     const hp = this.hotPotatoState;
     if (!hp || hp.phase !== 'playing') return;
     const pId = p.id ?? 'p1';
-    const bomb = this.bombs.find((b) => b.isHotPotato && b.id === hp.bombId);
-    if (!bomb) return;
+    if (p.isDead || p.isDowned) return;
+    if (hp.ownerId !== pId || hp.throwLockoutMs > 0) return;
 
-    // Owner carrying: throw straight up to 4 tiles in facing direction
-    if (hp.bombStatus === 'carried' && hp.ownerId === pId && hp.throwLockoutMs <= 0) {
-      const originPx = p.x + p.width / 2;
-      const originPy = p.y + p.height / 2;
-      const originGx = Math.floor(originPx / TILE_SIZE);
-      const originGy = Math.floor(originPy / TILE_SIZE);
-      const traj = computeHotPotatoThrowTrajectory(
-        this.tiles,
-        originGx,
-        originGy,
-        p.dir,
-        HOT_POTATO_THROW_TILES
-      );
-      if (traj.distanceTiles === 0) {
-        // Facing a solid wall immediately in front: nudge visual feedback instead of wasting throw
-        this.spawnFloater('¡PARED!', originPx, p.y - 12, '#fda4af', 0);
-        audioController.playSfx('click');
-        return;
-      }
-
-      p.carryingBombId = null;
-      hp.bombStatus = 'thrown';
-      hp.recoverCooldownMs = HOT_POTATO_RECOVER_COOLDOWN_MS;
-      bomb.state = 'THROWN';
-      bomb.startPx = originPx;
-      bomb.startPy = originPy;
-      bomb.px = originPx;
-      bomb.py = originPy;
-      bomb.targetGx = traj.landingGx;
-      bomb.targetGy = traj.landingGy;
-      bomb.throwDir = p.dir;
-      bomb.arcProgress = 0;
-      bomb.arcDurationMs = Math.max(150, Math.min(330, 120 + traj.distanceTiles * 52));
-      bomb.maxArcHeight = 22 + traj.distanceTiles * 9;
-      bomb.bounceTimerMs = 0;
-      p.squashX = 0.86;
-      p.squashY = 1.16;
-      p.actionAnim = createPlayerActionAnim('throw', p.dir);
-      this.playWorldSfx('dash', originPx, originPy, 0);
-      this.emitWorldBurstPx(originPx, originPy, '#fb923c', 8, 0.75, 0);
-      this.emitHud(true);
+    const originPx = p.x + p.width / 2;
+    const originPy = p.y + p.height / 2;
+    const originGx = Math.floor(originPx / TILE_SIZE);
+    const originGy = Math.floor(originPy / TILE_SIZE);
+    const traj = computeHotPotatoThrowTrajectory(
+      this.tiles,
+      originGx,
+      originGy,
+      p.dir,
+      HOT_POTATO_THROW_TILES
+    );
+    if (traj.distanceTiles === 0) {
+      this.spawnFloater('¡PARED!', originPx, p.y - 12, '#fda4af', 0);
+      audioController.playSfx('click');
       return;
     }
 
-    // Owner standing on or facing own dropped potato: real Bomberman GRAB hoist action
-    if (
-      hp.bombStatus === 'dropped' &&
-      p.capabilities.includes('GRAB') &&
-      canRecoverDroppedHotPotato({ state: hp, player: p, radiusPx: 38, allowFacingTile: true })
-    ) {
-      this.recoverDroppedHotPotato(p, bomb);
+    // Safety cap for concurrent in-flight visual shots while keeping throws infinite
+    const inFlight = this.bombs.filter(
+      (b) => b.isHotPotato && b.id !== hp.bombId && b.state === 'THROWN'
+    );
+    if (inFlight.length >= 6) {
+      const oldest = inFlight[0];
+      if (oldest) {
+        this.bombs = this.bombs.filter((b) => b.id !== oldest.id);
+      }
     }
-  }
 
-  private recoverDroppedHotPotato(owner: PlayerState, bomb: BombEntity): void {
-    const hp = this.hotPotatoState;
-    if (!hp) return;
+    const shotId = `hp_shot_${this.nextIdCounter++}`;
+    const shotBomb: BombEntity = {
+      id: shotId,
+      owner: 'player',
+      ownerPlayerId: pId,
+      ownerTeam: 'none',
+      variant: 'classic',
+      floorLevel: 0,
+      gx: originGx,
+      gy: originGy,
+      px: originPx,
+      py: originPy,
+      startPx: originPx,
+      startPy: originPy,
+      targetGx: traj.landingGx,
+      targetGy: traj.landingGy,
+      throwDir: p.dir,
+      arcProgress: 0,
+      arcDurationMs: Math.max(150, Math.min(330, 120 + traj.distanceTiles * 52)),
+      maxArcHeight: 22 + traj.distanceTiles * 9,
+      bounceTimerMs: 0,
+      range: hp.blastRange ?? this.hotPotatoConfig.blastRange ?? HOT_POTATO_BLAST_RANGE_TILES,
+      timerMs: hp.fuseMs,
+      fuseTotalMs: hp.fuseTotalMs,
+      state: 'THROWN',
+      vx: 0,
+      vy: 0,
+      passThroughOwners: [],
+      isHotPotato: true,
+    };
+    this.bombs.push(shotBomb);
+
     hp.bombStatus = 'carried';
     hp.throwLockoutMs = HOT_POTATO_LOCKOUT_MS;
-    hp.recoverCooldownMs = 0;
-    hp.totalRecoveries += 1;
-    owner.hotPotatoRecoveries = (owner.hotPotatoRecoveries ?? 0) + 1;
-    owner.carryingBombId = bomb.id;
-    owner.actionAnim = createPlayerActionAnim('grab', owner.dir);
-    bomb.state = 'CARRIED';
-    bomb.bounceTimerMs = 0;
-    bomb.conveyorCarryDir = null;
-    bomb.px = owner.x + owner.width / 2;
-    bomb.py = owner.y + owner.height / 2;
-    bomb.gx = Math.floor(bomb.px / TILE_SIZE);
-    bomb.gy = Math.floor(bomb.py / TILE_SIZE);
-    this.playWorldSfx('pickup', bomb.px, bomb.py, 0);
-    this.emitWorldRingPx(bomb.px, bomb.py, '#fbbf24', 36, 0.25, 0);
-    this.spawnFloater('¡AGARRADA!', bomb.px, owner.y - 12, '#fbbf24', 0);
+    p.squashX = 0.86;
+    p.squashY = 1.16;
+    p.actionAnim = createPlayerActionAnim('throw', p.dir);
+    this.playWorldSfx('dash', originPx, originPy, 0);
+    this.emitWorldBurstPx(originPx, originPy, '#fb923c', 8, 0.75, 0);
     this.emitHud(true);
   }
 
@@ -14440,178 +14496,202 @@ export class GameSimulation {
     if (hp.phase !== 'playing') return;
 
     hp.throwLockoutMs = Math.max(0, hp.throwLockoutMs - dtMs);
-    hp.recoverCooldownMs = Math.max(0, hp.recoverCooldownMs - dtMs);
-    // Uniform 1.0x real-time fuse across carried, thrown, and dropped states!
+    hp.recoverCooldownMs = 0;
+    hp.bombStatus = 'carried';
+    // Uniform 1.0x real-time fuse; runs continuously across transfers and resets only on each new round.
     hp.fuseMs = Math.max(0, hp.fuseMs - dtMs);
 
-    const bomb = this.bombs.find((b) => b.isHotPotato && b.id === hp.bombId);
-    if (!bomb) return;
+    // Self-heal invariant: if owner somehow became invalid or dead, reassign to an alive player without resetting the round fuse
+    let owner = this.players.find((pl) => pl.id === hp.ownerId && !pl.isDead && !pl.isDowned);
+    if (!owner) {
+      const aliveFallback = this.players.find((pl) => !pl.isDead && !pl.isDowned);
+      if (!aliveFallback) {
+        this.startHotPotatoRound(hp.round + 1);
+        return;
+      }
+      owner = aliveFallback;
+      for (const pl of this.players) {
+        pl.carryingBombId = null;
+      }
+      this.bombs = this.bombs.filter((b) => !b.isHotPotato || b.id === hp.bombId);
+      hp.ownerId = owner.id ?? 'p1';
+      owner.isDashing = false;
+      owner.dashTimerMs = 0;
+      owner.dashEnergy = 0;
+      hp.throwLockoutMs = HOT_POTATO_LOCKOUT_MS;
+    }
 
-    bomb.timerMs = hp.fuseMs;
-    bomb.fuseTotalMs = hp.fuseTotalMs;
-    const owner = this.players.find((pl) => pl.id === hp.ownerId && !pl.isDead);
+    // Self-heal invariant: keep the single authoritative carried Hot Potato bomb attached to the owner
+    let carriedBomb = this.bombs.find((b) => b.isHotPotato && b.id === hp.bombId);
+    if (!carriedBomb) {
+      const newBombId = `hot_potato_${hp.round}_${this.nextIdCounter++}`;
+      hp.bombId = newBombId;
+      carriedBomb = this.createHotPotatoBombEntity(newBombId, owner, hp.fuseMs, hp.fuseTotalMs);
+      this.bombs.push(carriedBomb);
+      owner.carryingBombId = newBombId;
+    }
 
-    if (hp.bombStatus === 'carried' && owner) {
-      bomb.state = 'CARRIED';
-      bomb.ownerPlayerId = hp.ownerId;
-      bomb.px = owner.x + owner.width / 2;
-      bomb.py = owner.y + owner.height / 2;
-      bomb.gx = Math.floor(bomb.px / TILE_SIZE);
-      bomb.gy = Math.floor(bomb.py / TILE_SIZE);
-    } else if (hp.bombStatus === 'thrown') {
-      const duration = Math.max(120, bomb.arcDurationMs ?? 240);
-      bomb.arcProgress = Math.min(1, (bomb.arcProgress ?? 0) + dtMs / duration);
-      const startX = bomb.startPx ?? bomb.px;
-      const startY = bomb.startPy ?? bomb.py;
-      const endX = ((bomb.targetGx ?? bomb.gx) + 0.5) * TILE_SIZE;
-      const endY = ((bomb.targetGy ?? bomb.gy) + 0.5) * TILE_SIZE;
-      // Smooth ballistic horizontal easing (snappy release, soft landing deceleration)
-      const easeT = 1 - Math.pow(1 - bomb.arcProgress, 1.32);
-      bomb.px = startX + (endX - startX) * easeT;
-      bomb.py = startY + (endY - startY) * easeT;
+    if (owner.carryingBombId !== carriedBomb.id) {
+      for (const pl of this.players) {
+        pl.carryingBombId = pl.id === owner.id ? carriedBomb.id : null;
+      }
+    }
+    resetHotPotatoBombForCarriedState(carriedBomb, owner, hp.fuseMs, hp.fuseTotalMs);
+    carriedBomb.range = hp.blastRange;
+    hp.droppedPx = carriedBomb.px;
+    hp.droppedPy = carriedBomb.py;
+    hp.droppedGx = carriedBomb.gx;
+    hp.droppedGy = carriedBomb.gy;
 
-      // Subtle ember trail while airborne
-      if (Math.random() < 0.45) {
-        this.emitWorldBurstPx(bomb.px, bomb.py - 10, '#fb923c', 1, 0.35, 0);
+    const blastRange = hp.blastRange ?? this.hotPotatoConfig.blastRange ?? HOT_POTATO_BLAST_RANGE_TILES;
+    let transferred = false;
+
+    // Update all concurrent infinite-throw shots
+    for (let i = this.bombs.length - 1; i >= 0; i--) {
+      const shot = this.bombs[i];
+      if (!shot || !shot.isHotPotato || shot.id === hp.bombId) continue;
+      if (shot.state !== 'THROWN') {
+        this.bombs.splice(i, 1);
+        continue;
       }
 
-      const landed = bomb.arcProgress >= 1;
+      shot.timerMs = hp.fuseMs;
+      shot.fuseTotalMs = hp.fuseTotalMs;
+      const duration = Math.max(120, shot.arcDurationMs ?? 240);
+      shot.arcProgress = Math.min(1, (shot.arcProgress ?? 0) + dtMs / duration);
+      const startX = shot.startPx ?? shot.px;
+      const startY = shot.startPy ?? shot.py;
+      const endX = ((shot.targetGx ?? shot.gx) + 0.5) * TILE_SIZE;
+      const endY = ((shot.targetGy ?? shot.gy) + 0.5) * TILE_SIZE;
+      const easeT = 1 - Math.pow(1 - shot.arcProgress, 1.32);
+      shot.px = startX + (endX - startX) * easeT;
+      shot.py = startY + (endY - startY) * easeT;
+
+      if (Math.random() < 0.4) {
+        this.emitWorldBurstPx(shot.px, shot.py - 10, '#fb923c', 1, 0.35, 0);
+      }
+
+      const landed = shot.arcProgress >= 1;
       const hitTarget = findHotPotatoFlightHit({
-        bombPx: bomb.px,
-        bombPy: bomb.py,
+        bombPx: shot.px,
+        bombPy: shot.py,
         ownerId: hp.ownerId,
         players: this.players,
         landingTile: landed
-          ? { gx: bomb.targetGx ?? bomb.gx, gy: bomb.targetGy ?? bomb.gy }
+          ? { gx: shot.targetGx ?? shot.gx, gy: shot.targetGy ?? shot.gy }
           : null,
       });
 
-      if (hitTarget) {
+      if (
+        hitTarget &&
         applyHotPotatoTransfer({
           state: hp,
           previousOwner: owner,
           newOwner: hitTarget,
-        });
-        bomb.ownerPlayerId = hp.ownerId;
-        bomb.state = 'CARRIED';
-        bomb.px = hitTarget.x + hitTarget.width / 2;
-        bomb.py = hitTarget.y + hitTarget.height / 2;
-        bomb.gx = Math.floor(bomb.px / TILE_SIZE);
-        bomb.gy = Math.floor(bomb.py / TILE_SIZE);
+          allPlayers: this.players,
+        })
+      ) {
+        // Clear ALL in-flight shots from the previous carrier so no stray bomb can double-transfer
+        this.bombs = this.bombs.filter((b) => !b.isHotPotato || b.id === hp.bombId);
+        resetHotPotatoBombForCarriedState(carriedBomb, hitTarget, hp.fuseMs, hp.fuseTotalMs);
+        carriedBomb.range = blastRange;
         hitTarget.hitFlashMs = 180;
         hitTarget.squashX = 1.24;
         hitTarget.squashY = 0.78;
-        this.playWorldSfx('hurt', bomb.px, bomb.py, 0);
-        this.addWorldShake(0.28, bomb.px, bomb.py, 0, 1, true);
-        this.emitWorldRingPx(bomb.px, bomb.py, '#fb923c', 48, 0.34, 0);
-        this.emitWorldBurstPx(bomb.px, bomb.py, '#fde047', 16, 1.0, 0);
+        hitTarget.actionAnim = createPlayerActionAnim('grab', hitTarget.dir);
+        this.playWorldSfx('hurt', carriedBomb.px, carriedBomb.py, 0);
+        this.addWorldShake(0.28, carriedBomb.px, carriedBomb.py, 0, 1, true);
+        this.emitWorldRingPx(carriedBomb.px, carriedBomb.py, '#fb923c', 48, 0.34, 0);
+        this.emitWorldBurstPx(carriedBomb.px, carriedBomb.py, '#fde047', 16, 1.0, 0);
         this.spawnFloater(
           `¡PASADA A ${hitTarget.name.toUpperCase()}!`,
-          bomb.px,
+          carriedBomb.px,
           hitTarget.y - 14,
           '#fde047',
           0
         );
         this.emitHud(true);
-      } else if (landed) {
-        const landGx = bomb.targetGx ?? Math.floor(bomb.px / TILE_SIZE);
-        const landGy = bomb.targetGy ?? Math.floor(bomb.py / TILE_SIZE);
-        // Also allow transfer to any alive rival caught inside the landing explosion cross range!
+        transferred = true;
+        break;
+      }
+
+      if (landed) {
+        const landGx = shot.targetGx ?? Math.floor(shot.px / TILE_SIZE);
+        const landGy = shot.targetGy ?? Math.floor(shot.py / TILE_SIZE);
+        const landPx = (landGx + 0.5) * TILE_SIZE;
+        const landPy = (landGy + 0.5) * TILE_SIZE;
+        const splashCells = computeHotPotatoBlastCells(this.tiles, landGx, landGy, blastRange);
         const splashHit = findHotPotatoBlastRangeHit({
           tiles: this.tiles,
           originGx: landGx,
           originGy: landGy,
           ownerId: hp.ownerId,
           players: this.players,
-          range: HOT_POTATO_BLAST_RANGE_TILES,
+          range: blastRange,
         });
-        if (splashHit) {
-          const hitTarget = splashHit.target;
-          const landPx = (landGx + 0.5) * TILE_SIZE;
-          const landPy = (landGy + 0.5) * TILE_SIZE;
-          const pulseExp: ExplosionEntity = {
-            id: `hp_pulse_${this.nextIdCounter++}`,
-            owner: 'player',
-            ownerPlayerId: hp.ownerId,
-            variant: 'classic',
-            floorLevel: 0,
-            originPx: landPx,
-            originPy: landPy,
-            damage: 0,
-            cells: splashHit.cells,
-            timerMs: 280,
-            durationMs: 280,
-            hitTargetIds: new Set(this.players.map((pl) => pl.id ?? '')),
-          };
-          this.explosions.push(pulseExp);
+
+        const pulseExp: ExplosionEntity = {
+          id: `hp_pulse_${this.nextIdCounter++}`,
+          owner: 'player',
+          ownerPlayerId: hp.ownerId,
+          variant: 'classic',
+          floorLevel: 0,
+          originPx: landPx,
+          originPy: landPy,
+          damage: 0,
+          cells: splashHit ? splashHit.cells : splashCells,
+          timerMs: splashHit ? 280 : 190,
+          durationMs: splashHit ? 280 : 190,
+          hitTargetIds: new Set(this.players.map((pl) => `player:${pl.id ?? 'p1'}`)),
+        };
+        this.explosions.push(pulseExp);
+
+        if (
+          splashHit &&
           applyHotPotatoTransfer({
             state: hp,
             previousOwner: owner,
-            newOwner: hitTarget,
-          });
-          bomb.ownerPlayerId = hp.ownerId;
-          bomb.state = 'CARRIED';
-          bomb.bounceTimerMs = 0;
-          bomb.px = hitTarget.x + hitTarget.width / 2;
-          bomb.py = hitTarget.y + hitTarget.height / 2;
-          bomb.gx = Math.floor(bomb.px / TILE_SIZE);
-          bomb.gy = Math.floor(bomb.py / TILE_SIZE);
-          hitTarget.hitFlashMs = 180;
-          hitTarget.squashX = 1.24;
-          hitTarget.squashY = 0.78;
-          this.playWorldSfx('hurt', bomb.px, bomb.py, 0);
+            newOwner: splashHit.target,
+            allPlayers: this.players,
+          })
+        ) {
+          const splashTarget = splashHit.target;
+          this.bombs = this.bombs.filter((b) => !b.isHotPotato || b.id === hp.bombId);
+          resetHotPotatoBombForCarriedState(carriedBomb, splashTarget, hp.fuseMs, hp.fuseTotalMs);
+          carriedBomb.range = blastRange;
+          splashTarget.hitFlashMs = 180;
+          splashTarget.squashX = 1.24;
+          splashTarget.squashY = 0.78;
+          splashTarget.actionAnim = createPlayerActionAnim('grab', splashTarget.dir);
+          this.playWorldSfx('hurt', carriedBomb.px, carriedBomb.py, 0);
           this.addWorldShake(0.32, landPx, landPy, 0, 1, true);
           this.emitWorldRingPx(landPx, landPy, '#fb923c', 64, 0.34, 0);
-          this.emitWorldBurstPx(bomb.px, bomb.py, '#fde047', 14, 1.0, 0);
+          this.emitWorldBurstPx(carriedBomb.px, carriedBomb.py, '#fde047', 14, 1.0, 0);
           this.spawnFloater(
-            `¡ONDA -> ${hitTarget.name.toUpperCase()}!`,
-            bomb.px,
-            hitTarget.y - 14,
+            `¡ONDA -> ${splashTarget.name.toUpperCase()}!`,
+            carriedBomb.px,
+            splashTarget.y - 14,
             '#fde047',
             0
           );
           this.emitHud(true);
+          transferred = true;
+          break;
         } else {
-          // Missed throw completely: potato stays on empty tile and OWNERSHIP DOES NOT CHANGE!
-          hp.bombStatus = 'dropped';
-          hp.droppedGx = landGx;
-          hp.droppedGy = landGy;
-          hp.droppedPx = (landGx + 0.5) * TILE_SIZE;
-          hp.droppedPy = (landGy + 0.5) * TILE_SIZE;
+          // Missed shot dissolves on impact — zero ground drop, owner keeps throwing infinitely!
+          this.bombs.splice(i, 1);
           hp.totalMisses += 1;
-          if (owner) {
-            owner.hotPotatoMisses = (owner.hotPotatoMisses ?? 0) + 1;
-          }
-          bomb.state = 'IDLE';
-          bomb.gx = landGx;
-          bomb.gy = landGy;
-          bomb.px = hp.droppedPx;
-          bomb.py = hp.droppedPy;
-          bomb.bounceTimerMs = 280;
-          bomb.bounceDurationMs = 280;
-          this.playWorldSfx('click', bomb.px, bomb.py, 0);
-          this.emitWorldRingPx(bomb.px, bomb.py, '#f97316', 38, 0.28, 0);
-          this.emitWorldBurstPx(bomb.px, bomb.py + 6, '#fdba74', 6, 0.55, 0);
-          this.spawnFloater('¡FALLÓ! AGÁRRALA', bomb.px, bomb.py - 18, '#fb923c', 0);
-          this.emitHud(true);
+          owner.hotPotatoMisses = (owner.hotPotatoMisses ?? 0) + 1;
+          this.playWorldSfx('click', landPx, landPy, 0);
+          this.emitWorldRingPx(landPx, landPy, '#f97316', 34, 0.22, 0);
+          this.emitWorldBurstPx(landPx, landPy, '#fdba74', 5, 0.45, 0);
         }
-      }
-    } else if (hp.bombStatus === 'dropped') {
-      bomb.state = 'IDLE';
-      bomb.px = hp.droppedPx;
-      bomb.py = hp.droppedPy;
-      if (bomb.bounceTimerMs && bomb.bounceTimerMs > 0) {
-        bomb.bounceTimerMs = Math.max(0, bomb.bounceTimerMs - dtMs);
-      }
-      // Only the current owner (thrower who missed) can recover the dropped potato!
-      if (owner && canRecoverDroppedHotPotato({ state: hp, player: owner })) {
-        this.recoverDroppedHotPotato(owner, bomb);
       }
     }
 
-    // Check fuse detonation
-    if (hp.fuseMs <= 0) {
-      this.detonateHotPotato(bomb);
+    // Check fuse detonation (never detonate on the exact frame ownership transferred with a fresh fuse)
+    if (!transferred && hp.fuseMs <= 0) {
+      this.detonateHotPotato(carriedBomb);
     }
   }
 
@@ -14626,14 +14706,15 @@ export class GameSimulation {
     const blastGy = Math.floor(blastPy / TILE_SIZE);
 
     this.bombs = this.bombs.filter((b) => !b.isHotPotato);
-    if (owner) owner.carryingBombId = null;
+    for (const pl of this.players) {
+      pl.carryingBombId = null;
+    }
 
-    // Dramatic visual explosion centered on the potato matching its exact blast cross range
     const expCells: ExplosionCell[] = computeHotPotatoBlastCells(
       this.tiles,
       blastGx,
       blastGy,
-      HOT_POTATO_BLAST_RANGE_TILES
+      hp.blastRange ?? this.hotPotatoConfig.blastRange ?? HOT_POTATO_BLAST_RANGE_TILES
     );
     const exp: ExplosionEntity = {
       id: `hp_exp_${this.nextIdCounter++}`,
@@ -14647,7 +14728,7 @@ export class GameSimulation {
       cells: expCells,
       timerMs: 520,
       durationMs: 520,
-      hitTargetIds: new Set(this.players.map((pl) => pl.id ?? '')),
+      hitTargetIds: new Set(this.players.map((pl) => `player:${pl.id ?? 'p1'}`)),
     };
     this.explosions.push(exp);
     this.afterglows.push({
@@ -14736,16 +14817,26 @@ export class GameSimulation {
       this.updateBomberMovement(bot, null, null, dtMs, dtSec);
       return;
     }
-    const bomb = this.bombs.find((b) => b.isHotPotato && b.id === hp.bombId);
-    const flyingBombPx =
-      hp.bombStatus === 'thrown' && bomb
-        ? {
-            px: bomb.px,
-            py: bomb.py,
-            targetGx: bomb.targetGx ?? bomb.gx,
-            targetGy: bomb.targetGy ?? bomb.gy,
-          }
-        : null;
+    const botCx = bot.x + bot.width / 2;
+    const botCy = bot.y + bot.height / 2;
+    let nearestShot: BombEntity | null = null;
+    let nearestDist = Number.POSITIVE_INFINITY;
+    for (const b of this.bombs) {
+      if (!b.isHotPotato || b.id === hp.bombId || b.state !== 'THROWN') continue;
+      const d = Math.hypot(b.px - botCx, b.py - botCy);
+      if (d < nearestDist) {
+        nearestDist = d;
+        nearestShot = b;
+      }
+    }
+    const flyingBombPx = nearestShot
+      ? {
+          px: nearestShot.px,
+          py: nearestShot.py,
+          targetGx: nearestShot.targetGx ?? nearestShot.gx,
+          targetGy: nearestShot.targetGy ?? nearestShot.gy,
+        }
+      : null;
 
     const decision = decideHotPotatoBotAction({
       bot,
@@ -16645,6 +16736,8 @@ export class GameSimulation {
                 totalPlayers: this.players.length,
                 lastBlastOwnerName: hp.lastBlastOwnerName,
                 lastBlastEliminated: hp.lastBlastEliminated,
+                blastRange: hp.blastRange,
+                mapLabel: getHotPotatoMapDef(hp.mapId).label,
               };
             })()
           : null,

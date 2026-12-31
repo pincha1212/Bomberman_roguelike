@@ -1,4 +1,4 @@
-import { Direction, MatchStanding, PlayerState, TILE_SIZE, TileType } from './types';
+import { BombEntity, Direction, MatchStanding, PlayerState, TILE_SIZE, TileType } from './types';
 
 const DIR_VECTOR: Record<Direction, { dx: number; dy: number }> = {
   up: { dx: 0, dy: -1 },
@@ -9,18 +9,133 @@ const DIR_VECTOR: Record<Direction, { dx: number; dy: number }> = {
 
 export const HOT_POTATO_MAP_WIDTH = 19;
 export const HOT_POTATO_MAP_HEIGHT = 15;
-export const HOT_POTATO_STARTING_LIVES = 2;
+export const HOT_POTATO_STARTING_LIVES = 1;
 export const HOT_POTATO_THROW_TILES = 4;
 export const HOT_POTATO_BLAST_RANGE_TILES = 2;
+export const HOT_POTATO_DEFAULT_FUSE_SEC = 22;
 export const HOT_POTATO_HIT_RADIUS_PX = 28;
 export const HOT_POTATO_RECOVER_RADIUS_PX = 30;
-export const HOT_POTATO_LOCKOUT_MS = 200;
+export const HOT_POTATO_LOCKOUT_MS = 240;
 export const HOT_POTATO_RECOVER_COOLDOWN_MS = 220;
 export const HOT_POTATO_ROUND_BREAK_MS = 1750;
 export const HOT_POTATO_BASE_SPEED = 2.95;
 export const HOT_POTATO_CARRIER_SPEED = 3.22;
 
-const HOT_POTATO_FUSE_SCHEDULE_MS = [14000, 12500, 11000, 9800];
+export const HOT_POTATO_LIVES_OPTIONS = [1] as const;
+export const HOT_POTATO_FUSE_OPTIONS = [12, 16, 22, 26, 30] as const;
+export const HOT_POTATO_BLAST_RANGE_OPTIONS = [1, 2, 3, 4] as const;
+
+export type HotPotatoConcreteMapId =
+  | 'classic'
+  | 'courtyard'
+  | 'crossroads'
+  | 'fortress'
+  | 'chambers';
+export type HotPotatoMapId = 'auto' | HotPotatoConcreteMapId;
+
+export interface HotPotatoMapOption {
+  id: HotPotatoMapId;
+  label: string;
+  desc: string;
+}
+
+export const HOT_POTATO_CONCRETE_MAPS: readonly HotPotatoConcreteMapId[] = [
+  'classic',
+  'courtyard',
+  'crossroads',
+  'fortress',
+  'chambers',
+] as const;
+
+export const HOT_POTATO_MAP_OPTIONS: readonly HotPotatoMapOption[] = [
+  { id: 'auto', label: 'Auto', desc: 'Alterna automáticamente entre los 5 mapas de arena.' },
+  { id: 'classic', label: 'Clásico', desc: 'Cuadrícula tradicional de pilares alternados y pasillos de 1 casilla.' },
+  { id: 'courtyard', label: 'Patio', desc: 'Centro abierto rodeado de pilares para persecuciones rápidas y cruces largos.' },
+  { id: 'crossroads', label: 'Cruces', desc: 'Avenidas centrales amplias con muros de cobertura en las cuatro esquinas internas.' },
+  { id: 'fortress', label: 'Fortaleza', desc: 'Anillo interior de piedra con cuatro accesos cardinales y pasillos externos.' },
+  { id: 'chambers', label: 'Cámaras', desc: 'Tres salas conectadas por pasos estrechos ideales para acorralar rivales.' },
+] as const;
+
+export interface HotPotatoConfig {
+  lives: number;
+  fuseSec: number;
+  blastRange: number;
+  mapId: HotPotatoMapId;
+}
+
+export const DEFAULT_HOT_POTATO_CONFIG: HotPotatoConfig = {
+  lives: HOT_POTATO_STARTING_LIVES,
+  fuseSec: HOT_POTATO_DEFAULT_FUSE_SEC,
+  blastRange: HOT_POTATO_BLAST_RANGE_TILES,
+  mapId: 'auto',
+};
+
+const STORAGE_HOT_POTATO_CONFIG = 'bomberman_hot_potato_config_v3';
+
+export function normalizeHotPotatoConfig(
+  raw?: Partial<HotPotatoConfig> | null
+): HotPotatoConfig {
+  const rawFuse = Number(raw?.fuseSec);
+  const rawRange = Number(raw?.blastRange);
+  const rawMap = raw?.mapId;
+  const validMap =
+    rawMap && HOT_POTATO_MAP_OPTIONS.some((opt) => opt.id === rawMap)
+      ? rawMap
+      : DEFAULT_HOT_POTATO_CONFIG.mapId;
+
+  return {
+    lives: HOT_POTATO_STARTING_LIVES,
+    fuseSec: Number.isFinite(rawFuse)
+      ? Math.max(5, Math.min(30, Math.round(rawFuse)))
+      : DEFAULT_HOT_POTATO_CONFIG.fuseSec,
+    blastRange: Number.isFinite(rawRange)
+      ? Math.max(1, Math.min(5, Math.round(rawRange)))
+      : DEFAULT_HOT_POTATO_CONFIG.blastRange,
+    mapId: validMap,
+  };
+}
+
+export function loadSavedHotPotatoConfig(): HotPotatoConfig {
+  try {
+    const raw = localStorage.getItem(STORAGE_HOT_POTATO_CONFIG);
+    if (!raw) return { ...DEFAULT_HOT_POTATO_CONFIG };
+    const parsed = JSON.parse(raw) as Partial<HotPotatoConfig>;
+    return normalizeHotPotatoConfig(parsed);
+  } catch {
+    return { ...DEFAULT_HOT_POTATO_CONFIG };
+  }
+}
+
+export function saveHotPotatoConfig(cfg: HotPotatoConfig): void {
+  try {
+    const normalized = normalizeHotPotatoConfig(cfg);
+    localStorage.setItem(STORAGE_HOT_POTATO_CONFIG, JSON.stringify(normalized));
+  } catch {
+    // Ignore storage quota/privacy errors gracefully
+  }
+}
+
+export function getHotPotatoMapDef(mapId: HotPotatoMapId): HotPotatoMapOption {
+  return HOT_POTATO_MAP_OPTIONS.find((m) => m.id === mapId) ?? HOT_POTATO_MAP_OPTIONS[0];
+}
+
+function hashSeed(seed: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h >>> 0);
+}
+
+export function resolveHotPotatoMapId(
+  mapId: HotPotatoMapId,
+  seed: string
+): HotPotatoConcreteMapId {
+  if (mapId !== 'auto') return mapId;
+  const idx = hashSeed(seed || 'hotpotato') % HOT_POTATO_CONCRETE_MAPS.length;
+  return HOT_POTATO_CONCRETE_MAPS[idx] ?? 'classic';
+}
 
 export type HotPotatoPhase = 'playing' | 'round_break' | 'gameover';
 export type HotPotatoBombStatus = 'carried' | 'thrown' | 'dropped';
@@ -34,6 +149,8 @@ export interface HotPotatoMatchState {
   lastThrowerId: string | null;
   fuseMs: number;
   fuseTotalMs: number;
+  blastRange: number;
+  mapId: HotPotatoConcreteMapId;
   throwLockoutMs: number;
   recoverCooldownMs: number;
   bombId: string | null;
@@ -54,18 +171,33 @@ export interface HotPotatoArenaData {
   height: number;
   tiles: TileType[][];
   spawnPoints: Array<{ x: number; y: number }>;
+  mapId: HotPotatoConcreteMapId;
 }
 
-export function getHotPotatoRoundFuseMs(round: number): number {
-  const idx = Math.max(0, Math.min(HOT_POTATO_FUSE_SCHEDULE_MS.length - 1, round - 1));
-  return HOT_POTATO_FUSE_SCHEDULE_MS[idx];
+/**
+ * Returns the constant round fuse in milliseconds from the configured duration.
+ * Rounds NEVER shrink the fuse so difficulty stays fair and predictable.
+ */
+export function getHotPotatoRoundFuseMs(
+  _round: number,
+  fuseSec: number = HOT_POTATO_DEFAULT_FUSE_SEC
+): number {
+  const safeSec = Number.isFinite(fuseSec)
+    ? Math.max(5, Math.min(30, Math.round(fuseSec)))
+    : HOT_POTATO_DEFAULT_FUSE_SEC;
+  return safeSec * 1000;
 }
 
 export function createInitialHotPotatoState(
   firstOwnerId: string,
-  round = 1
+  round = 1,
+  config?: Partial<HotPotatoConfig> & { resolvedMapId?: HotPotatoConcreteMapId }
 ): HotPotatoMatchState {
-  const fuseTotalMs = getHotPotatoRoundFuseMs(round);
+  const normalized = normalizeHotPotatoConfig(config);
+  const fuseTotalMs = getHotPotatoRoundFuseMs(round, normalized.fuseSec);
+  const concreteMap =
+    config?.resolvedMapId ??
+    (normalized.mapId === 'auto' ? 'classic' : normalized.mapId);
   return {
     round,
     phase: 'playing',
@@ -75,6 +207,8 @@ export function createInitialHotPotatoState(
     lastThrowerId: null,
     fuseMs: fuseTotalMs,
     fuseTotalMs,
+    blastRange: normalized.blastRange,
+    mapId: concreteMap,
     throwLockoutMs: HOT_POTATO_LOCKOUT_MS,
     recoverCooldownMs: 0,
     bombId: null,
@@ -92,24 +226,169 @@ export function createInitialHotPotatoState(
 }
 
 /**
- * Builds a classic Bomberman 19x15 arena with the full alternating stone pillar
- * checkerboard (`x % 2 === 0 && y % 2 === 0`), crisp 1-tile-wide throw corridors,
- * balanced wall-to-floor proportions, and zero destructible blocks.
+ * Ensures a Hot Potato bomb cleanly sheds any stale flight/bounce/conveyor state
+ * when assigned to a carrier (new round, transfer, or self-recovery).
  */
-export function buildHotPotatoArena(_seed: string): HotPotatoArenaData {
+export function resetHotPotatoBombForCarriedState(
+  bomb: BombEntity,
+  owner: PlayerState,
+  fuseMs: number,
+  fuseTotalMs: number
+): void {
+  const ownerId = owner.id ?? 'p1';
+  const px = owner.x + owner.width / 2;
+  const py = owner.y + owner.height / 2;
+  bomb.owner = 'player';
+  bomb.ownerPlayerId = ownerId;
+  bomb.ownerTeam = 'none';
+  bomb.state = 'CARRIED';
+  bomb.px = px;
+  bomb.py = py;
+  bomb.gx = Math.floor(px / TILE_SIZE);
+  bomb.gy = Math.floor(py / TILE_SIZE);
+  bomb.vx = 0;
+  bomb.vy = 0;
+  bomb.timerMs = fuseMs;
+  bomb.fuseTotalMs = fuseTotalMs;
+  bomb.passThroughOwners = [];
+  bomb.startPx = undefined;
+  bomb.startPy = undefined;
+  bomb.targetGx = undefined;
+  bomb.targetGy = undefined;
+  bomb.throwDir = undefined;
+  bomb.arcProgress = undefined;
+  bomb.arcDurationMs = undefined;
+  bomb.maxArcHeight = undefined;
+  bomb.bounceTimerMs = 0;
+  bomb.bounceDurationMs = undefined;
+  bomb.conveyorCarryDir = null;
+}
+
+/**
+ * Builds one of 5 classic Bomberman-proportioned 19x15 obstacle arenas
+ * with zero destructible blocks and 4 guaranteed open, fully connected corner spawns.
+ */
+export function buildHotPotatoArena(
+  seed: string,
+  mapId: HotPotatoMapId = 'classic'
+): HotPotatoArenaData {
   const width = HOT_POTATO_MAP_WIDTH;
   const height = HOT_POTATO_MAP_HEIGHT;
+  const resolvedMap = resolveHotPotatoMapId(mapId, seed);
   const tiles: TileType[][] = Array.from({ length: height }, (_, y) =>
-    Array.from({ length: width }, (_, x) => {
-      if (x === 0 || y === 0 || x === width - 1 || y === height - 1) {
-        return TileType.WALL;
-      }
-      if (x % 2 === 0 && y % 2 === 0) {
-        return TileType.WALL;
-      }
-      return TileType.EMPTY;
-    })
+    Array.from({ length: width }, (_, x) =>
+      x === 0 || y === 0 || x === width - 1 || y === height - 1
+        ? TileType.WALL
+        : TileType.EMPTY
+    )
   );
+
+  const setWall = (x: number, y: number) => {
+    if (x > 0 && y > 0 && x < width - 1 && y < height - 1) {
+      tiles[y][x] = TileType.WALL;
+    }
+  };
+
+  if (resolvedMap === 'classic') {
+    for (let y = 2; y < height - 1; y += 2) {
+      for (let x = 2; x < width - 1; x += 2) {
+        setWall(x, y);
+      }
+    }
+  } else if (resolvedMap === 'courtyard') {
+    // Classic perimeter pillars opening into a wider central dodge courtyard
+    for (let y = 2; y < height - 1; y += 2) {
+      for (let x = 2; x < width - 1; x += 2) {
+        const inCenter = x >= 6 && x <= 12 && y >= 4 && y <= 10;
+        if (!inCenter) setWall(x, y);
+      }
+    }
+    // Four symmetrical inner bumper pillars around the courtyard corners
+    setWall(7, 5);
+    setWall(11, 5);
+    setWall(7, 9);
+    setWall(11, 9);
+  } else if (resolvedMap === 'crossroads') {
+    // Four classic pillar quadrants split by crisp horizontal & vertical avenues
+    for (let y = 2; y < height - 1; y += 2) {
+      for (let x = 2; x < width - 1; x += 2) {
+        if (x === 8 || x === 10 || y === 6 || y === 8) continue;
+        setWall(x, y);
+      }
+    }
+    // L-shaped central cover corners framing the crossroads hub
+    for (const [cx, cy] of [
+      [7, 5],
+      [11, 5],
+      [7, 9],
+      [11, 9],
+    ] as const) {
+      setWall(cx, cy);
+    }
+    setWall(6, 5);
+    setWall(12, 5);
+    setWall(6, 9);
+    setWall(12, 9);
+    setWall(9, 7);
+  } else if (resolvedMap === 'fortress') {
+    // Outer pillar ring for spawn safety
+    for (let x = 2; x <= width - 3; x += 2) {
+      setWall(x, 2);
+      setWall(x, height - 3);
+    }
+    for (let y = 4; y <= height - 5; y += 2) {
+      setWall(2, y);
+      setWall(width - 3, y);
+    }
+    // Inner fortress walls with 4 cardinal gates (north/south/east/west)
+    for (let x = 5; x <= 13; x++) {
+      if (x === 9) continue;
+      setWall(x, 4);
+      setWall(x, 10);
+    }
+    for (let y = 5; y <= 9; y++) {
+      if (y === 7) continue;
+      setWall(5, y);
+      setWall(13, y);
+    }
+    // Twin interior cover pillars inside the fortress
+    setWall(7, 7);
+    setWall(11, 7);
+  } else if (resolvedMap === 'chambers') {
+    // Two vertical chamber dividers with staggered top/mid/bottom doorways
+    for (let y = 2; y <= height - 3; y++) {
+      if (y === 3 || y === 7 || y === 11) continue;
+      setWall(6, y);
+      setWall(12, y);
+    }
+    // Outer chamber pillars
+    for (const [x, y] of [
+      [2, 2],
+      [4, 2],
+      [2, 6],
+      [4, 6],
+      [2, 8],
+      [4, 8],
+      [2, 12],
+      [4, 12],
+      [14, 2],
+      [16, 2],
+      [14, 6],
+      [16, 6],
+      [14, 8],
+      [16, 8],
+      [14, 12],
+      [16, 12],
+      // Center chamber cover pillars
+      [8, 4],
+      [10, 4],
+      [9, 7],
+      [8, 10],
+      [10, 10],
+    ] as const) {
+      setWall(x, y);
+    }
+  }
 
   const spawnPoints = [
     { x: 1, y: 1 },
@@ -118,12 +397,16 @@ export function buildHotPotatoArena(_seed: string): HotPotatoArenaData {
     { x: width - 2, y: height - 2 },
   ];
 
-  // Guarantee all 4 corner spawns remain open
+  // Guarantee all 4 corner spawns and their immediate exits remain walkable
   for (const sp of spawnPoints) {
     tiles[sp.y][sp.x] = TileType.EMPTY;
+    const dx = sp.x === 1 ? 1 : -1;
+    const dy = sp.y === 1 ? 1 : -1;
+    tiles[sp.y][sp.x + dx] = TileType.EMPTY;
+    tiles[sp.y + dy][sp.x] = TileType.EMPTY;
   }
 
-  return { width, height, tiles, spawnPoints };
+  return { width, height, tiles, spawnPoints, mapId: resolvedMap };
 }
 
 export interface HotPotatoThrowTrajectory {
@@ -170,7 +453,7 @@ export function computeHotPotatoThrowTrajectory(
 /**
  * Finds whether the flying Hot Potato directly strikes an alive rival.
  * Self-hits and dead/invulnerable targets are ignored.
- * No contact transfer happens outside of direct flight hits.
+ * No contact transfer happens outside of direct flight hits or landing blast range.
  */
 export function findHotPotatoFlightHit(params: {
   bombPx: number;
@@ -220,17 +503,18 @@ export function computeHotPotatoBlastCells(
   originGy: number,
   range = HOT_POTATO_BLAST_RANGE_TILES
 ): Array<{ gx: number; gy: number; isCenter: boolean; dir?: Direction; isTip?: boolean }> {
+  const safeRange = Math.max(0, Math.round(range));
   const cells: Array<{ gx: number; gy: number; isCenter: boolean; dir?: Direction; isTip?: boolean }> = [
     { gx: originGx, gy: originGy, isCenter: true },
   ];
   for (const dir of ['up', 'down', 'left', 'right'] as Direction[]) {
     const v = DIR_VECTOR[dir];
-    for (let step = 1; step <= range; step++) {
+    for (let step = 1; step <= safeRange; step++) {
       const tx = originGx + v.dx * step;
       const ty = originGy + v.dy * step;
       if (tiles[ty]?.[tx] !== TileType.EMPTY) break;
       const nextWalkable =
-        step < range && tiles[ty + v.dy]?.[tx + v.dx] === TileType.EMPTY;
+        step < safeRange && tiles[ty + v.dy]?.[tx + v.dx] === TileType.EMPTY;
       cells.push({
         gx: tx,
         gy: ty,
@@ -326,25 +610,56 @@ export function canRecoverDroppedHotPotato(params: {
   return false;
 }
 
+/**
+ * Transfers the Hot Potato cleanly to a valid new carrier:
+ * - Guards against dead/downed/invalid/same-owner handoffs
+ * - Clears `carryingBombId` on all other players so no phantom carrier remains
+ * - Keeps `state.fuseMs` ticking continuously (only resets on a new round so every round ends)
+ * - Strips active dash/ability energy from the new carrier; runners keep dash to escape
+ * - Returns `true` when transfer succeeded, `false` if rejected safely
+ */
 export function applyHotPotatoTransfer(params: {
   state: HotPotatoMatchState;
   previousOwner: PlayerState | undefined;
   newOwner: PlayerState;
-}): void {
-  const { state, previousOwner, newOwner } = params;
+  allPlayers?: PlayerState[];
+}): boolean {
+  const { state, previousOwner, newOwner, allPlayers } = params;
+  if (!newOwner.id || newOwner.isDead || newOwner.isDowned) return false;
+  if (newOwner.id === state.ownerId) return false;
+
   const prevId = state.ownerId;
-  state.lastThrowerId = prevId;
-  state.ownerId = newOwner.id ?? 'p1';
-  state.bombStatus = 'carried';
-  state.throwLockoutMs = HOT_POTATO_LOCKOUT_MS;
-  state.recoverCooldownMs = 0;
-  state.totalPasses += 1;
+  if (allPlayers) {
+    for (const pl of allPlayers) {
+      if (pl.id !== newOwner.id) {
+        pl.carryingBombId = null;
+      }
+    }
+  }
   if (previousOwner && previousOwner.id !== newOwner.id) {
     previousOwner.hotPotatoPasses = (previousOwner.hotPotatoPasses ?? 0) + 1;
     previousOwner.score = (previousOwner.score ?? 0) + 100;
     previousOwner.carryingBombId = null;
+    previousOwner.dashEnergy = previousOwner.maxDashEnergy;
   }
+
+  const newPx = newOwner.x + newOwner.width / 2;
+  const newPy = newOwner.y + newOwner.height / 2;
+  state.lastThrowerId = prevId;
+  state.ownerId = newOwner.id;
+  state.bombStatus = 'carried';
+  state.throwLockoutMs = HOT_POTATO_LOCKOUT_MS;
+  state.recoverCooldownMs = 0;
+  state.droppedPx = newPx;
+  state.droppedPy = newPy;
+  state.droppedGx = Math.floor(newPx / TILE_SIZE);
+  state.droppedGy = Math.floor(newPy / TILE_SIZE);
+  state.totalPasses += 1;
   newOwner.carryingBombId = state.bombId;
+  newOwner.isDashing = false;
+  newOwner.dashTimerMs = 0;
+  newOwner.dashEnergy = 0;
+  return true;
 }
 
 export function computeHotPotatoStandings(
@@ -519,6 +834,7 @@ export function decideHotPotatoBotAction(params: {
   const gx = Math.floor(botCx / TILE_SIZE);
   const gy = Math.floor(botCy / TILE_SIZE);
   const botId = bot.id ?? 'bot';
+  const blastRange = state.blastRange ?? HOT_POTATO_BLAST_RANGE_TILES;
 
   const rivals = players.filter(
     (p) => p.id && p.id !== botId && !p.isDead && !p.isDowned
@@ -529,7 +845,7 @@ export function decideHotPotatoBotAction(params: {
 
   const isOwner = state.ownerId === botId;
 
-  // 1. If bot is carrying the potato: line up a direct throw or chase nearest rival
+  // 1. If bot is carrying the potato: line up a direct throw, corner splash throw, or chase nearest rival
   if (isOwner && state.bombStatus === 'carried') {
     if (state.throwLockoutMs <= 0) {
       let bestShotDir: Direction | null = null;
@@ -542,7 +858,6 @@ export function decideHotPotatoBotAction(params: {
         const rgy = Math.floor(rcy / TILE_SIZE);
         const shotDir = hasCardinalClearShot(tiles, gx, gy, rgx, rgy, HOT_POTATO_THROW_TILES);
         if (!shotDir) continue;
-        // Require slight lateral alignment so edge-of-tile throws don't whiff unnecessarily
         const aligned =
           shotDir === 'left' || shotDir === 'right'
             ? Math.abs(rcy - botCy) <= TILE_SIZE * 0.58
@@ -571,7 +886,7 @@ export function decideHotPotatoBotAction(params: {
           originGy: traj.landingGy,
           ownerId: botId,
           players,
-          range: HOT_POTATO_BLAST_RANGE_TILES,
+          range: blastRange,
         });
         if (splashHit) {
           return {
@@ -584,7 +899,6 @@ export function decideHotPotatoBotAction(params: {
       }
     }
 
-    // Chase nearest rival to get a clear cardinal throw line
     const rivalGoals = new Set<string>();
     for (const r of rivals) {
       const rgx = Math.floor((r.x + r.width / 2) / TILE_SIZE);
@@ -592,65 +906,22 @@ export function decideHotPotatoBotAction(params: {
       rivalGoals.add(`${rgx},${rgy}`);
     }
     const chase = findBfsFirstStep(tiles, gx, gy, (tx, ty) => rivalGoals.has(`${tx},${ty}`));
-    const wantDash =
-      bot.dashEnergy >= bot.maxDashEnergy &&
-      chase.dist >= 3 &&
-      chase.dist <= 6 &&
-      state.fuseMs <= 7000;
     return {
       moveDir: chase.firstDir,
       wantThrow: false,
       throwDir: null,
-      wantDash,
+      wantDash: false,
     };
   }
 
-  // 2. If bot owns the dropped potato: urgently recover it!
-  if (isOwner && state.bombStatus === 'dropped') {
-    const rivalBlocks = new Set<string>();
-    for (const r of rivals) {
-      const rgx = Math.floor((r.x + r.width / 2) / TILE_SIZE);
-      const rgy = Math.floor((r.y + r.height / 2) / TILE_SIZE);
-      rivalBlocks.add(`${rgx},${rgy}`);
-    }
-    let recover = findBfsFirstStep(
-      tiles,
-      gx,
-      gy,
-      (tx, ty) => tx === state.droppedGx && ty === state.droppedGy,
-      rivalBlocks
-    );
-    if (!recover.firstDir && (gx !== state.droppedGx || gy !== state.droppedGy)) {
-      // Fallback ignoring rival body-block if blocked (and dash through/around)
-      recover = findBfsFirstStep(
-        tiles,
-        gx,
-        gy,
-        (tx, ty) => tx === state.droppedGx && ty === state.droppedGy
-      );
-    }
-    const wantDash =
-      bot.dashEnergy >= bot.maxDashEnergy &&
-      (recover.dist >= 2 || state.fuseMs <= 4500 || rivalBlocks.size > 0);
-    return {
-      moveDir: recover.firstDir,
-      wantThrow: false,
-      throwDir: null,
-      wantDash,
-    };
-  }
-
-  // 3. If potato is flying toward this bot: dodge laterally!
-  if (state.bombStatus === 'thrown' && flyingBombPx && !isOwner) {
+  // 2. If a thrown potato shot is flying toward this bot: dodge laterally!
+  if (flyingBombPx && !isOwner) {
     const dx = flyingBombPx.targetGx * TILE_SIZE + TILE_SIZE / 2 - flyingBombPx.px;
     const dy = flyingBombPx.targetGy * TILE_SIZE + TILE_SIZE / 2 - flyingBombPx.py;
     const horizontalShot = Math.abs(dx) >= Math.abs(dy);
     const dangerProximity =
       Math.hypot(botCx - flyingBombPx.px, botCy - flyingBombPx.py) <= TILE_SIZE * 3.4 ||
-      Math.hypot(
-        gx - flyingBombPx.targetGx,
-        gy - flyingBombPx.targetGy
-      ) <= 1.5;
+      Math.hypot(gx - flyingBombPx.targetGx, gy - flyingBombPx.targetGy) <= Math.max(1.5, blastRange * 0.85);
 
     if (dangerProximity) {
       const dodgeDirs: Direction[] = horizontalShot ? ['up', 'down'] : ['left', 'right'];
@@ -678,38 +949,8 @@ export function decideHotPotatoBotAction(params: {
     }
   }
 
-  // 4. Non-owner tactical behavior:
-  // If rival dropped the potato and fuse > 1.8s, move to obstruct/herd their recovery corridor!
+  // 3. Evade the current carrier & stay off their 4-tile cardinal throw lines
   const owner = players.find((p) => p.id === state.ownerId && !p.isDead);
-  if (state.bombStatus === 'dropped' && owner && state.fuseMs > 1800) {
-    const ownerGx = Math.floor((owner.x + owner.width / 2) / TILE_SIZE);
-    const ownerGy = Math.floor((owner.y + owner.height / 2) / TILE_SIZE);
-    // Stand in the midpoint tile between owner and dropped potato to body-block recovery
-    const midGx = Math.round((ownerGx + state.droppedGx) / 2);
-    const midGy = Math.round((ownerGy + state.droppedGy) / 2);
-    const goalGx = tiles[midGy]?.[midGx] === TileType.EMPTY ? midGx : state.droppedGx;
-    const goalGy = tiles[midGy]?.[midGx] === TileType.EMPTY ? midGy : state.droppedGy;
-    const distToDrop = Math.abs(gx - state.droppedGx) + Math.abs(gy - state.droppedGy);
-    const ownerDistToDrop = Math.abs(ownerGx - state.droppedGx) + Math.abs(ownerGy - state.droppedGy);
-    if (distToDrop <= ownerDistToDrop + 2) {
-      const intercept = findBfsFirstStep(
-        tiles,
-        gx,
-        gy,
-        (tx, ty) => tx === goalGx && ty === goalGy
-      );
-      if (intercept.firstDir) {
-        return {
-          moveDir: intercept.firstDir,
-          wantThrow: false,
-          throwDir: null,
-          wantDash: false,
-        };
-      }
-    }
-  }
-
-  // 5. Evade the current carrier & stay off their 4-tile cardinal throw lines
   if (owner) {
     const ownerGx = Math.floor((owner.x + owner.width / 2) / TILE_SIZE);
     const ownerGy = Math.floor((owner.y + owner.height / 2) / TILE_SIZE);
@@ -728,7 +969,6 @@ export function decideHotPotatoBotAction(params: {
       const nx = dir ? gx + DIR_VECTOR[dir].dx : gx;
       const ny = dir ? gy + DIR_VECTOR[dir].dy : gy;
       if (tiles[ny]?.[nx] !== TileType.EMPTY) continue;
-      // Avoid walking into another player unnecessarily
       const occupied = rivals.some(
         (r) =>
           Math.floor((r.x + r.width / 2) / TILE_SIZE) === nx &&
@@ -752,7 +992,10 @@ export function decideHotPotatoBotAction(params: {
       moveDir: bestDir,
       wantThrow: false,
       throwDir: null,
-      wantDash: currentlyInLine && bot.dashEnergy >= bot.maxDashEnergy && Math.hypot(gx - ownerGx, gy - ownerGy) <= 3.5,
+      wantDash:
+        currentlyInLine &&
+        bot.dashEnergy >= bot.maxDashEnergy &&
+        Math.hypot(gx - ownerGx, gy - ownerGy) <= 3.5,
     };
   }
 

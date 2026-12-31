@@ -15,6 +15,12 @@ import {
   type ArenaMapSelection,
 } from './game/arenaConfig';
 import { loadSavedMatchRuleset, saveMatchRuleset, type MatchRulesetConfig } from './game/modes';
+import {
+  loadSavedHotPotatoConfig,
+  normalizeHotPotatoConfig,
+  saveHotPotatoConfig,
+  type HotPotatoConfig,
+} from './game/hotPotato';
 
 const ArcadeScoreboardBar = lazy(() =>
   import('./components/PlayingHud').then((m) => ({ default: m.ArcadeScoreboardBar }))
@@ -71,6 +77,7 @@ export const App: React.FC = () => {
     ctfMapId: CtfMapLayoutId;
     ctfTargetCaptures: number;
     escortPlayerTeam: EscortTeamId;
+    hotPotatoConfig: Partial<HotPotatoConfig>;
   }>>({});
   const lastLaunchRef = useRef<
     | { kind: 'adventure'; gameMode: GameModeId; startLevel: number }
@@ -113,6 +120,9 @@ export const App: React.FC = () => {
   const [ctfMapId, setCtfMapId] = useState<CtfMapLayoutId>('auto');
   const [ctfTargetCaptures, setCtfTargetCaptures] = useState<number>(CTF_DEFAULT_TARGET_CAPTURES);
   const [escortPlayerTeam, setEscortPlayerTeam] = useState<EscortTeamId>('alpha');
+  const [hotPotatoConfig, setHotPotatoConfig] = useState<HotPotatoConfig>(() =>
+    loadSavedHotPotatoConfig()
+  );
 
   const [gameSummary, setGameSummary] = useState<GameSummary | null>(null);
   const [lastFinishedPayload, setLastFinishedPayload] = useState<RunSubmissionPayload | null>(null);
@@ -212,6 +222,7 @@ export const App: React.FC = () => {
         ctfMapId: CtfMapLayoutId;
         ctfTargetCaptures: number;
         escortPlayerTeam: EscortTeamId;
+        hotPotatoConfig: Partial<HotPotatoConfig>;
       }>
     ) => {
       if (simRef.current) {
@@ -415,6 +426,7 @@ export const App: React.FC = () => {
       ctfMapId,
       ctfTargetCaptures,
       escortPlayerTeam,
+      hotPotatoConfig,
     });
   };
 
@@ -488,6 +500,15 @@ export const App: React.FC = () => {
           ctfMapId={ctfMapId}
           ctfTargetCaptures={ctfTargetCaptures}
           escortPlayerTeam={escortPlayerTeam}
+          hotPotatoConfig={hotPotatoConfig}
+          onChangeHotPotatoConfig={(patch) => {
+            setHotPotatoConfig((prev) => {
+              const next = normalizeHotPotatoConfig({ ...prev, ...patch });
+              saveHotPotatoConfig(next);
+              applyMatchConfig({ hotPotatoConfig: next });
+              return next;
+            });
+          }}
           onSelectEscortTeam={(team) => {
             setEscortPlayerTeam(team);
             applyMatchConfig({ escortPlayerTeam: team });
@@ -583,6 +604,7 @@ export const App: React.FC = () => {
                 ctfMapId,
                 ctfTargetCaptures,
                 escortPlayerTeam,
+                hotPotatoConfig,
               });
             })();
           }}

@@ -277,11 +277,7 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
                     ? hud.hotPotato.lastBlastOwnerName
                       ? `¡BOOM! ${hud.hotPotato.lastBlastOwnerName.toUpperCase()}`
                       : 'SIGUIENTE RONDA...'
-                    : hud.hotPotato.bombStatus === 'dropped'
-                      ? `CAÍDA · RECUPERA ${hud.hotPotato.ownerName.toUpperCase()}`
-                      : hud.hotPotato.bombStatus === 'thrown'
-                        ? `EN VUELO · DE ${hud.hotPotato.ownerName.toUpperCase()}`
-                        : `PAPA: ${hud.hotPotato.ownerName.toUpperCase()}`}
+                    : `PAPA: ${hud.hotPotato.ownerName.toUpperCase()}${hud.hotPotato.blastRange ? ` · +${hud.hotPotato.blastRange}` : ''}${hud.hotPotato.mapLabel ? ` · ${hud.hotPotato.mapLabel.toUpperCase()}` : ''}`}
                 </span>
               </div>
             </>
@@ -1081,7 +1077,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
               </span>
             </button>
           )}
-          {hud.gameMode !== 'battleroyale' && hud.gameMode !== 'infection' && (
+          {hud.gameMode !== 'battleroyale' && hud.gameMode !== 'infection' && !hud.hotPotato?.localIsOwner && (
             <button
               type="button"
               tabIndex={-1}
@@ -1125,12 +1121,8 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
               }`}
             >
               {hud.hotPotato.localIsCarrying
-                ? '[ESPACIO / Z] LANZAR PAPA'
-                : hud.hotPotato.localMustRecover
-                  ? '¡AGARRA TU PAPA! [ESPACIO] (SOLO VOS PODÉS)'
-                  : hud.hotPotato.bombStatus === 'dropped'
-                    ? `PAPA CAÍDA · BLOQUEÁ A ${hud.hotPotato.ownerName.toUpperCase()}`
-                    : '¡ESQUIVA EL LANZAMIENTO!'}
+                ? '[ESPACIO / Z] LANZAR PAPA · TIROS INFINITOS'
+                : '¡ESQUIVA LOS LANZAMIENTOS Y LA ONDA (+)!' }
             </span>
           )}
           {hud.infection && (

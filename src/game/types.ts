@@ -984,6 +984,8 @@ export interface HotPotatoHudSnapshot {
   totalPlayers: number;
   lastBlastOwnerName: string | null;
   lastBlastEliminated: boolean;
+  blastRange?: number;
+  mapLabel?: string;
 }
 
 export interface InfectionHudSnapshot {

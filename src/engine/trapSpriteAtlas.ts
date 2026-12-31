@@ -861,60 +861,16 @@ function getDestroyedTrapSpriteKey(kind: PressureTrapKind): RealTrapSpriteKey {
  * so traps in cooldown remain unmistakably visible and readable instead of fading out.
  */
 export function drawTrapCooldownBadge2D(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  size: number,
-  timerMs = 0,
-  cooldownMs = 0,
-  animTimeMs = 0,
-  ringColor = '#38bdf8'
+  _ctx: CanvasRenderingContext2D,
+  _cx: number,
+  _cy: number,
+  _size: number,
+  _timerMs = 0,
+  _cooldownMs = 0,
+  _animTimeMs = 0,
+  _ringColor = '#38bdf8'
 ): void {
-  const hasRatio = cooldownMs > 0 && timerMs >= 0;
-  const progress = hasRatio ? Math.max(0, Math.min(1, 1 - timerMs / cooldownMs)) : 0;
-  const pulse = 0.6 + 0.4 * Math.sin(animTimeMs * 0.01);
-
-  ctx.save();
-  // Perimeter recharge arc around the hardware so cooldown status reads at a glance
-  const outerR = size * 0.36;
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.72)';
-  ctx.lineWidth = 2.6;
-  ctx.beginPath();
-  ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
-  ctx.stroke();
-
-  const arcSpan = hasRatio ? Math.max(0.18, progress) * Math.PI * 2 : Math.PI * 1.35;
-  const startAngle = hasRatio ? -Math.PI * 0.5 : (animTimeMs * 0.003) % (Math.PI * 2);
-  ctx.strokeStyle = progress > 0.82 ? '#fde047' : ringColor;
-  ctx.lineWidth = 2.1;
-  ctx.beginPath();
-  ctx.arc(cx, cy, outerR, startAngle, startAngle + arcSpan);
-  ctx.stroke();
-
-  // Top-right mini clock badge
-  const bx = cx + size * 0.27;
-  const by = cy - size * 0.27;
-  const br = 6.2;
-  ctx.fillStyle = '#090f1d';
-  ctx.strokeStyle = progress > 0.82 ? '#fde047' : `rgba(125, 211, 252, ${(0.72 + 0.28 * pulse).toFixed(2)})`;
-  ctx.lineWidth = 1.4;
-  ctx.beginPath();
-  ctx.arc(bx, by, br, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-
-  // Mini clock hands inside badge
-  ctx.strokeStyle = progress > 0.82 ? '#fde047' : '#e2e8f0';
-  ctx.lineWidth = 1.3;
-  ctx.lineCap = 'round';
-  const handAngle = -Math.PI * 0.5 + progress * Math.PI * 2;
-  ctx.beginPath();
-  ctx.moveTo(bx, by);
-  ctx.lineTo(bx, by - 3.3);
-  ctx.moveTo(bx, by);
-  ctx.lineTo(bx + Math.cos(handAngle) * 3.1, by + Math.sin(handAngle) * 3.1);
-  ctx.stroke();
-  ctx.restore();
+  // Intentionally empty: visual trap cooldown timers removed per UX direction.
 }
 
 export function drawRealTrapSprite2D(
@@ -1119,10 +1075,6 @@ export function drawRealTrapSprite2D(
     }
   }
   ctx.restore();
-
-  if (phase === 'cooldown') {
-    drawTrapCooldownBadge2D(ctx, cx, cy, size, opts.timerMs ?? 0, opts.cooldownMs ?? 0, animTimeMs);
-  }
 
   ctx.restore();
   return true;

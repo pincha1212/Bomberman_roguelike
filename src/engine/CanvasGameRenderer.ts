@@ -4164,7 +4164,6 @@ export class CanvasGameRenderer {
     if (hotPotato && phase !== 'title' && hotPotato.phase === 'playing') {
       const ownerPlayer = players.find((pl) => (pl.id ?? 'p1') === hotPotato.ownerId && !pl.isDead) ?? null;
       const fuseRatio = Math.max(0, Math.min(1, hotPotato.fuseMs / Math.max(1, hotPotato.fuseTotalMs)));
-      const fuseSec = Math.max(0, Math.ceil(hotPotato.fuseMs / 1000));
       const isUrgent = fuseRatio < 0.32;
       const accent = isUrgent ? '#ef4444' : '#fb923c';
       const pulse = 0.5 + 0.5 * Math.sin(animTimeMs * (isUrgent ? 0.022 : 0.01));
@@ -4228,75 +4227,20 @@ export class CanvasGameRenderer {
         ctx.restore();
       }
 
-      // Owner grounding ring + circular fuse countdown arc
-      const anchorX =
-        hotPotato.bombStatus === 'dropped'
-          ? hotPotato.droppedPx
-          : ownerPlayer
-            ? ownerPlayer.x + ownerPlayer.width * 0.5
-            : hotPotato.droppedPx;
-      const anchorY =
-        hotPotato.bombStatus === 'dropped'
-          ? hotPotato.droppedPy
-          : ownerPlayer
-            ? ownerPlayer.y + ownerPlayer.height * 0.65
-            : hotPotato.droppedPy;
+      // Flat subtle owner highlight ring (no circular countdown timer arc)
+      const anchorX = ownerPlayer ? ownerPlayer.x + ownerPlayer.width * 0.5 : hotPotato.droppedPx;
+      const anchorY = ownerPlayer ? ownerPlayer.y + ownerPlayer.height * 0.65 : hotPotato.droppedPy;
 
       ctx.save();
-      const ringR = (hotPotato.bombStatus === 'dropped' ? 25 : 23) + pulse * (isUrgent ? 4.5 : 2);
-      ctx.fillStyle = isUrgent ? 'rgba(239, 68, 68, 0.18)' : 'rgba(251, 146, 60, 0.14)';
+      const ringR = 21 + pulse * (isUrgent ? 3.5 : 1.5);
+      ctx.fillStyle = isUrgent ? 'rgba(239, 68, 68, 0.2)' : 'rgba(251, 146, 60, 0.14)';
       ctx.beginPath();
       ctx.arc(anchorX, anchorY, ringR, 0, Math.PI * 2);
       ctx.fill();
 
-      // Background arc track
-      ctx.strokeStyle = 'rgba(15, 23, 42, 0.72)';
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.arc(anchorX, anchorY, ringR, 0, Math.PI * 2);
-      ctx.stroke();
-
-      // Live fuse arc
-      const startAngle = -Math.PI * 0.5;
-      ctx.strokeStyle = accent;
-      ctx.lineWidth = 2.8;
-      ctx.beginPath();
-      ctx.arc(anchorX, anchorY, ringR, startAngle, startAngle + Math.PI * 2 * fuseRatio);
-      ctx.stroke();
-
-      // Recovery tether from owner to dropped potato (reminds everyone who must pick it up)
-      if (hotPotato.bombStatus === 'dropped' && ownerPlayer) {
-        const ox = ownerPlayer.x + ownerPlayer.width * 0.5;
-        const oy = ownerPlayer.y + ownerPlayer.height * 0.6;
-        ctx.strokeStyle = isUrgent ? 'rgba(248, 113, 113, 0.78)' : 'rgba(253, 186, 116, 0.72)';
-        ctx.lineWidth = 2;
-        ctx.setLineDash([7, 5]);
-        ctx.lineDashOffset = -(animTimeMs * 0.04) % 24;
-        ctx.beginPath();
-        ctx.moveTo(ox, oy);
-        ctx.lineTo(anchorX, anchorY);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        // Secondary subtle dashed ring under the responsible owner
-        ctx.strokeStyle = accent;
-        ctx.lineWidth = 2;
-        ctx.setLineDash([5, 4]);
-        ctx.beginPath();
-        ctx.arc(ox, oy, 20, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-      }
-
-      // Crisp world countdown tag (and explicit owner badge when dropped)
-      const labelText =
-        hotPotato.bombStatus === 'dropped'
-          ? `PAPA DE ${hotPotato.ownerName.toUpperCase()} · ${fuseSec}s`
-          : `PAPA · ${fuseSec}s`;
-      const labelY =
-        hotPotato.bombStatus === 'dropped'
-          ? anchorY - 34
-          : anchorY - 56;
+      // Crisp world owner tag
+      const labelText = 'PAPA';
+      const labelY = anchorY - 56;
       ctx.font = '800 10px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
       const tw = ctx.measureText(labelText).width;
       const bw = tw + 12;

@@ -1637,6 +1637,8 @@ export function findBfsToBreakableBlock(params: {
   dangerKeys?: ReadonlySet<string>;
   biasGx?: number;
   biasGy?: number;
+  targetBlockGx?: number;
+  targetBlockGy?: number;
   maxNodes?: number;
   currentDirection?: Direction | null;
   recentTiles?: readonly string[];
@@ -1656,6 +1658,8 @@ export function findBfsToBreakableBlock(params: {
     dangerKeys,
     biasGx,
     biasGy,
+    targetBlockGx,
+    targetBlockGy,
     maxNodes = 260,
     currentDirection = null,
     recentTiles = [],
@@ -1674,7 +1678,16 @@ export function findBfsToBreakableBlock(params: {
   ];
 
   const isNextToBlock = (gx: number, gy: number): boolean =>
-    dirs.some((d) => tiles[gy + d.dy]?.[gx + d.dx] === TileType.BLOCK);
+    dirs.some((d) => {
+      const blockGx = gx + d.dx;
+      const blockGy = gy + d.dy;
+      if (tiles[blockGy]?.[blockGx] !== TileType.BLOCK) return false;
+      return (
+        typeof targetBlockGx !== 'number' ||
+        typeof targetBlockGy !== 'number' ||
+        (blockGx === targetBlockGx && blockGy === targetBlockGy)
+      );
+    });
 
   // Check if standing right next to a destructible block AND we have a safe escape.
   // Never emit `escapeDir` as `nextDir` here: otherwise when bomb placement is on cooldown

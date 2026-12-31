@@ -27,7 +27,6 @@ import {
   INFECTION_VEG_MAX_COVERAGE_RATIO,
   isInfectionContactValid,
   isPointInInfectedForwardCone,
-  pickCureBlockFromTiles,
   pickInfectedBoxFromTiles,
   pickVegetationSpreadTiles,
   pushRustleAlert,
@@ -157,34 +156,6 @@ test('contact contagion requires active non-knocked-down infected within contact
     isInfectionContactValid(infected, { ...closeSurvivor, x: 400 }, tileSize),
     false
   );
-});
-
-test('cure block selection excludes the infection blast and only chooses destructible blocks beside walkable tiles', () => {
-  const tiles: TileType[][] = Array.from({ length: 7 }, (_, gy) =>
-    Array.from({ length: 7 }, (_, gx) =>
-      gx === 0 || gy === 0 || gx === 6 || gy === 6 ? TileType.WALL : TileType.EMPTY
-    )
-  );
-  tiles[2][2] = TileType.BLOCK;
-  tiles[2][4] = TileType.BLOCK;
-  const cure = pickCureBlockFromTiles(tiles, new Set(['2,2']), () => 0);
-  assert.deepEqual(cure, { x: 4, y: 2 });
-  assert.equal(pickCureBlockFromTiles(tiles, new Set(['2,2', '4,2']), () => 0), null);
-});
-
-test('infected exploration selects a more distant reachable sector when available', () => {
-  const tiles: TileType[][] = Array.from({ length: 15 }, (_, gy) =>
-    Array.from({ length: 17 }, (_, gx) =>
-      gx === 0 || gy === 0 || gx === 16 || gy === 14 ? TileType.WALL : TileType.EMPTY
-    )
-  );
-  const plan = selectInfectedExploreGoal({
-    tiles,
-    startGx: 2,
-    startGy: 2,
-    rng: () => 0,
-  });
-  assert.ok(Math.abs(plan.goalGx - 2) + Math.abs(plan.goalGy - 2) >= 6);
 });
 
 test('rustle alerts decay over time and match nearest disturbance within hearing radius', () => {

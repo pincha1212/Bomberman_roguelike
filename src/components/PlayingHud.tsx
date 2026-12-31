@@ -250,6 +250,41 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
                 </span>
               </div>
             </>
+          ) : hud.gameMode === 'hotpotato' && hud.hotPotato ? (
+            <>
+              <div className="flex items-center gap-1.5 font-mono-tabular text-[10.5px] font-bold leading-none whitespace-nowrap">
+                <span className="text-orange-300">RONDA {hud.hotPotato.round}</span>
+                <span className="text-slate-500">·</span>
+                <span className="text-slate-200">
+                  VIVOS {hud.hotPotato.aliveCount}/{hud.hotPotato.totalPlayers}
+                </span>
+                <span className="text-slate-500">·</span>
+                <span className={hud.hotPotato.fusePct <= 32 ? 'text-rose-400 font-extrabold' : 'text-amber-300'}>
+                  {(Math.max(0, hud.hotPotato.fuseMs) / 1000).toFixed(1)}s
+                </span>
+              </div>
+              <div className="w-full max-w-[200px] h-1.5 rounded-full bg-slate-900 border border-slate-700 overflow-hidden mt-1">
+                <div
+                  className={`h-full transition-[width] duration-75 ${
+                    hud.hotPotato.fusePct <= 32 ? 'bg-rose-500' : 'bg-orange-400'
+                  }`}
+                  style={{ width: `${hud.hotPotato.fusePct}%` }}
+                />
+              </div>
+              <div className="flex items-center gap-1.5 font-mono-tabular text-[9px] mt-0.5 leading-none whitespace-nowrap">
+                <span className={hud.hotPotato.localIsOwner ? 'text-orange-300 font-extrabold' : 'text-slate-300'}>
+                  {hud.hotPotato.phase === 'round_break'
+                    ? hud.hotPotato.lastBlastOwnerName
+                      ? `¡BOOM! ${hud.hotPotato.lastBlastOwnerName.toUpperCase()}`
+                      : 'SIGUIENTE RONDA...'
+                    : hud.hotPotato.bombStatus === 'dropped'
+                      ? `CAÍDA · RECUPERA ${hud.hotPotato.ownerName.toUpperCase()}`
+                      : hud.hotPotato.bombStatus === 'thrown'
+                        ? `EN VUELO · DE ${hud.hotPotato.ownerName.toUpperCase()}`
+                        : `PAPA: ${hud.hotPotato.ownerName.toUpperCase()}`}
+                </span>
+              </div>
+            </>
           ) : hud.gameMode === 'ctf4v4' && hud.ctf ? (
             <>
               <div className="flex items-center gap-2 font-mono-tabular text-[11px] font-bold leading-none whitespace-nowrap">
@@ -560,17 +595,20 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
           {hud.matchPlayers.map((mp) => {
             const teamMeta = getTeamDisplayMeta(mp.team);
             const isSelf = mp.id === 'p1';
+            const isHotPotatoOwner = hud.gameMode === 'hotpotato' && hud.hotPotato?.ownerId === mp.id && !mp.eliminated;
             return (
               <div
                 key={mp.id}
                 className={`flex items-center gap-1.5 px-2 py-0.5 rounded border shrink-0 ${
                   mp.eliminated
                     ? 'bg-rose-950/40 border-rose-900/60 opacity-60'
-                    : mp.downed
-                      ? 'bg-amber-950/40 border-amber-500/60 animate-pulse'
-                      : isSelf
-                        ? 'bg-slate-900 border-amber-400/70'
-                        : 'bg-slate-900/80 border-slate-700'
+                    : isHotPotatoOwner
+                      ? 'bg-orange-950/55 border-orange-400 shadow-[0_0_8px_rgba(251,146,60,0.35)]'
+                      : mp.downed
+                        ? 'bg-amber-950/40 border-amber-500/60 animate-pulse'
+                        : isSelf
+                          ? 'bg-slate-900 border-amber-400/70'
+                          : 'bg-slate-900/80 border-slate-700'
                 }`}
               >
                 <CharacterAvatar characterId={mp.characterId} className="w-5 h-5 shrink-0" />
@@ -578,6 +616,11 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
                   {hud.gameMode === 'escort4v4' && hud.escort?.king?.playerId === mp.id ? '♛ ' : ''}
                   {mp.name}
                 </span>
+                {isHotPotatoOwner && (
+                  <span className="text-[9px] font-extrabold px-1 rounded bg-orange-500/25 text-orange-300 border border-orange-400/50">
+                    PAPA
+                  </span>
+                )}
                 {(hud.gameMode === 'teams2v2' || hud.gameMode === 'ctf4v4' || hud.gameMode === 'escort4v4') && (
                   <span className="text-[9px] font-bold px-1 rounded" style={{ color: teamMeta.color, backgroundColor: teamMeta.bg }}>
                     {teamMeta.label}
@@ -1060,17 +1103,36 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
               onTouchPrimary();
             }}
             className="w-16 h-16 rounded-full bg-rose-600/85 border-2 border-rose-200 text-white font-mono-tabular text-[11px] font-extrabold shadow-xl active:scale-95 flex flex-col items-center justify-center"
-            aria-label="Poner bomba"
+            aria-label={hud.gameMode === 'hotpotato' ? 'Lanzar papa caliente' : 'Poner bomba'}
           >
             <BombIcon className="w-6 h-6" />
-            <span className="text-[8px] leading-none mt-0.5">BOMBA</span>
+            <span className="text-[8px] leading-none mt-0.5">{hud.gameMode === 'hotpotato' ? 'LANZAR' : 'BOMBA'}</span>
           </button>
         </div>
       )}
 
-      {/* Compact Active Capabilities, Infection Role/Stealth, CTF Carrier / Class Badge, Minecart Mount & Pet Action Strip */}
-      {!isSpectating && (hud.infection || activeSkills.length > 0 || hud.carryingBomb || hud.ctf || pet || hud.nearbyFreeMount || hud.minecart || hud.onRailForMinecartMount) && (
+      {/* Compact Active Capabilities, Hot Potato Prompt, Infection Role/Stealth, CTF Carrier / Class Badge, Minecart Mount & Pet Action Strip */}
+      {!isSpectating && (hud.hotPotato || hud.infection || activeSkills.length > 0 || hud.carryingBomb || hud.ctf || pet || hud.nearbyFreeMount || hud.minecart || hud.onRailForMinecartMount) && (
         <div className="fixed bottom-14 sm:bottom-3 left-3 z-20 pointer-events-none flex flex-wrap items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#11182c]/92 border border-[#2b3b64] font-mono-tabular text-[10px] font-bold text-sky-300 shadow-lg">
+          {hud.hotPotato && (
+            <span
+              className={`inline-flex items-center gap-2 ${
+                hud.hotPotato.localIsCarrying
+                  ? 'text-orange-300'
+                  : hud.hotPotato.localMustRecover
+                    ? 'text-rose-400'
+                    : 'text-emerald-300'
+              }`}
+            >
+              {hud.hotPotato.localIsCarrying
+                ? '[ESPACIO / Z] LANZAR PAPA'
+                : hud.hotPotato.localMustRecover
+                  ? '¡AGARRA TU PAPA! [ESPACIO] (SOLO VOS PODÉS)'
+                  : hud.hotPotato.bombStatus === 'dropped'
+                    ? `PAPA CAÍDA · BLOQUEÁ A ${hud.hotPotato.ownerName.toUpperCase()}`
+                    : '¡ESQUIVA EL LANZAMIENTO!'}
+            </span>
+          )}
           {hud.infection && (
             <span className="inline-flex items-center gap-2">
               <span className={hud.infection.localIsInfected ? 'text-rose-400' : 'text-lime-300'}>
@@ -1200,7 +1262,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
       )}
 
       {/* Compact Bomb Arsenal Selector & Remote Detonator */}
-      {!isSpectating && hud.gameMode !== 'infection' && (
+      {!isSpectating && hud.gameMode !== 'infection' && hud.gameMode !== 'hotpotato' && (
       <div
         aria-label="Arsenal de bombas"
         className="fixed bottom-3 right-3 z-20 pointer-events-auto flex items-center gap-1.5"

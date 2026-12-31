@@ -391,7 +391,11 @@ export const App: React.FC = () => {
       return;
     }
     const isArenaMode = selectedMode !== 'roguelike' && selectedMode !== 'coop';
-    const isFixedBoardMode = selectedMode === 'ctf4v4' || selectedMode === 'escort4v4' || selectedMode === 'infection';
+    const isFixedBoardMode =
+      selectedMode === 'ctf4v4' ||
+      selectedMode === 'escort4v4' ||
+      selectedMode === 'infection' ||
+      selectedMode === 'hotpotato';
     let savedCustom: CustomMapData | undefined;
     if (isArenaMode && !isFixedBoardMode && arenaSelection.presetId === 'saved_custom') {
       const { getSavedArenaCustomMap } = await import('./game/arenaMaps');
@@ -546,7 +550,11 @@ export const App: React.FC = () => {
             setGameSummary(null);
             setSelectedStartLevel(1);
             void (async () => {
-              const isFixedBoardMode = selectedMode === 'ctf4v4' || selectedMode === 'escort4v4' || selectedMode === 'infection';
+              const isFixedBoardMode =
+                selectedMode === 'ctf4v4' ||
+                selectedMode === 'escort4v4' ||
+                selectedMode === 'infection' ||
+                selectedMode === 'hotpotato';
               let savedCustom: CustomMapData | undefined;
               if (selectedMode !== 'battleroyale' && !isFixedBoardMode && arenaSelection.presetId === 'saved_custom') {
                 const { getSavedArenaCustomMap } = await import('./game/arenaMaps');

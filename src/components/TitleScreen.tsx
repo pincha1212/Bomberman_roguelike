@@ -209,11 +209,14 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   {activeModeDef.tagline}
                 </span>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5" role="radiogroup" aria-label="Modo de juego">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5" role="radiogroup" aria-label="Modo de juego">
                 {GAME_MODE_ORDER.map((modeId, idx) => {
                   const mDef = GAME_MODE_DEFS[modeId];
                   const selected = selectedMode === modeId;
-                  const mobileLastSpan = idx === GAME_MODE_ORDER.length - 1 ? 'col-span-2 sm:col-span-1' : '';
+                  const mobileLastSpan =
+                    GAME_MODE_ORDER.length % 2 === 1 && idx === GAME_MODE_ORDER.length - 1
+                      ? 'col-span-2 sm:col-span-1'
+                      : '';
                   return (
                     <button
                       key={modeId}
@@ -259,6 +262,30 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     <div className="px-2 py-1 rounded-lg bg-[#0b101d] border border-[#243150] text-slate-300">
                       <div className="font-bold text-emerald-300">Arbustos 3s</div>
                       <div>Si te movés en vegetación alertás cada 3s; quieto sos invisible.</div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* PAPA CALIENTE Fixed Pure Rules Note */}
+              {selectedMode === 'hotpotato' && (
+                <div className="pt-1.5 border-t border-[#243150] flex flex-col gap-1" role="note" aria-label="Reglas de Papa Caliente">
+                  <div className="flex items-center justify-between text-[9.5px] font-mono-tabular">
+                    <span className="font-bold uppercase tracking-wider text-orange-300">Reglas puras</span>
+                    <span className="text-slate-300">4 Bombers · 2 vidas · Mecha decreciente</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 text-[9px] leading-tight">
+                    <div className="px-2 py-1 rounded-lg bg-[#0b101d] border border-[#243150] text-slate-300">
+                      <div className="font-bold text-orange-300">Lanzamiento o rango</div>
+                      <div>Se pasa por impacto directo o dentro del rango de explosión (+) al caer.</div>
+                    </div>
+                    <div className="px-2 py-1 rounded-lg bg-[#0b101d] border border-[#243150] text-slate-300">
+                      <div className="font-bold text-rose-300">Agarre exclusivo</div>
+                      <div>Solo el portador puede agarrarla con ESPACIO o al pisarla si cae vacía.</div>
+                    </div>
+                    <div className="px-2 py-1 rounded-lg bg-[#0b101d] border border-[#243150] text-slate-300">
+                      <div className="font-bold text-amber-300">Sin contacto rival</div>
+                      <div>Chocar con otro jugador nunca transfiere la papa caliente.</div>
                     </div>
                   </div>
                 </div>
@@ -423,7 +450,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               {/* Map & Biome Selector across arena modes (FFA, 2v2, Survival); Co-op, Escolta & Infección use bespoke boards */}
               {selectedMode !== 'roguelike' && selectedMode !== 'coop' && selectedMode !== 'escort4v4' && selectedMode !== 'infection' && (
                 <div className="pt-2.5 border-t border-[#243150] flex flex-col gap-1.5" role="group" aria-label="Mapa y bioma">
-                  {selectedMode !== 'ctf4v4' ? (
+                  {selectedMode === 'hotpotato' ? null : selectedMode !== 'ctf4v4' ? (
                     <>
                       <div className="flex items-center justify-between text-[10px]">
                         <span className="font-bold uppercase tracking-wider text-slate-300">
@@ -540,7 +567,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     </>
                   )}
 
-                  {(selectedMode === 'ctf4v4' || arenaSelection.presetId !== 'saved_custom') && (
+                  {(selectedMode === 'ctf4v4' || selectedMode === 'hotpotato' || arenaSelection.presetId !== 'saved_custom') && (
                     <div className="flex flex-col gap-1 pt-0.5">
                       <span className="text-[9.5px] font-bold uppercase tracking-wider text-slate-400">Bioma</span>
                       <div className="grid grid-cols-4 sm:grid-cols-8 gap-1" role="radiogroup" aria-label="Bioma del mapa">
@@ -599,7 +626,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 </div>
               )}
 
-              {selectedMode !== 'ctf4v4' && selectedMode !== 'escort4v4' && selectedMode !== 'infection' ? (
+              {selectedMode !== 'ctf4v4' && selectedMode !== 'escort4v4' && selectedMode !== 'infection' && selectedMode !== 'hotpotato' ? (
               <div className="pt-2.5 border-t border-[#243150] flex flex-col gap-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
@@ -1044,19 +1071,31 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         </div>
 
         {/* Concise Flat Keybind Strip */}
-        <div
-          className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[10px] text-slate-400 pt-1.5 border-t border-[#243150]"
-          aria-label="Controles: WASD, Espacio, Q, R, V, Shift, E, C"
-        >
-          <span><strong className="text-slate-200">WASD</strong> Mover</span>
-          <span><strong className="text-slate-200">ESPACIO</strong> Bomba</span>
-          <span><strong className="text-slate-200">Q</strong> Tipo</span>
-          <span><strong className="text-slate-200">R</strong> Detonar/Frenar</span>
-          <span><strong className="text-slate-200">V</strong> Línea</span>
-          <span><strong className="text-slate-200">SHIFT</strong> Habilidad</span>
-          <span><strong className="text-slate-200">E</strong> Montura</span>
-          <span><strong className="text-slate-200">C</strong> Cámara</span>
-        </div>
+        {selectedMode === 'hotpotato' ? (
+          <div
+            className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[10px] text-slate-400 pt-1.5 border-t border-[#243150]"
+            aria-label="Controles Papa Caliente: WASD, Espacio, Shift, C"
+          >
+            <span><strong className="text-slate-200">WASD</strong> Mover</span>
+            <span><strong className="text-orange-300">ESPACIO</strong> Lanzar / Recoger</span>
+            <span><strong className="text-slate-200">SHIFT</strong> Impulso</span>
+            <span><strong className="text-slate-200">C</strong> Cámara</span>
+          </div>
+        ) : (
+          <div
+            className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[10px] text-slate-400 pt-1.5 border-t border-[#243150]"
+            aria-label="Controles: WASD, Espacio, Q, R, V, Shift, E, C"
+          >
+            <span><strong className="text-slate-200">WASD</strong> Mover</span>
+            <span><strong className="text-slate-200">ESPACIO</strong> Bomba</span>
+            <span><strong className="text-slate-200">Q</strong> Tipo</span>
+            <span><strong className="text-slate-200">R</strong> Detonar/Frenar</span>
+            <span><strong className="text-slate-200">V</strong> Línea</span>
+            <span><strong className="text-slate-200">SHIFT</strong> Habilidad</span>
+            <span><strong className="text-slate-200">E</strong> Montura</span>
+            <span><strong className="text-slate-200">C</strong> Cámara</span>
+          </div>
+        )}
       </div>
     </div>
   );

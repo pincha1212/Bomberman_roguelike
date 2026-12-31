@@ -279,12 +279,39 @@ export interface RenderFrameInput {
     localIsInfected: boolean;
     phase: InfectionPhaseId;
   } | null;
+  hotPotato?: {
+    phase: 'playing' | 'round_break' | 'gameover';
+    bombStatus: 'carried' | 'thrown' | 'dropped';
+    ownerId: string;
+    ownerName: string;
+    fuseMs: number;
+    fuseTotalMs: number;
+    droppedPx: number;
+    droppedPy: number;
+    aimPath: Array<{ x: number; y: number }>;
+    aimBlastCells?: Array<{ gx: number; gy: number }>;
+  } | null;
   petReleaseHoldPct?: number;
 }
 
 const TERRAIN_PADDING_TILES = 7;
 const TERRAIN_PADDING_PX = TERRAIN_PADDING_TILES * TILE_SIZE;
 const MAX_PARTICLES = 560;
+
+export interface SpatialRenderSnapshot {
+  camBounds: { minX: number; minY: number; maxX: number; maxY: number };
+  listenerX: number;
+  listenerY: number;
+  listenerFloor: 0 | 1;
+  viewPlayerId: string;
+  strictFog: boolean;
+  isPlayingVision: boolean;
+  accessMask: Uint8Array | null;
+  gridW: number;
+  gridH: number;
+  tiles: readonly (readonly TileType[])[] | null;
+  observers: readonly VisionObserver[];
+}
 
 type ParticleKind = 'square' | 'ember' | 'shard' | 'smoke' | 'debris' | 'ring' | 'spark';
 
@@ -389,6 +416,48 @@ export class CanvasGameRenderer {
   private cachedAccessObsKey = '';
   private cachedAccessVoidRef: boolean[][] | undefined = undefined;
   private cachedAccessCount = 0;
+
+  private lastRawCamBounds: { minX: number; minY: number; maxX: number; maxY: number } | null = null;
+  private lastListenerX = 0;
+  private lastListenerY = 0;
+  private lastListenerFloor: 0 | 1 = 0;
+  private lastViewPlayerId = '';
+  private lastRenderStrictFog = false;
+  private lastRenderIsPlayingVision = false;
+  private lastRenderAccessMask: Uint8Array | null = null;
+  private lastRenderGridW = 0;
+  private lastRenderGridH = 0;
+  private lastRenderTiles: readonly (readonly TileType[])[] | null = null;
+  private lastRenderObservers: VisionObserver[] = [];
+
+  public getSpatialRenderSnapshot(): SpatialRenderSnapshot | null {
+    if (!this.lastRawCamBounds) return null;
+    return {
+      camBounds: this.lastRawCamBounds,
+      listenerX: this.lastListenerX,
+      listenerY: this.lastListenerY,
+      listenerFloor: this.lastListenerFloor,
+      viewPlayerId: this.lastViewPlayerId,
+      strictFog: this.lastRenderStrictFog,
+      isPlayingVision: this.lastRenderIsPlayingVision,
+      accessMask: this.lastRenderAccessMask,
+      gridW: this.lastRenderGridW,
+      gridH: this.lastRenderGridH,
+      tiles: this.lastRenderTiles,
+      observers: this.lastRenderObservers,
+    };
+  }
+
+  public isWorldPointInViewport(wx: number, wy: number, marginPx = 48): boolean {
+    const b = this.lastRawCamBounds;
+    if (!b) return true;
+    return (
+      wx >= b.minX - marginPx &&
+      wx <= b.maxX + marginPx &&
+      wy >= b.minY - marginPx &&
+      wy <= b.maxY + marginPx
+    );
+  }
 
   private getGlowSprite(tintColor: string, coreColor: string): HTMLCanvasElement {
     const cacheKey = `${tintColor}|${coreColor}`;
@@ -1063,6 +1132,12 @@ export class CanvasGameRenderer {
     count = 3,
     floorLevel: 0 | 1 = 0
   ): void {
+    if (
+      !this.isWorldPointInViewport(px, py, 72) ||
+      (this.lastRawCamBounds && floorLevel !== this.lastListenerFloor)
+    ) {
+      return;
+    }
     for (let i = 0; i < count; i++) {
       this.allocParticle(
         'smoke',
@@ -1088,6 +1163,12 @@ export class CanvasGameRenderer {
     colorHex = '#fde047',
     floorLevel: 0 | 1 = 0
   ): void {
+    if (
+      !this.isWorldPointInViewport(px, py, 72) ||
+      (this.lastRawCamBounds && floorLevel !== this.lastListenerFloor)
+    ) {
+      return;
+    }
     for (let i = 0; i < 4; i++) {
       const spread = (Math.random() - 0.5) * 1.1;
       const baseAng = Math.atan2(-dirY, -dirX) + spread;
@@ -1772,6 +1853,7 @@ export class CanvasGameRenderer {
       ctf = null,
       escort = null,
       infection = null,
+      hotPotato = null,
     } = input;
 
     const gridH = tiles.length;
@@ -1801,8 +1883,8 @@ export class CanvasGameRenderer {
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
 
-    // 1. World biome deep arena backdrop (pure #000000 during tactical vision gameplay)
-    const isPlayingVision = phase === 'playing' || phase === 'paused';
+    // 1. World biome deep arena backdrop (pure #000000 during tactical vision gameplay; crisp full-arena visibility in hotpotato)
+    const isPlayingVision = (phase === 'playing' || phase === 'paused') && gameMode !== 'hotpotato';
     const biome = getWorldBiomeByTheme(wallTheme);
     ctx.fillStyle = isPlayingVision
       ? '#000000'
@@ -1854,6 +1936,31 @@ export class CanvasGameRenderer {
     ctx.translate(centerScreenX, centerScreenY);
     ctx.scale(this.camZoom, this.camZoom);
     ctx.translate(-this.camX, -this.camY);
+
+    const invZoom = 1 / Math.max(0.2, this.camZoom);
+    const rawCamMinX = this.camX - centerScreenX * invZoom;
+    const rawCamMaxX = this.camX + (this.viewportW - centerScreenX) * invZoom;
+    const rawCamMinY = this.camY - centerScreenY * invZoom;
+    const rawCamMaxY = this.camY + (this.viewportH - centerScreenY) * invZoom;
+    this.lastRawCamBounds = {
+      minX: rawCamMinX - 18,
+      minY: rawCamMinY - 18,
+      maxX: rawCamMaxX + 18,
+      maxY: rawCamMaxY + 18,
+    };
+    const visPad = 120;
+    const visMinX = rawCamMinX - visPad;
+    const visMaxX = rawCamMaxX + visPad;
+    const visMinY = rawCamMinY - visPad;
+    const visMaxY = rawCamMaxY + visPad;
+    const visBounds = { minX: visMinX, minY: visMinY, maxX: visMaxX, maxY: visMaxY };
+    const isWorldRectVisible = (rx: number, ry: number, rw: number, rh: number): boolean =>
+      rx + rw >= visMinX && rx <= visMaxX && ry + rh >= visMinY && ry <= visMaxY;
+    const isTileInView = (gx: number, gy: number): boolean => {
+      const tx = gx * TILE_SIZE;
+      const ty = gy * TILE_SIZE;
+      return tx + TILE_SIZE >= visMinX && tx <= visMaxX && ty + TILE_SIZE >= visMinY && ty <= visMaxY;
+    };
 
     // Floor-local entity helpers (single unified arena board).
     const floorTilesFor = (_floorLevel: 0 | 1): TileType[][] => tiles;
@@ -2070,6 +2177,18 @@ export class CanvasGameRenderer {
       : null;
     const accessMask = accessInfo ? accessInfo.mask : null;
 
+    this.lastListenerX = px;
+    this.lastListenerY = py;
+    this.lastListenerFloor = playerFloorLevel;
+    this.lastViewPlayerId = primaryViewPlayer.id ?? '';
+    this.lastRenderStrictFog = gameMode === 'infection';
+    this.lastRenderIsPlayingVision = isPlayingVision;
+    this.lastRenderAccessMask = accessMask;
+    this.lastRenderGridW = gridW;
+    this.lastRenderGridH = gridH;
+    this.lastRenderTiles = tiles;
+    this.lastRenderObservers = observers;
+
     if (!isPlayingVision) {
       // Soft arena shadow sits below the terrain, so it cannot cover gameplay tiles.
       ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
@@ -2077,10 +2196,30 @@ export class CanvasGameRenderer {
       ctx.fill();
     }
 
-    // 3. Cached static tiles plus the surrounding architectural void apron.
-    ctx.drawImage(this.terrainCanvas, -TERRAIN_PADDING_PX, -TERRAIN_PADDING_PX);
+    // 3. Cached static tiles plus the surrounding architectural void apron (viewport-sliced blit).
+    {
+      const tcW = this.terrainCanvas.width;
+      const tcH = this.terrainCanvas.height;
+      const sx0 = Math.max(0, Math.floor(visMinX + TERRAIN_PADDING_PX));
+      const sy0 = Math.max(0, Math.floor(visMinY + TERRAIN_PADDING_PX));
+      const sx1 = Math.min(tcW, Math.ceil(visMaxX + TERRAIN_PADDING_PX));
+      const sy1 = Math.min(tcH, Math.ceil(visMaxY + TERRAIN_PADDING_PX));
+      if (sx1 > sx0 && sy1 > sy0) {
+        ctx.drawImage(
+          this.terrainCanvas,
+          sx0,
+          sy0,
+          sx1 - sx0,
+          sy1 - sy0,
+          sx0 - TERRAIN_PADDING_PX,
+          sy0 - TERRAIN_PADDING_PX,
+          sx1 - sx0,
+          sy1 - sy0
+        );
+      }
+    }
 
-    // 3.05 Animated water ripples, shoreline foam, caustics & bubbling lava crusts (active in all quality modes)
+    // 3.05 Animated water ripples, shoreline foam, caustics & bubbling lava crusts (viewport + access culled)
     if (floorSprites && floorSprites.length > 0) {
       if (
         this.cachedLiquidFloorRef !== floorSprites ||
@@ -2096,6 +2235,9 @@ export class CanvasGameRenderer {
         for (let i = 0; i < this.cachedLiquidCells.length; i++) {
           const cell = this.cachedLiquidCells[i];
           const { gx, gy, px, py, isWater, cellHashVal } = cell;
+          if (px + TILE_SIZE < visMinX || px > visMaxX || py + TILE_SIZE < visMinY || py > visMaxY) {
+            continue;
+          }
           if (accessMask && accessMask[gy * gridW + gx] === 0) continue;
 
           if (isWater) {
@@ -2150,7 +2292,8 @@ export class CanvasGameRenderer {
         wallTheme,
         floorTheme,
         floorThemes,
-        wallThemes
+        wallThemes,
+        visBounds
       );
     }
 
@@ -2168,6 +2311,7 @@ export class CanvasGameRenderer {
         floorThemes,
         accessMask,
         gridW,
+        visBounds,
       });
     }
 
@@ -2180,6 +2324,7 @@ export class CanvasGameRenderer {
             wallThemes,
             floorTheme,
             floorThemes,
+            visBounds,
           }
         : null;
 
@@ -2191,9 +2336,10 @@ export class CanvasGameRenderer {
 
     // 3a.3 Ground rails & pass-under lanes sit flush on the floor, beneath destructible blocks & standing props
     if (rails.length > 0) {
-      drawGroundRailPass2D(ctx, rails, animTimeMs, Boolean(castleLayout), accessMask, gridW);
+      drawGroundRailPass2D(ctx, rails, animTimeMs, Boolean(castleLayout), accessMask, gridW, visBounds);
       const redrawnRailBlocks = new Set<string>();
       for (const rail of rails) {
+        if (!isTileInView(rail.gx, rail.gy) && !isTileInView(rail.gx, rail.gy + 1)) continue;
         for (const by of [rail.gy, rail.gy + 1]) {
           const bx = rail.gx;
           if (by < 0 || by >= gridH) continue;
@@ -2227,6 +2373,7 @@ export class CanvasGameRenderer {
         accessMask,
         gridW,
         tiles: input.tiles,
+        visBounds,
       });
     }
 
@@ -2271,8 +2418,9 @@ export class CanvasGameRenderer {
       }
     }
 
-    // 3b. Conveyor belts, room doors, pressure traps, and Trampolines (culled in standby zones)
+    // 3b. Conveyor belts, room doors, pressure traps, and Trampolines (culled by viewport & standby zones)
     for (const belt of conveyors) {
+      if (!isTileInView(belt.gx, belt.gy)) continue;
       if (accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, belt.gx, belt.gy)) continue;
       drawConveyorBelt2D(ctx, belt, animTimeMs, Boolean(castleLayout));
     }
@@ -2283,6 +2431,7 @@ export class CanvasGameRenderer {
         const dx = Number(key.slice(0, comma));
         const dy = Number(key.slice(comma + 1));
         if (!Number.isInteger(dx) || !Number.isInteger(dy)) return;
+        if (!isTileInView(dx, dy)) return;
         if (tiles[dy]?.[dx] === TileType.WALL) return;
         if (accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, dx, dy)) return;
         const isOpen = tiles[dy]?.[dx] !== TileType.BLOCK;
@@ -2301,6 +2450,7 @@ export class CanvasGameRenderer {
       if (trap.kind === 'decoy_clone' && trap.decoyCharacterId) continue;
       const trapFloor = (trap.floorLevel ?? 0) as 0 | 1;
       if (trapFloor !== playerFloorLevel) continue;
+      if (!isTileInView(trap.gx, trap.gy)) continue;
       if (trapFloor === 0 && accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, trap.gx, trap.gy)) continue;
       const trapTerrainContext =
         trapFloor === 0
@@ -2348,6 +2498,7 @@ export class CanvasGameRenderer {
       for (const proj of trapProjectiles) {
         const projFloor = (proj.floorLevel ?? 0) as 0 | 1;
         if (projFloor !== playerFloorLevel) continue;
+        if (!isWorldRectVisible(proj.x - 16, proj.y - 16, 32, 32)) continue;
         const pgx = Math.floor(proj.x / TILE_SIZE);
         const pgy = Math.floor(proj.y / TILE_SIZE);
         if (projFloor === 0 && accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, pgx, pgy)) continue;
@@ -2358,6 +2509,7 @@ export class CanvasGameRenderer {
       }
     }
     for (const t of trampolines) {
+      if (!isTileInView(t.gx, t.gy)) continue;
       if (accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, t.gx, t.gy)) continue;
       drawTrampoline2D(ctx, t.gx * TILE_SIZE, t.gy * TILE_SIZE, t.phase, animTimeMs);
     }
@@ -2378,17 +2530,24 @@ export class CanvasGameRenderer {
           y: light.y + floorOffsetYAt((light.floorLevel ?? 0) as 0 | 1, light.x, light.y),
         }))
       : [];
-    const dynamicLights = accessMask
-      ? rawDynamicLights.filter((light) =>
-          isTileMaskAccessible(
-            accessMask,
-            gridW,
-            gridH,
-            Math.floor(light.x / TILE_SIZE),
-            Math.floor(light.y / TILE_SIZE)
-          )
+    const dynamicLights = rawDynamicLights.filter((light) => {
+      if (!isWorldRectVisible(light.x - light.radiusPx, light.y - light.radiusPx, light.radiusPx * 2, light.radiusPx * 2)) {
+        return false;
+      }
+      if (
+        accessMask &&
+        !isTileMaskAccessible(
+          accessMask,
+          gridW,
+          gridH,
+          Math.floor(light.x / TILE_SIZE),
+          Math.floor(light.y / TILE_SIZE)
         )
-      : rawDynamicLights;
+      ) {
+        return false;
+      }
+      return true;
+    });
     const lightBudget = QUALITY_LIGHT_BUDGET[quality] ?? QUALITY_LIGHT_BUDGET.medium;
     const seenVisKeys = new Set<string>();
 
@@ -2400,11 +2559,15 @@ export class CanvasGameRenderer {
     let visibleBombCount = 0;
     let culledEntitiesCount = 0;
 
-    // 4. Revealed Powerups & Spotted Beast Eggs (culled in sealed pitch-black zones)
+    // 4. Revealed Powerups & Spotted Beast Eggs (culled by viewport & sealed pitch-black zones)
     for (const item of items) {
       const itemFloor = (item.floorLevel ?? 0) as 0 | 1;
       const itemTiles = floorTilesFor(itemFloor);
       if (itemTiles[item.gy]?.[item.gx] === TileType.BLOCK) continue;
+      if (!isTileInView(item.gx, item.gy)) {
+        culledEntitiesCount += 1;
+        continue;
+      }
       if (accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, item.gx, item.gy)) {
         culledEntitiesCount += 1;
         continue;
@@ -2485,7 +2648,7 @@ export class CanvasGameRenderer {
       }
     }
 
-    // 5. Grounded & sliding bombs + pre-detonation danger floor telegraphs (culled in sealed zones)
+    // 5. Grounded & sliding bombs + pre-detonation danger floor telegraphs (culled by viewport & sealed zones)
     const visibleBombsForDraw: Array<{ bomb: BombEntity; alpha: number; floorLevel: 0 | 1 }> = [];
     for (const bomb of bombs) {
       const bombFloor = (bomb.floorLevel ?? 0) as 0 | 1;
@@ -2493,16 +2656,22 @@ export class CanvasGameRenderer {
         const bombOffsetX = floorOffsetXFor(bombFloor);
         const bombOffsetY = floorOffsetYAt(bombFloor, bomb.px, bomb.py);
         if (
-          accessMask &&
-          !isRectMaskAccessible(
-            accessMask,
-            gridW,
-            gridH,
-            bomb.px - 14 + bombOffsetX,
-            bomb.py - 14 + bombOffsetY,
-            28,
-            28
-          )
+          !isWorldRectVisible(
+            bomb.px - 48 + bombOffsetX,
+            bomb.py - 48 + bombOffsetY,
+            96,
+            96
+          ) ||
+          (accessMask &&
+            !isRectMaskAccessible(
+              accessMask,
+              gridW,
+              gridH,
+              bomb.px - 14 + bombOffsetX,
+              bomb.py - 14 + bombOffsetY,
+              28,
+              28
+            ))
         ) {
           culledEntitiesCount += 1;
           continue;
@@ -2622,15 +2791,21 @@ export class CanvasGameRenderer {
       }
     }
 
-    // 6. Explosions stay on the floor where their bomb detonated (culled when entirely in sealed black zones).
+    // 6. Explosions stay on the floor where their bomb detonated (culled by viewport & sealed black zones).
     for (const exp of explosions) {
       const expFloor = (exp.floorLevel ?? 0) as 0 | 1;
-      if (accessMask) {
-        const anyCellAccessible = exp.cells.some((c) => isTileMaskAccessible(accessMask, gridW, gridH, c.gx, c.gy));
-        if (!anyCellAccessible) {
-          culledEntitiesCount += 1;
-          continue;
+      let anyCellVisible = false;
+      for (let ci = 0; ci < exp.cells.length; ci++) {
+        const c = exp.cells[ci];
+        if (!isTileInView(c.gx, c.gy)) continue;
+        if (!accessMask || isTileMaskAccessible(accessMask, gridW, gridH, c.gx, c.gy)) {
+          anyCellVisible = true;
+          break;
         }
+      }
+      if (!anyCellVisible) {
+        culledEntitiesCount += 1;
+        continue;
       }
       const expOriginX = exp.originPx ?? ((exp.cells[0]?.gx ?? 0) + 0.5) * TILE_SIZE;
       const expOriginY = exp.originPy ?? ((exp.cells[0]?.gy ?? 0) + 0.5) * TILE_SIZE;
@@ -2716,22 +2891,28 @@ export class CanvasGameRenderer {
 
     let visibleEnemyCount = 0;
 
-    // 7. Enemies & Boss (culled completely when inside inaccessible sealed corridors)
+    // 7. Enemies & Boss (culled completely outside viewport or inside inaccessible sealed corridors)
     for (const enemy of enemies) {
       const enemyFloor = (enemy.floorLevel ?? 0) as 0 | 1;
       const enemyOffsetX = floorOffsetXFor(enemyFloor);
       const enemyOffsetY = floorOffsetYAt(enemyFloor, enemy.x + enemy.width / 2, enemy.y + enemy.height / 2);
       if (
-        accessMask &&
-        !isRectMaskAccessible(
-          accessMask,
-          gridW,
-          gridH,
+        !isWorldRectVisible(
           enemy.x + enemyOffsetX,
           enemy.y + enemyOffsetY,
           enemy.width,
           enemy.height
-        )
+        ) ||
+        (accessMask &&
+          !isRectMaskAccessible(
+            accessMask,
+            gridW,
+            gridH,
+            enemy.x + enemyOffsetX,
+            enemy.y + enemyOffsetY,
+            enemy.width,
+            enemy.height
+          ))
       ) {
         culledEntitiesCount += 1;
         continue;
@@ -2830,8 +3011,9 @@ export class CanvasGameRenderer {
 
     if (boss) {
       const bossAccessible =
-        !accessMask ||
-        isRectMaskAccessible(accessMask, gridW, gridH, boss.x - 14, boss.y - 14, boss.width + 28, boss.height + 28);
+        isWorldRectVisible(boss.x - 14, boss.y - 14, boss.width + 28, boss.height + 28) &&
+        (!accessMask ||
+          isRectMaskAccessible(accessMask, gridW, gridH, boss.x - 14, boss.y - 14, boss.width + 28, boss.height + 28));
       if (!bossAccessible) {
         culledEntitiesCount += 1;
       } else {
@@ -2903,23 +3085,24 @@ export class CanvasGameRenderer {
       }
     }
 
-    // 8. Airborne thrown bombs (culled in sealed zones; carried bombs render overhead with their carrier in Step 11)
+    // 8. Airborne thrown bombs (culled by viewport & sealed zones; carried bombs render overhead with their carrier in Step 11)
     for (const bomb of bombs) {
       if (bomb.state === 'THROWN') {
         const bombFloor = (bomb.floorLevel ?? 0) as 0 | 1;
         const bombOffsetX = floorOffsetXFor(bombFloor);
         const bombOffsetY = floorOffsetYAt(bombFloor, bomb.px, bomb.py);
         if (
-          accessMask &&
-          !isRectMaskAccessible(
-            accessMask,
-            gridW,
-            gridH,
-            bomb.px - 14 + bombOffsetX,
-            bomb.py - 14 + bombOffsetY,
-            28,
-            28
-          )
+          !isWorldRectVisible(bomb.px - 24 + bombOffsetX, bomb.py - 24 + bombOffsetY, 48, 48) ||
+          (accessMask &&
+            !isRectMaskAccessible(
+              accessMask,
+              gridW,
+              gridH,
+              bomb.px - 14 + bombOffsetX,
+              bomb.py - 14 + bombOffsetY,
+              28,
+              28
+            ))
         ) {
           culledEntitiesCount += 1;
           continue;
@@ -2971,8 +3154,12 @@ export class CanvasGameRenderer {
       }
     }
 
-    // 9. Falling Collapse Monoliths (culled in sealed zones)
+    // 9. Falling Collapse Monoliths (culled by viewport & sealed zones)
     for (const fb of fallingBlocks) {
+      if (!isTileInView(fb.gx, fb.gy)) {
+        culledEntitiesCount += 1;
+        continue;
+      }
       if (accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, fb.gx, fb.gy)) {
         culledEntitiesCount += 1;
         continue;
@@ -2993,11 +3180,14 @@ export class CanvasGameRenderer {
       ctx.restore();
     }
 
-    // 10. Particle bursts (zero-GC ring buffer, culled in sealed zones)
+    // 10. Particle bursts (zero-GC ring buffer, culled by viewport & sealed zones)
     ctx.save();
     for (let i = 0; i < MAX_PARTICLES; i++) {
       const pt = this.particlePool[i];
       if (!pt.active) continue;
+      if (!isWorldRectVisible(pt.x - pt.size * 2, pt.y - pt.size * 2, pt.size * 4, pt.size * 4)) {
+        continue;
+      }
       if (
         accessMask &&
         !isTileMaskAccessible(
@@ -3119,7 +3309,7 @@ export class CanvasGameRenderer {
           )
         : dynamicLights;
       if (!strictFog) {
-        this.renderDarknessMask(ctx, worldW, worldH, observers, visibleLights, false);
+        this.renderDarknessMask(ctx, worldW, worldH, observers, visibleLights, false, visBounds);
       }
 
       // Additive dynamic light bounce over nearby ground, blocks, bombs & characters
@@ -3237,8 +3427,12 @@ export class CanvasGameRenderer {
       return this.resolveSmoothedAlpha(`cart:${cart.id}`, targetAlpha, dtSec, seenVisKeys);
     };
 
-    // 12. Minecarts stay in the coordinate space of their own board (culled in sealed zones).
+    // 12. Minecarts stay in the coordinate space of their own board (culled by viewport & sealed zones).
     const drawCartOnItsBoard = (cart: MinecartEntity): void => {
+      if (!isWorldRectVisible(cart.x - 8, cart.y - 16, cart.width + 16, cart.height + 32)) {
+        culledEntitiesCount += 1;
+        return;
+      }
       if (accessMask && !isRectMaskAccessible(accessMask, gridW, gridH, cart.x, cart.y, cart.width, cart.height)) {
         culledEntitiesCount += 1;
         return;
@@ -3410,6 +3604,11 @@ export class CanvasGameRenderer {
             bp === primaryViewPlayer ||
             bp.id === primaryViewPlayer.id ||
             shouldShareVisionWith(gameMode, primaryViewPlayer, bp));
+
+        if (!isWorldRectVisible(bp.x + bomberOffsetX - 16, bp.y + bomberOffsetY - 24, bp.width + 32, bp.height + 40)) {
+          culledEntitiesCount += 1;
+          continue;
+        }
 
         if (
           accessMask &&
@@ -3716,6 +3915,7 @@ export class CanvasGameRenderer {
     // 11a.5 Existing & free-roaming mounts resting in stables or wandering the arena
     if (stableMounts && stableMounts.length > 0) {
       for (const mount of stableMounts) {
+        if (!isWorldRectVisible(mount.x - 10, mount.y - 20, 52, 52)) continue;
         if (accessMask && !isRectMaskAccessible(accessMask, gridW, gridH, mount.x, mount.y, 32, 32)) {
           continue;
         }
@@ -3778,6 +3978,7 @@ export class CanvasGameRenderer {
     // 11b. Battle Royale fleeing/loose transport mounts (have their own HP/life after being equipped)
     if (battleRoyale?.looseMounts && battleRoyale.looseMounts.length > 0) {
       for (const mount of battleRoyale.looseMounts) {
+        if (!isWorldRectVisible(mount.x - 10, mount.y - 20, 52, 52)) continue;
         if (accessMask && !isRectMaskAccessible(accessMask, gridW, gridH, mount.x, mount.y, 32, 32)) {
           continue;
         }
@@ -3845,6 +4046,7 @@ export class CanvasGameRenderer {
         wallThemes,
         floorTheme,
         floorThemes,
+        visBounds,
       });
     }
 
@@ -3889,7 +4091,8 @@ export class CanvasGameRenderer {
         },
         Boolean(castleLayout),
         accessMask,
-        gridW
+        gridW,
+        visBounds
       );
     }
     const elevatedCarts = minecarts.filter((cart) => cart.hp > 0 && (cart.elevation > 0 || cart.isAirborne));
@@ -3915,6 +4118,7 @@ export class CanvasGameRenderer {
         const dx = Number(key.slice(0, comma));
         const dy = Number(key.slice(comma + 1));
         if (!Number.isInteger(dx) || !Number.isInteger(dy)) return;
+        if (!isTileInView(dx, dy)) return;
         if (tiles[dy]?.[dx] === TileType.BLOCK || tiles[dy]?.[dx] === TileType.WALL) return;
         if (accessMask && !isTileMaskAccessible(accessMask, gridW, gridH, dx, dy)) return;
         const orientation = resolveRoomDoorOrientation(tiles, dx, dy);
@@ -3931,13 +4135,13 @@ export class CanvasGameRenderer {
     // 12b.9 Strict Infection visor fog drawn OVER vegetation canopy, rustles, props, bombs & players
     // so literally nothing outside the player's own visor leaks through.
     if (isPlayingVision && strictFog) {
-      this.renderDarknessMask(ctx, worldW, worldH, observers, [], true);
+      this.renderDarknessMask(ctx, worldW, worldH, observers, [], true, visBounds);
     }
 
     // 12c. Solid 100% opaque #000000 fog-of-war over ALL inaccessible corridors & unreached perimeter apron
     // Drawn AFTER all terrain, radial darkness gradients, dynamic light bounce, and entities so zero difuminado or glow leaks.
     if (isPlayingVision && accessMask) {
-      this.renderUnreachableBlackMask(ctx, accessMask, gridW, gridH, worldW, worldH);
+      this.renderUnreachableBlackMask(ctx, accessMask, gridW, gridH, worldW, worldH, visBounds);
     }
 
     // 12c.2 Infected 3-second vegetation movement alert pings rendered OVER darkness mask
@@ -3954,6 +4158,165 @@ export class CanvasGameRenderer {
         drawVfxRingSprite(ctx, ax, ay, ringRadius, '#fb7185', (1 - wavePhase) * lifeRatio * 0.85);
         drawVfxSmokeSprite(ctx, ax, ay - 6 - wavePhase * 12, 24 + wavePhase * 14, wavePhase, '#fb7185', (1 - wavePhase) * lifeRatio * 0.65);
       }
+    }
+
+    // 12c.3 Hot Potato world overlays (aim telegraph, owner countdown ring, dropped owner tag & recovery tether)
+    if (hotPotato && phase !== 'title' && hotPotato.phase === 'playing') {
+      const ownerPlayer = players.find((pl) => (pl.id ?? 'p1') === hotPotato.ownerId && !pl.isDead) ?? null;
+      const fuseRatio = Math.max(0, Math.min(1, hotPotato.fuseMs / Math.max(1, hotPotato.fuseTotalMs)));
+      const fuseSec = Math.max(0, Math.ceil(hotPotato.fuseMs / 1000));
+      const isUrgent = fuseRatio < 0.32;
+      const accent = isUrgent ? '#ef4444' : '#fb923c';
+      const pulse = 0.5 + 0.5 * Math.sin(animTimeMs * (isUrgent ? 0.022 : 0.01));
+
+      // Throw trajectory preview (1-4 cardinal tiles) for local carrier(s)
+      if (hotPotato.bombStatus === 'carried' && hotPotato.aimPath.length > 0) {
+        ctx.save();
+        for (let i = 0; i < hotPotato.aimPath.length; i++) {
+          const tile = hotPotato.aimPath[i];
+          const isLast = i === hotPotato.aimPath.length - 1;
+          const tx = tile.x * TILE_SIZE;
+          const ty = tile.y * TILE_SIZE;
+          const cx = tx + TILE_SIZE * 0.5;
+          const cy = ty + TILE_SIZE * 0.5;
+
+          ctx.fillStyle = isLast
+            ? `rgba(251, 146, 60, ${(0.22 + pulse * 0.14).toFixed(3)})`
+            : 'rgba(251, 146, 60, 0.12)';
+          ctx.fillRect(tx + 4, ty + 4, TILE_SIZE - 8, TILE_SIZE - 8);
+
+          ctx.strokeStyle = isLast ? '#fdba74' : 'rgba(251, 146, 60, 0.55)';
+          ctx.lineWidth = isLast ? 2 : 1.25;
+          ctx.setLineDash([5, 4]);
+          ctx.strokeRect(tx + 5, ty + 5, TILE_SIZE - 10, TILE_SIZE - 10);
+
+          if (isLast) {
+            ctx.setLineDash([]);
+            ctx.strokeStyle = '#fef08a';
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.arc(cx, cy, 8 + pulse * 2.5, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.fillStyle = '#fef08a';
+            ctx.beginPath();
+            ctx.arc(cx, cy, 2.2, 0, Math.PI * 2);
+            ctx.fill();
+          } else {
+            ctx.setLineDash([]);
+            ctx.fillStyle = 'rgba(253, 186, 116, 0.72)';
+            ctx.beginPath();
+            ctx.arc(cx, cy, 2.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        // Subtle blast-range transfer preview cross around the landing tile
+        if (hotPotato.aimBlastCells && hotPotato.aimBlastCells.length > 1) {
+          const lastTile = hotPotato.aimPath[hotPotato.aimPath.length - 1];
+          for (const cell of hotPotato.aimBlastCells) {
+            if (lastTile && cell.gx === lastTile.x && cell.gy === lastTile.y) continue;
+            const bx = cell.gx * TILE_SIZE;
+            const by = cell.gy * TILE_SIZE;
+            ctx.fillStyle = `rgba(249, 115, 22, ${(0.08 + pulse * 0.06).toFixed(3)})`;
+            ctx.fillRect(bx + 6, by + 6, TILE_SIZE - 12, TILE_SIZE - 12);
+            ctx.strokeStyle = 'rgba(253, 186, 116, 0.38)';
+            ctx.lineWidth = 1.2;
+            ctx.setLineDash([4, 4]);
+            ctx.strokeRect(bx + 7, by + 7, TILE_SIZE - 14, TILE_SIZE - 14);
+          }
+          ctx.setLineDash([]);
+        }
+        ctx.restore();
+      }
+
+      // Owner grounding ring + circular fuse countdown arc
+      const anchorX =
+        hotPotato.bombStatus === 'dropped'
+          ? hotPotato.droppedPx
+          : ownerPlayer
+            ? ownerPlayer.x + ownerPlayer.width * 0.5
+            : hotPotato.droppedPx;
+      const anchorY =
+        hotPotato.bombStatus === 'dropped'
+          ? hotPotato.droppedPy
+          : ownerPlayer
+            ? ownerPlayer.y + ownerPlayer.height * 0.65
+            : hotPotato.droppedPy;
+
+      ctx.save();
+      const ringR = (hotPotato.bombStatus === 'dropped' ? 25 : 23) + pulse * (isUrgent ? 4.5 : 2);
+      ctx.fillStyle = isUrgent ? 'rgba(239, 68, 68, 0.18)' : 'rgba(251, 146, 60, 0.14)';
+      ctx.beginPath();
+      ctx.arc(anchorX, anchorY, ringR, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Background arc track
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.72)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(anchorX, anchorY, ringR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Live fuse arc
+      const startAngle = -Math.PI * 0.5;
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.arc(anchorX, anchorY, ringR, startAngle, startAngle + Math.PI * 2 * fuseRatio);
+      ctx.stroke();
+
+      // Recovery tether from owner to dropped potato (reminds everyone who must pick it up)
+      if (hotPotato.bombStatus === 'dropped' && ownerPlayer) {
+        const ox = ownerPlayer.x + ownerPlayer.width * 0.5;
+        const oy = ownerPlayer.y + ownerPlayer.height * 0.6;
+        ctx.strokeStyle = isUrgent ? 'rgba(248, 113, 113, 0.78)' : 'rgba(253, 186, 116, 0.72)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([7, 5]);
+        ctx.lineDashOffset = -(animTimeMs * 0.04) % 24;
+        ctx.beginPath();
+        ctx.moveTo(ox, oy);
+        ctx.lineTo(anchorX, anchorY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Secondary subtle dashed ring under the responsible owner
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.arc(ox, oy, 20, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // Crisp world countdown tag (and explicit owner badge when dropped)
+      const labelText =
+        hotPotato.bombStatus === 'dropped'
+          ? `PAPA DE ${hotPotato.ownerName.toUpperCase()} · ${fuseSec}s`
+          : `PAPA · ${fuseSec}s`;
+      const labelY =
+        hotPotato.bombStatus === 'dropped'
+          ? anchorY - 34
+          : anchorY - 56;
+      ctx.font = '800 10px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+      const tw = ctx.measureText(labelText).width;
+      const bw = tw + 12;
+      const bh = 16;
+      const bx = anchorX - bw * 0.5;
+      const by = labelY - bh * 0.5;
+
+      ctx.fillStyle = isUrgent ? 'rgba(127, 29, 29, 0.92)' : 'rgba(11, 16, 29, 0.9)';
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 5);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = isUrgent ? '#fecaca' : '#fed7aa';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(labelText, anchorX, labelY + 0.5);
+      ctx.restore();
     }
 
     if (isPlayingVision) {
@@ -4311,11 +4674,20 @@ export class CanvasGameRenderer {
     worldH: number,
     observers: readonly VisionObserver[],
     lights: readonly DynamicLight2D[],
-    isStrictFog = false
+    isStrictFog = false,
+    visBounds?: { minX: number; minY: number; maxX: number; maxY: number } | null
   ): void {
     const pad = TERRAIN_PADDING_PX;
-    const maskW = worldW + pad * 2;
-    const maskH = worldH + pad * 2;
+    const minWorldX = -pad;
+    const minWorldY = -pad;
+    const maxWorldX = worldW + pad;
+    const maxWorldY = worldH + pad;
+    const maskMinX = visBounds ? Math.max(minWorldX, Math.floor(visBounds.minX)) : minWorldX;
+    const maskMinY = visBounds ? Math.max(minWorldY, Math.floor(visBounds.minY)) : minWorldY;
+    const maskMaxX = visBounds ? Math.min(maxWorldX, Math.ceil(visBounds.maxX)) : maxWorldX;
+    const maskMaxY = visBounds ? Math.min(maxWorldY, Math.ceil(visBounds.maxY)) : maxWorldY;
+    const maskW = Math.max(1, maskMaxX - maskMinX);
+    const maskH = Math.max(1, maskMaxY - maskMinY);
     const maskScale = 0.5;
     const bufW = Math.max(1, Math.ceil(maskW * maskScale));
     const bufH = Math.max(1, Math.ceil(maskH * maskScale));
@@ -4332,15 +4704,18 @@ export class CanvasGameRenderer {
     dCtx.fillRect(0, 0, bufW, bufH);
 
     dCtx.scale(maskScale, maskScale);
-    dCtx.translate(pad, pad);
+    dCtx.translate(-maskMinX, -maskMinY);
     dCtx.globalCompositeOperation = 'destination-out';
 
-    // 1. Diffused circular, tile-box, or forward-cone visor holes for all active observers
+    // 1. Diffused circular, tile-box, or forward-cone visor holes for all active observers intersecting viewport
     for (let i = 0; i < observers.length; i++) {
       const obs = observers[i];
       if (obs.rectBox) {
         const { x: bx, y: by, width: bw, height: bh } = obs.rectBox;
         const f = Math.max(0, obs.rectBox.featherPx ?? 10);
+        if (bx + bw + f < maskMinX || bx - f > maskMaxX || by + bh + f < maskMinY || by - f > maskMaxY) {
+          continue;
+        }
         dCtx.fillStyle = 'rgba(0, 0, 0, 1)';
         dCtx.fillRect(bx, by, bw, bh);
         if (f > 0) {
@@ -4388,6 +4763,14 @@ export class CanvasGameRenderer {
       const outerR = obs.fadeRadiusPx;
       if (outerR <= 0) continue;
       if (
+        obs.x + outerR < maskMinX ||
+        obs.x - outerR > maskMaxX ||
+        obs.y + outerR < maskMinY ||
+        obs.y - outerR > maskMaxY
+      ) {
+        continue;
+      }
+      if (
         typeof obs.facingAngle === 'number' &&
         typeof obs.halfAngleRad === 'number' &&
         obs.halfAngleRad < Math.PI - 0.01
@@ -4431,6 +4814,14 @@ export class CanvasGameRenderer {
     for (let i = 0; i < lights.length; i++) {
       const light = lights[i];
       if (light.radiusPx <= 4 || light.cutoutStrength <= 0.02) continue;
+      if (
+        light.x + light.radiusPx < maskMinX ||
+        light.x - light.radiusPx > maskMaxX ||
+        light.y + light.radiusPx < maskMinY ||
+        light.y - light.radiusPx > maskMaxY
+      ) {
+        continue;
+      }
       const a0 = Math.min(1, light.cutoutStrength).toFixed(3);
       const a1 = (Math.min(1, light.cutoutStrength) * 0.62).toFixed(3);
       const lGrad = dCtx.createRadialGradient(light.x, light.y, 4, light.x, light.y, light.radiusPx);
@@ -4445,10 +4836,10 @@ export class CanvasGameRenderer {
 
     dCtx.restore();
 
-    // Composite seamless darkness + diffused visors + dynamic light cutouts over the entire arena
+    // Composite seamless darkness + diffused visors + dynamic light cutouts over visible region
     const prevSmooth = ctx.imageSmoothingEnabled;
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(this.darknessCanvas, -pad, -pad, maskW, maskH);
+    ctx.drawImage(this.darknessCanvas, maskMinX, maskMinY, maskW, maskH);
     ctx.imageSmoothingEnabled = prevSmooth;
   }
 
@@ -4511,7 +4902,8 @@ export class CanvasGameRenderer {
     gridW: number,
     gridH: number,
     worldW: number,
-    worldH: number
+    worldH: number,
+    visBounds?: { minX: number; minY: number; maxX: number; maxY: number } | null
   ): void {
     ctx.save();
     ctx.globalCompositeOperation = 'source-over';
@@ -4519,12 +4911,17 @@ export class CanvasGameRenderer {
     ctx.fillStyle = '#000000';
     ctx.beginPath();
 
-    // 1. Interior & perimeter tiles sealed behind walls/blocks (single union path -> zero subpixel seams)
-    for (let gy = 0; gy < gridH; gy++) {
+    const startGy = visBounds ? Math.max(0, Math.floor(visBounds.minY / TILE_SIZE)) : 0;
+    const endGy = visBounds ? Math.min(gridH - 1, Math.floor(visBounds.maxY / TILE_SIZE)) : gridH - 1;
+    const startGx = visBounds ? Math.max(0, Math.floor(visBounds.minX / TILE_SIZE)) : 0;
+    const endGx = visBounds ? Math.min(gridW - 1, Math.floor(visBounds.maxX / TILE_SIZE)) : gridW - 1;
+
+    // 1. Interior & perimeter tiles sealed behind walls/blocks inside viewport
+    for (let gy = startGy; gy <= endGy; gy++) {
       const rowOffset = gy * gridW;
       const py = gy * TILE_SIZE;
       let runStart = -1;
-      for (let gx = 0; gx < gridW; gx++) {
+      for (let gx = startGx; gx <= endGx; gx++) {
         if (mask[rowOffset + gx] === 0) {
           if (runStart < 0) runStart = gx;
         } else if (runStart >= 0) {
@@ -4533,7 +4930,7 @@ export class CanvasGameRenderer {
         }
       }
       if (runStart >= 0) {
-        ctx.rect(runStart * TILE_SIZE, py, (gridW - runStart) * TILE_SIZE, TILE_SIZE);
+        ctx.rect(runStart * TILE_SIZE, py, (endGx + 1 - runStart) * TILE_SIZE, TILE_SIZE);
       }
     }
 

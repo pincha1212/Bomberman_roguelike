@@ -168,6 +168,93 @@ export type SfxKind =
   | 'minecartClang'
   | 'minecartBrake';
 
+export interface SpatialAudioOptions {
+  /** Multiplier in [0, 1.25] based on proximity attenuation. <= 0.01 skips playback. */
+  gainScale?: number;
+  /** Stereo pan in [-1, 1]. */
+  pan?: number;
+}
+
+export interface SpatialAudioBounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+export interface SpatialAudioParams {
+  audible: boolean;
+  gainScale: number;
+  pan: number;
+}
+
+export function computeSpatialAudioParams(params: {
+  sourceX: number;
+  sourceY: number;
+  listenerX: number;
+  listenerY: number;
+  viewportBounds?: SpatialAudioBounds | null;
+  maxRadiusPx?: number;
+  panSpanPx?: number;
+  minGain?: number;
+}): SpatialAudioParams {
+  const {
+    sourceX,
+    sourceY,
+    listenerX,
+    listenerY,
+    viewportBounds = null,
+    minGain = 0.05,
+  } = params;
+
+  if (viewportBounds) {
+    if (
+      sourceX < viewportBounds.minX ||
+      sourceX > viewportBounds.maxX ||
+      sourceY < viewportBounds.minY ||
+      sourceY > viewportBounds.maxY
+    ) {
+      return { audible: false, gainScale: 0, pan: 0 };
+    }
+  }
+
+  const maxRadius =
+    params.maxRadiusPx ??
+    (viewportBounds
+      ? Math.max(
+          420,
+          Math.hypot(
+            (viewportBounds.maxX - viewportBounds.minX) * 0.5,
+            (viewportBounds.maxY - viewportBounds.minY) * 0.5
+          ) * 1.12
+        )
+      : 480);
+
+  const dx = sourceX - listenerX;
+  const dy = sourceY - listenerY;
+  const dist = Math.hypot(dx, dy);
+  if (!Number.isFinite(dist) || dist >= maxRadius || maxRadius <= 0) {
+    return { audible: false, gainScale: 0, pan: 0 };
+  }
+
+  const t = Math.max(0, Math.min(1, dist / maxRadius));
+  const gainScale = Math.pow(1 - t, 1.4);
+  if (gainScale < minGain) {
+    return { audible: false, gainScale: 0, pan: 0 };
+  }
+
+  const panSpan =
+    params.panSpanPx ??
+    (viewportBounds ? Math.max(180, (viewportBounds.maxX - viewportBounds.minX) * 0.45) : 320);
+  const pan = panSpan > 0 ? Math.max(-0.82, Math.min(0.82, dx / panSpan)) : 0;
+
+  return {
+    audible: true,
+    gainScale: Math.max(minGain, Math.min(1, gainScale)),
+    pan,
+  };
+}
+
 class RetroAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -189,6 +276,8 @@ class RetroAudioEngine {
   private lastWallBumpSfxMs = 0;
   private lastTrapCastSfxMs = 0;
   private lastTrapBreakSfxMs = 0;
+  private sfxCooldownsMs = new Map<string, number>();
+  private activeSfxEndTimes: number[] = [];
   private currentBiomeTheme: WallThemeId = 'stone';
   private isBossMusic = false;
 
@@ -354,10 +443,64 @@ class RetroAudioEngine {
     }
   }
 
-  public playBombPlaceSfx(variant: BombVariantId = 'classic'): void {
+  private getPerfNowMs(): number {
+    return typeof performance !== 'undefined' ? performance.now() : Date.now();
+  }
+
+  private isOnCooldown(key: string, minIntervalMs: number): boolean {
+    if (minIntervalMs <= 0) return false;
+    const now = this.getPerfNowMs();
+    const prev = this.sfxCooldownsMs.get(key) ?? -Infinity;
+    if (now - prev < minIntervalMs) return true;
+    this.sfxCooldownsMs.set(key, now);
+    return false;
+  }
+
+  private resolveSfxTarget(
+    ctx: AudioContext,
+    durationSec: number,
+    options?: SpatialAudioOptions,
+    priority: 'normal' | 'low' | 'high' = 'normal'
+  ): { output: AudioNode; scale: number } | null {
+    if (!this.sfxGain) return null;
+    const rawScale = options?.gainScale ?? 1;
+    if (!Number.isFinite(rawScale) || rawScale <= 0.01) return null;
+
+    const now = ctx.currentTime;
+    while (this.activeSfxEndTimes.length > 0 && this.activeSfxEndTimes[0] <= now) {
+      this.activeSfxEndTimes.shift();
+    }
+    const activeCount = this.activeSfxEndTimes.length;
+    if (priority === 'low' && activeCount >= 14) return null;
+    if (priority === 'normal' && activeCount >= 22) return null;
+    if (activeCount >= 28) return null;
+
+    const polyphonyDuck =
+      activeCount > 6 ? Math.max(0.32, 1 - (activeCount - 6) * 0.045) : 1;
+    const scale = Math.max(0.015, Math.min(1.25, rawScale * polyphonyDuck));
+    this.activeSfxEndTimes.push(now + Math.max(0.05, durationSec));
+
+    const pan = Math.max(-0.85, Math.min(0.85, options?.pan ?? 0));
+    if (Math.abs(pan) > 0.03 && typeof ctx.createStereoPanner === 'function') {
+      try {
+        const panner = ctx.createStereoPanner();
+        panner.pan.setValueAtTime(pan, now);
+        panner.connect(this.sfxGain);
+        return { output: panner, scale };
+      } catch {
+        // Fallback to mono sfxGain
+      }
+    }
+    return { output: this.sfxGain, scale };
+  }
+
+  public playBombPlaceSfx(variant: BombVariantId = 'classic', options?: SpatialAudioOptions): void {
     if (this.muted || this.sfxVolume <= 0) return;
+    if (this.isOnCooldown(`bombPlace:${variant}`, 36)) return;
     const ctx = this.init();
     if (!ctx || !this.sfxGain) return;
+    const target = this.resolveSfxTarget(ctx, 0.12, options, 'normal');
+    if (!target) return;
 
     try {
       const now = ctx.currentTime;
@@ -378,10 +521,10 @@ class RetroAudioEngine {
       osc.frequency.setValueAtTime(baseFreq, now);
       osc.frequency.exponentialRampToValueAtTime(Math.max(45, baseFreq * 0.48), now + 0.09);
       g.gain.setValueAtTime(0.0001, now);
-      g.gain.exponentialRampToValueAtTime(0.09, now + 0.008);
+      g.gain.exponentialRampToValueAtTime(Math.max(0.0003, 0.09 * target.scale), now + 0.008);
       g.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
       osc.connect(g);
-      g.connect(this.sfxGain);
+      g.connect(target.output);
       osc.start(now);
       osc.stop(now + 0.11);
 
@@ -392,10 +535,10 @@ class RetroAudioEngine {
         chirp.frequency.setValueAtTime(variant === 'remote' ? 680 : 390, now + 0.015);
         chirp.frequency.exponentialRampToValueAtTime(variant === 'remote' ? 960 : 510, now + 0.07);
         cg.gain.setValueAtTime(0.0001, now + 0.015);
-        cg.gain.exponentialRampToValueAtTime(0.032, now + 0.024);
+        cg.gain.exponentialRampToValueAtTime(Math.max(0.0003, 0.032 * target.scale), now + 0.024);
         cg.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
         chirp.connect(cg);
-        cg.connect(this.sfxGain);
+        cg.connect(target.output);
         chirp.start(now + 0.015);
         chirp.stop(now + 0.085);
       }
@@ -404,10 +547,17 @@ class RetroAudioEngine {
     }
   }
 
-  public playBombTickSfx(variant: BombVariantId = 'classic', stage = 0): void {
+  public playBombTickSfx(
+    variant: BombVariantId = 'classic',
+    stage = 0,
+    options?: SpatialAudioOptions
+  ): void {
     if (this.muted || this.sfxVolume <= 0) return;
+    if (this.isOnCooldown(`bombTick:${Math.min(4, stage)}`, 48)) return;
     const ctx = this.init();
     if (!ctx || !this.sfxGain) return;
+    const target = this.resolveSfxTarget(ctx, 0.05, options, 'low');
+    if (!target) return;
 
     try {
       const now = ctx.currentTime;
@@ -420,10 +570,10 @@ class RetroAudioEngine {
       osc.frequency.setValueAtTime(baseFreq, now);
       osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.18, now + 0.032);
       g.gain.setValueAtTime(0.0001, now);
-      g.gain.exponentialRampToValueAtTime(0.024, now + 0.004);
+      g.gain.exponentialRampToValueAtTime(Math.max(0.0003, 0.024 * target.scale), now + 0.004);
       g.gain.exponentialRampToValueAtTime(0.0001, now + 0.04);
       osc.connect(g);
-      g.connect(this.sfxGain);
+      g.connect(target.output);
       osc.start(now);
       osc.stop(now + 0.045);
     } catch {
@@ -431,10 +581,13 @@ class RetroAudioEngine {
     }
   }
 
-  public playBombKickSfx(): void {
+  public playBombKickSfx(options?: SpatialAudioOptions): void {
     if (this.muted || this.sfxVolume <= 0) return;
+    if (this.isOnCooldown('bombKick', 50)) return;
     const ctx = this.init();
     if (!ctx || !this.sfxGain) return;
+    const target = this.resolveSfxTarget(ctx, 0.1, options, 'normal');
+    if (!target) return;
 
     try {
       const now = ctx.currentTime;
@@ -444,10 +597,10 @@ class RetroAudioEngine {
       osc.frequency.setValueAtTime(165, now);
       osc.frequency.exponentialRampToValueAtTime(58, now + 0.085);
       g.gain.setValueAtTime(0.0001, now);
-      g.gain.exponentialRampToValueAtTime(0.085, now + 0.007);
+      g.gain.exponentialRampToValueAtTime(Math.max(0.0003, 0.085 * target.scale), now + 0.007);
       g.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
       osc.connect(g);
-      g.connect(this.sfxGain);
+      g.connect(target.output);
       osc.start(now);
       osc.stop(now + 0.1);
     } catch {
@@ -455,10 +608,12 @@ class RetroAudioEngine {
     }
   }
 
-  public playRemoteTriggerSfx(): void {
+  public playRemoteTriggerSfx(options?: SpatialAudioOptions): void {
     if (this.muted || this.sfxVolume <= 0) return;
     const ctx = this.init();
     if (!ctx || !this.sfxGain) return;
+    const target = this.resolveSfxTarget(ctx, 0.12, options, 'normal');
+    if (!target) return;
 
     try {
       const now = ctx.currentTime;
@@ -470,10 +625,10 @@ class RetroAudioEngine {
         osc.type = 'triangle';
         osc.frequency.setValueAtTime(f, t);
         g.gain.setValueAtTime(0.0001, t);
-        g.gain.exponentialRampToValueAtTime(0.06, t + 0.006);
+        g.gain.exponentialRampToValueAtTime(Math.max(0.0003, 0.06 * target.scale), t + 0.006);
         g.gain.exponentialRampToValueAtTime(0.0001, t + 0.065);
         osc.connect(g);
-        g.connect(this.sfxGain!);
+        g.connect(target.output);
         osc.start(t);
         osc.stop(t + 0.07);
       });
@@ -482,15 +637,23 @@ class RetroAudioEngine {
     }
   }
 
-  public playBombExplosionSfx(variant: BombVariantId = 'classic', chainDepth = 0, isBoss = false): void {
+  public playBombExplosionSfx(
+    variant: BombVariantId = 'classic',
+    chainDepth = 0,
+    isBoss = false,
+    options?: SpatialAudioOptions
+  ): void {
     if (this.muted || this.sfxVolume <= 0) return;
+    if (this.isOnCooldown(`boom:${variant}:${isBoss ? 1 : 0}`, 36)) return;
     const ctx = this.init();
     if (!ctx || !this.sfxGain) return;
+    const dur = isBoss ? 0.42 : variant === 'cryo' ? 0.36 : 0.34;
+    const target = this.resolveSfxTarget(ctx, dur + 0.03, options, isBoss ? 'high' : 'normal');
+    if (!target) return;
 
     try {
       const now = ctx.currentTime;
       const chainScale = 1 + Math.min(5, chainDepth) * 0.085;
-      const dur = isBoss ? 0.42 : variant === 'cryo' ? 0.36 : 0.34;
       const jitter = 0.94 + Math.random() * 0.12;
 
       // Layer 1: Sub-bass punch
@@ -501,10 +664,13 @@ class RetroAudioEngine {
       sub.frequency.setValueAtTime(subStart, now);
       sub.frequency.exponentialRampToValueAtTime(28, now + dur * 0.88);
       subGain.gain.setValueAtTime(0.0001, now);
-      subGain.gain.exponentialRampToValueAtTime(isBoss ? 0.18 : 0.145, now + 0.012);
+      subGain.gain.exponentialRampToValueAtTime(
+        Math.max(0.0003, (isBoss ? 0.18 : 0.145) * target.scale),
+        now + 0.012
+      );
       subGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
       sub.connect(subGain);
-      subGain.connect(this.sfxGain);
+      subGain.connect(target.output);
       sub.start(now);
       sub.stop(now + dur + 0.02);
 
@@ -523,12 +689,15 @@ class RetroAudioEngine {
 
         const nGain = ctx.createGain();
         nGain.gain.setValueAtTime(0.0001, now);
-        nGain.gain.exponentialRampToValueAtTime(isBoss ? 0.15 : 0.115, now + 0.008);
+        nGain.gain.exponentialRampToValueAtTime(
+          Math.max(0.0003, (isBoss ? 0.15 : 0.115) * target.scale),
+          now + 0.008
+        );
         nGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
 
         src.connect(filter);
         filter.connect(nGain);
-        nGain.connect(this.sfxGain);
+        nGain.connect(target.output);
         src.start(now);
         src.stop(now + dur + 0.02);
       }
@@ -541,10 +710,10 @@ class RetroAudioEngine {
         shimmer.frequency.setValueAtTime(1320 * chainScale, now);
         shimmer.frequency.exponentialRampToValueAtTime(520, now + 0.24);
         sg.gain.setValueAtTime(0.0001, now);
-        sg.gain.exponentialRampToValueAtTime(0.055, now + 0.01);
+        sg.gain.exponentialRampToValueAtTime(Math.max(0.0003, 0.055 * target.scale), now + 0.01);
         sg.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
         shimmer.connect(sg);
-        sg.connect(this.sfxGain);
+        sg.connect(target.output);
         shimmer.start(now);
         shimmer.stop(now + 0.26);
       } else if (variant === 'pierce') {
@@ -554,10 +723,10 @@ class RetroAudioEngine {
         lance.frequency.setValueAtTime(420 * chainScale, now);
         lance.frequency.exponentialRampToValueAtTime(84, now + 0.2);
         lg.gain.setValueAtTime(0.0001, now);
-        lg.gain.exponentialRampToValueAtTime(0.06, now + 0.008);
+        lg.gain.exponentialRampToValueAtTime(Math.max(0.0003, 0.06 * target.scale), now + 0.008);
         lg.gain.exponentialRampToValueAtTime(0.0001, now + 0.21);
         lance.connect(lg);
-        lg.connect(this.sfxGain);
+        lg.connect(target.output);
         lance.start(now);
         lance.stop(now + 0.22);
       } else if (variant === 'cluster') {
@@ -567,10 +736,10 @@ class RetroAudioEngine {
         pop.frequency.setValueAtTime(310 * chainScale, now + 0.04);
         pop.frequency.exponentialRampToValueAtTime(95, now + 0.22);
         pg.gain.setValueAtTime(0.0001, now + 0.04);
-        pg.gain.exponentialRampToValueAtTime(0.05, now + 0.05);
+        pg.gain.exponentialRampToValueAtTime(Math.max(0.0003, 0.05 * target.scale), now + 0.05);
         pg.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
         pop.connect(pg);
-        pg.connect(this.sfxGain);
+        pg.connect(target.output);
         pop.start(now + 0.04);
         pop.stop(now + 0.24);
       }
@@ -580,10 +749,19 @@ class RetroAudioEngine {
   }
 
   private playNoteSequence(
-    notes: ReadonlyArray<{ freq: number; endFreq?: number; delay: number; dur: number; amp: number; wave: OscillatorType }>
+    notes: ReadonlyArray<{ freq: number; endFreq?: number; delay: number; dur: number; amp: number; wave: OscillatorType }>,
+    options?: SpatialAudioOptions,
+    priority: 'normal' | 'low' | 'high' = 'normal'
   ): void {
     const ctx = this.init();
     if (!ctx || !this.sfxGain) return;
+    let maxEnd = 0.08;
+    for (const n of notes) {
+      if (n.delay + n.dur > maxEnd) maxEnd = n.delay + n.dur;
+    }
+    const target = this.resolveSfxTarget(ctx, maxEnd + 0.02, options, priority);
+    if (!target) return;
+
     try {
       const now = ctx.currentTime;
       for (const n of notes) {
@@ -596,10 +774,10 @@ class RetroAudioEngine {
           osc.frequency.exponentialRampToValueAtTime(Math.max(28, n.endFreq), t + n.dur);
         }
         gain.gain.setValueAtTime(0.0001, t);
-        gain.gain.exponentialRampToValueAtTime(n.amp, t + 0.008);
+        gain.gain.exponentialRampToValueAtTime(Math.max(0.0003, n.amp * target.scale), t + 0.008);
         gain.gain.exponentialRampToValueAtTime(0.0001, t + n.dur);
         osc.connect(gain);
-        gain.connect(this.sfxGain);
+        gain.connect(target.output);
         osc.start(t);
         osc.stop(t + n.dur + 0.015);
       }
@@ -608,89 +786,131 @@ class RetroAudioEngine {
     }
   }
 
-  public playWallBumpSfx(isDashing = false): void {
+  public playWallBumpSfx(isDashing = false, options?: SpatialAudioOptions): void {
     if (this.muted || this.sfxVolume <= 0) return;
-    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const nowPerf = this.getPerfNowMs();
     if (nowPerf - this.lastWallBumpSfxMs < 95) return;
     this.lastWallBumpSfxMs = nowPerf;
     const pitch = (isDashing ? 1.12 : 0.96) * (0.94 + Math.random() * 0.12);
-    this.playNoteSequence([
-      {
-        freq: 102 * pitch,
-        endFreq: 52,
-        delay: 0,
-        dur: isDashing ? 0.075 : 0.055,
-        amp: isDashing ? 0.058 : 0.042,
-        wave: 'triangle',
-      },
-    ]);
+    this.playNoteSequence(
+      [
+        {
+          freq: 102 * pitch,
+          endFreq: 52,
+          delay: 0,
+          dur: isDashing ? 0.075 : 0.055,
+          amp: isDashing ? 0.058 : 0.042,
+          wave: 'triangle',
+        },
+      ],
+      options,
+      'low'
+    );
   }
 
-  public playSfx(kind: SfxKind): void {
+  public playSfx(kind: SfxKind, options?: SpatialAudioOptions): void {
     if (this.muted || this.sfxVolume <= 0) return;
     if (kind === 'boom') {
-      this.playBombExplosionSfx('classic', 0, false);
+      this.playBombExplosionSfx('classic', 0, false, options);
       return;
     }
     if (kind === 'bomb') {
-      this.playBombPlaceSfx('classic');
+      this.playBombPlaceSfx('classic', options);
       return;
     }
     if (kind === 'wallBump') {
-      this.playWallBumpSfx(false);
+      this.playWallBumpSfx(false, options);
       return;
     }
     if (kind === 'trapCast') {
-      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const nowPerf = this.getPerfNowMs();
       if (nowPerf - this.lastTrapCastSfxMs < 140) return;
       this.lastTrapCastSfxMs = nowPerf;
       const jitter = 0.94 + Math.random() * 0.12;
-      this.playNoteSequence([
-        { freq: 480 * jitter, endFreq: 660 * jitter, delay: 0, dur: 0.065, amp: 0.042, wave: 'sine' },
-        { freq: 720 * jitter, endFreq: 920 * jitter, delay: 0.045, dur: 0.075, amp: 0.036, wave: 'triangle' },
-      ]);
+      this.playNoteSequence(
+        [
+          { freq: 480 * jitter, endFreq: 660 * jitter, delay: 0, dur: 0.065, amp: 0.042, wave: 'sine' },
+          { freq: 720 * jitter, endFreq: 920 * jitter, delay: 0.045, dur: 0.075, amp: 0.036, wave: 'triangle' },
+        ],
+        options
+      );
       return;
     }
     if (kind === 'trapBreak') {
-      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const nowPerf = this.getPerfNowMs();
       if (nowPerf - this.lastTrapBreakSfxMs < 90) return;
       this.lastTrapBreakSfxMs = nowPerf;
       const jitter = 0.92 + Math.random() * 0.16;
-      this.playNoteSequence([
-        { freq: 240 * jitter, endFreq: 86, delay: 0, dur: 0.1, amp: 0.052, wave: 'triangle' },
-        { freq: 390 * jitter, endFreq: 140, delay: 0.02, dur: 0.075, amp: 0.035, wave: 'square' },
-      ]);
+      this.playNoteSequence(
+        [
+          { freq: 240 * jitter, endFreq: 86, delay: 0, dur: 0.1, amp: 0.052, wave: 'triangle' },
+          { freq: 390 * jitter, endFreq: 140, delay: 0.02, dur: 0.075, amp: 0.035, wave: 'square' },
+        ],
+        options
+      );
       return;
     }
     if (kind === 'flagGrab') {
-      this.playNoteSequence([
-        { freq: 523.25, delay: 0, dur: 0.075, amp: 0.058, wave: 'triangle' },
-        { freq: 659.25, endFreq: 783.99, delay: 0.055, dur: 0.11, amp: 0.062, wave: 'triangle' },
-      ]);
+      this.playNoteSequence(
+        [
+          { freq: 523.25, delay: 0, dur: 0.075, amp: 0.058, wave: 'triangle' },
+          { freq: 659.25, endFreq: 783.99, delay: 0.055, dur: 0.11, amp: 0.062, wave: 'triangle' },
+        ],
+        options,
+        'high'
+      );
       return;
     }
     if (kind === 'flagReturn') {
-      this.playNoteSequence([
-        { freq: 587.33, delay: 0, dur: 0.07, amp: 0.052, wave: 'triangle' },
-        { freq: 880, delay: 0.055, dur: 0.12, amp: 0.058, wave: 'sine' },
-      ]);
+      this.playNoteSequence(
+        [
+          { freq: 587.33, delay: 0, dur: 0.07, amp: 0.052, wave: 'triangle' },
+          { freq: 880, delay: 0.055, dur: 0.12, amp: 0.058, wave: 'sine' },
+        ],
+        options,
+        'high'
+      );
       return;
     }
     if (kind === 'flagDrop') {
-      this.playNoteSequence([
-        { freq: 440, endFreq: 349.23, delay: 0, dur: 0.08, amp: 0.052, wave: 'triangle' },
-        { freq: 293.66, endFreq: 220, delay: 0.065, dur: 0.12, amp: 0.048, wave: 'triangle' },
-      ]);
+      this.playNoteSequence(
+        [
+          { freq: 440, endFreq: 349.23, delay: 0, dur: 0.08, amp: 0.052, wave: 'triangle' },
+          { freq: 293.66, endFreq: 220, delay: 0.065, dur: 0.12, amp: 0.048, wave: 'triangle' },
+        ],
+        options,
+        'high'
+      );
       return;
     }
     if (kind === 'flagScore') {
-      this.playNoteSequence([
-        { freq: 523.25, delay: 0, dur: 0.08, amp: 0.06, wave: 'triangle' },
-        { freq: 659.25, delay: 0.07, dur: 0.08, amp: 0.062, wave: 'triangle' },
-        { freq: 1046.5, endFreq: 1174.66, delay: 0.14, dur: 0.2, amp: 0.07, wave: 'triangle' },
-      ]);
+      this.playNoteSequence(
+        [
+          { freq: 523.25, delay: 0, dur: 0.08, amp: 0.06, wave: 'triangle' },
+          { freq: 659.25, delay: 0.07, dur: 0.08, amp: 0.062, wave: 'triangle' },
+          { freq: 1046.5, endFreq: 1174.66, delay: 0.14, dur: 0.2, amp: 0.07, wave: 'triangle' },
+        ],
+        options,
+        'high'
+      );
       return;
     }
+
+    const cooldownByKind: Partial<Record<SfxKind, number>> = {
+      trapTrigger: 65,
+      enemyKill: 45,
+      pickup: 40,
+      dash: 50,
+      hurt: 45,
+      death: 45,
+      bossHit: 45,
+      minecartClang: 55,
+      minecartBrake: 65,
+      minecartJump: 55,
+      minecartLand: 55,
+    };
+    const cdMs = cooldownByKind[kind] ?? 0;
+    if (cdMs > 0 && this.isOnCooldown(`sfx:${kind}`, cdMs)) return;
 
     const ctx = this.init();
     if (!ctx || !this.sfxGain) return;
@@ -725,6 +945,15 @@ class RetroAudioEngine {
     };
 
     const [baseFreq, dur, wave, amp] = presets[kind] || presets.click;
+    const priority =
+      kind === 'click' || kind === 'exit' || kind === 'reward' || kind === 'bossRoar'
+        ? 'high'
+        : kind === 'minecartBrake' || kind === 'trapTrigger'
+          ? 'low'
+          : 'normal';
+    const target = this.resolveSfxTarget(ctx, dur + 0.02, options, priority);
+    if (!target) return;
+
     // Slight +-8% pitch variation so repeated SFX never sound robotic
     const jitter = 0.92 + Math.random() * 0.16;
     const freq = baseFreq * jitter;
@@ -741,11 +970,11 @@ class RetroAudioEngine {
         osc.frequency.exponentialRampToValueAtTime(Math.max(30, freq * 0.52), now + dur);
       }
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.exponentialRampToValueAtTime(amp, now + 0.01);
+      gain.gain.exponentialRampToValueAtTime(Math.max(0.0003, amp * target.scale), now + 0.01);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
 
       osc.connect(gain);
-      gain.connect(this.sfxGain);
+      gain.connect(target.output);
       osc.start(now);
       osc.stop(now + dur + 0.02);
     } catch {
@@ -753,13 +982,15 @@ class RetroAudioEngine {
     }
   }
 
-  public playBossCrushBlockSfx(): void {
+  public playBossCrushBlockSfx(options?: SpatialAudioOptions): void {
     if (this.muted || this.sfxVolume <= 0) return;
-    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const nowPerf = this.getPerfNowMs();
     if (nowPerf - this.lastBossCrushSfxMs < 85) return;
     this.lastBossCrushSfxMs = nowPerf;
     const ctx = this.init();
     if (!ctx || !this.sfxGain) return;
+    const target = this.resolveSfxTarget(ctx, 0.2, options, 'normal');
+    if (!target) return;
 
     try {
       const now = ctx.currentTime;
@@ -772,10 +1003,10 @@ class RetroAudioEngine {
       thud.frequency.setValueAtTime(118 * jitter, now);
       thud.frequency.exponentialRampToValueAtTime(36, now + 0.16);
       thudGain.gain.setValueAtTime(0.0001, now);
-      thudGain.gain.exponentialRampToValueAtTime(0.11, now + 0.008);
+      thudGain.gain.exponentialRampToValueAtTime(Math.max(0.0003, 0.11 * target.scale), now + 0.008);
       thudGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.17);
       thud.connect(thudGain);
-      thudGain.connect(this.sfxGain);
+      thudGain.connect(target.output);
       thud.start(now);
       thud.stop(now + 0.19);
 
@@ -791,11 +1022,11 @@ class RetroAudioEngine {
         filter.Q.value = 1.6;
         const nGain = ctx.createGain();
         nGain.gain.setValueAtTime(0.0001, now);
-        nGain.gain.exponentialRampToValueAtTime(0.13, now + 0.006);
+        nGain.gain.exponentialRampToValueAtTime(Math.max(0.0003, 0.13 * target.scale), now + 0.006);
         nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
         src.connect(filter);
         filter.connect(nGain);
-        nGain.connect(this.sfxGain);
+        nGain.connect(target.output);
         src.start(now);
         src.stop(now + 0.18);
       }
@@ -809,10 +1040,14 @@ class RetroAudioEngine {
     this.isBossMusic = isBoss;
   }
 
-  public playChainPopSfx(chainDepth = 1): void {
+  public playChainPopSfx(chainDepth = 1, options?: SpatialAudioOptions): void {
     if (this.muted || this.sfxVolume <= 0) return;
+    if (this.isOnCooldown(`chainPop:${Math.min(5, chainDepth)}`, 45)) return;
     const ctx = this.init();
     if (!ctx || !this.sfxGain) return;
+    const target = this.resolveSfxTarget(ctx, 0.14, options, 'low');
+    if (!target) return;
+
     try {
       const now = ctx.currentTime;
       const pitch = Math.min(2.2, 1 + chainDepth * 0.14);
@@ -825,10 +1060,10 @@ class RetroAudioEngine {
         osc.frequency.setValueAtTime(f, t);
         osc.frequency.exponentialRampToValueAtTime(f * 1.18, t + 0.075);
         g.gain.setValueAtTime(0.0001, t);
-        g.gain.exponentialRampToValueAtTime(0.068, t + 0.006);
+        g.gain.exponentialRampToValueAtTime(Math.max(0.0003, 0.068 * target.scale), t + 0.006);
         g.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
         osc.connect(g);
-        g.connect(this.sfxGain!);
+        g.connect(target.output);
         osc.start(t);
         osc.stop(t + 0.1);
       });
@@ -837,10 +1072,14 @@ class RetroAudioEngine {
     }
   }
 
-  public playThermalSynergySfx(): void {
+  public playThermalSynergySfx(options?: SpatialAudioOptions): void {
     if (this.muted || this.sfxVolume <= 0) return;
+    if (this.isOnCooldown('thermalSynergy', 65)) return;
     const ctx = this.init();
     if (!ctx || !this.sfxGain) return;
+    const target = this.resolveSfxTarget(ctx, 0.27, options, 'normal');
+    if (!target) return;
+
     try {
       const now = ctx.currentTime;
       const osc = ctx.createOscillator();
@@ -854,11 +1093,11 @@ class RetroAudioEngine {
       filter.frequency.exponentialRampToValueAtTime(480, now + 0.22);
       filter.Q.value = 2.0;
       g.gain.setValueAtTime(0.0001, now);
-      g.gain.exponentialRampToValueAtTime(0.09, now + 0.01);
+      g.gain.exponentialRampToValueAtTime(Math.max(0.0003, 0.09 * target.scale), now + 0.01);
       g.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
       osc.connect(filter);
       filter.connect(g);
-      g.connect(this.sfxGain);
+      g.connect(target.output);
       osc.start(now);
       osc.stop(now + 0.26);
     } catch {
@@ -866,10 +1105,14 @@ class RetroAudioEngine {
     }
   }
 
-  public playTrapBoostSfx(): void {
+  public playTrapBoostSfx(options?: SpatialAudioOptions): void {
     if (this.muted || this.sfxVolume <= 0) return;
+    if (this.isOnCooldown('trapBoost', 55)) return;
     const ctx = this.init();
     if (!ctx || !this.sfxGain) return;
+    const target = this.resolveSfxTarget(ctx, 0.17, options, 'normal');
+    if (!target) return;
+
     try {
       const now = ctx.currentTime;
       const osc = ctx.createOscillator();
@@ -878,10 +1121,10 @@ class RetroAudioEngine {
       osc.frequency.setValueAtTime(240, now);
       osc.frequency.exponentialRampToValueAtTime(760, now + 0.14);
       g.gain.setValueAtTime(0.0001, now);
-      g.gain.exponentialRampToValueAtTime(0.085, now + 0.01);
+      g.gain.exponentialRampToValueAtTime(Math.max(0.0003, 0.085 * target.scale), now + 0.01);
       g.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
       osc.connect(g);
-      g.connect(this.sfxGain);
+      g.connect(target.output);
       osc.start(now);
       osc.stop(now + 0.16);
     } catch {
@@ -889,10 +1132,14 @@ class RetroAudioEngine {
     }
   }
 
-  public playGeyserLaunchSfx(combo = 1): void {
+  public playGeyserLaunchSfx(combo = 1, options?: SpatialAudioOptions): void {
     if (this.muted || this.sfxVolume <= 0) return;
+    if (this.isOnCooldown('geyserLaunch', 45)) return;
     const ctx = this.init();
     if (!ctx || !this.sfxGain) return;
+    const target = this.resolveSfxTarget(ctx, 0.22, options, 'normal');
+    if (!target) return;
+
     try {
       const now = ctx.currentTime;
       const pitch = Math.min(1.75, 1 + Math.max(0, combo - 1) * 0.12);
@@ -902,10 +1149,10 @@ class RetroAudioEngine {
       osc.frequency.setValueAtTime(280 * pitch, now);
       osc.frequency.exponentialRampToValueAtTime(840 * pitch, now + 0.18);
       g.gain.setValueAtTime(0.0001, now);
-      g.gain.exponentialRampToValueAtTime(0.08, now + 0.012);
+      g.gain.exponentialRampToValueAtTime(Math.max(0.0003, 0.08 * target.scale), now + 0.012);
       g.gain.exponentialRampToValueAtTime(0.0001, now + 0.2);
       osc.connect(g);
-      g.connect(this.sfxGain);
+      g.connect(target.output);
       osc.start(now);
       osc.stop(now + 0.21);
     } catch {

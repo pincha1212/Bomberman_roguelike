@@ -130,54 +130,61 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
     summary.sessionKind === 'custom_map' || summary.sessionKind === 'editor_test';
   const isBattleRoyale = summary.gameMode === 'battleroyale';
   const isInfection = summary.gameMode === 'infection';
+  const isHotPotato = summary.gameMode === 'hotpotato';
   const isCtf = summary.gameMode === 'ctf4v4';
   const isEscort = summary.gameMode === 'escort4v4';
   const brRank = summary.placement ?? summary.standings?.find((s) => s.id === 'p1')?.rank ?? 1;
-  const brTotal = summary.totalPlayers ?? summary.standings?.length ?? 8;
-  const headerEyebrow = isInfection
-    ? 'INFECCIÓN FFA 8P'
-    : isBattleRoyale
-      ? 'BATTLE ROYALE'
-      : isCtf
-        ? 'CAPTURA LA BANDERA 4V4'
-        : isEscort
-          ? 'ESCOLTA 4V4 · 5 ACTOS'
-          : summary.sessionKind === 'editor_test'
-            ? 'PRUEBA DEL EDITOR'
-            : summary.sessionKind === 'custom_map'
-              ? 'MAPA PERSONALIZADO'
-              : 'PARTIDA FINALIZADA';
-  const headline = isInfection
-    ? summary.infectionCuredByName
-      ? '¡INFECCIÓN ERRADICADA!'
-      : 'INFECCIÓN COMPLETA'
-    : isBattleRoyale
-      ? summary.victory || brRank === 1
-        ? '¡VICTORIA ROYALE!'
-        : `PUESTO #${brRank} DE ${brTotal}`
-      : isCtf
-        ? summary.victory
-          ? '¡VICTORIA EQUIPO AZUL!'
-          : summary.ctfCaptures && summary.ctfCaptures.alpha === summary.ctfCaptures.beta
-            ? '¡EMPATE!'
-            : 'VICTORIA EQUIPO ROJO'
-        : isEscort
+  const brTotal = summary.totalPlayers ?? summary.standings?.length ?? (isHotPotato ? 4 : 8);
+  const headerEyebrow = isHotPotato
+    ? 'PAPA CALIENTE'
+    : isInfection
+      ? 'INFECCIÓN FFA 8P'
+      : isBattleRoyale
+        ? 'BATTLE ROYALE'
+        : isCtf
+          ? 'CAPTURA LA BANDERA 4V4'
+          : isEscort
+            ? 'ESCOLTA 4V4 · 5 ACTOS'
+            : summary.sessionKind === 'editor_test'
+              ? 'PRUEBA DEL EDITOR'
+              : summary.sessionKind === 'custom_map'
+                ? 'MAPA PERSONALIZADO'
+                : 'PARTIDA FINALIZADA';
+  const headline = isHotPotato
+    ? summary.victory || brRank === 1
+      ? '¡SOBREVIVISTE!'
+      : `PUESTO #${brRank} DE ${brTotal}`
+    : isInfection
+      ? summary.infectionCuredByName
+        ? '¡INFECCIÓN ERRADICADA!'
+        : 'INFECCIÓN COMPLETA'
+      : isBattleRoyale
+        ? summary.victory || brRank === 1
+          ? '¡VICTORIA ROYALE!'
+          : `PUESTO #${brRank} DE ${brTotal}`
+        : isCtf
           ? summary.victory
-            ? summary.escortPlayerTeam === 'beta'
-              ? '¡VICTORIA DE LOS DEFENSORES!'
-              : '¡VICTORIA DE LOS ESCOLTAS!'
-            : summary.escortPlayerTeam === 'beta'
-              ? 'DERROTA DE LOS DEFENSORES'
-              : 'DERROTA DE LOS ESCOLTAS'
-          : isCustomOrTest
+            ? '¡VICTORIA EQUIPO AZUL!'
+            : summary.ctfCaptures && summary.ctfCaptures.alpha === summary.ctfCaptures.beta
+              ? '¡EMPATE!'
+              : 'VICTORIA EQUIPO ROJO'
+          : isEscort
             ? summary.victory
-              ? summary.sessionKind === 'editor_test'
-                ? '¡PRUEBA COMPLETADA!'
-                : '¡MAPA COMPLETADO!'
-              : 'PARTIDA FINALIZADA'
-            : summary.victory
-              ? '¡VICTORIA!'
-              : 'FIN DE PARTIDA';
+              ? summary.escortPlayerTeam === 'beta'
+                ? '¡VICTORIA DE LOS DEFENSORES!'
+                : '¡VICTORIA DE LOS ESCOLTAS!'
+              : summary.escortPlayerTeam === 'beta'
+                ? 'DERROTA DE LOS DEFENSORES'
+                : 'DERROTA DE LOS ESCOLTAS'
+            : isCustomOrTest
+              ? summary.victory
+                ? summary.sessionKind === 'editor_test'
+                  ? '¡PRUEBA COMPLETADA!'
+                  : '¡MAPA COMPLETADO!'
+                : 'PARTIDA FINALIZADA'
+              : summary.victory
+                ? '¡VICTORIA!'
+                : 'FIN DE PARTIDA';
 
   const formatMsShort = (ms?: number): string => {
     if (typeof ms !== 'number' || !Number.isFinite(ms)) return summary.runTimeFormatted;
@@ -221,6 +228,70 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                 : `Causa: ${summary.causeOfDeath}`}
           </p>
         </div>
+
+        {/* Hot Potato Standings */}
+        {isHotPotato && summary.standings && summary.standings.length > 0 && (
+          <div className="pt-3 border-t border-[#243150] flex flex-col gap-2">
+            <div className="grid grid-cols-3 gap-1.5 text-center font-mono-tabular text-[10px]">
+              <div className="rounded-lg bg-[#0b101d] border border-[#243150] px-2 py-1.5">
+                <div className="text-[9px] text-slate-400 uppercase">Rondas</div>
+                <div className="font-bold text-orange-300">{summary.hotPotatoRounds ?? 1}</div>
+              </div>
+              <div className="rounded-lg bg-[#0b101d] border border-[#243150] px-2 py-1.5">
+                <div className="text-[9px] text-slate-400 uppercase">Pases</div>
+                <div className="font-bold text-emerald-300">{summary.hotPotatoTotalPasses ?? 0}</div>
+              </div>
+              <div className="rounded-lg bg-[#0b101d] border border-[#243150] px-2 py-1.5">
+                <div className="text-[9px] text-slate-400 uppercase">Fallos</div>
+                <div className="font-bold text-rose-300">{summary.hotPotatoTotalMisses ?? 0}</div>
+              </div>
+            </div>
+
+            <div className="max-h-[210px] overflow-y-auto flex flex-col gap-1 pr-0.5">
+              {summary.standings.map((st) => {
+                const isSelf = st.id === 'p1';
+                const isWinner = st.rank === 1;
+                return (
+                  <div
+                    key={st.id}
+                    className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded border font-mono-tabular text-[11px] ${
+                      isWinner
+                        ? 'bg-orange-950/35 border-orange-400/65'
+                        : isSelf
+                          ? 'bg-slate-800/80 border-amber-400/50'
+                          : 'bg-slate-900/80 border-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-bold text-amber-400 w-5 shrink-0">#{st.rank}</span>
+                      <CharacterAvatar characterId={st.characterId} className="w-5 h-5 shrink-0" />
+                      <span className={`font-bold truncate ${isWinner ? 'text-orange-200' : 'text-slate-100'}`}>
+                        {st.name}
+                      </span>
+                      {isWinner && (
+                        <span className="text-[9px] font-bold px-1 rounded bg-orange-500/20 text-orange-300 shrink-0">
+                          GANADOR
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 text-slate-300 shrink-0 text-[10px]">
+                      <span title="Tiempo sobrevivido">{formatMsShort(st.survivedMs)}</span>
+                      <span className="text-emerald-300" title="Lanzamientos acertados">
+                        {st.hotPotatoPasses ?? 0}p
+                      </span>
+                      <span className="text-rose-300" title="Lanzamientos fallados">
+                        {st.hotPotatoMisses ?? 0}f
+                      </span>
+                      <span className="text-amber-300 font-bold" title="Eliminaciones">
+                        {st.kills} KO
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Infection FFA 8P Standings */}
         {isInfection && summary.standings && summary.standings.length > 0 && (
@@ -405,7 +476,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
         )}
 
         {/* Standings / Squad Summary Table for other multi-player modes */}
-        {!isBattleRoyale && summary.standings && summary.standings.length > 1 && (
+        {!isBattleRoyale && !isHotPotato && summary.standings && summary.standings.length > 1 && (
           <div className="pt-3 border-t border-[#243150] flex flex-col gap-2">
             <div className="text-[10px] font-bold tracking-wider uppercase text-slate-400">
               {summary.gameMode === 'ffa' || summary.gameMode === 'teams2v2' || isCtf || isEscort
@@ -460,10 +531,10 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
         <div className="grid grid-cols-3 gap-2 font-mono-tabular">
           <div className="p-2 rounded-xl bg-[#0b101d] border border-[#243150] text-center">
             <div className="text-[10px] text-slate-400">
-              {isBattleRoyale ? 'PUESTO' : isCtf ? 'CAPTURAS' : isEscort ? 'ACTO' : isCustomOrTest ? 'MAPA' : summary.gameMode === 'survival' ? 'OLEADA' : 'NIVEL'}
+              {isBattleRoyale || isHotPotato ? 'PUESTO' : isCtf ? 'CAPTURAS' : isEscort ? 'ACTO' : isCustomOrTest ? 'MAPA' : summary.gameMode === 'survival' ? 'OLEADA' : 'NIVEL'}
             </div>
             <div className="text-sm font-bold text-sky-300 truncate px-1">
-              {isBattleRoyale
+              {isBattleRoyale || isHotPotato
                 ? `#${brRank}/${brTotal}`
                 : isCtf && summary.ctfCaptures
                   ? `${summary.ctfCaptures.alpha}-${summary.ctfCaptures.beta}`

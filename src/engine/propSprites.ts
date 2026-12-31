@@ -997,6 +997,7 @@ export interface DrawMapPropsOptions {
   wallThemes?: readonly (readonly (WallThemeId | null)[])[];
   floorTheme?: WallThemeId;
   floorThemes?: readonly (readonly (WallThemeId | null)[])[];
+  visBounds?: { minX: number; minY: number; maxX: number; maxY: number } | null;
 }
 
 function resolvePropRenderBiome(
@@ -1025,12 +1026,18 @@ export function drawMapProps2D(
 
   const runtimeStates = options?.runtimeStates;
   const forceBlastPreview = Boolean(options?.forceBlastPreview);
+  const vb = options?.visBounds;
 
   ctx.save();
   ctx.imageSmoothingEnabled = false;
 
   for (let i = 0; i < props.length; i++) {
     const p = props[i];
+    const wx = p.gx * TILE_SIZE;
+    const wy = p.gy * TILE_SIZE;
+    if (vb && (wx + TILE_SIZE < vb.minX || wx > vb.maxX || wy + TILE_SIZE < vb.minY || wy > vb.maxY)) {
+      continue;
+    }
     if (accessibleMask && accessibleGridW > 0) {
       const idx = p.gy * accessibleGridW + p.gx;
       if (idx < 0 || idx >= accessibleMask.length || accessibleMask[idx] === 0) continue;
@@ -1045,9 +1052,6 @@ export function drawMapProps2D(
           ? (previewHash < 4 ? 'destroyed' : 'scorched')
           : 'scorched')
       : (st?.damageState ?? 'intact');
-
-    const wx = p.gx * TILE_SIZE;
-    const wy = p.gy * TILE_SIZE;
 
     if (damageState === 'destroyed') {
       if (layer === 'wall') continue;
@@ -1202,6 +1206,7 @@ export function drawStealthCanopy2D(
   ensurePropSheetsLoaded();
 
   const runtimeStates = options?.runtimeStates;
+  const vb = options?.visBounds;
   const clipTopRatio = 0.06;
 
   ctx.save();
@@ -1210,6 +1215,11 @@ export function drawStealthCanopy2D(
   for (let i = 0; i < props.length; i++) {
     const p = props[i];
     if (!isStealthVegetationKind(p.kind)) continue;
+    const wx = p.gx * TILE_SIZE;
+    const wy = p.gy * TILE_SIZE;
+    if (vb && (wx + TILE_SIZE < vb.minX || wx > vb.maxX || wy + TILE_SIZE < vb.minY || wy > vb.maxY)) {
+      continue;
+    }
     if (accessibleMask && accessibleGridW > 0) {
       const idx = p.gy * accessibleGridW + p.gx;
       if (idx < 0 || idx >= accessibleMask.length || accessibleMask[idx] === 0) continue;
@@ -1226,8 +1236,6 @@ export function drawStealthCanopy2D(
 
     const scale = PROP_VISUAL_SCALE[p.kind] ?? 1.24;
     const drawSize = Math.round(TILE_SIZE * scale);
-    const wx = p.gx * TILE_SIZE;
-    const wy = p.gy * TILE_SIZE;
     const drawY = Math.round(wy + TILE_SIZE + 2 - drawSize);
     const flipX = (p.variant ?? 0) % 2 === 1;
 
@@ -1280,7 +1288,8 @@ export function drawContextualWallDecorations2D(
   wallTheme?: WallThemeId,
   floorTheme?: WallThemeId,
   floorThemes?: readonly (readonly (WallThemeId | null)[])[],
-  wallThemes?: readonly (readonly (WallThemeId | null)[])[]
+  wallThemes?: readonly (readonly (WallThemeId | null)[])[],
+  visBounds?: { minX: number; minY: number; maxX: number; maxY: number } | null
 ): void {
   if (!attachments || attachments.length === 0) return;
   ensurePropSheetsLoaded();
@@ -1290,6 +1299,11 @@ export function drawContextualWallDecorations2D(
 
   for (let i = 0; i < attachments.length; i++) {
     const att = attachments[i];
+    const wx = att.gx * TILE_SIZE;
+    const wy = att.gy * TILE_SIZE;
+    if (visBounds && (wx + TILE_SIZE < visBounds.minX || wx > visBounds.maxX || wy + TILE_SIZE < visBounds.minY || wy > visBounds.maxY)) {
+      continue;
+    }
     if (accessibleMask && accessibleGridW > 0) {
       const idx = att.gy * accessibleGridW + att.gx;
       if (idx < 0 || idx >= accessibleMask.length || accessibleMask[idx] === 0) continue;
@@ -1307,9 +1321,6 @@ export function drawContextualWallDecorations2D(
         ? (floorThemes?.[att.gy]?.[att.gx] ?? floorTheme ?? wallTheme)
         : (wallThemes?.[att.gy]?.[att.gx] ?? wallTheme);
     const sprite = getBiomeFoliageSprite(att.kind, baseSprite, cellBiome);
-
-    const wx = att.gx * TILE_SIZE;
-    const wy = att.gy * TILE_SIZE;
 
     if (att.slot === 'shore_water') {
       const bob = Math.sin(animTimeMs * 0.0028 + att.gx * 1.4 + att.gy * 2.1) * 1.2;

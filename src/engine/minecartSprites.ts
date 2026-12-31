@@ -514,19 +514,23 @@ export function drawGroundRailPass2D(
   animTimeMs: number,
   castleTheme = false,
   accessibleMask?: Uint8Array | null,
-  accessibleGridW = 0
+  accessibleGridW = 0,
+  visBounds?: { minX: number; minY: number; maxX: number; maxY: number } | null
 ): void {
   if (!rails.length) return;
   const railLookup = new Map<string, RailSegment>();
   for (const r of rails) railLookup.set(`${r.gx},${r.gy}`, r);
 
   for (const rail of rails) {
+    const px = rail.gx * TILE_SIZE;
+    const py = rail.gy * TILE_SIZE;
+    if (visBounds && (px + TILE_SIZE < visBounds.minX || px > visBounds.maxX || py + TILE_SIZE < visBounds.minY || py > visBounds.maxY)) {
+      continue;
+    }
     if (accessibleMask && accessibleGridW > 0) {
       const idx = rail.gy * accessibleGridW + rail.gx;
       if (idx < 0 || idx >= accessibleMask.length || accessibleMask[idx] === 0) continue;
     }
-    const px = rail.gx * TILE_SIZE;
-    const py = rail.gy * TILE_SIZE;
 
     if (rail.kind === 'aerial') {
       // Ground pass-under lane shadow & subtle floor chevrons underneath elevated bridge
@@ -651,7 +655,8 @@ export function drawOverheadViaduct2D(
   },
   castleTheme = false,
   accessibleMask?: Uint8Array | null,
-  accessibleGridW = 0
+  accessibleGridW = 0,
+  visBounds?: { minX: number; minY: number; maxX: number; maxY: number } | null
 ): void {
   const aerialRails = rails.filter((r) => {
     if (r.kind !== 'aerial') return false;
@@ -693,6 +698,15 @@ export function drawOverheadViaduct2D(
     const spanPxY = span.gy * TILE_SIZE;
     const spanW = (maxGx - minGx + 1) * TILE_SIZE;
     const deckTopY = spanPxY - VIADUCT_LIFT_PX;
+    if (
+      visBounds &&
+      (spanPxX + spanW < visBounds.minX ||
+        spanPxX > visBounds.maxX ||
+        spanPxY + TILE_SIZE < visBounds.minY ||
+        deckTopY > visBounds.maxY)
+    ) {
+      continue;
+    }
 
     // Check if any ground-level actor/bomb is currently passing underneath this viaduct span
     let actorUnderneath = false;

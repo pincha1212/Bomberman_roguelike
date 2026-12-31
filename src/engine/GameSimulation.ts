@@ -70,6 +70,7 @@ import {
   getSurvivalWaveConfig,
   isCoopSquadDefeated,
   isDecoyTrapFriendlyToObserver,
+  isBombTelegraphVisibleTo,
   isPlayerStillInMatch,
   isSquadDefeated,
   loadSavedMatchRuleset,
@@ -339,6 +340,31 @@ import {
   type TrackedInfectedThreat,
 } from '../game/infection';
 import {
+  HOT_POTATO_BASE_SPEED,
+  HOT_POTATO_BLAST_RANGE_TILES,
+  HOT_POTATO_CARRIER_SPEED,
+  HOT_POTATO_LOCKOUT_MS,
+  HOT_POTATO_MAP_HEIGHT,
+  HOT_POTATO_MAP_WIDTH,
+  HOT_POTATO_RECOVER_COOLDOWN_MS,
+  HOT_POTATO_ROUND_BREAK_MS,
+  HOT_POTATO_STARTING_LIVES,
+  HOT_POTATO_THROW_TILES,
+  applyHotPotatoTransfer,
+  buildHotPotatoArena,
+  canRecoverDroppedHotPotato,
+  computeHotPotatoBlastCells,
+  computeHotPotatoStandings,
+  computeHotPotatoThrowTrajectory,
+  createInitialHotPotatoState,
+  decideHotPotatoBotAction,
+  findHotPotatoBlastRangeHit,
+  findHotPotatoFlightHit,
+  getHotPotatoRoundFuseMs,
+  resolveHotPotatoOutcome,
+  type HotPotatoMatchState,
+} from '../game/hotPotato';
+import {
   DEFAULT_MAGE_SPELL_KIND,
   MAGE_DEATH_ANIM_MS,
   MAGE_RECOIL_ANIM_MS,
@@ -427,6 +453,7 @@ import {
   CtfMapLayoutId,
   Direction,
   EnemyEntity,
+  ExplosionCell,
   ExplosionEntity,
   FloatingText,
   FloorLevel,
@@ -479,18 +506,20 @@ import {
   shouldBotBoardMinecart,
   stepMinecartMovement,
 } from '../game/minecart';
-import { audioController } from './audioController';
+import { audioController, computeSpatialAudioParams, type SpatialAudioOptions } from './audioController';
 import { CanvasGameRenderer } from './CanvasGameRenderer';
 import { getDestructibleParticleColor } from './sprites2d';
 import { createPlayerActionAnim, stepPlayerActionAnim } from './spriteManifest';
 import {
   computeAccessibleTileMask,
   computeObserverTileKey,
+  computePlayerVisibilityAlpha,
   directionToAngle,
   getBossVisionProfile,
   getEnemyVisionProfile,
   getPlayerVisionProfile,
   isRectVisibleInCone,
+  isTileMaskAccessible,
   stepAngleToward,
 } from '../game/vision';
 
@@ -627,12 +656,15 @@ export class GameSimulation {
   private combatDecals: CombatDecal[] = [];
   private contextualDecorations: ContextualWallAttachment[] = [];
 
+  private solidPropRevision = 0;
+
   private rebuildSolidPropBlockedKeys(): void {
     const merged = getSolidPropBlockedKeys(this.propRuntimeStates);
     for (const k of getSolidStablePropKeys(this.stablePropStates)) {
       merged.add(k);
     }
     this.solidPropBlockedKeys = merged;
+    this.solidPropRevision += 1;
   }
 
   private getFloor0SolidPropKeys(floorLevel: FloorLevel = 0): ReadonlySet<string> | undefined {
@@ -679,6 +711,8 @@ export class GameSimulation {
   private ctfState: CtfMatchState | null = null;
   private activeCtfLayout: CtfMapLayoutDef | null = null;
   private infectionState: InfectionMatchState | null = null;
+  private hotPotatoState: HotPotatoMatchState | null = null;
+  private hotPotatoSpawns: Array<{ x: number; y: number }> = [];
   private escortPlayerTeam: EscortTeamId = 'alpha';
   private escortAct: EscortActNumber = 1;
   private escortPhase: EscortPhase = 'playing';
@@ -744,6 +778,8 @@ export class GameSimulation {
   private petOwnerTiles = new Map<string, { cur: GridPoint; prev: GridPoint }>();
   private playerStepDustCooldownMs = new Map<string, number>();
   private playerCornerSparkCooldownMs = new Map<string, number>();
+  private playerMoveMomentum = new Map<string, number>();
+  private playerLastMoveDir = new Map<string, Direction | null>();
   private conveyorCarryStates = new Map<string, ConveyorCarryState>();
   private conveyorSparkCooldownMs = new Map<string, number>();
   private playerManualInputDirs = new Map<string, { dx: number; dy: number } | null>();
@@ -754,6 +790,9 @@ export class GameSimulation {
   private cachedStandbyPlayerKey = '';
   private cachedStandbyGridW = 0;
   private cachedStandbyGridH = 0;
+  private cachedBombCellsMap = new Map<string, readonly { gx: number; gy: number }[]>();
+  private cachedBombCellsRevKey = '';
+  private tickStaticDangerCache = new Map<string, Set<string>>();
 
   private hitstopMs = 0;
   private slowMoTimerMs = 0;
@@ -761,6 +800,284 @@ export class GameSimulation {
   private geyserLaunchCombo = 0;
   private geyserComboTimerMs = 0;
   private shakeTrauma = 0;
+
+  private getViewPlayer(): PlayerState {
+    const snap =
+      typeof this.renderer.getSpatialRenderSnapshot === 'function'
+        ? this.renderer.getSpatialRenderSnapshot()
+        : null;
+    if (snap?.viewPlayerId) {
+      const found = this.players.find((p) => p.id === snap.viewPlayerId);
+      if (found) return found;
+    }
+    return this.player;
+  }
+
+  private resolveWorldFeedback(
+    wx: number,
+    wy: number,
+    floorLevel: FloorLevel = 0,
+    opts?: { requireStrictVisor?: boolean; maxRadiusPx?: number }
+  ): { visible: boolean; audio: SpatialAudioOptions } {
+    const snap =
+      typeof this.renderer.getSpatialRenderSnapshot === 'function'
+        ? this.renderer.getSpatialRenderSnapshot()
+        : null;
+
+    const listenerFloor: FloorLevel = snap
+      ? snap.listenerFloor
+      : ((this.player.floorLevel ?? 0) as FloorLevel);
+    if ((floorLevel ?? 0) !== listenerFloor) {
+      return { visible: false, audio: { gainScale: 0, pan: 0 } };
+    }
+
+    const listenerX = snap ? snap.listenerX : this.player.x + this.player.width / 2;
+    const listenerY = snap ? snap.listenerY : this.player.y + this.player.height / 2;
+    const camBounds = snap?.camBounds ?? null;
+    const maxRadiusPx =
+      opts?.maxRadiusPx ??
+      (camBounds
+        ? Math.min(
+            620,
+            Math.max(420, Math.hypot(camBounds.maxX - camBounds.minX, camBounds.maxY - camBounds.minY) * 0.54)
+          )
+        : 500);
+
+    const spatial = computeSpatialAudioParams({
+      sourceX: wx,
+      sourceY: wy,
+      listenerX,
+      listenerY,
+      viewportBounds: camBounds,
+      maxRadiusPx,
+    });
+    if (!spatial.audible) {
+      return { visible: false, audio: { gainScale: 0, pan: 0 } };
+    }
+
+    if (snap?.isPlayingVision) {
+      const gx = Math.floor(wx / TILE_SIZE);
+      const gy = Math.floor(wy / TILE_SIZE);
+      if (snap.accessMask && snap.gridW > 0 && snap.gridH > 0) {
+        if (!isTileMaskAccessible(snap.accessMask, snap.gridW, snap.gridH, gx, gy)) {
+          return { visible: false, audio: { gainScale: 0, pan: 0 } };
+        }
+      }
+      if ((snap.strictFog || opts?.requireStrictVisor) && snap.tiles && snap.observers.length > 0) {
+        const alpha = computePlayerVisibilityAlpha({
+          tiles: snap.tiles as TileType[][],
+          observers: snap.observers,
+          rx: wx - 10,
+          ry: wy - 10,
+          rw: 20,
+          rh: 20,
+        });
+        if (alpha <= 0.08) {
+          return { visible: false, audio: { gainScale: 0, pan: 0 } };
+        }
+      }
+    }
+
+    return {
+      visible: true,
+      audio: { gainScale: spatial.gainScale, pan: spatial.pan },
+    };
+  }
+
+  private resolveBombFeedback(
+    bomb: Pick<BombEntity, 'px' | 'py' | 'gx' | 'gy' | 'floorLevel' | 'owner' | 'ownerPlayerId' | 'ownerTeam'>
+  ): { visible: boolean; audio: SpatialAudioOptions } {
+    const viewPlayer = this.getViewPlayer();
+    const isOwnOrAlly = isBombTelegraphVisibleTo(this.gameMode, viewPlayer, bomb);
+    const requireStrictVisor = this.gameMode === 'battleroyale' && !isOwnOrAlly;
+    return this.resolveWorldFeedback(bomb.px, bomb.py, (bomb.floorLevel ?? 0) as FloorLevel, {
+      requireStrictVisor,
+    });
+  }
+
+  private resolveExplosionFeedback(
+    cells: ReadonlyArray<{ gx: number; gy: number }>,
+    originX: number,
+    originY: number,
+    floorLevel: FloorLevel = 0,
+    bomb?: Pick<BombEntity, 'owner' | 'ownerPlayerId' | 'ownerTeam'>
+  ): { visible: boolean; audio: SpatialAudioOptions; bestX: number; bestY: number } {
+    const viewPlayer = this.getViewPlayer();
+    const isOwnOrAlly = bomb ? isBombTelegraphVisibleTo(this.gameMode, viewPlayer, bomb) : true;
+    const requireStrictVisor = this.gameMode === 'battleroyale' && !isOwnOrAlly;
+
+    let best = this.resolveWorldFeedback(originX, originY, floorLevel, { requireStrictVisor });
+    let bestGain = best.visible ? (best.audio.gainScale ?? 0) : -1;
+    let bestX = originX;
+    let bestY = originY;
+
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i];
+      const cx = (c.gx + 0.5) * TILE_SIZE;
+      const cy = (c.gy + 0.5) * TILE_SIZE;
+      const fb = this.resolveWorldFeedback(cx, cy, floorLevel, { requireStrictVisor });
+      if (fb.visible && (fb.audio.gainScale ?? 0) > bestGain) {
+        best = fb;
+        bestGain = fb.audio.gainScale ?? 0;
+        bestX = cx;
+        bestY = cy;
+      }
+    }
+
+    if (bestGain < 0) {
+      return { visible: false, audio: { gainScale: 0, pan: 0 }, bestX: originX, bestY: originY };
+    }
+    return { visible: true, audio: best.audio, bestX, bestY };
+  }
+
+  private isWorldPointVisibleForFx(
+    wx: number,
+    wy: number,
+    floorLevel: FloorLevel = 0,
+    marginPx = 72
+  ): boolean {
+    const snap =
+      typeof this.renderer.getSpatialRenderSnapshot === 'function'
+        ? this.renderer.getSpatialRenderSnapshot()
+        : null;
+    if (!snap) return true;
+    if ((floorLevel ?? 0) !== snap.listenerFloor) return false;
+    const b = snap.camBounds;
+    if (
+      wx < b.minX - marginPx ||
+      wx > b.maxX + marginPx ||
+      wy < b.minY - marginPx ||
+      wy > b.maxY + marginPx
+    ) {
+      return false;
+    }
+    if (snap.isPlayingVision && snap.strictFog && snap.tiles && snap.observers.length > 0) {
+      const alpha = computePlayerVisibilityAlpha({
+        tiles: snap.tiles as TileType[][],
+        observers: snap.observers,
+        rx: wx - 12,
+        ry: wy - 12,
+        rw: 24,
+        rh: 24,
+      });
+      if (alpha <= 0.05) return false;
+    }
+    return true;
+  }
+
+  private playWorldSfx(
+    name: Parameters<typeof audioController.playSfx>[0],
+    wx: number,
+    wy: number,
+    floorLevel: FloorLevel = 0,
+    opts?: { requireStrictVisor?: boolean; maxRadiusPx?: number }
+  ): void {
+    const fb = this.resolveWorldFeedback(wx, wy, floorLevel, opts);
+    if (fb.visible) {
+      audioController.playSfx(name, fb.audio);
+    }
+  }
+
+  private addWorldShake(
+    amount: number,
+    wx: number,
+    wy: number,
+    floorLevel: FloorLevel = 0,
+    maxCap = 1,
+    isSetFloor = false
+  ): void {
+    const fb = this.resolveWorldFeedback(wx, wy, floorLevel);
+    if (!fb.visible) return;
+    const scaled = amount * (fb.audio.gainScale ?? 1);
+    if (scaled <= 0.01) return;
+    this.shakeTrauma = isSetFloor
+      ? Math.max(this.shakeTrauma, Math.min(maxCap, scaled))
+      : Math.min(maxCap, this.shakeTrauma + scaled);
+  }
+
+  private applyWorldHitstop(
+    ms: number,
+    wx: number,
+    wy: number,
+    floorLevel: FloorLevel = 0,
+    minGain = 0.18
+  ): void {
+    const fb = this.resolveWorldFeedback(wx, wy, floorLevel);
+    if (!fb.visible || (fb.audio.gainScale ?? 0) < minGain) return;
+    this.hitstopMs = Math.max(this.hitstopMs, ms);
+  }
+
+  private emitWorldBurstPx(
+    wx: number,
+    wy: number,
+    color: string,
+    count = 10,
+    speedScale = 1,
+    floorLevel: 0 | 1 = 0
+  ): void {
+    if (!this.isWorldPointVisibleForFx(wx, wy, floorLevel, 72)) return;
+    this.renderer.spawnBurstPx(wx, wy, color, count, speedScale, floorLevel);
+  }
+
+  private emitWorldRingPx(
+    wx: number,
+    wy: number,
+    color: string,
+    maxRadius = 42,
+    durationSec = 0.3,
+    floorLevel: 0 | 1 = 0
+  ): void {
+    if (!this.isWorldPointVisibleForFx(wx, wy, floorLevel, maxRadius + 36)) return;
+    this.renderer.spawnRingPx(wx, wy, color, maxRadius, durationSec, floorLevel);
+  }
+
+  private emitWorldBlockSmashFx(
+    wx: number,
+    wy: number,
+    blockColor: string,
+    accentColor = '#f59e0b',
+    floorLevel: 0 | 1 = 0
+  ): void {
+    if (!this.isWorldPointVisibleForFx(wx, wy, floorLevel, 72)) return;
+    this.renderer.spawnBlockSmashFx(wx, wy, blockColor, accentColor, floorLevel);
+  }
+
+  private emitWorldVentEmbersPx(
+    wx: number,
+    wy: number,
+    count = 4,
+    boost = false,
+    floorLevel: 0 | 1 = 0
+  ): void {
+    if (!this.isWorldPointVisibleForFx(wx, wy, floorLevel, 64)) return;
+    this.renderer.spawnVentEmbersPx(wx, wy, count, boost, floorLevel);
+  }
+
+  private getCachedBombExplosionCells(
+    floorLevel: FloorLevel,
+    b: Pick<BombEntity, 'gx' | 'gy' | 'range' | 'variant'>
+  ): readonly { gx: number; gy: number }[] {
+    const revKey = `${this.gridRevision}|${this.solidPropRevision}`;
+    if (this.cachedBombCellsRevKey !== revKey) {
+      this.cachedBombCellsMap.clear();
+      this.cachedBombCellsRevKey = revKey;
+    }
+    const variant = b.variant ?? 'classic';
+    const key = `${floorLevel}|${b.gx},${b.gy}|${b.range}|${variant}`;
+    let cells = this.cachedBombCellsMap.get(key);
+    if (!cells) {
+      cells = computeBombExplosionCells(
+        this.getTilesForFloorLevel(floorLevel),
+        b.gx,
+        b.gy,
+        b.range,
+        variant,
+        { solidPropKeys: this.getFloor0SolidPropKeys(floorLevel) }
+      );
+      this.cachedBombCellsMap.set(key, cells);
+    }
+    return cells;
+  }
 
   private readonly HOLD_TO_RELEASE_MOUNT_MS = 480;
   private keysPressed = new Set<string>();
@@ -820,11 +1137,12 @@ export class GameSimulation {
     const isBr = this.gameMode === 'battleroyale';
     const isCtf = this.gameMode === 'ctf4v4';
     const isInfection = this.gameMode === 'infection';
+    const isHotPotato = this.gameMode === 'hotpotato';
     const vitality = resolveModeVitality(this.gameMode, startingLives);
     const isSingleHitMode = vitality.maxHealth === 1;
     const stock = createInitialBombStock();
     let activeBombVariant: BombVariantId = 'classic';
-    if (!isBr && !isCtf && !isInfection && st.startingSpecialBomb) {
+    if (!isBr && !isCtf && !isInfection && !isHotPotato && st.startingSpecialBomb) {
       stock[st.startingSpecialBomb.variant] = st.startingSpecialBomb.bonusAmmo;
       activeBombVariant = st.startingSpecialBomb.variant;
     }
@@ -846,31 +1164,37 @@ export class GameSimulation {
       walkCycle: 0,
       speed: isInfection
         ? INFECTION_SURVIVOR_SPEED
-        : isBr
-          ? 2.85
-          : this.activeRuleset
-            ? Math.round(st.speed * this.activeRuleset.startingSpeedMult)
-            : st.speed,
+        : isHotPotato
+          ? HOT_POTATO_BASE_SPEED
+          : isBr
+            ? 2.85
+            : this.activeRuleset
+              ? +(st.speed * this.activeRuleset.startingSpeedMult).toFixed(2)
+              : st.speed,
       maxBombs: isInfection
         ? INFECTION_SURVIVOR_BOMBS
-        : isBr
-          ? 1
-          : this.activeRuleset
-            ? Math.max(st.maxBombs, this.activeRuleset.startingBombs)
-            : st.maxBombs,
+        : isHotPotato
+          ? 0
+          : isBr
+            ? 1
+            : this.activeRuleset
+              ? Math.max(st.maxBombs, this.activeRuleset.startingBombs)
+              : st.maxBombs,
       bombRange: isInfection
         ? INFECTION_SURVIVOR_RANGE
-        : isBr
-          ? 1
-          : this.activeRuleset
-            ? Math.max(st.bombRange, this.activeRuleset.startingRange)
-            : st.bombRange,
+        : isHotPotato
+          ? 2
+          : isBr
+            ? 1
+            : this.activeRuleset
+              ? Math.max(st.bombRange, this.activeRuleset.startingRange)
+              : st.bombRange,
       health: vitality.health,
       maxHealth: vitality.maxHealth,
-      hasShield: isSingleHitMode || isInfection ? false : st.startsWithShield,
+      hasShield: isSingleHitMode || isInfection || isHotPotato ? false : st.startsWithShield,
       mount: null,
       pet: null,
-      capabilities: [],
+      capabilities: isHotPotato ? ['GRAB', 'THROW'] : [],
       dashEnergy: isInfection ? 0 : 100,
       maxDashEnergy: 100,
       isDashing: false,
@@ -1132,8 +1456,9 @@ export class GameSimulation {
     const isCtfMode = this.gameMode === 'ctf4v4';
     const isEscortMode = this.gameMode === 'escort4v4';
     const isInfectionMode = this.gameMode === 'infection';
+    const isHotPotatoMode = this.gameMode === 'hotpotato';
     const isSquadClassMode = isCtfMode || isEscortMode;
-    const isFixedPureMode = isSquadClassMode || isInfectionMode;
+    const isFixedPureMode = isSquadClassMode || isInfectionMode || isHotPotatoMode;
     const requestedCustom =
       isFixedPureMode
         ? undefined
@@ -1178,7 +1503,7 @@ export class GameSimulation {
             rubberBombsEnabled: false,
             lineBombEnabled: false,
           }
-        : isCtfMode || isEscortMode
+        : isCtfMode || isEscortMode || isHotPotatoMode
           ? {
               skullsEnabled: false,
               itemBurnEnabled: false,
@@ -1197,9 +1522,11 @@ export class GameSimulation {
         ? 99
         : this.gameMode === 'battleroyale' || isInfectionMode
           ? 1
-          : this.activeRuleset
-            ? this.activeRuleset.startingLives
-            : modeDef.startingLives;
+          : isHotPotatoMode
+            ? HOT_POTATO_STARTING_LIVES
+            : this.activeRuleset
+              ? this.activeRuleset.startingLives
+              : modeDef.startingLives;
     const effectiveDurationMs =
       isFixedPureMode || this.gameMode === 'battleroyale'
         ? 0
@@ -1231,6 +1558,8 @@ export class GameSimulation {
     this.ctfState = null;
     this.activeCtfLayout = null;
     this.infectionState = null;
+    this.hotPotatoState = null;
+    this.hotPotatoSpawns = [];
     this.escortAct = 1;
     this.escortPhase = 'playing';
     this.escortActTimerMs = getEscortActDef(1).durationMs;
@@ -1614,8 +1943,8 @@ export class GameSimulation {
     this.playerMinecartDesiredDir.set(playerId, null);
 
     if (emitFx && p.controlSlot !== 'ai') {
-      audioController.playSfx('click');
-      this.renderer.spawnBurstPx(
+      this.playWorldSfx('click', cart.x + cart.width / 2, cart.y + cart.height / 2, (cart.floorLevel ?? 0) as FloorLevel);
+      this.emitWorldBurstPx(
         cart.x + cart.width / 2,
         cart.y + cart.height / 2 + 8,
         '#fbbf24',
@@ -1667,7 +1996,7 @@ export class GameSimulation {
     }
 
     if (emitFx && p.controlSlot !== 'ai') {
-      audioController.playSfx('click');
+      this.playWorldSfx('click', p.x + p.width / 2, p.y + p.height / 2, (p.floorLevel ?? 0) as FloorLevel);
       this.spawnFloater('DESMONTADO', p.x + p.width / 2, p.y - 8, '#cbd5e1');
       this.emitHud(true);
     }
@@ -1676,6 +2005,10 @@ export class GameSimulation {
 
   private triggerActionForPlayer(p: PlayerState): void {
     if (this.phase !== 'playing' || this.deathCooldownMs > 0 || p.isJumping || p.isDead || p.isDowned) return;
+    if (this.gameMode === 'hotpotato') {
+      this.handleHotPotatoPrimaryAction(p);
+      return;
+    }
     if (this.gameMode === 'infection' && !canPlaceBombInInfection(p)) return;
     const ownerTag = p.id || 'p1';
     const floorLevel = (p.floorLevel ?? 0) as FloorLevel;
@@ -1706,7 +2039,7 @@ export class GameSimulation {
           p
         );
         if (placed && cart.speedPxPerSec >= 55) {
-          this.renderer.spawnBurstPx(
+          this.emitWorldBurstPx(
             (bgx + 0.5) * TILE_SIZE,
             (bgy + 0.5) * TILE_SIZE,
             '#fde047',
@@ -1749,16 +2082,22 @@ export class GameSimulation {
             3,
             this.getBlockedKeysWithSolidProps(this.hazardBlockedKeys, floorLevel)
           );
+          const distTiles = Math.max(1, Math.abs(dest.x - throwOriginGx) + Math.abs(dest.y - throwOriginGy));
           carried.floorLevel = floorLevel;
           carried.state = 'THROWN';
           carried.startPx = p.x + p.width / 2;
           carried.startPy = p.y + p.height / 2;
           carried.targetGx = dest.x;
           carried.targetGy = dest.y;
+          carried.throwDir = p.dir;
           carried.arcProgress = 0;
-          carried.arcDurationMs = 300;
+          carried.arcDurationMs = Math.max(155, Math.min(340, 125 + distTiles * 58));
+          carried.maxArcHeight = 20 + distTiles * 9;
+          carried.bounceTimerMs = 0;
+          p.squashX = 0.88;
+          p.squashY = 1.14;
           p.actionAnim = createPlayerActionAnim('throw', p.dir);
-          audioController.playSfx('dash');
+          this.playWorldSfx('dash', carried.startPx, carried.startPy, floorLevel);
         } else {
           const pgx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
           const pgy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
@@ -1769,7 +2108,10 @@ export class GameSimulation {
           carried.py = (pgy + 0.5) * TILE_SIZE;
           carried.state = 'IDLE';
           carried.passThroughOwners = this.collectOverlappingBombPassThroughIds(pgx, pgy, floorLevel, ownerTag);
-          audioController.playBombPlaceSfx(carried.variant ?? 'classic');
+          const bombFb = this.resolveBombFeedback(carried);
+          if (bombFb.visible) {
+            audioController.playBombPlaceSfx(carried.variant ?? 'classic', bombFb.audio);
+          }
           const geyser = this.trampolines.find(
             (t) => areOnSameFloor(t.floorLevel, floorLevel) && t.gx === pgx && t.gy === pgy
           );
@@ -1805,7 +2147,7 @@ export class GameSimulation {
         targetBomb.gy = Math.floor(targetBomb.py / TILE_SIZE);
         p.carryingBombId = targetBomb.id;
         p.actionAnim = createPlayerActionAnim('grab', p.dir);
-        audioController.playSfx('pickup');
+        this.playWorldSfx('pickup', targetBomb.px, targetBomb.py, floorLevel);
         this.emitHud(true);
         return;
       }
@@ -1976,14 +2318,14 @@ export class GameSimulation {
     p.equippedTrapCharges = Math.max(0, charges - 1);
     const cx = (gx + 0.5) * TILE_SIZE;
     const cy = (gy + 0.5) * TILE_SIZE;
-    audioController.playSfx('click');
+    this.playWorldSfx('click', cx, cy, floorLevel);
     if (kind !== 'decoy_clone') {
-      this.renderer.spawnRingPx(cx, cy, meta.color, 36, 0.28, floorLevel);
-      this.renderer.spawnBurstPx(cx, cy, meta.color, 10, 0.85, floorLevel);
+      this.emitWorldRingPx(cx, cy, meta.color, 36, 0.28, floorLevel);
+      this.emitWorldBurstPx(cx, cy, meta.color, 10, 0.85, floorLevel);
       this.spawnFloater(meta.shortLabel.toUpperCase(), cx, cy - 16, meta.color, floorLevel);
     } else if (p.controlSlot !== 'ai') {
       // Subtle owner-only feedback so enemies don't see a loud "CLON" reveal
-      this.renderer.spawnBurstPx(cx, cy, '#c084fc', 6, 0.65, floorLevel);
+      this.emitWorldBurstPx(cx, cy, '#c084fc', 6, 0.65, floorLevel);
     }
     if (p === this.player) {
       this.emitHud(true);
@@ -2019,8 +2361,8 @@ export class GameSimulation {
       // Kick Stop: reuse R/F cleanly to brake any sliding bomb owned by the player
       const stopped = stopOwnedSlidingBombs(this.bombs, pId, TILE_SIZE);
       if (stopped > 0) {
-        audioController.playSfx('click');
-        this.renderer.spawnRingPx(
+        this.playWorldSfx('click', this.player.x + this.player.width / 2, this.player.y + this.player.height / 2, playerFloor);
+        this.emitWorldRingPx(
           this.player.x + this.player.width / 2,
           this.player.y + this.player.height / 2,
           '#fbbf24',
@@ -2048,7 +2390,7 @@ export class GameSimulation {
 
   public deployLineBombForPlayer(p: PlayerState = this.player): number {
     if (this.phase !== 'playing' || this.deathCooldownMs > 0) return 0;
-    if (this.gameMode === 'infection') return 0;
+    if (this.gameMode === 'infection' || this.gameMode === 'hotpotato') return 0;
     if (!this.mechanicToggles.lineBombEnabled) return 0;
     if (p.isDead || p.isDowned || p.isJumping || p.carryingBombId) return 0;
     if ((p.silencedTimerMs ?? 0) > 0) {
@@ -2193,7 +2535,7 @@ export class GameSimulation {
       pet.emoteTimerMs = 800;
     }
     const def = PET_VARIANTS[pet.variant];
-    this.renderer.spawnBurstPx(
+    this.emitWorldBurstPx(
       p.x + p.width / 2,
       p.y + p.height,
       def.accentColor,
@@ -2202,7 +2544,7 @@ export class GameSimulation {
       (p.floorLevel ?? 0) as FloorLevel
     );
     if (isHuman) {
-      audioController.playSfx('click');
+      this.playWorldSfx('click', p.x + p.width / 2, p.y + p.height / 2, (p.floorLevel ?? 0) as FloorLevel);
     }
     this.spawnFloater(
       res.mounted ? `${def.shortName} MONTADA` : `${def.shortName} SIGUIENDO`,
@@ -2258,10 +2600,10 @@ export class GameSimulation {
     if (emitFx) {
       const fxX = spawnX + 16;
       const fxY = spawnY + 16;
-      this.renderer.spawnBurstPx(fxX, fxY, def.accentColor, 14, 0.9, floorLevel as 0 | 1);
+      this.emitWorldBurstPx(fxX, fxY, def.accentColor, 14, 0.9, floorLevel as 0 | 1);
       this.spawnFloater(`¡${def.shortName} LIBRE!`, fxX, spawnY - 8, def.accentColor, floorLevel);
       if (p.controlSlot !== 'ai') {
-        audioController.playSfx('click');
+        this.playWorldSfx('click', fxX, fxY, floorLevel);
         this.callbacks.onToast({
           icon: '🐾',
           name: `${def.name} EN LIBERTAD`,
@@ -2310,7 +2652,7 @@ export class GameSimulation {
     this.petOwnerTiles.delete(p.id ?? 'p1');
     this.stableMounts.splice(stableIndex, 1);
 
-    this.renderer.spawnBurstPx(mx, my, def.bodyColor, 16, 1.0, 0);
+    this.emitWorldBurstPx(mx, my, def.bodyColor, 16, 1.0, 0);
     this.spawnFloater(
       m.wasClaimedBefore ? `¡${def.shortName} MONTADA!` : '¡MONTURA RECLAMADA!',
       mx,
@@ -2319,7 +2661,7 @@ export class GameSimulation {
       0
     );
     if (p.controlSlot !== 'ai') {
-      audioController.playSfx('pickup');
+      this.playWorldSfx('pickup', mx, my, 0);
       this.callbacks.onToast({
         icon: '🐾',
         name: def.name,
@@ -2384,8 +2726,10 @@ export class GameSimulation {
       p.snaredTimerMs = 0;
       p.dashEnergy = 0;
       const fxFloor = (p.floorLevel ?? 0) as FloorLevel;
-      if (p.controlSlot !== 'ai') audioController.playSfx('dash');
-      this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, '#4ade80', 12, 0.9, fxFloor as 0 | 1);
+      if (p.controlSlot !== 'ai') {
+        this.playWorldSfx('dash', p.x + p.width / 2, p.y + p.height / 2, fxFloor);
+      }
+      this.emitWorldBurstPx(p.x + p.width / 2, p.y + p.height / 2, '#4ade80', 12, 0.9, fxFloor as 0 | 1);
       this.spawnFloater('¡LIBERADO!', p.x + p.width / 2, p.y - 10, '#86efac', fxFloor);
       this.emitHud(true);
       return;
@@ -2398,23 +2742,24 @@ export class GameSimulation {
       if (cart) {
         p.dashEnergy = 0;
         cart.speedPxPerSec = cart.maxSpeedPxPerSec * 1.15;
+        const cFloor = (cart.floorLevel ?? 0) as FloorLevel;
         if (p.controlSlot !== 'ai') {
-          audioController.playSfx('dash');
+          this.playWorldSfx('dash', cart.x + cart.width / 2, cart.y + cart.height / 2, cFloor);
         }
-        this.renderer.spawnBurstPx(
+        this.emitWorldBurstPx(
           cart.x + cart.width / 2,
           cart.y + cart.height / 2,
           '#facc15',
           14,
           1.0,
-          (cart.floorLevel ?? 0) as 0 | 1
+          cFloor as 0 | 1
         );
         this.spawnFloater(
           '¡TURBO!',
           cart.x + cart.width / 2,
           cart.y - 10,
           '#fde047',
-          (cart.floorLevel ?? 0) as FloorLevel
+          cFloor
         );
         this.emitHud(true);
         return;
@@ -2461,8 +2806,8 @@ export class GameSimulation {
         p.jumpTargetPy = dest.x === curGx && dest.y === curGy ? p.y : dest.y * TILE_SIZE + (TILE_SIZE - p.height) / 2;
         p.squashX = 0.84;
         p.squashY = 1.24;
-        audioController.playSfx('dash');
-        this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, def.bodyColor, 14, 0.95, floorLevel);
+        this.playWorldSfx('dash', p.x + p.width / 2, p.y + p.height / 2, floorLevel);
+        this.emitWorldBurstPx(p.x + p.width / 2, p.y + p.height / 2, def.bodyColor, 14, 0.95, floorLevel);
         this.spawnFloater('¡SALTO!', p.x + p.width / 2, p.y - 6, def.accentColor, floorLevel);
         this.emitHud(true);
         return;
@@ -2476,13 +2821,13 @@ export class GameSimulation {
         p.invincibleTimerMs = Math.max(p.invincibleTimerMs, 240);
         p.squashX = 1.28;
         p.squashY = 0.78;
-        audioController.playSfx('bossLunge');
-        this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.25);
 
         const pCx = p.x + p.width / 2;
         const pCy = p.y + p.height / 2;
-        this.renderer.spawnBurstPx(pCx, pCy, def.bodyColor, 18, 1.15, floorLevel);
-        this.renderer.spawnRingPx(pCx, pCy + 4, def.accentColor, 46, 0.3, floorLevel);
+        this.playWorldSfx('bossLunge', pCx, pCy, floorLevel);
+        this.addWorldShake(0.25, pCx, pCy, floorLevel);
+        this.emitWorldBurstPx(pCx, pCy, def.bodyColor, 18, 1.15, floorLevel);
+        this.emitWorldRingPx(pCx, pCy + 4, def.accentColor, 46, 0.3, floorLevel);
 
         // Kick/launch any IDLE bomb within 1.6 tiles ahead
         let hitSomething = false;
@@ -2515,7 +2860,7 @@ export class GameSimulation {
             e.stunTimerMs = Math.max(e.stunTimerMs, bonuses.ramStunMs);
             e.hitFlashMs = 180;
             hitSomething = true;
-            this.renderer.spawnBurstPx(eCx, eCy, def.accentColor, 10, 0.9, floorLevel);
+            this.emitWorldBurstPx(eCx, eCy, def.accentColor, 10, 0.9, floorLevel);
             if (pet.level >= 3 && !e.isMiniBoss && e.hp <= 1) {
               this.damageEnemy(e, 1, p.id);
             }
@@ -2539,7 +2884,7 @@ export class GameSimulation {
             b.timerMs += bonuses.pulseFreezeMs;
             b.fuseTotalMs += bonuses.pulseFreezeMs;
             affectedBombs += 1;
-            this.renderer.spawnBurstPx(b.px, b.py, '#a5f3fc', 8, 0.7, floorLevel);
+            this.emitWorldBurstPx(b.px, b.py, '#a5f3fc', 8, 0.7, floorLevel);
           }
         }
 
@@ -2550,7 +2895,7 @@ export class GameSimulation {
           if (Math.hypot(ex - originX, ey - originY) <= radiusPx * 1.25) {
             e.stunTimerMs = Math.max(e.stunTimerMs, pet.level >= 2 ? 1200 : 850);
             e.hitFlashMs = 160;
-            this.renderer.spawnBurstPx(ex, ey, '#67e8f9', 8, 0.8, floorLevel);
+            this.emitWorldBurstPx(ex, ey, '#67e8f9', 8, 0.8, floorLevel);
           }
         }
 
@@ -2564,8 +2909,8 @@ export class GameSimulation {
           maxLifeMs: 560,
           color: def.bodyColor,
         });
-        audioController.playSfx('reward');
-        this.renderer.spawnBurstPx(originX, originY, def.accentColor, 16, 1.05, floorLevel);
+        this.playWorldSfx('reward', originX, originY, floorLevel);
+        this.emitWorldBurstPx(originX, originY, def.accentColor, 16, 1.05, floorLevel);
         this.spawnFloater(
           affectedBombs > 0 ? `¡PULSO! +${affectedBombs} MECHA` : '¡SONAR CRIO!',
           originX,
@@ -2629,12 +2974,12 @@ export class GameSimulation {
           nearestBomb.arcDurationMs = 280;
           nearestBomb.maxArcHeight = 46;
           p.actionAnim = createPlayerActionAnim('throw', p.dir);
-          audioController.playSfx('dash');
-          this.renderer.spawnBurstPx(nearestBomb.px, nearestBomb.py, def.bodyColor, 14, 0.95, floorLevel);
+          this.playWorldSfx('dash', nearestBomb.px, nearestBomb.py, floorLevel);
+          this.emitWorldBurstPx(nearestBomb.px, nearestBomb.py, def.bodyColor, 14, 0.95, floorLevel);
           this.spawnFloater('¡ZARPA!', originX, p.y - 8, def.accentColor, floorLevel);
         } else {
-          audioController.playSfx('pickup');
-          this.renderer.spawnBurstPx(originX, originY, def.bodyColor, 12, 0.85, floorLevel);
+          this.playWorldSfx('pickup', originX, originY, floorLevel);
+          this.emitWorldBurstPx(originX, originY, def.bodyColor, 12, 0.85, floorLevel);
           this.spawnFloater(
             pulledCount > 0 ? `¡BOTÍN x${pulledCount}!` : '¡ZARPA!',
             originX,
@@ -2661,7 +3006,7 @@ export class GameSimulation {
     }
     const dashGlow = getCharacterDef(p.characterId).palette.glow;
     const dashFloor = (p.floorLevel ?? 0) as 0 | 1;
-    this.renderer.spawnBurstPx(
+    this.emitWorldBurstPx(
       p.x + p.width / 2,
       p.y + p.height / 2,
       dashGlow,
@@ -2669,7 +3014,7 @@ export class GameSimulation {
       0.9,
       dashFloor
     );
-    this.renderer.spawnRingPx(p.x + p.width / 2, p.y + p.height / 2 + 4, dashGlow, 36, 0.26, dashFloor);
+    this.emitWorldRingPx(p.x + p.width / 2, p.y + p.height / 2 + 4, dashGlow, 36, 0.26, dashFloor);
     this.emitHud(true);
   }
 
@@ -2767,22 +3112,24 @@ export class GameSimulation {
     const isCtfMode = this.gameMode === 'ctf4v4';
     const isEscortMode = this.gameMode === 'escort4v4';
     const isInfectionMode = this.gameMode === 'infection';
+    const isHotPotatoMode = this.gameMode === 'hotpotato';
     const isSurvival = this.gameMode === 'survival';
-    this.currentIsBoss = !isPvpMode && !isSurvival && !isInfectionMode && isBossStage(level);
+    this.currentIsBoss = !isPvpMode && !isSurvival && !isInfectionMode && !isHotPotatoMode && isBossStage(level);
     if (this.sessionPolicy.spawnsDeathEcho && !this.activeDeathEchoSnapshot) {
       this.activeDeathEchoSnapshot = loadDeathEchoSnapshot();
     }
     this.currentIsMiniBoss =
       !isInfectionMode &&
+      !isHotPotatoMode &&
       this.sessionPolicy.spawnsDeathEcho &&
       shouldSpawnDeathEchoOnLevel(this.activeDeathEchoSnapshot, this.gameMode, level);
     const stageRng = createRng(`${seed}|level:${level}`);
     const usesArenaSelection =
-      (isPvpMode || isSurvival) && !isInfectionMode && this.sessionPolicy.sessionKind !== 'adventure';
+      (isPvpMode || isSurvival || isHotPotatoMode) && !isInfectionMode && this.sessionPolicy.sessionKind !== 'adventure';
     const stageSeed = usesArenaSelection
       ? buildArenaLevelSeed(seed, this.arenaPresetId, this.arenaBiomeChoice, this.gameMode)
       : seed;
-    const arenaGen = usesArenaSelection && !isCtfMode && !isEscortMode
+    const arenaGen = usesArenaSelection && !isCtfMode && !isEscortMode && !isHotPotatoMode
       ? resolveArenaPresetGeneration(this.arenaPresetId, `${stageSeed}|lv:${level}`, this.gameMode)
       : null;
     const arenaWallTheme = usesArenaSelection
@@ -2793,6 +3140,7 @@ export class GameSimulation {
       !isCtfMode &&
       !isEscortMode &&
       !isInfectionMode &&
+      !isHotPotatoMode &&
       this.activeCustomMap &&
       (!this.sessionPolicy.canProgressLevels || !this.activeCustomMap.targetLevel || this.activeCustomMap.targetLevel === level)
         ? this.activeCustomMap
@@ -2804,7 +3152,11 @@ export class GameSimulation {
       sessionKind: this.sessionPolicy.sessionKind,
       level,
       customMapWallTheme: activeMap?.wallTheme ?? null,
-      arenaWallTheme: isInfectionMode ? 'moss' : (arenaWallTheme ?? null),
+      arenaWallTheme: isInfectionMode
+        ? 'moss'
+        : isHotPotatoMode
+          ? (arenaWallTheme ?? 'volcanic')
+          : (arenaWallTheme ?? null),
     });
     if (usedBiomeFallback && activeMap) {
       console.warn(
@@ -2817,7 +3169,8 @@ export class GameSimulation {
     let generatedCtfLayout: CtfMapLayoutDef | null = null;
     let generatedEscortLayout: EscortActLayout | null = null;
     let infectionArenaData: ReturnType<typeof buildInfectionGreenArena> | null = null;
-    const usingConnectedRooms = isInfectionMode
+    let hotPotatoArenaData: ReturnType<typeof buildHotPotatoArena> | null = null;
+    const usingConnectedRooms = isInfectionMode || isHotPotatoMode
       ? false
       : isBattleRoyale
         ? true
@@ -2825,14 +3178,15 @@ export class GameSimulation {
           ? !this.currentIsBoss && arenaGen.connectedRooms
           : !isPvpMode && !isSurvival && !this.currentIsBoss && (level % 4 === 2 || level % 4 === 3);
 
-    const generated = isInfectionMode
+    const generated = isHotPotatoMode
       ? (() => {
-          const inf = buildInfectionGreenArena(stageSeed, INFECTION_MAP_WIDTH, INFECTION_MAP_HEIGHT);
-          infectionArenaData = inf;
+          const hpArena = buildHotPotatoArena(stageSeed);
+          hotPotatoArenaData = hpArena;
+          const hpTheme: WallThemeId = biome.wallTheme;
           return {
-            width: INFECTION_MAP_WIDTH,
-            height: INFECTION_MAP_HEIGHT,
-            tiles: inf.tiles,
+            width: HOT_POTATO_MAP_WIDTH,
+            height: HOT_POTATO_MAP_HEIGHT,
+            tiles: hpArena.tiles,
             platform: null,
             castleLayout: null,
             trampolines: [],
@@ -2841,13 +3195,13 @@ export class GameSimulation {
             floorRotations: [],
             platformOverlays: [],
             edgeStairs: [],
-            wallTheme: 'moss' as WallThemeId,
+            wallTheme: hpTheme,
             wallThemes: undefined as (WallThemeId | null)[][] | undefined,
-            floorTheme: 'moss' as WallThemeId,
+            floorTheme: hpTheme,
             floorThemes: undefined as (WallThemeId | null)[][] | undefined,
             destructibleVariant: 1,
-            spawnPoints: inf.spawnPoints,
-            playerSpawn: inf.spawnPoints[0] ?? { x: 1, y: 1 },
+            spawnPoints: hpArena.spawnPoints,
+            playerSpawn: hpArena.spawnPoints[0] ?? { x: 1, y: 1 },
             enemySpawns: [],
             itemSpawns: [],
             stables: [],
@@ -2855,6 +3209,36 @@ export class GameSimulation {
             shape: 'rect' as const,
           };
         })()
+      : isInfectionMode
+        ? (() => {
+            const inf = buildInfectionGreenArena(stageSeed, INFECTION_MAP_WIDTH, INFECTION_MAP_HEIGHT);
+            infectionArenaData = inf;
+            return {
+              width: INFECTION_MAP_WIDTH,
+              height: INFECTION_MAP_HEIGHT,
+              tiles: inf.tiles,
+              platform: null,
+              castleLayout: null,
+              trampolines: [],
+              voidMask: [],
+              floorTiles: [],
+              floorRotations: [],
+              platformOverlays: [],
+              edgeStairs: [],
+              wallTheme: 'moss' as WallThemeId,
+              wallThemes: undefined as (WallThemeId | null)[][] | undefined,
+              floorTheme: 'moss' as WallThemeId,
+              floorThemes: undefined as (WallThemeId | null)[][] | undefined,
+              destructibleVariant: 1,
+              spawnPoints: inf.spawnPoints,
+              playerSpawn: inf.spawnPoints[0] ?? { x: 1, y: 1 },
+              enemySpawns: [],
+              itemSpawns: [],
+              stables: [],
+              rails: [],
+              shape: 'rect' as const,
+            };
+          })()
       : isEscortMode
         ? (() => {
             const escGen = generateEscortActMap({
@@ -3075,9 +3459,11 @@ export class GameSimulation {
       this.players = [this.player];
     }
 
-    const spawns = isInfectionMode && infectionArenaData
-      ? (infectionArenaData as ReturnType<typeof buildInfectionGreenArena>).spawnPoints
-      : isCtfMode && generatedCtfBases
+    const spawns = isHotPotatoMode && hotPotatoArenaData
+      ? (hotPotatoArenaData as ReturnType<typeof buildHotPotatoArena>).spawnPoints
+      : isInfectionMode && infectionArenaData
+        ? (infectionArenaData as ReturnType<typeof buildInfectionGreenArena>).spawnPoints
+        : isCtfMode && generatedCtfBases
         ? [...generatedCtfBases.alphaSpawns, ...generatedCtfBases.betaSpawns]
         : isBr
           ? resolveBattleRoyaleSpawnPoints({
@@ -3270,6 +3656,26 @@ export class GameSimulation {
         bp.tempBuffs = [];
         bp.team = 'none';
       }
+      if (isHotPotatoMode) {
+        bp.maxBombs = 0;
+        bp.bombRange = 2;
+        bp.speed = HOT_POTATO_BASE_SPEED;
+        bp.capabilities = ['GRAB', 'THROW'];
+        bp.visionLevel = 4;
+        bp.hasShield = false;
+        bp.pet = null;
+        bp.mount = null;
+        bp.skullCurse = null;
+        bp.bombStock = createInitialBombStock();
+        bp.activeBombVariant = 'classic';
+        bp.dashEnergy = bp.maxDashEnergy;
+        bp.tempBuffs = [];
+        bp.team = 'none';
+        bp.hotPotatoPasses = 0;
+        bp.hotPotatoMisses = 0;
+        bp.hotPotatoRecoveries = 0;
+        bp.eliminatedAtMs = undefined;
+      }
       if (bp.pet) {
         bp.pet.x = bp.x;
         bp.pet.y = bp.y;
@@ -3302,7 +3708,7 @@ export class GameSimulation {
     this.boss = null;
     this.survivalWaveSpawnPending = false;
 
-    this.items = isBr || isCtfMode || isEscortMode || isInfectionMode
+    this.items = isBr || isCtfMode || isEscortMode || isInfectionMode || isHotPotatoMode
       ? []
       : generated.itemSpawns.map((sp) => ({
           id: `item_${this.nextIdCounter++}`,
@@ -3312,7 +3718,7 @@ export class GameSimulation {
           bobPhase: Math.random() * Math.PI * 2,
         }));
 
-    this.trampolines = isCtfMode || isInfectionMode
+    this.trampolines = isCtfMode || isInfectionMode || isHotPotatoMode
       ? []
       : (generated.trampolines || [])
           .filter((t) => !this.hazardBlockedKeys.has(`${t.gx},${t.gy}`) && !this.voidMask[t.gy]?.[t.gx])
@@ -3335,7 +3741,7 @@ export class GameSimulation {
     }
     const hasCustomConveyors = Boolean(activeMap && Array.isArray(activeMap.conveyors) && activeMap.conveyors.length > 0);
     const hasCustomTraps = Boolean(activeMap && Array.isArray(activeMap.traps) && activeMap.traps.length > 0);
-    if (isCtfMode || isInfectionMode) {
+    if (isCtfMode || isInfectionMode || isHotPotatoMode) {
       this.conveyors = [];
       this.traps = [];
     } else if (isEscortMode && generatedEscortLayout) {
@@ -3420,7 +3826,7 @@ export class GameSimulation {
     this.playerMinecartDesiredDir.clear();
     this.cartRamCooldownMs.clear();
     const hasVoidCutouts = this.voidMask.some((row) => row.some(Boolean));
-    const trackNet = isCtfMode || isInfectionMode
+    const trackNet = isCtfMode || isInfectionMode || isHotPotatoMode
       ? { rails: [], spawnRails: [] }
       : isEscortMode
         ? generated.rails && generated.rails.length > 0
@@ -3444,7 +3850,7 @@ export class GameSimulation {
     // Detect real wall-integrated doorways after rails and mechanics are finalized so doors only
     // sit inside continuous room walls (never between isolated 1x1 checkerboard pillars),
     // and keep frequency strictly minimal so doors stay rare and well separated.
-    if (!isCtfMode && !isInfectionMode && (isBr || usingConnectedRooms || generated.width >= 21)) {
+    if (!isCtfMode && !isInfectionMode && !isHotPotatoMode && (isBr || usingConnectedRooms || generated.width >= 21)) {
       const doorBanKeys = new Set<string>(this.hazardBlockedKeys);
       for (const sz of this.levelPlayerSpawnZones) doorBanKeys.add(`${sz.x},${sz.y}`);
       for (const spPt of spawns) doorBanKeys.add(`${spPt.x},${spPt.y}`);
@@ -3510,7 +3916,17 @@ export class GameSimulation {
       if (Number.isFinite(sx) && Number.isFinite(sy)) decoBlockedCells.push({ x: sx, y: sy });
     }
 
-    if (isInfectionMode && infectionArenaData) {
+    if (isHotPotatoMode && hotPotatoArenaData) {
+      this.activeMapProps = [];
+      this.combatDecals = [];
+      this.propRuntimeStates = createPropRuntimeStates([]);
+      this.rebuildSolidPropBlockedKeys();
+      this.contextualDecorations = [];
+      this.enemies = [];
+      this.boss = null;
+      this.hotPotatoSpawns = (hotPotatoArenaData as ReturnType<typeof buildHotPotatoArena>).spawnPoints.map((pt) => ({ ...pt }));
+      this.startHotPotatoRound(1);
+    } else if (isInfectionMode && infectionArenaData) {
       const inf = infectionArenaData as ReturnType<typeof buildInfectionGreenArena>;
       this.activeMapProps = inf.initialProps.map((p) => ({ ...p }));
       this.combatDecals = [];
@@ -3591,7 +4007,7 @@ export class GameSimulation {
       });
     }
 
-    if (isInfectionMode) {
+    if (isInfectionMode || isHotPotatoMode) {
       this.enemies = [];
       this.boss = null;
     } else if (isPvpMode) {
@@ -4312,6 +4728,10 @@ export class GameSimulation {
       this.updateInfectionMatch(simDtMs);
     }
 
+    if (this.gameMode === 'hotpotato' && this.hotPotatoState && this.deathCooldownMs <= 0) {
+      this.updateHotPotatoMatch(simDtMs);
+    }
+
     if (this.deathCooldownMs <= 0) {
       if (this.gameMode === 'survival') {
         this.updateSurvivalWaveState(simDtMs);
@@ -4358,8 +4778,8 @@ export class GameSimulation {
         const px = (ev.gx + 0.5) * TILE_SIZE;
         const py = (ev.gy + 0.5) * TILE_SIZE;
         audioController.playSfx('flagGrab');
-        this.renderer.spawnRingPx(px, py, flagColor, 46, 0.35);
-        this.renderer.spawnBurstPx(px, py, flagColor, 14, 1.0);
+        this.emitWorldRingPx(px, py, flagColor, 46, 0.35);
+        this.emitWorldBurstPx(px, py, flagColor, 14, 1.0);
         this.spawnFloater('¡BANDERA ROBADA!', px, py - 14, flagColor);
         const carrier = this.players.find((p) => p.id === ev.playerId);
         if (carrier) this.addScoreForPlayer(carrier, 40);
@@ -4374,7 +4794,7 @@ export class GameSimulation {
         const px = (ev.gx + 0.5) * TILE_SIZE;
         const py = (ev.gy + 0.5) * TILE_SIZE;
         audioController.playSfx('flagReturn');
-        this.renderer.spawnRingPx(px, py, flagColor, 44, 0.32);
+        this.emitWorldRingPx(px, py, flagColor, 44, 0.32);
         this.spawnFloater('¡RECUPERADA!', px, py - 14, flagColor);
         const rescuer = this.players.find((p) => p.id === ev.playerId);
         if (rescuer) {
@@ -4392,7 +4812,7 @@ export class GameSimulation {
         const px = (ev.gx + 0.5) * TILE_SIZE;
         const py = (ev.gy + 0.5) * TILE_SIZE;
         audioController.playSfx('flagReturn');
-        this.renderer.spawnRingPx(px, py, flagColor, 38, 0.3);
+        this.emitWorldRingPx(px, py, flagColor, 38, 0.3);
         this.spawnFloater('BANDERA EN BASE', px, py - 12, flagColor);
       } else if (ev.kind === 'capture') {
         const scoreColor = ev.scoringTeam === 'alpha' ? '#38bdf8' : '#fb7185';
@@ -4400,8 +4820,8 @@ export class GameSimulation {
         const px = ((basePt?.x ?? 14) + 0.5) * TILE_SIZE;
         const py = ((basePt?.y ?? 7) + 0.5) * TILE_SIZE;
         audioController.playSfx('flagScore');
-        this.renderer.spawnRingPx(px, py, scoreColor, 68, 0.42);
-        this.renderer.spawnBurstPx(px, py, '#fbbf24', 24, 1.25);
+        this.emitWorldRingPx(px, py, scoreColor, 68, 0.42);
+        this.emitWorldBurstPx(px, py, '#fbbf24', 24, 1.25);
         this.spawnFloater('¡CAPTURA!', px, py - 16, '#fbbf24');
         const scorer = this.players.find((p) => p.id === ev.playerId);
         if (scorer) {
@@ -4493,9 +4913,9 @@ export class GameSimulation {
             const ky = kingPlayer.y + kingPlayer.height / 2;
             audioController.playSfx('flagScore');
             this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.28);
-            this.renderer.spawnRingPx(kx, ky, '#fde047', 68, 0.45);
-            this.renderer.spawnRingPx(kx, ky, '#fbbf24', 104, 0.65);
-            this.renderer.spawnBurstPx(kx, ky, '#fbbf24', 24, 1.2, 0);
+            this.emitWorldRingPx(kx, ky, '#fde047', 68, 0.45);
+            this.emitWorldRingPx(kx, ky, '#fbbf24', 104, 0.65);
+            this.emitWorldBurstPx(kx, ky, '#fbbf24', 24, 1.2, 0);
             this.spawnFloater('¡EL REY MINERO!', kx, kingPlayer.y - 24, '#fde047');
             const isAttacker = this.escortPlayerTeam !== this.escortKing.team;
             this.callbacks.onToast({
@@ -4543,10 +4963,10 @@ export class GameSimulation {
           this.escortKingDiscovered = true;
           const kx = kingPlayer.x + kingPlayer.width / 2;
           const ky = kingPlayer.y + kingPlayer.height / 2;
-          audioController.playSfx('bossLunge');
-          this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.35);
-          this.renderer.spawnRingPx(kx, ky, '#fb7185', 86, 0.5);
-          this.renderer.spawnBurstPx(kx, ky, '#fde047', 22, 1.25, 0);
+          this.playWorldSfx('bossLunge', kx, ky, (kingPlayer.floorLevel ?? 0) as FloorLevel);
+          this.addWorldShake(0.35, kx, ky, (kingPlayer.floorLevel ?? 0) as FloorLevel);
+          this.emitWorldRingPx(kx, ky, '#fb7185', 86, 0.5);
+          this.emitWorldBurstPx(kx, ky, '#fde047', 22, 1.25, 0);
           this.spawnFloater('¡EMBOSCADA! ¡EL REY!', kx, ky - 22, '#fbbf24');
           this.callbacks.onToast({
             icon: '!',
@@ -4596,8 +5016,8 @@ export class GameSimulation {
         const sx = (layout.checkpointSwitch.gx + 0.5) * TILE_SIZE;
         const sy = (layout.checkpointSwitch.gy + 0.5) * TILE_SIZE;
         audioController.playSfx('flagScore');
-        this.renderer.spawnRingPx(sx, sy, '#34d399', 64, 0.42);
-        this.renderer.spawnBurstPx(sx, sy, '#34d399', 22, 1.15);
+        this.emitWorldRingPx(sx, sy, '#34d399', 64, 0.42);
+        this.emitWorldBurstPx(sx, sy, '#34d399', 22, 1.15);
         this.spawnFloater('¡VÍAS HABILITADAS!', sx, sy - 16, '#34d399');
         this.callbacks.onToast({
           icon: '✓',
@@ -4809,7 +5229,7 @@ export class GameSimulation {
         powerupId,
         bobPhase: Math.random() * Math.PI * 2,
       });
-      this.renderer.spawnBurstPx((gx + 0.5) * TILE_SIZE, (gy + 0.5) * TILE_SIZE, '#34d399', 10, 0.85);
+      this.emitWorldBurstPx((gx + 0.5) * TILE_SIZE, (gy + 0.5) * TILE_SIZE, '#34d399', 10, 0.85);
       return;
     }
   }
@@ -4905,7 +5325,7 @@ export class GameSimulation {
         lastKnownPlayerTile: null,
       });
 
-      this.renderer.spawnBurstPx((sp.x + 0.5) * TILE_SIZE, (sp.y + 0.5) * TILE_SIZE, '#c084fc', 10, 0.9);
+      this.emitWorldBurstPx((sp.x + 0.5) * TILE_SIZE, (sp.y + 0.5) * TILE_SIZE, '#c084fc', 10, 0.9);
       spawnedCount += 1;
     }
 
@@ -5063,9 +5483,16 @@ export class GameSimulation {
       pet.dir = p.dir;
       this.petOwnerTiles.delete(ownerKey);
       if (isHuman) {
-        audioController.playSfx('reward');
+        this.playWorldSfx('reward', p.x + p.width / 2, p.y + p.height / 2, (p.floorLevel ?? 0) as FloorLevel);
       }
-      this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, def.bodyColor, 14, 0.95);
+      this.emitWorldBurstPx(
+        p.x + p.width / 2,
+        p.y + p.height / 2,
+        def.bodyColor,
+        14,
+        0.95,
+        (p.floorLevel ?? 0) as 0 | 1
+      );
       this.spawnFloater(`¡${def.shortName} SANA!`, p.x + p.width / 2, p.y - 8, def.bodyColor);
       if (p === this.player) {
         this.emitHud(true);
@@ -5121,10 +5548,17 @@ export class GameSimulation {
           this.brLooseMounts.push(pet);
           p.pet = null;
           this.petOwnerTiles.delete(ownerKey);
-          this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, def.accentColor, 14, 1.0);
+          this.emitWorldBurstPx(
+            p.x + p.width / 2,
+            p.y + p.height / 2,
+            def.accentColor,
+            14,
+            1.0,
+            (p.floorLevel ?? 0) as 0 | 1
+          );
           this.spawnFloater('¡SE CANSÓ Y HUYE!', p.x + p.width / 2, p.y - 10, '#fbbf24');
           if (isHuman) {
-            audioController.playSfx('dash');
+            this.playWorldSfx('dash', p.x + p.width / 2, p.y + p.height / 2, (p.floorLevel ?? 0) as FloorLevel);
             this.callbacks.onToast({
               icon: '🐾',
               name: `${def.name.toUpperCase()} SE ESCAPÓ`,
@@ -5225,10 +5659,10 @@ export class GameSimulation {
         p.pet = null;
         p.mount = null;
         this.petOwnerTiles.delete(ownerKey);
-        this.renderer.spawnBurstPx(pet.x + 16, pet.y + 16, def.bodyColor, 18, 1.1);
+        this.emitWorldBurstPx(pet.x + 16, pet.y + 16, def.bodyColor, 18, 1.1, (p.floorLevel ?? 0) as 0 | 1);
         this.spawnFloater('MASCOTA PERDIDA', pet.x + 16, pet.y - 6, '#fb7185');
         if (isHuman) {
-          audioController.playSfx('hurt');
+          this.playWorldSfx('hurt', pet.x + 16, pet.y + 16, (p.floorLevel ?? 0) as FloorLevel);
           this.callbacks.onToast({
             icon: '💔',
             name: `${def.name.toUpperCase()} PERDIDA`,
@@ -5287,6 +5721,19 @@ export class GameSimulation {
         hasTempShield: false,
       };
     }
+    if (this.gameMode === 'hotpotato') {
+      const isOwner = Boolean(this.hotPotatoState && p.id && this.hotPotatoState.ownerId === p.id);
+      return {
+        maxBombs: 0,
+        bombRange: 2,
+        speed: isOwner ? HOT_POTATO_CARRIER_SPEED : HOT_POTATO_BASE_SPEED,
+        canKick: false,
+        visionTilesBonus: 8,
+        magnetRadiusTiles: 0,
+        multiplier: 1,
+        hasTempShield: false,
+      };
+    }
     return {
       ...base,
       maxBombs,
@@ -5320,6 +5767,7 @@ export class GameSimulation {
   }
 
   private updateAllPlayers(dtMs: number, dtSec: number): void {
+    this.tickStaticDangerCache.clear();
     for (const bp of this.players) {
       if (bp.tempBuffs && bp.tempBuffs.length > 0) {
         for (let b = bp.tempBuffs.length - 1; b >= 0; b--) {
@@ -5399,11 +5847,12 @@ export class GameSimulation {
               const rx = bp.x + bp.width / 2;
               const ry = bp.y + bp.height / 2;
               const teamColor = bp.team === 'beta' ? '#fb7185' : '#38bdf8';
-              this.renderer.spawnRingPx(rx, ry, teamColor, 40, 0.3);
-              this.renderer.spawnBurstPx(rx, ry, teamColor, 12, 0.9);
+              const rFloor = (bp.floorLevel ?? 0) as FloorLevel;
+              this.emitWorldRingPx(rx, ry, teamColor, 40, 0.3, rFloor as 0 | 1);
+              this.emitWorldBurstPx(rx, ry, teamColor, 12, 0.9, rFloor as 0 | 1);
               this.spawnFloater('¡REAPARICIÓN!', rx, bp.y - 10, teamColor);
               if (bp === this.player) {
-                audioController.playSfx('dash');
+                this.playWorldSfx('dash', rx, ry, rFloor);
               }
               this.emitHud(true);
             }
@@ -5455,8 +5904,8 @@ export class GameSimulation {
             bp.health = Math.max(1, bp.maxHealth);
             bp.isInvincible = true;
             bp.invincibleTimerMs = 1800;
-            audioController.playSfx('reward');
-            this.renderer.spawnBurstPx(bx, by, '#34d399', 16, 1.0);
+            this.playWorldSfx('reward', bx, by, (bp.floorLevel ?? 0) as FloorLevel);
+            this.emitWorldBurstPx(bx, by, '#34d399', 16, 1.0, (bp.floorLevel ?? 0) as 0 | 1);
             this.spawnFloater('¡REVIVIDO!', bx, bp.y - 10, '#34d399');
             this.addScoreForPlayer(rescuer, 80);
             this.emitHud(true);
@@ -5498,8 +5947,8 @@ export class GameSimulation {
       }
     }
 
-    // Contagious skull curse transfer on player-to-player touch (handled by Infection system in infection mode)
-    if (this.gameMode === 'infection') return;
+    // Contagious skull curse transfer on player-to-player touch (disabled in Infection and Hot Potato — NO contact transfer!)
+    if (this.gameMode === 'infection' || this.gameMode === 'hotpotato') return;
     for (let i = 0; i < this.players.length; i++) {
       const a = this.players[i];
       if (!a.skullCurse || a.isDead || a.isDowned || a.skullCurse.transferCooldownMs > 0) continue;
@@ -5516,9 +5965,11 @@ export class GameSimulation {
           const meta = SKULL_CURSE_META[a.skullCurse.id];
           b.skullCurse = { ...a.skullCurse, transferCooldownMs: 950 };
           a.skullCurse = null;
-          this.renderer.spawnRingPx(b.x + b.width / 2, b.y + b.height / 2, meta.color, 34, 0.3, (b.floorLevel ?? 0) as 0 | 1);
+          this.emitWorldRingPx(b.x + b.width / 2, b.y + b.height / 2, meta.color, 34, 0.3, (b.floorLevel ?? 0) as 0 | 1);
           this.spawnFloater('¡CONTAGIO!', b.x + b.width / 2, b.y - 10, meta.color, (b.floorLevel ?? 0) as FloorLevel);
-          if (b.controlSlot !== 'ai' || a.controlSlot !== 'ai') audioController.playSfx('click');
+          if (b.controlSlot !== 'ai' || a.controlSlot !== 'ai') {
+            this.playWorldSfx('click', b.x + b.width / 2, b.y + b.height / 2, (b.floorLevel ?? 0) as FloorLevel);
+          }
           break;
         }
       }
@@ -5600,8 +6051,8 @@ export class GameSimulation {
             ? PET_VARIANTS[mountedPet.variant].accentColor
             : MOUNT_DEFS[p.mount!].bodyColor;
           const fxFloor = (p.floorLevel ?? 0) as 0 | 1;
-          this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2 + 4, fxColor, 12, 0.9, fxFloor);
-          this.renderer.spawnRingPx(p.x + p.width / 2, p.y + p.height + 2, fxColor, 34, 0.28, fxFloor);
+          this.emitWorldBurstPx(p.x + p.width / 2, p.y + p.height / 2 + 4, fxColor, 12, 0.9, fxFloor);
+          this.emitWorldRingPx(p.x + p.width / 2, p.y + p.height + 2, fxColor, 34, 0.28, fxFloor);
         }
         this.checkBomberItemPickup(p);
       }
@@ -5648,7 +6099,32 @@ export class GameSimulation {
     p.visionAngle = stepAngleToward(p.visionAngle, directionToAngle(p.dir), dtSec * 20);
 
     const effective = this.getPlayerEffectiveMoveStats(p);
-    const pxPerSec = effective.speed * TILE_SIZE * 1.15 * (p.isDashing ? 2.45 : 1);
+    const prevMoveDir = this.playerLastMoveDir.get(ownerTag) ?? null;
+    let momentum = this.playerMoveMomentum.get(ownerTag) ?? 1;
+    if (effectiveMoveDir) {
+      if (prevMoveDir !== effectiveMoveDir) {
+        if (!prevMoveDir) {
+          momentum = Math.max(0.72, momentum);
+        } else if (OPPOSITE_DIR[prevMoveDir] === effectiveMoveDir) {
+          momentum = 0.64;
+          p.squashX = effectiveMoveDir === 'left' || effectiveMoveDir === 'right' ? 0.9 : 1.08;
+          p.squashY = effectiveMoveDir === 'left' || effectiveMoveDir === 'right' ? 1.08 : 0.92;
+        } else {
+          // Crisp 90-degree corner turn stays very responsive
+          momentum = Math.max(0.88, momentum);
+          p.squashX = 1.06;
+          p.squashY = 0.94;
+        }
+      }
+      momentum = Math.min(1, momentum + dtSec * 4.4);
+    } else {
+      momentum = Math.max(0.66, momentum - dtSec * 5.2);
+    }
+    this.playerLastMoveDir.set(ownerTag, effectiveMoveDir);
+    this.playerMoveMomentum.set(ownerTag, momentum);
+
+    const modeSpeedFactor = this.gameMode === 'infection' ? 1.18 : 1.28;
+    const pxPerSec = effective.speed * TILE_SIZE * modeSpeedFactor * momentum * (p.isDashing ? 2.38 : 1);
     const stepPx = pxPerSec * dtSec;
 
     const currentFloorLevel = (p.floorLevel ?? 0) as FloorLevel;
@@ -5671,7 +6147,7 @@ export class GameSimulation {
     const activeFloorLevel = (p.floorLevel ?? 0) as FloorLevel;
     const movementTiles = this.getTilesForFloorLevel(activeFloorLevel);
     const activeBombs = this.bombs.filter((bomb) => (bomb.floorLevel ?? 0) === activeFloorLevel);
-    const assistMarginPx = 20;
+    const assistMarginPx = 22;
     const botEnemyBlockers = activeFloorLevel === 0 && p.controlSlot === 'ai'
       ? [
           ...this.enemies
@@ -5693,10 +6169,34 @@ export class GameSimulation {
       activeFloorLevel === 0
         ? [getEscortCaravanSolidRect(this.escortCaravan)]
         : [];
+    const hotPotatoBodyBlockRects =
+      this.gameMode === 'hotpotato' && !p.isDashing && activeFloorLevel === 0
+        ? this.players
+            .filter((other) => {
+              if (other === p || other.isDead || other.isDowned || other.isJumping) return false;
+              const rx = other.x + 7;
+              const ry = other.y + 7;
+              const rw = other.width - 14;
+              const rh = other.height - 14;
+              // Do not trap players who are already overlapping
+              const alreadyOverlapping =
+                p.x < rx + rw && p.x + p.width > rx && p.y < ry + rh && p.y + p.height > ry;
+              return !alreadyOverlapping;
+            })
+            .map((other) => ({
+              x: other.x + 7,
+              y: other.y + 7,
+              width: other.width - 14,
+              height: other.height - 14,
+            }))
+        : [];
     const combinedBlockedRects =
-      botEnemyBlockers.length === 0 && barrierRects.length === 0 && escortCaravanRects.length === 0
+      botEnemyBlockers.length === 0 &&
+      barrierRects.length === 0 &&
+      escortCaravanRects.length === 0 &&
+      hotPotatoBodyBlockRects.length === 0
         ? []
-        : [...botEnemyBlockers, ...barrierRects, ...escortCaravanRects];
+        : [...botEnemyBlockers, ...barrierRects, ...escortCaravanRects, ...hotPotatoBodyBlockRects];
     const moveVec = effectiveMoveDir ? DIR_VECTOR[effectiveMoveDir] : { dx: 0, dy: 0 };
     const floorSolidProps = this.getFloor0SolidPropKeys(activeFloorLevel);
     let res = movePlayerWithCornerAssist({
@@ -5821,7 +6321,8 @@ export class GameSimulation {
       const activeMountedPet = p.pet && p.pet.status === 'healthy' && p.pet.mounted ? p.pet : null;
       const isRiding = Boolean(activeMountedPet || p.mount);
       const prevStepHalf = Math.floor(p.walkCycle / Math.PI);
-      p.walkCycle += dtSec * (p.isDashing ? 16 : isRiding ? 13.5 : 9.5);
+      const speedCadence = Math.max(0.75, Math.min(1.85, pxPerSec / 172));
+      p.walkCycle += dtSec * (p.isDashing ? 16.5 : isRiding ? 13.5 : 9.8 * speedCadence);
       const nextStepHalf = Math.floor(p.walkCycle / Math.PI);
       const fxFloor = activeFloorLevel as 0 | 1;
       const charGlow = getCharacterDef(p.characterId).palette.glow;
@@ -5890,7 +6391,10 @@ export class GameSimulation {
         b.vy = vec.dy * kickSpeed;
         b.passThroughOwners = [];
         p.actionAnim = createPlayerActionAnim('kick', res.hitBombDir);
-        audioController.playBombKickSfx();
+        const kickFb = this.resolveBombFeedback(b);
+        if (kickFb.visible) {
+          audioController.playBombKickSfx(kickFb.audio);
+        }
         didKickBomb = true;
       }
     }
@@ -5911,7 +6415,10 @@ export class GameSimulation {
     p.wallBumpLockedDir = wallBumpEval.lockedDir;
     p.wallBumpCooldownMs = wallBumpEval.cooldownMs;
     if (wallBumpEval.triggered && p.controlSlot !== 'ai') {
-      audioController.playWallBumpSfx(Boolean(p.isDashing));
+      const bumpFb = this.resolveWorldFeedback(p.x + p.width / 2, p.y + p.height / 2, activeFloorLevel);
+      if (bumpFb.visible) {
+        audioController.playWallBumpSfx(Boolean(p.isDashing), bumpFb.audio);
+      }
     }
 
     this.checkBomberItemPickup(p);
@@ -5923,14 +6430,7 @@ export class GameSimulation {
     const solidPropKeys = this.getFloor0SolidPropKeys(floorLevel);
     for (const b of this.bombs) {
       if (!areOnSameFloor(b.floorLevel, floorLevel) || b.state === 'CARRIED') continue;
-      const cells = computeBombExplosionCells(
-        floorTiles,
-        b.gx,
-        b.gy,
-        b.range,
-        b.variant ?? 'classic',
-        { solidPropKeys }
-      );
+      const cells = this.getCachedBombExplosionCells(floorLevel, b);
       for (const c of cells) danger.add(`${c.gx},${c.gy}`);
     }
     for (const exp of this.explosions) {
@@ -5966,10 +6466,56 @@ export class GameSimulation {
   }
 
   private getBotPerceivedDangerSet(floorLevel: FloorLevel, bot: PlayerState): Set<string> {
-    const danger = new Set<string>();
     const floorTiles = this.getTilesForFloorLevel(floorLevel);
     const solidPropKeys = this.getFloor0SolidPropKeys(floorLevel);
     const botOwnerTag = bot.id || 'bot';
+    const ownsAnyTrap = this.traps.some((t) => !t.destroyed && t.ownerPlayerId === bot.id);
+    const staticKey = `${floorLevel}|${bot.team ?? 'none'}|${ownsAnyTrap ? botOwnerTag : ''}`;
+    let staticBase = this.tickStaticDangerCache.get(staticKey);
+    if (!staticBase) {
+      staticBase = new Set<string>();
+      if (this.brState && floorLevel === 0) {
+        for (const m of this.brState.meteors) {
+          staticBase.add(`${m.gx},${m.gy}`);
+          for (let r = 1; r <= m.blastRange; r++) {
+            staticBase.add(`${m.gx + r},${m.gy}`);
+            staticBase.add(`${m.gx - r},${m.gy}`);
+            staticBase.add(`${m.gx},${m.gy + r}`);
+            staticBase.add(`${m.gx},${m.gy - r}`);
+          }
+        }
+        for (const fb of this.brCollapse.fallingBlocks) {
+          staticBase.add(`${fb.gx},${fb.gy}`);
+        }
+      }
+      const canTrapHarmBot = (trap: PressureTrap): boolean => {
+        if (!trap.ownerPlayerId) return true;
+        return shouldHarmTargetInMode({
+          mode: this.gameMode,
+          attackerPlayerId: trap.ownerPlayerId,
+          attackerTeam: trap.ownerTeam,
+          targetPlayer: bot,
+          friendlyFireOverride: this.activeRuleset?.friendlyFire,
+        });
+      };
+      const trapDangers = getTrapDangerSet(this.traps, floorLevel, floorTiles, canTrapHarmBot, solidPropKeys);
+      trapDangers.forEach((k) => staticBase!.add(k));
+      const projDangers = getTrapProjectileDangerSet(
+        this.trapProjectiles,
+        floorLevel,
+        floorTiles,
+        (proj) => {
+          const ownerTrap = this.traps.find((t) => t.id === proj.ownerTrapId);
+          return ownerTrap ? canTrapHarmBot(ownerTrap) : true;
+        },
+        6,
+        solidPropKeys
+      );
+      projDangers.forEach((k) => staticBase!.add(k));
+      this.tickStaticDangerCache.set(staticKey, staticBase);
+    }
+
+    const danger = new Set<string>(staticBase);
     for (const b of this.bombs) {
       if (!areOnSameFloor(b.floorLevel, floorLevel) || b.state === 'CARRIED') continue;
       const isOwnBomb = b.owner === 'player' && (b.ownerPlayerId ?? 'p1') === botOwnerTag;
@@ -5991,14 +6537,7 @@ export class GameSimulation {
         Math.abs(b.vy) > 1 ||
         b.timerMs <= 1350;
       if (!isImmediateThreat) continue;
-      const cells = computeBombExplosionCells(
-        floorTiles,
-        b.gx,
-        b.gy,
-        b.range,
-        b.variant ?? 'classic',
-        { solidPropKeys }
-      );
+      const cells = this.getCachedBombExplosionCells(floorLevel, b);
       for (const c of cells) danger.add(`${c.gx},${c.gy}`);
     }
     for (const exp of this.explosions) {
@@ -6017,48 +6556,14 @@ export class GameSimulation {
       }
       for (const c of exp.cells) danger.add(`${c.gx},${c.gy}`);
     }
-    if (this.brState && floorLevel === 0) {
-      for (const m of this.brState.meteors) {
-        danger.add(`${m.gx},${m.gy}`);
-        for (let r = 1; r <= m.blastRange; r++) {
-          danger.add(`${m.gx + r},${m.gy}`);
-          danger.add(`${m.gx - r},${m.gy}`);
-          danger.add(`${m.gx},${m.gy + r}`);
-          danger.add(`${m.gx},${m.gy - r}`);
-        }
-      }
-      for (const fb of this.brCollapse.fallingBlocks) {
-        danger.add(`${fb.gx},${fb.gy}`);
-      }
-    }
-    const canTrapHarmBot = (trap: PressureTrap): boolean => {
-      if (!trap.ownerPlayerId) return true;
-      return shouldHarmTargetInMode({
-        mode: this.gameMode,
-        attackerPlayerId: trap.ownerPlayerId,
-        attackerTeam: trap.ownerTeam,
-        targetPlayer: bot,
-        friendlyFireOverride: this.activeRuleset?.friendlyFire,
-      });
-    };
-    const trapDangers = getTrapDangerSet(this.traps, floorLevel, floorTiles, canTrapHarmBot, solidPropKeys);
-    trapDangers.forEach((k) => danger.add(k));
-    const projDangers = getTrapProjectileDangerSet(
-      this.trapProjectiles,
-      floorLevel,
-      floorTiles,
-      (proj) => {
-        const ownerTrap = this.traps.find((t) => t.id === proj.ownerTrapId);
-        return ownerTrap ? canTrapHarmBot(ownerTrap) : true;
-      },
-      6,
-      solidPropKeys
-    );
-    projDangers.forEach((k) => danger.add(k));
     return danger;
   }
 
   private updateBotPlayer(bot: PlayerState, dtMs: number, dtSec: number): void {
+    if (this.gameMode === 'hotpotato') {
+      this.updateHotPotatoBotPlayer(bot, dtMs, dtSec);
+      return;
+    }
     if (this.gameMode === 'infection') {
       this.updateInfectionBotPlayer(bot, dtMs, dtSec);
       return;
@@ -7100,6 +7605,7 @@ export class GameSimulation {
             reservedTiles: reservedSearchTiles,
             visitedTiles: bot.botSearchVisitedTiles ?? [],
             canCrossEdge: canCrossBotEdge,
+            reachableDistances: reachableDistances ?? undefined,
           };
           let searchTile = findBotSearchTile(
             { x: gx, y: gy },
@@ -7160,6 +7666,7 @@ export class GameSimulation {
               reservedTiles: reservedSupportTiles,
               recentTiles: bot.botRecentTiles ?? [],
               canCrossEdge: canCrossBotEdge,
+              reachableDistances: reachableDistances ?? undefined,
             }
           );
           if (supportTile) {
@@ -7747,33 +8254,34 @@ export class GameSimulation {
 
       const ccx = cart.x + cart.width / 2;
       const ccy = cart.y + cart.height / 2;
+      const cartFloor = (cart.floorLevel ?? 0) as FloorLevel;
 
       if (stepRes.launched) {
-        audioController.playSfx('minecartJump');
-        this.renderer.spawnBurstPx(ccx, ccy + 8, '#fbbf24', 12, 1.05, (cart.floorLevel ?? 0) as 0 | 1);
+        this.playWorldSfx('minecartJump', ccx, ccy, cartFloor);
+        this.emitWorldBurstPx(ccx, ccy + 8, '#fbbf24', 12, 1.05, cartFloor as 0 | 1);
         if (rider && rider.controlSlot !== 'ai') {
-          this.spawnFloater('¡SALTO!', ccx, ccy - 18, '#fde047', (cart.floorLevel ?? 0) as FloorLevel);
+          this.spawnFloater('¡SALTO!', ccx, ccy - 18, '#fde047', cartFloor);
         }
       }
       if (stepRes.landed) {
-        audioController.playSfx('minecartLand');
-        this.renderer.spawnBurstPx(ccx, ccy + 10, '#94a3b8', 12, 0.95, (cart.floorLevel ?? 0) as 0 | 1);
-        this.shakeTrauma = Math.max(this.shakeTrauma, 0.2);
+        this.playWorldSfx('minecartLand', ccx, ccy, cartFloor);
+        this.emitWorldBurstPx(ccx, ccy + 10, '#94a3b8', 12, 0.95, cartFloor as 0 | 1);
+        this.addWorldShake(0.2, ccx, ccy, cartFloor, 1, true);
       }
       if (stepRes.emittedBoostBurst) {
-        audioController.playSfx('minecartJump');
-        this.renderer.spawnBurstPx(ccx, ccy + 6, '#fde047', 14, 1.15, (cart.floorLevel ?? 0) as 0 | 1);
-        this.shakeTrauma = Math.max(this.shakeTrauma, 0.14);
+        this.playWorldSfx('minecartJump', ccx, ccy, cartFloor);
+        this.emitWorldBurstPx(ccx, ccy + 6, '#fde047', 14, 1.15, cartFloor as 0 | 1);
+        this.addWorldShake(0.14, ccx, ccy, cartFloor, 1, true);
         if (rider && rider.controlSlot !== 'ai') {
-          this.spawnFloater('¡TURBO!', ccx, ccy - 18, '#fde047', (cart.floorLevel ?? 0) as FloorLevel);
+          this.spawnFloater('¡TURBO!', ccx, ccy - 18, '#fde047', cartFloor);
         }
       }
       if (stepRes.emittedBrakeSpark) {
-        audioController.playSfx('minecartBrake');
-        this.renderer.spawnBurstPx(ccx, ccy + 10, '#fde047', 6, 0.8, (cart.floorLevel ?? 0) as 0 | 1);
+        this.playWorldSfx('minecartBrake', ccx, ccy, cartFloor);
+        this.emitWorldBurstPx(ccx, ccy + 10, '#fde047', 6, 0.8, cartFloor as 0 | 1);
       }
       if (stepRes.emittedRollSpark) {
-        this.renderer.spawnBurstPx(ccx, ccy + 8, '#cbd5e1', 5, 0.65, (cart.floorLevel ?? 0) as 0 | 1);
+        this.emitWorldBurstPx(ccx, ccy + 8, '#cbd5e1', 5, 0.65, cartFloor as 0 | 1);
       }
 
       if (!rider || cart.speedPxPerSec < 22) {
@@ -7824,17 +8332,17 @@ export class GameSimulation {
               cart.speedPxPerSec
             );
             this.damageEnemy(e, impact.enemyDamage, rider.id);
-            audioController.playSfx('minecartClang');
-            this.renderer.spawnBurstPx(
+            this.playWorldSfx('minecartClang', ccx, ccy, cartFloor);
+            this.emitWorldBurstPx(
               ccx,
               ccy,
               impact.armorBreak ? '#fb923c' : '#facc15',
               impact.armorBreak ? 22 : 15,
               impact.armorBreak ? 1.25 : 1.05,
-              (cart.floorLevel ?? 0) as 0 | 1
+              cartFloor as 0 | 1
             );
-            this.hitstopMs = Math.max(this.hitstopMs, impact.armorBreak ? 52 : impact.shouldRecoil ? 44 : 30);
-            this.shakeTrauma = Math.min(1, this.shakeTrauma + (impact.armorBreak ? 0.42 : 0.3));
+            this.applyWorldHitstop(impact.armorBreak ? 52 : impact.shouldRecoil ? 44 : 30, ccx, ccy, cartFloor);
+            this.addWorldShake(impact.armorBreak ? 0.42 : 0.3, ccx, ccy, cartFloor);
 
             if (impact.shouldRecoil) {
               this.cartRamCooldownMs.set(cart.id, 380);
@@ -7863,7 +8371,7 @@ export class GameSimulation {
                 ccx,
                 ccy - 16,
                 impact.armorBreak ? '#fb923c' : nextCombo >= 2 ? '#fde047' : '#fef08a',
-                (cart.floorLevel ?? 0) as FloorLevel
+                cartFloor
               );
             }
             if (impact.riderDamage > 0) {
@@ -7873,7 +8381,7 @@ export class GameSimulation {
                 ccx,
                 ccy - 14,
                 '#fb7185',
-                (cart.floorLevel ?? 0) as FloorLevel
+                cartFloor
               );
             }
             break;
@@ -7899,10 +8407,10 @@ export class GameSimulation {
           this.cartRamCooldownMs.set(cart.id, 460);
           const bossImpact = resolveMinecartEnemyImpact(this.boss.hp, true, cart.speedPxPerSec);
           this.damageBoss(bossImpact.enemyDamage, rider.id);
-          audioController.playSfx('minecartClang');
-          this.renderer.spawnBurstPx(ccx, ccy, '#fb923c', 20, 1.2, 0);
-          this.hitstopMs = Math.max(this.hitstopMs, 50);
-          this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.45);
+          this.playWorldSfx('minecartClang', ccx, ccy, 0);
+          this.emitWorldBurstPx(ccx, ccy, '#fb923c', 20, 1.2, 0);
+          this.applyWorldHitstop(50, ccx, ccy, 0);
+          this.addWorldShake(0.45, ccx, ccy, 0);
           this.minecartRamCombo.delete(cart.id);
           cart.speedPxPerSec = 0;
           cart.dir = OPPOSITE_DIR[cart.dir];
@@ -7946,23 +8454,23 @@ export class GameSimulation {
               this.minecartRamCombo.set(cart.id, nextCombo);
               this.addScoreForPlayer(rider, getMinecartRamComboBonus(nextCombo));
               this.damageBomber(target, `Atropellado por ${rider.name}`, rider.id);
-              audioController.playSfx('minecartClang');
-              this.renderer.spawnBurstPx(
+              this.playWorldSfx('minecartClang', ccx, ccy, cartFloor);
+              this.emitWorldBurstPx(
                 ccx,
                 ccy,
                 '#fb7185',
                 22,
                 1.25,
-                (cart.floorLevel ?? 0) as 0 | 1
+                cartFloor as 0 | 1
               );
-              this.hitstopMs = Math.max(this.hitstopMs, 48);
-              this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.4);
+              this.applyWorldHitstop(48, ccx, ccy, cartFloor);
+              this.addWorldShake(0.4, ccx, ccy, cartFloor);
               this.spawnFloater(
                 nextCombo >= 2 ? `¡EMBESTIDA x${nextCombo}!` : '¡EMBESTIDA!',
                 ccx,
                 ccy - 18,
                 '#fb7185',
-                (cart.floorLevel ?? 0) as FloorLevel
+                cartFloor
               );
               break;
             }
@@ -8005,11 +8513,12 @@ export class GameSimulation {
         dismountCrashedRider(crash.prevRiderAId, a);
         dismountCrashedRider(crash.prevRiderBId, b);
 
-        audioController.playSfx('minecartClang');
-        this.renderer.spawnBurstPx(crash.mx, crash.my, '#fb923c', 22, 1.2, (a.floorLevel ?? 0) as 0 | 1);
-        this.renderer.spawnBurstPx(crash.mx, crash.my, '#94a3b8', 16, 1.0, (a.floorLevel ?? 0) as 0 | 1);
-        this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.36);
-        this.hitstopMs = Math.max(this.hitstopMs, 42);
+        const crashFloor = (a.floorLevel ?? 0) as FloorLevel;
+        this.playWorldSfx('minecartClang', crash.mx, crash.my, crashFloor);
+        this.emitWorldBurstPx(crash.mx, crash.my, '#fb923c', 22, 1.2, crashFloor as 0 | 1);
+        this.emitWorldBurstPx(crash.mx, crash.my, '#94a3b8', 16, 1.0, crashFloor as 0 | 1);
+        this.addWorldShake(0.36, crash.mx, crash.my, crashFloor);
+        this.applyWorldHitstop(42, crash.mx, crash.my, crashFloor);
         this.spawnFloater('¡VAGONES ROTOS!', crash.mx, crash.my - 14, '#fb7185', (a.floorLevel ?? 0) as FloorLevel);
         if (localAffected) this.emitHud(true);
         break;
@@ -8077,13 +8586,13 @@ export class GameSimulation {
         this.addScoreForPlayer(p, 300);
         const cx = (item.gx + 0.5) * TILE_SIZE;
         const cy = (item.gy + 0.5) * TILE_SIZE;
-        this.renderer.spawnBurstPx(cx, cy, '#22d3ee', 26, 1.35, 0);
-        this.renderer.spawnRingPx(cx, cy, '#10b981', 84, 0.45, 0);
+        this.emitWorldBurstPx(cx, cy, '#22d3ee', 26, 1.35, 0);
+        this.emitWorldRingPx(cx, cy, '#10b981', 84, 0.45, 0);
         this.spawnFloater('¡CURA ACTIVADA!', cx, cy - 22, '#22d3ee', 0);
         for (const pl of this.players) {
           const pcx = pl.x + pl.width * 0.5;
           const pcy = pl.y + pl.height * 0.5;
-          this.renderer.spawnBurstPx(pcx, pcy, '#34d399', 12, 0.9, 0);
+          this.emitWorldBurstPx(pcx, pcy, '#34d399', 12, 0.9, 0);
         }
         audioController.playSfx('exit');
         this.callbacks.onToast({
@@ -8105,8 +8614,11 @@ export class GameSimulation {
       const curseId = item.curseId ?? pickRandomSkullCurse();
       const curseMeta = SKULL_CURSE_META[curseId];
       p.skullCurse = createSkullCurse(curseId);
+      const itemCx = (item.gx + 0.5) * TILE_SIZE;
+      const itemCy = (item.gy + 0.5) * TILE_SIZE;
+      const itemFloor = (item.floorLevel ?? 0) as FloorLevel;
       if (p.controlSlot !== 'ai') {
-        audioController.playSfx('bossLunge');
+        this.playWorldSfx('bossLunge', itemCx, itemCy, itemFloor);
         this.callbacks.onToast({
           icon: '☠',
           name: curseMeta.label,
@@ -8114,13 +8626,13 @@ export class GameSimulation {
           color: curseMeta.color,
         });
       }
-      this.renderer.spawnBurstPx(
-        (item.gx + 0.5) * TILE_SIZE,
-        (item.gy + 0.5) * TILE_SIZE,
+      this.emitWorldBurstPx(
+        itemCx,
+        itemCy,
         curseMeta.color,
         16,
         1.0,
-        (item.floorLevel ?? 0) as 0 | 1
+        itemFloor as 0 | 1
       );
       this.spawnFloater(
         curseMeta.shortTag,
@@ -8191,8 +8703,11 @@ export class GameSimulation {
       }
     }
 
+    const pickupCx = (item.gx + 0.5) * TILE_SIZE;
+    const pickupCy = (item.gy + 0.5) * TILE_SIZE;
+    const pickupFloor = (item.floorLevel ?? 0) as FloorLevel;
     if (p.controlSlot !== 'ai') {
-      audioController.playSfx('pickup');
+      this.playWorldSfx('pickup', pickupCx, pickupCy, pickupFloor);
       this.callbacks.onToast({
         icon: meta.shortTag,
         name: meta.label,
@@ -8201,13 +8716,13 @@ export class GameSimulation {
         powerupId: item.powerupId,
       });
     }
-    this.renderer.spawnBurstPx(
-      (item.gx + 0.5) * TILE_SIZE,
-      (item.gy + 0.5) * TILE_SIZE,
+    this.emitWorldBurstPx(
+      pickupCx,
+      pickupCy,
       meta.color,
       14,
       0.95,
-      (item.floorLevel ?? 0) as 0 | 1
+      pickupFloor as 0 | 1
     );
     this.spawnFloater(
       meta.label,
@@ -8325,8 +8840,9 @@ export class GameSimulation {
       pushSoundAlert(this.infectionState, gx, gy, ownerTag);
     }
     if (owner === 'player') {
-      if (bomber.controlSlot !== 'ai') {
-        audioController.playBombPlaceSfx(chosenVariant);
+      const placeFb = this.resolveBombFeedback(bomb);
+      if (placeFb.visible) {
+        audioController.playBombPlaceSfx(chosenVariant, placeFb.audio);
       }
       bomber.squashX = 0.86;
       bomber.squashY = 1.15;
@@ -8341,7 +8857,7 @@ export class GameSimulation {
       geyserOnTile.sparkCooldownMs = 80;
       geyserOnTile.activeBombId = bomb.id;
       geyserOnTile.chargeTimerMs = 450;
-      this.renderer.spawnVentEmbersPx(
+      this.emitWorldVentEmbersPx(
         (geyserOnTile.gx + 0.5) * TILE_SIZE,
         (geyserOnTile.gy + 0.55) * TILE_SIZE,
         6,
@@ -8376,7 +8892,7 @@ export class GameSimulation {
   private updateBombs(dtMs: number, dtSec: number): void {
     for (let i = this.bombs.length - 1; i >= 0; i--) {
       const b = this.bombs[i];
-      if (!b) continue;
+      if (!b || b.isHotPotato) continue;
 
       if (b.state === 'CARRIED') {
         const carrierNow = this.players.find((p) => p.carryingBombId === b.id && !p.isDead && !p.isDowned);
@@ -8416,14 +8932,16 @@ export class GameSimulation {
       }
 
       if (b.state === 'THROWN') {
-        const duration = b.arcDurationMs ?? 300;
+        const duration = Math.max(120, b.arcDurationMs ?? 280);
         b.arcProgress = Math.min(1, (b.arcProgress ?? 0) + dtMs / duration);
         const startX = b.startPx ?? b.px;
         const startY = b.startPy ?? b.py;
         const endX = ((b.targetGx ?? b.gx) + 0.5) * TILE_SIZE;
         const endY = ((b.targetGy ?? b.gy) + 0.5) * TILE_SIZE;
-        b.px = startX + (endX - startX) * b.arcProgress;
-        b.py = startY + (endY - startY) * b.arcProgress;
+        // Slightly snappier ballistic launch deceleration along horizontal travel
+        const easeT = 1 - Math.pow(1 - b.arcProgress, 1.32);
+        b.px = startX + (endX - startX) * easeT;
+        b.py = startY + (endY - startY) * easeT;
 
         if (b.arcProgress >= 1) {
           b.gx = b.targetGx ?? b.gx;
@@ -8431,7 +8949,10 @@ export class GameSimulation {
           b.px = (b.gx + 0.5) * TILE_SIZE;
           b.py = (b.gy + 0.5) * TILE_SIZE;
           b.state = 'IDLE';
+          b.bounceTimerMs = 240;
+          b.bounceDurationMs = 240;
           b.conveyorCarryDir = null;
+          this.emitWorldBurstPx(b.px, b.py + 6, '#e2e8f0', 4, 0.45, (b.floorLevel ?? 0) as 0 | 1);
           b.passThroughOwners = this.collectOverlappingBombPassThroughIds(
             b.gx,
             b.gy,
@@ -8520,8 +9041,8 @@ export class GameSimulation {
               b.vx = bounce.vx;
               b.vy = bounce.vy;
               b.rubberBouncesLeft = bounce.bouncesLeft;
-              this.renderer.spawnRingPx(b.px, b.py, '#e879f9', 22, 0.22, bombFloorLevel as 0 | 1);
-              audioController.playSfx('click');
+              this.emitWorldRingPx(b.px, b.py, '#e879f9', 22, 0.22, bombFloorLevel as 0 | 1);
+              this.playWorldSfx('click', b.px, b.py, bombFloorLevel);
               continue;
             }
           }
@@ -8572,7 +9093,7 @@ export class GameSimulation {
             }
           }
           if (pushRes.finishedExit) {
-            this.renderer.spawnRingPx(b.px, b.py + 6, '#fbbf24', 20, 0.24, bombFloorLevel as 0 | 1);
+            this.emitWorldRingPx(b.px, b.py + 6, '#fbbf24', 20, 0.24, bombFloorLevel as 0 | 1);
           }
           const beltGeyser = this.trampolines.find(
             (t) => areOnSameFloor(t.floorLevel, b.floorLevel) && t.gx === b.gx && t.gy === b.gy
@@ -8583,6 +9104,10 @@ export class GameSimulation {
         }
       }
 
+      if (b.bounceTimerMs && b.bounceTimerMs > 0) {
+        b.bounceTimerMs = Math.max(0, b.bounceTimerMs - dtMs);
+      }
+
       b.timerMs -= dtMs;
       if (b.owner === 'player' && !b.manualTrigger && !b.isSubMunition && b.timerMs > 60) {
         const fuseRatio = b.timerMs / Math.max(1, b.fuseTotalMs);
@@ -8590,7 +9115,10 @@ export class GameSimulation {
           const tickStage = Math.min(3, Math.floor((0.36 - fuseRatio) / 0.1));
           if ((b.lastTickStage ?? -1) < tickStage) {
             b.lastTickStage = tickStage;
-            audioController.playBombTickSfx(b.variant ?? 'classic', tickStage);
+            const tickFb = this.resolveBombFeedback(b);
+            if (tickFb.visible) {
+              audioController.playBombTickSfx(b.variant ?? 'classic', tickStage, tickFb.audio);
+            }
           }
         }
       }
@@ -8650,44 +9178,55 @@ export class GameSimulation {
     });
 
     const chainDepth = bomb.chainDepth ?? 0;
-    audioController.playBombExplosionSfx(variant, chainDepth, bomb.owner === 'boss');
+    const expFb = this.resolveExplosionFeedback(cells, bomb.px, bomb.py, floorLevel, bomb);
+    if (expFb.visible) {
+      audioController.playBombExplosionSfx(variant, chainDepth, bomb.owner === 'boss', expFb.audio);
+    }
     const chainSpec = getChainSlowMoSpec(chainDepth);
     if (chainDepth >= 1 && !bomb.isSubMunition) {
-      this.slowMoTimerMs = Math.max(this.slowMoTimerMs, chainSpec.durationMs);
-      this.slowMoScale = Math.min(this.slowMoScale, chainSpec.timeScale);
-      audioController.playChainPopSfx(chainDepth);
-      this.renderer.spawnRingPx(bomb.px, bomb.py, '#fde047', Math.min(82, 46 + chainDepth * 9), 0.36, floorLevel);
-      this.renderer.spawnBurstPx(bomb.px, bomb.py, '#fde047', Math.min(18, 8 + chainDepth * 3), 1.15, floorLevel);
+      if (expFb.visible && (expFb.audio.gainScale ?? 0) >= 0.22) {
+        this.slowMoTimerMs = Math.max(this.slowMoTimerMs, chainSpec.durationMs);
+        this.slowMoScale = Math.min(this.slowMoScale, chainSpec.timeScale);
+        audioController.playChainPopSfx(chainDepth, expFb.audio);
+      }
+      this.emitWorldRingPx(bomb.px, bomb.py, '#fde047', Math.min(82, 46 + chainDepth * 9), 0.36, floorLevel);
+      this.emitWorldBurstPx(bomb.px, bomb.py, '#fde047', Math.min(18, 8 + chainDepth * 3), 1.15, floorLevel);
       this.spawnFloater(`¡CADENA x${chainDepth + 1}!`, bomb.px, bomb.py - 20, '#fde047', floorLevel);
     }
-    this.hitstopMs = Math.max(
-      this.hitstopMs,
-      bomb.isSubMunition
-        ? 14
-        : Math.max(
-            chainSpec.hitstopMs,
-            bomb.owner === 'boss' ? 42 : variant === 'pierce' ? 38 : 30
-          )
-    );
-    this.shakeTrauma = Math.min(
-      1,
-      this.shakeTrauma +
+    if (expFb.visible && (expFb.audio.gainScale ?? 0) >= 0.18) {
+      this.hitstopMs = Math.max(
+        this.hitstopMs,
+        bomb.isSubMunition
+          ? 14
+          : Math.max(
+              chainSpec.hitstopMs,
+              bomb.owner === 'boss' ? 42 : variant === 'pierce' ? 38 : 30
+            )
+      );
+    }
+    if (expFb.visible) {
+      const traumaBase =
         (bomb.isSubMunition
           ? 0.16
           : bomb.owner === 'boss'
             ? 0.52
             : variant === 'pierce'
               ? 0.42
-              : 0.34) +
-        Math.min(0.16, chainDepth * 0.04)
-    );
-    this.renderer.spawnBombExplosionFx(
-      bomb.px,
-      bomb.py,
-      variant,
-      bomb.owner === 'boss',
-      floorLevel
-    );
+              : 0.34) + Math.min(0.16, chainDepth * 0.04);
+      this.shakeTrauma = Math.min(1, this.shakeTrauma + traumaBase * (expFb.audio.gainScale ?? 1));
+    }
+    if (
+      expFb.visible ||
+      this.isWorldPointVisibleForFx(bomb.px, bomb.py, floorLevel, Math.max(96, effectiveRange * TILE_SIZE + 48))
+    ) {
+      this.renderer.spawnBombExplosionFx(
+        bomb.px,
+        bomb.py,
+        variant,
+        bomb.owner === 'boss',
+        floorLevel
+      );
+    }
 
     if (
       this.gameMode === 'infection' &&
@@ -8737,8 +9276,8 @@ export class GameSimulation {
         pushCombatDecal(this.combatDecals, decal);
       }
       for (const burst of reaction.bursts) {
-        this.renderer.spawnBurstPx(burst.x, burst.y, burst.color, 6, 0.72, 0);
-        this.renderer.spawnBurstPx(burst.x, burst.y, burst.secondaryColor, 4, 0.56, 0);
+        this.emitWorldBurstPx(burst.x, burst.y, burst.color, 6, 0.72, 0);
+        this.emitWorldBurstPx(burst.x, burst.y, burst.secondaryColor, 4, 0.56, 0);
       }
       // Subtle environmental feedback when blast crosses unbridged water or lava tiles
       for (const c of cells) {
@@ -8746,7 +9285,7 @@ export class GameSimulation {
         const ok = this.platformOverlays[c.gy]?.[c.gx] ?? null;
         if (!fk || ok) continue;
         if (isWaterSurfaceKey(fk)) {
-          this.renderer.spawnBurstPx((c.gx + 0.5) * TILE_SIZE, (c.gy + 0.5) * TILE_SIZE, '#e0f2fe', 5, 0.65, 0);
+          this.emitWorldBurstPx((c.gx + 0.5) * TILE_SIZE, (c.gy + 0.5) * TILE_SIZE, '#e0f2fe', 5, 0.65, 0);
           pushCombatDecal(this.combatDecals, {
             x: (c.gx + 0.5) * TILE_SIZE,
             y: (c.gy + 0.5) * TILE_SIZE,
@@ -8759,7 +9298,7 @@ export class GameSimulation {
             seed: 0.5,
           });
         } else if (isLavaSurfaceKey(fk)) {
-          this.renderer.spawnBurstPx((c.gx + 0.5) * TILE_SIZE, (c.gy + 0.5) * TILE_SIZE, '#fb923c', 6, 0.85, 0);
+          this.emitWorldBurstPx((c.gx + 0.5) * TILE_SIZE, (c.gy + 0.5) * TILE_SIZE, '#fb923c', 6, 0.85, 0);
         }
       }
     }
@@ -8770,8 +9309,8 @@ export class GameSimulation {
       this.addScoreForPlayer(blockScorer, chainSpec.bonusScore);
     }
     if (bomb.geyserBoosted) {
-      this.renderer.spawnRingPx(bomb.px, bomb.py, '#38bdf8', 58, 0.32, floorLevel);
-      this.renderer.spawnBurstPx(bomb.px, bomb.py, '#38bdf8', 12, 1.05, floorLevel);
+      this.emitWorldRingPx(bomb.px, bomb.py, '#38bdf8', 58, 0.32, floorLevel);
+      this.emitWorldBurstPx(bomb.px, bomb.py, '#38bdf8', 12, 1.05, floorLevel);
       this.spawnFloater('¡SUPER GÉISER!', bomb.px, bomb.py - 32, '#7dd3fc', floorLevel);
     }
 
@@ -8790,12 +9329,12 @@ export class GameSimulation {
         const cx = (cell.gx + 0.5) * TILE_SIZE;
         const cy = (cell.gy + 0.5) * TILE_SIZE;
         if (isRoomDoor) {
-          this.renderer.spawnBurstPx(cx, cy, '#b45309', 14, 1.05, floorLevel);
+          this.emitWorldBurstPx(cx, cy, '#b45309', 14, 1.05, floorLevel);
           this.spawnFloater('¡PUERTA ABIERTA!', cx, cy - 18, '#fbbf24', floorLevel);
         } else {
           this.blocksBroken += 1;
           const cellTheme = this.wallThemes[cell.gy]?.[cell.gx] ?? this.wallTheme;
-          this.renderer.spawnBurstPx(
+          this.emitWorldBurstPx(
             cx,
             cy,
             getDestructibleParticleColor(cell.gx, cell.gy, this.mapVisualSalt, cellTheme),
@@ -8823,7 +9362,7 @@ export class GameSimulation {
                         Math.hypot(a.x - cx, a.y - cy) - Math.hypot(b.x - cx, b.y - cy)
                     )[0];
             if (patientZeroTarget) {
-              this.renderer.spawnBurstPx(cx, cy, '#84cc16', 20, 1.25, floorLevel);
+              this.emitWorldBurstPx(cx, cy, '#84cc16', 20, 1.25, floorLevel);
               this.spawnFloater('¡CAJA INFECTADA!', cx, cy - 20, '#a3e635', floorLevel);
               this.transformPlayerIntoInfected(patientZeroTarget, null, true);
             }
@@ -8850,8 +9389,8 @@ export class GameSimulation {
               burnImmuneMs: 9999999,
               isCure: true,
             });
-            this.renderer.spawnBurstPx(cx, cy, '#22d3ee', 22, 1.2, floorLevel);
-            this.renderer.spawnRingPx(cx, cy, '#10b981', 64, 0.4, floorLevel);
+            this.emitWorldBurstPx(cx, cy, '#22d3ee', 22, 1.2, floorLevel);
+            this.emitWorldRingPx(cx, cy, '#10b981', 64, 0.4, floorLevel);
             this.spawnFloater('¡LA CURA!', cx, cy - 22, '#22d3ee', floorLevel);
             this.callbacks.onToast({
               icon: '+',
@@ -8946,9 +9485,10 @@ export class GameSimulation {
     for (const other of this.bombs) {
       if ((other.floorLevel ?? 0) !== floorLevel || !cellKeys.has(`${other.gx},${other.gy}`)) continue;
       if (isThermalShockBombPair(variant, other.variant ?? 'classic') && other.state !== 'CARRIED' && other.state !== 'THROWN') {
-        audioController.playThermalSynergySfx();
-        this.renderer.spawnRingPx(other.px, other.py, '#67e8f9', 72, 0.34, floorLevel);
-        this.renderer.spawnBurstPx(other.px, other.py, '#fde047', 14, 1.15, floorLevel);
+        const synFb = this.resolveWorldFeedback(other.px, other.py, floorLevel);
+        if (synFb.visible) audioController.playThermalSynergySfx(synFb.audio);
+        this.emitWorldRingPx(other.px, other.py, '#67e8f9', 72, 0.34, floorLevel);
+        this.emitWorldBurstPx(other.px, other.py, '#fde047', 14, 1.15, floorLevel);
         this.spawnFloater('¡CHOQUE TÉRMICO!', other.px, other.py - 26, '#67e8f9', floorLevel);
         for (const e of this.enemies) {
           if (e.dying || !areOnSameFloor(e.floorLevel, floorLevel)) continue;
@@ -8968,7 +9508,7 @@ export class GameSimulation {
       } else if (reaction === 'freeze') {
         other.timerMs += spec.cryoFuseExtendMs;
         other.fuseTotalMs += spec.cryoFuseExtendMs;
-        this.renderer.spawnBurstPx(other.px, other.py, '#7dd3fc', 10, 0.8, floorLevel);
+        this.emitWorldBurstPx(other.px, other.py, '#7dd3fc', 10, 0.8, floorLevel);
         this.spawnFloater('+1.4s', other.px, other.py - 12, '#7dd3fc', floorLevel);
       }
     }
@@ -8983,8 +9523,8 @@ export class GameSimulation {
       if (synergy === 'overload_spikes') {
         trap.phase = 'cooldown';
         trap.timerMs = TRAP_COOLDOWN_MS;
-        this.renderer.spawnRingPx(tcx, tcy, '#fb7185', 56, 0.3, floorLevel);
-        this.renderer.spawnBurstPx(tcx, tcy, '#fb923c', 14, 1.1, floorLevel);
+        this.emitWorldRingPx(tcx, tcy, '#fb7185', 56, 0.3, floorLevel);
+        this.emitWorldBurstPx(tcx, tcy, '#fb923c', 14, 1.1, floorLevel);
         this.spawnFloater('¡SOBRECARGA!', tcx, tcy - 18, '#fb7185', floorLevel);
         for (const e of this.enemies) {
           if (e.dying || !areOnSameFloor(e.floorLevel, floorLevel)) continue;
@@ -8995,14 +9535,15 @@ export class GameSimulation {
       } else if (synergy === 'freeze_spikes') {
         trap.phase = 'cooldown';
         trap.timerMs = Math.max(trap.timerMs, 4200);
-        this.renderer.spawnBurstPx(tcx, tcy, '#7dd3fc', 10, 0.85, floorLevel);
+        this.emitWorldBurstPx(tcx, tcy, '#7dd3fc', 10, 0.85, floorLevel);
         this.spawnFloater('¡SELLADA!', tcx, tcy - 16, '#7dd3fc', floorLevel);
       } else if (synergy === 'thermal_shock') {
         trap.phase = 'cooldown';
         trap.timerMs = Math.max(trap.timerMs, 2600);
-        audioController.playThermalSynergySfx();
-        this.renderer.spawnRingPx(tcx, tcy, '#67e8f9', 68, 0.34, floorLevel);
-        this.renderer.spawnBurstPx(tcx, tcy, '#fde047', 12, 1.1, floorLevel);
+        const synFb = this.resolveWorldFeedback(tcx, tcy, floorLevel);
+        if (synFb.visible) audioController.playThermalSynergySfx(synFb.audio);
+        this.emitWorldRingPx(tcx, tcy, '#67e8f9', 68, 0.34, floorLevel);
+        this.emitWorldBurstPx(tcx, tcy, '#fde047', 12, 1.1, floorLevel);
         this.spawnFloater('¡CHOQUE TÉRMICO!', tcx, tcy - 18, '#67e8f9', floorLevel);
         for (const e of this.enemies) {
           if (e.dying || !areOnSameFloor(e.floorLevel, floorLevel)) continue;
@@ -9014,14 +9555,14 @@ export class GameSimulation {
       } else if (synergy === 'boost_blast') {
         trap.phase = 'cooldown';
         trap.timerMs = TRAP_COOLDOWN_MS;
-        this.renderer.spawnRingPx(tcx, tcy, '#34d399', 50, 0.28, floorLevel);
-        this.renderer.spawnBurstPx(tcx, tcy, '#6ee7b7', 10, 1.0, floorLevel);
+        this.emitWorldRingPx(tcx, tcy, '#34d399', 50, 0.28, floorLevel);
+        this.emitWorldBurstPx(tcx, tcy, '#6ee7b7', 10, 1.0, floorLevel);
       } else if (synergy === 'cryo_vines') {
         trap.destroyed = true;
         trap.phase = 'cooldown';
         trap.timerMs = 0;
-        this.renderer.spawnRingPx(tcx, tcy, '#7dd3fc', 64, 0.34, floorLevel);
-        this.renderer.spawnBurstPx(tcx, tcy, '#4ade80', 12, 1.0, floorLevel);
+        this.emitWorldRingPx(tcx, tcy, '#7dd3fc', 64, 0.34, floorLevel);
+        this.emitWorldBurstPx(tcx, tcy, '#4ade80', 12, 1.0, floorLevel);
         this.spawnFloater('¡RAÍCES HELADAS!', tcx, tcy - 18, '#7dd3fc', floorLevel);
         for (const e of this.enemies) {
           if (e.dying || !areOnSameFloor(e.floorLevel, floorLevel)) continue;
@@ -9030,7 +9571,7 @@ export class GameSimulation {
           }
         }
       } else if (synergy === 'glacial_slide') {
-        this.renderer.spawnRingPx(tcx, tcy, '#67e8f9', 62, 0.32, floorLevel);
+        this.emitWorldRingPx(tcx, tcy, '#67e8f9', 62, 0.32, floorLevel);
         this.spawnFloater('¡GLACIAR!', tcx, tcy - 18, '#67e8f9', floorLevel);
         for (const e of this.enemies) {
           if (e.dying || !areOnSameFloor(e.floorLevel, floorLevel)) continue;
@@ -9041,8 +9582,8 @@ export class GameSimulation {
       } else if (synergy === 'magnetic_overload') {
         trap.phase = 'cooldown';
         trap.timerMs = Math.max(trap.timerMs, 2600);
-        this.renderer.spawnRingPx(tcx, tcy, '#818cf8', 72, 0.35, floorLevel);
-        this.renderer.spawnBurstPx(tcx, tcy, '#a5b4fc', 14, 1.1, floorLevel);
+        this.emitWorldRingPx(tcx, tcy, '#818cf8', 72, 0.35, floorLevel);
+        this.emitWorldBurstPx(tcx, tcy, '#a5b4fc', 14, 1.1, floorLevel);
         this.spawnFloater('¡PULSO IMÁN!', tcx, tcy - 18, '#a5b4fc', floorLevel);
         for (const e of this.enemies) {
           if (e.dying || !areOnSameFloor(e.floorLevel, floorLevel)) continue;
@@ -9053,7 +9594,7 @@ export class GameSimulation {
       } else if (synergy === 'fog_disperse') {
         trap.phase = 'cooldown';
         trap.timerMs = Math.max(trap.timerMs, 3000);
-        this.renderer.spawnRingPx(tcx, tcy, '#cbd5e1', 74, 0.32, floorLevel);
+        this.emitWorldRingPx(tcx, tcy, '#cbd5e1', 74, 0.32, floorLevel);
         this.spawnFloater('¡DISPERSADA!', tcx, tcy - 18, '#e2e8f0', floorLevel);
         for (const p of this.players) {
           if (areOnSameFloor(p.floorLevel, floorLevel) && Math.hypot(p.x + p.width / 2 - tcx, p.y + p.height / 2 - tcy) <= TILE_SIZE * 3.5) {
@@ -9064,7 +9605,7 @@ export class GameSimulation {
         trap.dir = resolveTurntableDir(trap.dir ?? 'right', 1);
         trap.phase = 'cooldown';
         trap.timerMs = Math.max(trap.timerMs, 3000);
-        this.renderer.spawnRingPx(tcx, tcy, '#fb923c', 52, 0.28, floorLevel);
+        this.emitWorldRingPx(tcx, tcy, '#fb923c', 52, 0.28, floorLevel);
         this.spawnFloater('¡DESVIADA!', tcx, tcy - 18, '#fdba74', floorLevel);
       }
     }
@@ -9082,12 +9623,12 @@ export class GameSimulation {
       if (trap.kind === 'turret' && variant === 'remote') continue;
       const tcx = (trap.gx + 0.5) * TILE_SIZE;
       const tcy = (trap.gy + 0.5) * TILE_SIZE;
-      audioController.playSfx('trapBreak');
+      this.playWorldSfx('trapBreak', tcx, tcy, floorLevel);
       if (trap.kind === 'snare_vines') {
         trap.destroyed = true;
         trap.phase = 'cooldown';
         trap.timerMs = 0;
-        this.renderer.spawnBurstPx(tcx, tcy, '#4ade80', 12, 0.9, floorLevel);
+        this.emitWorldBurstPx(tcx, tcy, '#4ade80', 12, 0.9, floorLevel);
         this.spawnFloater('¡LIBERADO!', tcx, tcy - 16, '#86efac', floorLevel);
         for (const p of this.players) {
           if (areOnSameFloor(p.floorLevel, floorLevel) && cellKeys.has(`${Math.floor((p.x + p.width / 2) / TILE_SIZE)},${Math.floor((p.y + p.height / 2) / TILE_SIZE)}`)) {
@@ -9105,8 +9646,8 @@ export class GameSimulation {
         trap.timerMs = 0;
         const dcx = typeof trap.x === 'number' ? trap.x : tcx;
         const dcy = typeof trap.y === 'number' ? trap.y : tcy;
-        this.renderer.spawnBurstPx(dcx, dcy, meta.color, 18, 1.15, floorLevel);
-        this.renderer.spawnRingPx(dcx, dcy, '#e879f9', 54, 0.32, floorLevel);
+        this.emitWorldBurstPx(dcx, dcy, meta.color, 18, 1.15, floorLevel);
+        this.emitWorldRingPx(dcx, dcy, '#e879f9', 54, 0.32, floorLevel);
         this.spawnFloater('¡ERA UN CLON!', dcx, dcy - 18, '#e879f9', floorLevel);
       } else if (trap.kind === 'spell_mage') {
         const spellColor =
@@ -9120,8 +9661,8 @@ export class GameSimulation {
         trap.mageAnimState = 'dying';
         trap.mageDeathTimerMs = MAGE_DEATH_ANIM_MS;
         trap.magePendingTarget = undefined;
-        this.renderer.spawnBurstPx(mcx, mcy, spellColor, 18, 1.15, floorLevel);
-        this.renderer.spawnRingPx(mcx, mcy, '#fde047', 58, 0.35, floorLevel);
+        this.emitWorldBurstPx(mcx, mcy, spellColor, 18, 1.15, floorLevel);
+        this.emitWorldRingPx(mcx, mcy, '#fde047', 58, 0.35, floorLevel);
         this.spawnFloater('¡MAGO ELIMINADO!', mcx, mcy - 20, '#e9d5ff', floorLevel);
         if (trapAttacker) {
           this.addScoreForPlayer(trapAttacker, 60);
@@ -9136,8 +9677,8 @@ export class GameSimulation {
         trap.destroyed = true;
         trap.phase = 'cooldown';
         trap.timerMs = 0;
-        this.renderer.spawnBurstPx(tcx, tcy, meta.color, 14, 1.0, floorLevel);
-        this.renderer.spawnRingPx(tcx, tcy, meta.color, 46, 0.28, floorLevel);
+        this.emitWorldBurstPx(tcx, tcy, meta.color, 14, 1.0, floorLevel);
+        this.emitWorldRingPx(tcx, tcy, meta.color, 46, 0.28, floorLevel);
         this.spawnFloater('¡DESTRUIDA!', tcx, tcy - 16, meta.color, floorLevel);
         if (trap.kind === 'fog_emitter') {
           for (const p of this.players) {
@@ -9172,7 +9713,7 @@ export class GameSimulation {
   }
 
   private maybeSpawnDropFromBlock(gx: number, gy: number, floorLevel: FloorLevel = 0): void {
-    if (this.gameMode === 'ctf4v4' || this.gameMode === 'escort4v4' || this.gameMode === 'infection') return;
+    if (this.gameMode === 'ctf4v4' || this.gameMode === 'escort4v4' || this.gameMode === 'infection' || this.gameMode === 'hotpotato') return;
     if (this.hazardBlockedKeys.has(`${gx},${gy}`) || this.voidMask[gy]?.[gx]) return;
     if (floorLevel === 0 && this.solidPropBlockedKeys.has(`${gx},${gy}`)) return;
     if (this.items.some((it) => (it.floorLevel ?? 0) === floorLevel && it.gx === gx && it.gy === gy)) return;
@@ -9263,7 +9804,7 @@ export class GameSimulation {
         if ((it.floorLevel ?? 0) !== floorLevel) continue;
         if (!shouldExplosionBurnPickup(it, this.mechanicToggles.itemBurnEnabled)) continue;
         if (cellKeys.has(`${it.gx},${it.gy}`)) {
-          this.renderer.spawnBurstPx(
+          this.emitWorldBurstPx(
             (it.gx + 0.5) * TILE_SIZE,
             (it.gy + 0.5) * TILE_SIZE,
             it.isSkull ? '#c084fc' : '#fb923c',
@@ -9329,7 +9870,7 @@ export class GameSimulation {
         this.damageEnemy(enemy, dmg, exp.ownerPlayerId);
         if (exp.variant === 'cryo' && !enemy.dying && enemy.hp > 0) {
           enemy.stunTimerMs = Math.max(enemy.stunTimerMs, BOMB_VARIANTS.cryo.cryoFreezeMs);
-          this.renderer.spawnBurstPx(
+          this.emitWorldBurstPx(
             enemy.x + enemy.width / 2,
             enemy.y + enemy.height / 2,
             '#67e8f9',
@@ -9355,7 +9896,7 @@ export class GameSimulation {
         this.damageBoss(dmg, exp.ownerPlayerId);
         if (exp.variant === 'cryo' && !this.boss.defeated) {
           this.boss.pendingFrostMs = Math.max(this.boss.pendingFrostMs ?? 0, 2200);
-          this.renderer.spawnBurstPx(
+          this.emitWorldBurstPx(
             this.boss.x + this.boss.width / 2,
             this.boss.y + this.boss.height / 2,
             '#67e8f9',
@@ -9379,8 +9920,9 @@ export class GameSimulation {
         if (dmgRes.hit) {
           const cx = cart.x + cart.width / 2;
           const cy = cart.y + cart.height / 2;
-          audioController.playSfx('minecartClang');
-          this.renderer.spawnBurstPx(cx, cy, '#94a3b8', 16, 1.05, (cart.floorLevel ?? 0) as 0 | 1);
+          const cartFloor = (cart.floorLevel ?? 0) as FloorLevel;
+          this.playWorldSfx('minecartClang', cx, cy, cartFloor);
+          this.emitWorldBurstPx(cx, cy, '#94a3b8', 16, 1.05, cartFloor as 0 | 1);
           if (dmgRes.destroyed) {
             this.spawnFloater('¡VAGÓN DESTRUIDO!', cx, cy - 12, '#fb7185', (cart.floorLevel ?? 0) as FloorLevel);
             if (dmgRes.prevRiderId) {
@@ -9425,10 +9967,10 @@ export class GameSimulation {
           if (dmgRes.hit) {
             const cx = this.escortCaravan.x;
             const cy = this.escortCaravan.y;
-            audioController.playSfx('minecartClang');
-            this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.34);
-            this.renderer.spawnBurstPx(cx, cy, '#f59e0b', 16, 1.05, 0);
-            this.renderer.spawnRingPx(cx, cy, '#fb923c', 54, 0.34);
+            this.playWorldSfx('minecartClang', cx, cy, 0);
+            this.addWorldShake(0.34, cx, cy, 0);
+            this.emitWorldBurstPx(cx, cy, '#f59e0b', 16, 1.05, 0);
+            this.emitWorldRingPx(cx, cy, '#fb923c', 54, 0.34);
             if (exp.ownerPlayerId) {
               const attacker = this.players.find((pl) => pl.id === exp.ownerPlayerId);
               if (attacker) {
@@ -9719,7 +10261,7 @@ export class GameSimulation {
             e.jumpTargetPx = dest.x * TILE_SIZE + (TILE_SIZE - e.width) / 2;
             e.jumpTargetPy = dest.y * TILE_SIZE + (TILE_SIZE - e.height) / 2;
             e.actionCooldownMs = 4200;
-            this.renderer.spawnBurstPx(e.x + e.width / 2, e.y + e.height / 2, '#86efac', 6, 0.7);
+            this.emitWorldBurstPx(e.x + e.width / 2, e.y + e.height / 2, '#86efac', 6, 0.7, enemyFloorLevel as 0 | 1);
             continue;
           }
         }
@@ -9758,7 +10300,7 @@ export class GameSimulation {
               e.behavior = 'evasive';
               e.dir = escapeDirs[0];
               e.turnCommitMs = 320;
-              this.renderer.spawnBurstPx(e.x + e.width / 2, e.y + e.height / 2, '#22d3ee', 8, 0.7);
+              this.emitWorldBurstPx(e.x + e.width / 2, e.y + e.height / 2, '#22d3ee', 8, 0.7, enemyFloorLevel as 0 | 1);
             }
           }
         }
@@ -9802,8 +10344,9 @@ export class GameSimulation {
           frontBomb.vy = vec.dy * 280;
           frontBomb.passThroughOwners = [];
           e.actionCooldownMs = 1500;
-          audioController.playBombKickSfx();
-          this.renderer.spawnBurstPx(frontBomb.px, frontBomb.py, '#fb923c', 6, 0.7);
+          const kickFb = this.resolveBombFeedback(frontBomb);
+          if (kickFb.visible) audioController.playBombKickSfx(kickFb.audio);
+          this.emitWorldBurstPx(frontBomb.px, frontBomb.py, '#fb923c', 6, 0.7, enemyFloorLevel as 0 | 1);
         }
       }
 
@@ -9913,13 +10456,17 @@ export class GameSimulation {
       killer.kills = (killer.kills ?? 0) + 1;
       const pts = enemy.isMiniBoss ? 220 : enemy.maxHp > 1 ? 80 : 50;
       this.addScoreForPlayer(killer, pts);
-      audioController.playSfx(enemy.isMiniBoss ? 'reward' : 'enemyKill');
-      this.renderer.spawnBurstPx(
-        enemy.x + enemy.width / 2,
-        enemy.y + enemy.height / 2,
+      const enemyCx = enemy.x + enemy.width / 2;
+      const enemyCy = enemy.y + enemy.height / 2;
+      const enemyFloor = (enemy.floorLevel ?? 0) as FloorLevel;
+      this.playWorldSfx(enemy.isMiniBoss ? 'reward' : 'enemyKill', enemyCx, enemyCy, enemyFloor);
+      this.emitWorldBurstPx(
+        enemyCx,
+        enemyCy,
         enemy.isMiniBoss ? '#22d3ee' : profile.burstColor,
         enemy.isMiniBoss ? 24 : 16,
-        enemy.isMiniBoss ? 1.2 : 1.05
+        enemy.isMiniBoss ? 1.2 : 1.05,
+        enemyFloor as 0 | 1
       );
       this.spawnFloater(
         enemy.isMiniBoss ? `¡DEATH ECHO ABATIDO! +${pts}` : `+${pts}`,
@@ -9962,7 +10509,7 @@ export class GameSimulation {
         const { leveledUp, newLevel } = awardPetXp(killer.pet, xpGain);
         if (leveledUp) {
           const def = PET_VARIANTS[killer.pet.variant];
-          audioController.playSfx('reward');
+          this.playWorldSfx('reward', enemyCx, enemyCy, enemyFloor);
           this.spawnFloater(`¡${def.shortName} NV.${newLevel}!`, enemy.x + enemy.width / 2, enemy.y - 16, def.accentColor);
           this.callbacks.onToast({
             icon: '★',
@@ -9974,15 +10521,18 @@ export class GameSimulation {
         }
       }
     } else {
+      const enemyCx = enemy.x + enemy.width / 2;
+      const enemyCy = enemy.y + enemy.height / 2;
+      const enemyFloor = (enemy.floorLevel ?? 0) as FloorLevel;
       const pgx = Math.floor((killer.x + killer.width / 2) / TILE_SIZE);
       const pgy = Math.floor((killer.y + killer.height / 2) / TILE_SIZE);
       enemy.alertTimerMs = Math.max(enemy.alertTimerMs ?? 0, 2800);
       enemy.lastKnownPlayerTile = { x: pgx, y: pgy };
-      audioController.playSfx('bossHit');
+      this.playWorldSfx('bossHit', enemyCx, enemyCy, enemyFloor);
       if (!enemy.enraged && enemy.type === 'ESCARABAJO') {
         enemy.enraged = true;
         enemy.speed = +(enemy.speed * 1.32).toFixed(2);
-        this.renderer.spawnBurstPx(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2, '#f97316', 10, 0.9);
+        this.emitWorldBurstPx(enemyCx, enemyCy, '#f97316', 10, 0.9, enemyFloor as 0 | 1);
         this.spawnFloater('¡ENFURECIDO!', enemy.x + enemy.width / 2, enemy.y - 6, '#fb923c');
       }
     }
@@ -10052,7 +10602,7 @@ export class GameSimulation {
       if (emitFx) {
         const cellTheme = this.wallThemes[pt.y]?.[pt.x] ?? this.wallTheme;
         const blockColor = getDestructibleParticleColor(pt.x, pt.y, this.mapVisualSalt, cellTheme);
-        this.renderer.spawnBlockSmashFx(
+        this.emitWorldBlockSmashFx(
           (pt.x + 0.5) * TILE_SIZE,
           (pt.y + 0.5) * TILE_SIZE,
           blockColor,
@@ -10065,8 +10615,11 @@ export class GameSimulation {
     if (emitFx) {
       boss.squashX = 1.24;
       boss.squashY = 0.8;
-      this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.14);
-      audioController.playBossCrushBlockSfx();
+      const bossCx = boss.x + boss.width / 2;
+      const bossCy = boss.y + boss.height / 2;
+      this.addWorldShake(0.14, bossCx, bossCy, 0);
+      const crushFb = this.resolveWorldFeedback(bossCx, bossCy, 0);
+      if (crushFb.visible) audioController.playBossCrushBlockSfx(crushFb.audio);
     }
   }
 
@@ -10078,13 +10631,21 @@ export class GameSimulation {
 
     const changedTiles: GridPoint[] = [];
     for (const zone of triggered) {
-      this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.34);
-      audioController.playSfx(zone.kind === 'frost_nova' ? 'dash' : 'boom');
+      const zoneFb = this.resolveExplosionFeedback(
+        zone.cells.map((c) => ({ gx: c.x, gy: c.y })),
+        zone.cells[0] ? (zone.cells[0].x + 0.5) * TILE_SIZE : 0,
+        zone.cells[0] ? (zone.cells[0].y + 0.5) * TILE_SIZE : 0,
+        0
+      );
+      if (zoneFb.visible) {
+        this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.34 * (zoneFb.audio.gainScale ?? 1));
+        audioController.playSfx(zone.kind === 'frost_nova' ? 'dash' : 'boom', zoneFb.audio);
+      }
       const cellKeys = new Set(zone.cells.map((c) => `${c.x},${c.y}`));
       for (const cell of zone.cells) {
         const cx = (cell.x + 0.5) * TILE_SIZE;
         const cy = (cell.y + 0.5) * TILE_SIZE;
-        this.renderer.spawnBurstPx(cx, cy, zone.color, 7, 0.95, 0);
+        this.emitWorldBurstPx(cx, cy, zone.color, 7, 0.95, 0);
         if (zone.breaksBlocks && this.tiles[cell.y]?.[cell.x] === TileType.BLOCK) {
           this.tiles[cell.y][cell.x] = TileType.EMPTY;
           changedTiles.push({ x: cell.x, y: cell.y });
@@ -10110,7 +10671,7 @@ export class GameSimulation {
           this.damageBomber(p, zone.label);
         }
         if (zone.stunMs > 0) {
-          this.renderer.spawnRingPx(p.x + p.width / 2, p.y + p.height / 2, zone.color, 34, 0.28, 0);
+          this.emitWorldRingPx(p.x + p.width / 2, p.y + p.height / 2, zone.color, 34, 0.28, 0);
         }
       }
     }
@@ -10171,7 +10732,7 @@ export class GameSimulation {
         boss.abilityCooldownMs = spec.cooldownMs;
         boss.squashX = 1.22;
         boss.squashY = 0.8;
-        audioController.playSfx('bossRoar');
+        this.playWorldSfx('bossRoar', bcx, bcy, 0);
         this.spawnFloater(spec.label, bcx, boss.y - 12, spec.color);
         if (boss.bossType === 'BOSS_ARANA') {
           return;
@@ -10192,8 +10753,8 @@ export class GameSimulation {
           b.fuseTotalMs += 1100;
         }
       }
-      audioController.playSfx('dash');
-      this.renderer.spawnBurstPx(bcx, bcy, '#7dd3fc', 18, 1.15);
+      this.playWorldSfx('dash', bcx, bcy, 0);
+      this.emitWorldBurstPx(bcx, bcy, '#7dd3fc', 18, 1.15);
       this.spawnFloater('¡PULSO GLACIAL!', bcx, boss.y - 10, '#38bdf8');
       return;
     }
@@ -10243,9 +10804,9 @@ export class GameSimulation {
       }
 
       if (launched > 0) {
-        audioController.playSfx('bossLunge');
+        this.playWorldSfx('bossLunge', bcx, bcy, 0);
         const fxColor = boss.bossType === 'BOSS_CORAL' ? '#2dd4bf' : '#fb923c';
-        this.renderer.spawnBurstPx(bcx, bcy, fxColor, 14, 1.0);
+        this.emitWorldBurstPx(bcx, bcy, fxColor, 14, 1.0);
         this.spawnFloater(
           boss.bossType === 'BOSS_CORAL' ? '¡CARGA ABISAL!' : '¡LLUVIA DE MAGMA!',
           bcx,
@@ -10266,8 +10827,8 @@ export class GameSimulation {
       boss.abilityCooldownMs = 6400;
       const spawned = this.summonBossMinions(wanted, pgx, pgy);
       if (spawned > 0) {
-        audioController.playSfx('reward');
-        this.renderer.spawnBurstPx(bcx, bcy, '#4ade80', 16, 1.05);
+        this.playWorldSfx('reward', bcx, bcy, 0);
+        this.emitWorldBurstPx(bcx, bcy, '#4ade80', 16, 1.05);
         this.spawnFloater('¡ESPORAS!', bcx, boss.y - 10, '#4ade80');
       }
       return;
@@ -10312,8 +10873,8 @@ export class GameSimulation {
         });
         break;
       }
-      audioController.playSfx('dash');
-      this.renderer.spawnBurstPx(bcx, bcy, '#c084fc', 18, 1.15);
+      this.playWorldSfx('dash', bcx, bcy, 0);
+      this.emitWorldBurstPx(bcx, bcy, '#c084fc', 18, 1.15);
       this.spawnFloater('¡SOMBRA ABISAL!', bcx, boss.y - 10, '#c084fc');
       return;
     }
@@ -10324,8 +10885,8 @@ export class GameSimulation {
       if (aliveMinions < 3) {
         const spawned = this.summonBossMinions(boss.phase === 3 ? 2 : 1, pgx, pgy);
         if (spawned > 0) {
-          audioController.playSfx('bossRoar');
-          this.renderer.spawnBurstPx(bcx, bcy, '#facc15', 16, 1.1);
+          this.playWorldSfx('bossRoar', bcx, bcy, 0);
+          this.emitWorldBurstPx(bcx, bcy, '#facc15', 16, 1.1);
           this.spawnFloater('¡ESCARABAJOS!', bcx, boss.y - 10, '#facc15');
           return;
         }
@@ -10338,8 +10899,8 @@ export class GameSimulation {
       boss.lungeDirY = dy / len;
       boss.aiState = 'lunge';
       boss.aiStateTimerMs = BOSS_CONFIG.lungeDurationMs;
-      audioController.playSfx('bossLunge');
-      this.renderer.spawnBurstPx(bcx, bcy, '#facc15', 16, 1.15);
+      this.playWorldSfx('bossLunge', bcx, bcy, 0);
+      this.emitWorldBurstPx(bcx, bcy, '#facc15', 16, 1.15);
       this.spawnFloater('¡TORMENTA DE ARENA!', bcx, boss.y - 10, '#facc15');
       return;
     }
@@ -10435,7 +10996,7 @@ export class GameSimulation {
         alertTimerMs: 0,
         lastKnownPlayerTile: null,
       });
-      this.renderer.spawnBurstPx((gx + 0.5) * TILE_SIZE, (gy + 0.5) * TILE_SIZE, '#4ade80', 10, 0.9);
+      this.emitWorldBurstPx((gx + 0.5) * TILE_SIZE, (gy + 0.5) * TILE_SIZE, '#4ade80', 10, 0.9);
       spawned += 1;
     }
     return spawned;
@@ -10469,8 +11030,10 @@ export class GameSimulation {
       boss.squashX = 1.24;
       boss.squashY = 0.78;
       boss.twitchAngle = (Math.random() < 0.5 ? -1 : 1) * 0.16;
-      audioController.playSfx('bossRoar');
-      this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.5);
+      const bossCx = boss.x + boss.width / 2;
+      const bossCy = boss.y + boss.height / 2;
+      this.playWorldSfx('bossRoar', bossCx, bossCy, 0);
+      this.addWorldShake(0.5, bossCx, bossCy, 0);
       this.spawnFloater(`FASE ${nextPhase}`, boss.x + boss.width / 2, boss.y - 8, '#fb7185');
       // Enraged phase shift triggers a sharp windup into an immediate hunt!
       boss.aiState = 'windup';
@@ -10675,8 +11238,8 @@ export class GameSimulation {
         boss.squashX = 1.22;
         boss.squashY = 0.8;
         boss.twitchAngle = (Math.random() < 0.5 ? -1 : 1) * 0.14;
-        this.renderer.spawnBurstPx(bcx, bcy + boss.height * 0.35, bossAccent, 12, 0.85);
-        this.renderer.spawnRingPx(bcx, bcy + boss.height * 0.35, bossAccent, 52, 0.32, 0);
+        this.emitWorldBurstPx(bcx, bcy + boss.height * 0.35, bossAccent, 12, 0.85);
+        this.emitWorldRingPx(bcx, bcy + boss.height * 0.35, bossAccent, 52, 0.32, 0);
       } else if (boss.aiStateTimerMs <= 0) {
         boss.aiStateTimerMs = 1350 + Math.random() * 750;
         boss.patrolTarget = this.pickBossStalkTarget(bcx, bcy, nearestLivingTile);
@@ -10694,9 +11257,9 @@ export class GameSimulation {
           boss.squashX = 0.82;
           boss.squashY = 1.24;
           boss.patrolTarget = null;
-          audioController.playSfx('bossLunge');
-          this.renderer.spawnBurstPx(bcx, bcy + boss.height * 0.38, bossAccent, 12, 0.9);
-          this.renderer.spawnRingPx(bcx, bcy + boss.height * 0.38, bossAccent, 54, 0.34, 0);
+          this.playWorldSfx('bossLunge', bcx, bcy, 0);
+          this.emitWorldBurstPx(bcx, bcy + boss.height * 0.38, bossAccent, 12, 0.9);
+          this.emitWorldRingPx(bcx, bcy + boss.height * 0.38, bossAccent, 54, 0.34, 0);
         } else {
           boss.aiState = 'stalk';
           boss.aiStateTimerMs = 1400;
@@ -10726,9 +11289,9 @@ export class GameSimulation {
           boss.squashX = 0.78;
           boss.squashY = 1.28;
           boss.twitchAngle = (Math.random() < 0.5 ? -1 : 1) * 0.15;
-          audioController.playSfx('bossLunge');
-          this.renderer.spawnBurstPx(bcx, bcy + boss.height * 0.3, '#f43f5e', 14, 1.05);
-          this.renderer.spawnRingPx(bcx, bcy + boss.height * 0.3, bossAccent, 60, 0.34, 0);
+          this.playWorldSfx('bossLunge', bcx, bcy, 0);
+          this.emitWorldBurstPx(bcx, bcy + boss.height * 0.3, '#f43f5e', 14, 1.05);
+          this.emitWorldRingPx(bcx, bcy + boss.height * 0.3, bossAccent, 60, 0.34, 0);
         } else if (boss.aiStateTimerMs <= 0) {
           boss.aiState = 'recover';
           boss.aiStateTimerMs = BOSS_CONFIG.recoverDurationMs[boss.phase];
@@ -10808,10 +11371,10 @@ export class GameSimulation {
         boss.squashY = 0.94;
         if (boss.isPhasingWall) {
           this.renderer.spawnStepDustPx(bcx + (Math.random() - 0.5) * 20, bcy + 12, bossAccent, 4, 0);
-          this.renderer.spawnRingPx(bcx, bcy + 6, bossAccent, 32, 0.26, 0);
+          this.emitWorldRingPx(bcx, bcy + 6, bossAccent, 32, 0.26, 0);
         } else if (boss.aiState === 'chase' || boss.aiState === 'lunge') {
           this.renderer.spawnStepDustPx(bcx + (Math.random() - 0.5) * 20, boss.y + boss.height + 6, '#52525b', 3, 0);
-          this.renderer.spawnRingPx(
+          this.emitWorldRingPx(
             bcx,
             boss.y + boss.height + 6,
             bossAccent,
@@ -10876,10 +11439,12 @@ export class GameSimulation {
     const pgy = Math.floor((attacker.y + attacker.height / 2) / TILE_SIZE);
     boss.alertTimerMs = Math.max(boss.alertTimerMs ?? 0, 3600);
     boss.lastKnownPlayerTile = { x: pgx, y: pgy };
-    audioController.playSfx('bossHit');
-    this.hitstopMs = Math.max(this.hitstopMs, 42);
-    this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.45);
-    this.renderer.spawnBurstPx(boss.x + boss.width / 2, boss.y + boss.height / 2, '#fb7185', 18, 1.15);
+    const bossCx = boss.x + boss.width / 2;
+    const bossCy = boss.y + boss.height / 2;
+    this.playWorldSfx('bossHit', bossCx, bossCy, 0);
+    this.applyWorldHitstop(42, bossCx, bossCy, 0);
+    this.addWorldShake(0.45, bossCx, bossCy, 0);
+    this.emitWorldBurstPx(bossCx, bossCy, '#fb7185', 18, 1.15);
 
     if (boss.hp <= 0) {
       boss.defeated = true;
@@ -10887,7 +11452,7 @@ export class GameSimulation {
       this.kills += 1;
       const pts = 500;
       this.addScoreForPlayer(attacker, pts);
-      audioController.playSfx('bossRoar');
+      this.playWorldSfx('bossRoar', bossCx, bossCy, 0);
       this.spawnFloater(`+${pts}`, boss.x + boss.width / 2, boss.y, '#facc15');
       if (attacker.pet && attacker.pet.status === 'healthy') {
         const { leveledUp, newLevel } = awardPetXp(attacker.pet, 45);
@@ -11038,13 +11603,18 @@ export class GameSimulation {
       }
       const cx = p.x + p.width * 0.5;
       const cy = p.y + p.height * 0.5;
-      this.renderer.spawnBurstPx(cx, cy, p.isInfected ? '#84cc16' : '#fde047', 10, 0.8, 0);
+      this.emitWorldBurstPx(cx, cy, p.isInfected ? '#84cc16' : '#fde047', 10, 0.8, 0);
       if (p.controlSlot !== 'ai' || attacker?.controlSlot !== 'ai') {
-        audioController.playSfx('hurt');
+        this.playWorldSfx('hurt', cx, cy, 0, { requireStrictVisor: true });
       }
       this.emitHud(true);
       return;
     }
+
+    const pFloor = (p.floorLevel ?? 0) as FloorLevel;
+    const px = p.x + p.width / 2;
+    const py = p.y + p.height / 2;
+    const strictVisor = this.gameMode === 'battleroyale';
 
     const eff = this.getPlayerEffectiveMoveStats(p);
     if (eff.hasTempShield) {
@@ -11052,8 +11622,8 @@ export class GameSimulation {
       p.isInvincible = true;
       p.invincibleTimerMs = 1200;
       p.hitFlashMs = 200;
-      audioController.playSfx('hurt');
-      this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, '#38bdf8', 14, 1);
+      this.playWorldSfx('hurt', px, py, pFloor, { requireStrictVisor: strictVisor });
+      this.emitWorldBurstPx(px, py, '#38bdf8', 14, 1, pFloor as 0 | 1);
       this.spawnFloater('ESCUDO AURA', p.x + p.width / 2, p.y, '#38bdf8');
       this.emitHud(true);
       return;
@@ -11064,8 +11634,8 @@ export class GameSimulation {
       p.isInvincible = true;
       p.invincibleTimerMs = 1100;
       p.hitFlashMs = 200;
-      audioController.playSfx('hurt');
-      this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, '#38bdf8', 14, 1);
+      this.playWorldSfx('hurt', px, py, pFloor, { requireStrictVisor: strictVisor });
+      this.emitWorldBurstPx(px, py, '#38bdf8', 14, 1, pFloor as 0 | 1);
       this.spawnFloater('ESCUDO', p.x + p.width / 2, p.y, '#38bdf8');
       this.emitHud(true);
       return;
@@ -11086,17 +11656,17 @@ export class GameSimulation {
       p.isInvincible = true;
       p.invincibleTimerMs = 1350;
       p.hitFlashMs = 220;
-      this.hitstopMs = 45;
+      this.applyWorldHitstop(45, px, py, pFloor);
       if (p.controlSlot !== 'ai') {
-        audioController.playSfx('hurt');
+        this.playWorldSfx('hurt', px, py, pFloor);
       }
-      this.renderer.spawnBurstPx(
-        p.x + p.width / 2,
-        p.y + p.height / 2,
+      this.emitWorldBurstPx(
+        px,
+        py,
         def.bodyColor,
         18,
         1.15,
-        (p.floorLevel ?? 0) as 0 | 1
+        pFloor as 0 | 1
       );
 
       if (absRes.alfaShockwave) {
@@ -11142,12 +11712,12 @@ export class GameSimulation {
     p.isInvincible = true;
     p.invincibleTimerMs = p.isEscortKing ? 600 : 1250;
     p.hitFlashMs = p.isEscortKing ? 280 : 240;
-    this.hitstopMs = 55;
-    this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.58);
-    this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, '#f87171', 18, 1.1);
+    this.applyWorldHitstop(55, px, py, pFloor);
+    this.addWorldShake(0.58, px, py, pFloor);
+    this.emitWorldBurstPx(px, py, '#f87171', 18, 1.1, pFloor as 0 | 1);
 
     if (p.health <= 0) {
-      audioController.playSfx('death');
+      this.playWorldSfx('death', px, py, pFloor, { requireStrictVisor: strictVisor });
       if (p.carryingBombId) {
         this.bombs = this.bombs.filter((bomb) => bomb.id !== p.carryingBombId);
         p.carryingBombId = null;
@@ -11169,7 +11739,7 @@ export class GameSimulation {
           if (dropped) {
             const flagColor = dropped.team === 'alpha' ? '#38bdf8' : '#fb7185';
             audioController.playSfx('flagDrop');
-            this.renderer.spawnRingPx(p.x + p.width / 2, p.y + p.height / 2, flagColor, 46, 0.34);
+            this.emitWorldRingPx(px, py, flagColor, 46, 0.34, pFloor as 0 | 1);
             this.spawnFloater('¡BANDERA CAÍDA!', p.x + p.width / 2, p.y - 16, flagColor);
           }
         }
@@ -11215,8 +11785,8 @@ export class GameSimulation {
           this.escortKing.alive = false;
           p.respawnTimerMs = 0;
           p.livesLeft = 0;
-          this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, '#fbbf24', 32, 1.4, 0);
-          this.renderer.spawnRingPx(p.x + p.width / 2, p.y + p.height / 2, '#fb7185', 96, 0.55);
+          this.emitWorldBurstPx(px, py, '#fbbf24', 32, 1.4, 0);
+          this.emitWorldRingPx(px, py, '#fb7185', 96, 0.55);
           this.spawnFloater('¡EL REY HA CAÍDO!', p.x + p.width / 2, p.y - 22, '#fbbf24');
           const hunterTeam: EscortTeamId = this.escortKing.team === 'alpha' ? 'beta' : 'alpha';
           this.finishEscortMatch(
@@ -11454,7 +12024,7 @@ export class GameSimulation {
       }
       this.emitHud(true);
     } else {
-      audioController.playSfx('hurt');
+      this.playWorldSfx('hurt', px, py, pFloor, { requireStrictVisor: strictVisor });
       this.spawnFloater('-1 ♥', p.x + p.width / 2, p.y, '#f87171');
       this.emitHud(true);
     }
@@ -11523,12 +12093,15 @@ export class GameSimulation {
 
     const isBr = this.gameMode === 'battleroyale';
     const isInf = this.gameMode === 'infection';
+    const isHp = this.gameMode === 'hotpotato';
     const cureCollectorId = isInf ? (this.infectionState?.cureCollectorId ?? null) : null;
-    const standings = isInf
-      ? computeInfectionStandings(this.players, this.elapsedMs, cureCollectorId)
-      : isBr
-        ? computeBattleRoyaleStandings(this.players, this.elapsedMs)
-        : computeMatchStandings(this.players);
+    const standings = isHp
+      ? computeHotPotatoStandings(this.players, this.elapsedMs)
+      : isInf
+        ? computeInfectionStandings(this.players, this.elapsedMs, cureCollectorId)
+        : isBr
+          ? computeBattleRoyaleStandings(this.players, this.elapsedMs)
+          : computeMatchStandings(this.players);
     const localStanding = standings.find((s) => s.id === (this.player.id ?? 'p1'));
     const winnerLabel = this.lastWinnerBannerLabel;
     const pZero = isInf && this.infectionState?.patientZeroId
@@ -11560,8 +12133,8 @@ export class GameSimulation {
       bestSurvivalWave: this.bestSurvivalWave,
       winnerLabel,
       standings: this.players.length > 1 ? standings : undefined,
-      placement: isBr || isInf ? (localStanding?.rank ?? this.players.length) : undefined,
-      totalPlayers: isBr || isInf ? this.players.length : undefined,
+      placement: isBr || isInf || isHp ? (localStanding?.rank ?? this.players.length) : undefined,
+      totalPlayers: isBr || isInf || isHp ? this.players.length : undefined,
       supplyDropsOpened: isBr ? (this.brState?.supplyDropsOpened ?? 0) : undefined,
       eventsSurvived: isBr ? (this.brState?.eventsSurvived ?? 0) : undefined,
       ctfCaptures: this.ctfState ? { ...this.ctfState.captures } : undefined,
@@ -11575,6 +12148,9 @@ export class GameSimulation {
       infectionTotalKnockdowns: isInf ? (this.infectionState?.totalKnockdowns ?? 0) : undefined,
       infectionVegCoveragePct: isInf ? Math.round((this.infectionState?.vegCoverageRatio ?? 0) * 100) : undefined,
       infectionCuredByName: curedByName,
+      hotPotatoRounds: isHp ? (this.hotPotatoState?.round ?? 1) : undefined,
+      hotPotatoTotalPasses: isHp ? (this.hotPotatoState?.totalPasses ?? 0) : undefined,
+      hotPotatoTotalMisses: isHp ? (this.hotPotatoState?.totalMisses ?? 0) : undefined,
     });
   }
 
@@ -11665,9 +12241,14 @@ export class GameSimulation {
       }
     }
 
-    this.renderer.spawnBurstPx(cx, cy, '#84cc16', 14, 0.95, 0);
-    this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.35);
-    audioController.playSfx(isPatientZero ? 'bossRoar' : 'bossLunge');
+    this.emitWorldBurstPx(cx, cy, '#84cc16', 14, 0.95, 0);
+    if (isPatientZero) {
+      this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.35);
+      audioController.playSfx('bossRoar');
+    } else {
+      this.addWorldShake(0.35, cx, cy, 0);
+      this.playWorldSfx('bossLunge', cx, cy, 0, { requireStrictVisor: true });
+    }
 
     const infectedCount = this.players.filter((p) => p.isInfected).length;
     const survivorsLeft = this.players.length - infectedCount;
@@ -12811,7 +13392,7 @@ export class GameSimulation {
               this.floorThemes,
               this.roomDoors
             );
-            this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.12);
+            this.addWorldShake(0.12, (fb.gx + 0.5) * TILE_SIZE, (fb.gy + 0.5) * TILE_SIZE, 0);
             for (const bp of this.players) {
               if (bp.isDead || bp.isDowned || bp.isJumping) continue;
               const pgx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
@@ -12994,10 +13575,10 @@ export class GameSimulation {
           drop.state = 'landed';
           const cx = drop.gx * TILE_SIZE + TILE_SIZE / 2;
           const cy = drop.gy * TILE_SIZE + TILE_SIZE / 2;
-          this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.18);
-          this.renderer.spawnBurstPx(cx, cy, drop.kind === 'golden_chest' ? '#fbbf24' : '#34d399', 18, 1.15);
-          this.renderer.spawnRingPx(cx, cy, drop.kind === 'golden_chest' ? '#fbbf24' : '#34d399', 56, 0.36);
-          audioController.playSfx('minecartLand');
+          this.addWorldShake(0.18, cx, cy, 0);
+          this.emitWorldBurstPx(cx, cy, drop.kind === 'golden_chest' ? '#fbbf24' : '#34d399', 18, 1.15);
+          this.emitWorldRingPx(cx, cy, drop.kind === 'golden_chest' ? '#fbbf24' : '#34d399', 56, 0.36);
+          this.playWorldSfx('minecartLand', cx, cy, 0);
         }
       } else if (drop.state === 'landed') {
         drop.lifeMs -= dtMs;
@@ -13056,14 +13637,14 @@ export class GameSimulation {
           const cx = drop.gx * TILE_SIZE + TILE_SIZE / 2;
           const cy = drop.gy * TILE_SIZE + TILE_SIZE / 2;
           const dropColor = drop.kind === 'golden_chest' ? '#fde047' : drop.kind === 'tactical_crate' ? '#2dd4bf' : '#34d399';
-          this.renderer.spawnBurstPx(cx, cy, dropColor, 24, 1.3);
+          this.emitWorldBurstPx(cx, cy, dropColor, 24, 1.3);
           this.spawnFloater(
             drop.kind === 'golden_chest' ? '¡COFRE ÉPICO!' : drop.kind === 'tactical_crate' ? '+TÁCTICO' : '+SUMINISTRO',
             cx,
             drop.gy * TILE_SIZE,
             dropColor
           );
-          audioController.playSfx('reward');
+          this.playWorldSfx('reward', cx, cy, 0);
           br.supplyDrops.splice(i, 1);
         }
       }
@@ -13091,12 +13672,15 @@ export class GameSimulation {
           durationMs: 360,
           hitTargetIds: new Set<string>(),
         });
-        this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.35);
-        audioController.playBombExplosionSfx('pierce', 0, false);
         const mx = m.gx * TILE_SIZE + TILE_SIZE / 2;
         const my = m.gy * TILE_SIZE + TILE_SIZE / 2;
-        this.renderer.spawnBurstPx(mx, my, '#fb923c', 22, 1.35);
-        this.renderer.spawnRingPx(mx, my, '#fb923c', 72, 0.32);
+        const meteorFb = this.resolveExplosionFeedback(cells, mx, my, 0);
+        if (meteorFb.visible) {
+          this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.35 * (meteorFb.audio.gainScale ?? 1));
+          audioController.playBombExplosionSfx('pierce', 0, false, meteorFb.audio);
+        }
+        this.emitWorldBurstPx(mx, my, '#fb923c', 22, 1.35);
+        this.emitWorldRingPx(mx, my, '#fb923c', 72, 0.32);
 
         // Apply direct meteor blast damage with clear cause label
         for (const c of cells) {
@@ -13279,10 +13863,10 @@ export class GameSimulation {
           p.pet.emote = 'happy';
           p.pet.emoteTimerMs = 1100;
           this.stableMounts.splice(i, 1);
-          this.renderer.spawnBurstPx(mx, my, def.accentColor, 12, 0.9, 0);
+          this.emitWorldBurstPx(mx, my, def.accentColor, 12, 0.9, 0);
           this.spawnFloater('+60 XP MONTURA', mx, my - 18, def.bodyColor, 0);
           if (p.controlSlot !== 'ai') {
-            audioController.playSfx('pickup');
+            this.playWorldSfx('pickup', mx, my, 0);
             this.callbacks.onToast({
               icon: '🐾',
               name: def.name,
@@ -13332,7 +13916,7 @@ export class GameSimulation {
           m.hp = Math.max(0, (m.hp ?? BR_MOUNT_MAX_HP) - 1);
           m.hitFlashMs = 260;
           m.invincibleTimerMs = 650;
-          this.renderer.spawnBurstPx(m.x + 16, m.y + 16, def.bodyColor, 10, 0.9);
+          this.emitWorldBurstPx(m.x + 16, m.y + 16, def.bodyColor, 10, 0.9);
           this.spawnFloater(
             m.hp > 0 ? '-1 VIDA MONTURA' : '¡MONTURA CAÍDA!',
             m.x + 16,
@@ -13343,7 +13927,7 @@ export class GameSimulation {
       }
 
       if ((m.hp ?? 1) <= 0 || m.fleeTimerMs <= 0) {
-        this.renderer.spawnBurstPx(m.x + 16, m.y + 16, def.accentColor, 14, 1.0);
+        this.emitWorldBurstPx(m.x + 16, m.y + 16, def.accentColor, 14, 1.0);
         this.brLooseMounts.splice(i, 1);
         continue;
       }
@@ -13606,11 +14190,580 @@ export class GameSimulation {
               phase: this.infectionState.phase,
             }
           : null,
+      hotPotato:
+        this.gameMode === 'hotpotato' && this.hotPotatoState
+          ? (() => {
+              const hp = this.hotPotatoState;
+              const owner = this.players.find((pl) => pl.id === hp.ownerId);
+              const ownerGx = owner ? Math.floor((owner.x + owner.width / 2) / TILE_SIZE) : hp.droppedGx;
+              const ownerGy = owner ? Math.floor((owner.y + owner.height / 2) / TILE_SIZE) : hp.droppedGy;
+              const aimTraj =
+                owner && hp.bombStatus === 'carried' && owner.controlSlot !== 'ai'
+                  ? computeHotPotatoThrowTrajectory(
+                      this.tiles,
+                      ownerGx,
+                      ownerGy,
+                      owner.dir,
+                      HOT_POTATO_THROW_TILES
+                    )
+                  : null;
+              const aimPath = aimTraj ? aimTraj.pathTiles : [];
+              const aimBlastCells =
+                aimTraj && aimTraj.distanceTiles > 0
+                  ? computeHotPotatoBlastCells(
+                      this.tiles,
+                      aimTraj.landingGx,
+                      aimTraj.landingGy,
+                      HOT_POTATO_BLAST_RANGE_TILES
+                    ).map((c) => ({ gx: c.gx, gy: c.gy }))
+                  : [];
+              return {
+                phase: hp.phase,
+                bombStatus: hp.bombStatus,
+                ownerId: hp.ownerId,
+                ownerName: owner?.name ?? 'Bomber',
+                fuseMs: hp.fuseMs,
+                fuseTotalMs: hp.fuseTotalMs,
+                droppedPx: hp.droppedPx,
+                droppedPy: hp.droppedPy,
+                aimPath,
+                aimBlastCells,
+              };
+            })()
+          : null,
       petReleaseHoldPct:
         this.keyEHoldActive && this.player.pet
           ? Math.min(1, this.keyEHoldMs / this.HOLD_TO_RELEASE_MOUNT_MS)
           : 0,
     });
+  }
+
+  private startHotPotatoRound(round: number): void {
+    const alive = this.players.filter((pl) => !pl.isDead);
+    if (alive.length <= 1) return;
+
+    // Remove previous Hot Potato bomb if any
+    this.bombs = this.bombs.filter((b) => !b.isHotPotato);
+    for (const pl of this.players) {
+      pl.carryingBombId = null;
+      pl.isDowned = false;
+      pl.isDashing = false;
+      pl.isJumping = false;
+      pl.dashEnergy = pl.maxDashEnergy;
+      pl.isInvincible = true;
+      pl.invincibleTimerMs = 850;
+    }
+
+    // Reposition alive players cleanly to the corner spawns
+    const spawns =
+      this.hotPotatoSpawns.length >= 4
+        ? this.hotPotatoSpawns
+        : [
+            { x: 1, y: 1 },
+            { x: HOT_POTATO_MAP_WIDTH - 2, y: 1 },
+            { x: 1, y: HOT_POTATO_MAP_HEIGHT - 2 },
+            { x: HOT_POTATO_MAP_WIDTH - 2, y: HOT_POTATO_MAP_HEIGHT - 2 },
+          ];
+    alive.forEach((pl, idx) => {
+      const sp = spawns[idx % spawns.length];
+      pl.x = sp.x * TILE_SIZE + (TILE_SIZE - pl.width) / 2;
+      pl.y = sp.y * TILE_SIZE + (TILE_SIZE - pl.height) / 2;
+      pl.dir = sp.y < HOT_POTATO_MAP_HEIGHT / 2 ? 'down' : 'up';
+      pl.visionAngle = directionToAngle(pl.dir);
+    });
+
+    const chosenIdx = Math.floor(Math.random() * alive.length);
+    const firstOwner = alive[chosenIdx] ?? alive[0];
+    const ownerId = firstOwner.id ?? 'p1';
+
+    if (!this.hotPotatoState) {
+      this.hotPotatoState = createInitialHotPotatoState(ownerId, round);
+    } else {
+      const fuseTotalMs = getHotPotatoRoundFuseMs(round);
+      this.hotPotatoState.round = round;
+      this.hotPotatoState.phase = 'playing';
+      this.hotPotatoState.roundBreakMs = 0;
+      this.hotPotatoState.bombStatus = 'carried';
+      this.hotPotatoState.ownerId = ownerId;
+      this.hotPotatoState.lastThrowerId = null;
+      this.hotPotatoState.fuseMs = fuseTotalMs;
+      this.hotPotatoState.fuseTotalMs = fuseTotalMs;
+      this.hotPotatoState.throwLockoutMs = HOT_POTATO_LOCKOUT_MS;
+      this.hotPotatoState.recoverCooldownMs = 0;
+      this.hotPotatoState.bombId = null;
+    }
+
+    const bombId = `hot_potato_${round}_${this.nextIdCounter++}`;
+    const startPx = firstOwner.x + firstOwner.width / 2;
+    const startPy = firstOwner.y + firstOwner.height / 2;
+    const fuseTotalMs = this.hotPotatoState.fuseTotalMs;
+    const bomb: BombEntity = {
+      id: bombId,
+      owner: 'player',
+      ownerPlayerId: ownerId,
+      ownerTeam: 'none',
+      variant: 'classic',
+      floorLevel: 0,
+      gx: Math.floor(startPx / TILE_SIZE),
+      gy: Math.floor(startPy / TILE_SIZE),
+      px: startPx,
+      py: startPy,
+      range: 1,
+      timerMs: fuseTotalMs,
+      fuseTotalMs,
+      state: 'CARRIED',
+      vx: 0,
+      vy: 0,
+      passThroughOwners: [],
+      isHotPotato: true,
+    };
+    this.hotPotatoState.bombId = bombId;
+    this.bombs.push(bomb);
+    firstOwner.carryingBombId = bombId;
+
+    this.emitWorldRingPx(startPx, startPy, '#fb923c', 52, 0.4, 0);
+    this.spawnFloater(
+      round === 1 ? '¡PAPA CALIENTE!' : `¡RONDA ${round}!`,
+      startPx,
+      firstOwner.y - 16,
+      '#fb923c',
+      0
+    );
+    this.callbacks.onToast({
+      icon: '!',
+      name: round === 1 ? 'PAPA CALIENTE' : `RONDA ${round} · MECHA ${(fuseTotalMs / 1000).toFixed(0)}s`,
+      desc:
+        firstOwner.controlSlot !== 'ai'
+          ? '¡Tienes la papa! Acerta un lanzamiento directo con [ESPACIO]'
+          : `${firstOwner.name} recibe la papa caliente. ¡Esquivá el lanzamiento!`,
+      color: '#fb923c',
+    });
+    this.emitHud(true);
+  }
+
+  private handleHotPotatoPrimaryAction(p: PlayerState): void {
+    const hp = this.hotPotatoState;
+    if (!hp || hp.phase !== 'playing') return;
+    const pId = p.id ?? 'p1';
+    const bomb = this.bombs.find((b) => b.isHotPotato && b.id === hp.bombId);
+    if (!bomb) return;
+
+    // Owner carrying: throw straight up to 4 tiles in facing direction
+    if (hp.bombStatus === 'carried' && hp.ownerId === pId && hp.throwLockoutMs <= 0) {
+      const originPx = p.x + p.width / 2;
+      const originPy = p.y + p.height / 2;
+      const originGx = Math.floor(originPx / TILE_SIZE);
+      const originGy = Math.floor(originPy / TILE_SIZE);
+      const traj = computeHotPotatoThrowTrajectory(
+        this.tiles,
+        originGx,
+        originGy,
+        p.dir,
+        HOT_POTATO_THROW_TILES
+      );
+      if (traj.distanceTiles === 0) {
+        // Facing a solid wall immediately in front: nudge visual feedback instead of wasting throw
+        this.spawnFloater('¡PARED!', originPx, p.y - 12, '#fda4af', 0);
+        audioController.playSfx('click');
+        return;
+      }
+
+      p.carryingBombId = null;
+      hp.bombStatus = 'thrown';
+      hp.recoverCooldownMs = HOT_POTATO_RECOVER_COOLDOWN_MS;
+      bomb.state = 'THROWN';
+      bomb.startPx = originPx;
+      bomb.startPy = originPy;
+      bomb.px = originPx;
+      bomb.py = originPy;
+      bomb.targetGx = traj.landingGx;
+      bomb.targetGy = traj.landingGy;
+      bomb.throwDir = p.dir;
+      bomb.arcProgress = 0;
+      bomb.arcDurationMs = Math.max(150, Math.min(330, 120 + traj.distanceTiles * 52));
+      bomb.maxArcHeight = 22 + traj.distanceTiles * 9;
+      bomb.bounceTimerMs = 0;
+      p.squashX = 0.86;
+      p.squashY = 1.16;
+      p.actionAnim = createPlayerActionAnim('throw', p.dir);
+      this.playWorldSfx('dash', originPx, originPy, 0);
+      this.emitWorldBurstPx(originPx, originPy, '#fb923c', 8, 0.75, 0);
+      this.emitHud(true);
+      return;
+    }
+
+    // Owner standing on or facing own dropped potato: real Bomberman GRAB hoist action
+    if (
+      hp.bombStatus === 'dropped' &&
+      p.capabilities.includes('GRAB') &&
+      canRecoverDroppedHotPotato({ state: hp, player: p, radiusPx: 38, allowFacingTile: true })
+    ) {
+      this.recoverDroppedHotPotato(p, bomb);
+    }
+  }
+
+  private recoverDroppedHotPotato(owner: PlayerState, bomb: BombEntity): void {
+    const hp = this.hotPotatoState;
+    if (!hp) return;
+    hp.bombStatus = 'carried';
+    hp.throwLockoutMs = HOT_POTATO_LOCKOUT_MS;
+    hp.recoverCooldownMs = 0;
+    hp.totalRecoveries += 1;
+    owner.hotPotatoRecoveries = (owner.hotPotatoRecoveries ?? 0) + 1;
+    owner.carryingBombId = bomb.id;
+    owner.actionAnim = createPlayerActionAnim('grab', owner.dir);
+    bomb.state = 'CARRIED';
+    bomb.bounceTimerMs = 0;
+    bomb.conveyorCarryDir = null;
+    bomb.px = owner.x + owner.width / 2;
+    bomb.py = owner.y + owner.height / 2;
+    bomb.gx = Math.floor(bomb.px / TILE_SIZE);
+    bomb.gy = Math.floor(bomb.py / TILE_SIZE);
+    this.playWorldSfx('pickup', bomb.px, bomb.py, 0);
+    this.emitWorldRingPx(bomb.px, bomb.py, '#fbbf24', 36, 0.25, 0);
+    this.spawnFloater('¡AGARRADA!', bomb.px, owner.y - 12, '#fbbf24', 0);
+    this.emitHud(true);
+  }
+
+  private updateHotPotatoMatch(dtMs: number): void {
+    const hp = this.hotPotatoState;
+    if (!hp) return;
+
+    if (hp.phase === 'round_break') {
+      hp.roundBreakMs -= dtMs;
+      if (hp.roundBreakMs <= 0) {
+        this.startHotPotatoRound(hp.round + 1);
+      }
+      return;
+    }
+
+    if (hp.phase !== 'playing') return;
+
+    hp.throwLockoutMs = Math.max(0, hp.throwLockoutMs - dtMs);
+    hp.recoverCooldownMs = Math.max(0, hp.recoverCooldownMs - dtMs);
+    // Uniform 1.0x real-time fuse across carried, thrown, and dropped states!
+    hp.fuseMs = Math.max(0, hp.fuseMs - dtMs);
+
+    const bomb = this.bombs.find((b) => b.isHotPotato && b.id === hp.bombId);
+    if (!bomb) return;
+
+    bomb.timerMs = hp.fuseMs;
+    bomb.fuseTotalMs = hp.fuseTotalMs;
+    const owner = this.players.find((pl) => pl.id === hp.ownerId && !pl.isDead);
+
+    if (hp.bombStatus === 'carried' && owner) {
+      bomb.state = 'CARRIED';
+      bomb.ownerPlayerId = hp.ownerId;
+      bomb.px = owner.x + owner.width / 2;
+      bomb.py = owner.y + owner.height / 2;
+      bomb.gx = Math.floor(bomb.px / TILE_SIZE);
+      bomb.gy = Math.floor(bomb.py / TILE_SIZE);
+    } else if (hp.bombStatus === 'thrown') {
+      const duration = Math.max(120, bomb.arcDurationMs ?? 240);
+      bomb.arcProgress = Math.min(1, (bomb.arcProgress ?? 0) + dtMs / duration);
+      const startX = bomb.startPx ?? bomb.px;
+      const startY = bomb.startPy ?? bomb.py;
+      const endX = ((bomb.targetGx ?? bomb.gx) + 0.5) * TILE_SIZE;
+      const endY = ((bomb.targetGy ?? bomb.gy) + 0.5) * TILE_SIZE;
+      // Smooth ballistic horizontal easing (snappy release, soft landing deceleration)
+      const easeT = 1 - Math.pow(1 - bomb.arcProgress, 1.32);
+      bomb.px = startX + (endX - startX) * easeT;
+      bomb.py = startY + (endY - startY) * easeT;
+
+      // Subtle ember trail while airborne
+      if (Math.random() < 0.45) {
+        this.emitWorldBurstPx(bomb.px, bomb.py - 10, '#fb923c', 1, 0.35, 0);
+      }
+
+      const landed = bomb.arcProgress >= 1;
+      const hitTarget = findHotPotatoFlightHit({
+        bombPx: bomb.px,
+        bombPy: bomb.py,
+        ownerId: hp.ownerId,
+        players: this.players,
+        landingTile: landed
+          ? { gx: bomb.targetGx ?? bomb.gx, gy: bomb.targetGy ?? bomb.gy }
+          : null,
+      });
+
+      if (hitTarget) {
+        applyHotPotatoTransfer({
+          state: hp,
+          previousOwner: owner,
+          newOwner: hitTarget,
+        });
+        bomb.ownerPlayerId = hp.ownerId;
+        bomb.state = 'CARRIED';
+        bomb.px = hitTarget.x + hitTarget.width / 2;
+        bomb.py = hitTarget.y + hitTarget.height / 2;
+        bomb.gx = Math.floor(bomb.px / TILE_SIZE);
+        bomb.gy = Math.floor(bomb.py / TILE_SIZE);
+        hitTarget.hitFlashMs = 180;
+        hitTarget.squashX = 1.24;
+        hitTarget.squashY = 0.78;
+        this.playWorldSfx('hurt', bomb.px, bomb.py, 0);
+        this.addWorldShake(0.28, bomb.px, bomb.py, 0, 1, true);
+        this.emitWorldRingPx(bomb.px, bomb.py, '#fb923c', 48, 0.34, 0);
+        this.emitWorldBurstPx(bomb.px, bomb.py, '#fde047', 16, 1.0, 0);
+        this.spawnFloater(
+          `¡PASADA A ${hitTarget.name.toUpperCase()}!`,
+          bomb.px,
+          hitTarget.y - 14,
+          '#fde047',
+          0
+        );
+        this.emitHud(true);
+      } else if (landed) {
+        const landGx = bomb.targetGx ?? Math.floor(bomb.px / TILE_SIZE);
+        const landGy = bomb.targetGy ?? Math.floor(bomb.py / TILE_SIZE);
+        // Also allow transfer to any alive rival caught inside the landing explosion cross range!
+        const splashHit = findHotPotatoBlastRangeHit({
+          tiles: this.tiles,
+          originGx: landGx,
+          originGy: landGy,
+          ownerId: hp.ownerId,
+          players: this.players,
+          range: HOT_POTATO_BLAST_RANGE_TILES,
+        });
+        if (splashHit) {
+          const hitTarget = splashHit.target;
+          const landPx = (landGx + 0.5) * TILE_SIZE;
+          const landPy = (landGy + 0.5) * TILE_SIZE;
+          const pulseExp: ExplosionEntity = {
+            id: `hp_pulse_${this.nextIdCounter++}`,
+            owner: 'player',
+            ownerPlayerId: hp.ownerId,
+            variant: 'classic',
+            floorLevel: 0,
+            originPx: landPx,
+            originPy: landPy,
+            damage: 0,
+            cells: splashHit.cells,
+            timerMs: 280,
+            durationMs: 280,
+            hitTargetIds: new Set(this.players.map((pl) => pl.id ?? '')),
+          };
+          this.explosions.push(pulseExp);
+          applyHotPotatoTransfer({
+            state: hp,
+            previousOwner: owner,
+            newOwner: hitTarget,
+          });
+          bomb.ownerPlayerId = hp.ownerId;
+          bomb.state = 'CARRIED';
+          bomb.bounceTimerMs = 0;
+          bomb.px = hitTarget.x + hitTarget.width / 2;
+          bomb.py = hitTarget.y + hitTarget.height / 2;
+          bomb.gx = Math.floor(bomb.px / TILE_SIZE);
+          bomb.gy = Math.floor(bomb.py / TILE_SIZE);
+          hitTarget.hitFlashMs = 180;
+          hitTarget.squashX = 1.24;
+          hitTarget.squashY = 0.78;
+          this.playWorldSfx('hurt', bomb.px, bomb.py, 0);
+          this.addWorldShake(0.32, landPx, landPy, 0, 1, true);
+          this.emitWorldRingPx(landPx, landPy, '#fb923c', 64, 0.34, 0);
+          this.emitWorldBurstPx(bomb.px, bomb.py, '#fde047', 14, 1.0, 0);
+          this.spawnFloater(
+            `¡ONDA -> ${hitTarget.name.toUpperCase()}!`,
+            bomb.px,
+            hitTarget.y - 14,
+            '#fde047',
+            0
+          );
+          this.emitHud(true);
+        } else {
+          // Missed throw completely: potato stays on empty tile and OWNERSHIP DOES NOT CHANGE!
+          hp.bombStatus = 'dropped';
+          hp.droppedGx = landGx;
+          hp.droppedGy = landGy;
+          hp.droppedPx = (landGx + 0.5) * TILE_SIZE;
+          hp.droppedPy = (landGy + 0.5) * TILE_SIZE;
+          hp.totalMisses += 1;
+          if (owner) {
+            owner.hotPotatoMisses = (owner.hotPotatoMisses ?? 0) + 1;
+          }
+          bomb.state = 'IDLE';
+          bomb.gx = landGx;
+          bomb.gy = landGy;
+          bomb.px = hp.droppedPx;
+          bomb.py = hp.droppedPy;
+          bomb.bounceTimerMs = 280;
+          bomb.bounceDurationMs = 280;
+          this.playWorldSfx('click', bomb.px, bomb.py, 0);
+          this.emitWorldRingPx(bomb.px, bomb.py, '#f97316', 38, 0.28, 0);
+          this.emitWorldBurstPx(bomb.px, bomb.py + 6, '#fdba74', 6, 0.55, 0);
+          this.spawnFloater('¡FALLÓ! AGÁRRALA', bomb.px, bomb.py - 18, '#fb923c', 0);
+          this.emitHud(true);
+        }
+      }
+    } else if (hp.bombStatus === 'dropped') {
+      bomb.state = 'IDLE';
+      bomb.px = hp.droppedPx;
+      bomb.py = hp.droppedPy;
+      if (bomb.bounceTimerMs && bomb.bounceTimerMs > 0) {
+        bomb.bounceTimerMs = Math.max(0, bomb.bounceTimerMs - dtMs);
+      }
+      // Only the current owner (thrower who missed) can recover the dropped potato!
+      if (owner && canRecoverDroppedHotPotato({ state: hp, player: owner })) {
+        this.recoverDroppedHotPotato(owner, bomb);
+      }
+    }
+
+    // Check fuse detonation
+    if (hp.fuseMs <= 0) {
+      this.detonateHotPotato(bomb);
+    }
+  }
+
+  private detonateHotPotato(bomb: BombEntity): void {
+    const hp = this.hotPotatoState;
+    if (!hp) return;
+
+    const owner = this.players.find((pl) => pl.id === hp.ownerId);
+    const blastPx = owner && hp.bombStatus === 'carried' ? owner.x + owner.width / 2 : bomb.px;
+    const blastPy = owner && hp.bombStatus === 'carried' ? owner.y + owner.height / 2 : bomb.py;
+    const blastGx = Math.floor(blastPx / TILE_SIZE);
+    const blastGy = Math.floor(blastPy / TILE_SIZE);
+
+    this.bombs = this.bombs.filter((b) => !b.isHotPotato);
+    if (owner) owner.carryingBombId = null;
+
+    // Dramatic visual explosion centered on the potato matching its exact blast cross range
+    const expCells: ExplosionCell[] = computeHotPotatoBlastCells(
+      this.tiles,
+      blastGx,
+      blastGy,
+      HOT_POTATO_BLAST_RANGE_TILES
+    );
+    const exp: ExplosionEntity = {
+      id: `hp_exp_${this.nextIdCounter++}`,
+      owner: 'player',
+      ownerPlayerId: hp.ownerId,
+      variant: 'classic',
+      floorLevel: 0,
+      originPx: blastPx,
+      originPy: blastPy,
+      damage: 0,
+      cells: expCells,
+      timerMs: 520,
+      durationMs: 520,
+      hitTargetIds: new Set(this.players.map((pl) => pl.id ?? '')),
+    };
+    this.explosions.push(exp);
+    this.afterglows.push({
+      id: `hp_glow_${exp.id}`,
+      floorLevel: 0,
+      x: blastPx,
+      y: blastPy,
+      radiusPx: 210,
+      tintColor: '#f97316',
+      coreColor: '#fef08a',
+      lifeMs: 760,
+      maxLifeMs: 760,
+    });
+    audioController.playBombExplosionSfx('classic', 1, false, { gainScale: 1, pan: 0 });
+    this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.72);
+    this.emitWorldBurstPx(blastPx, blastPy, '#fb923c', 28, 1.45, 0);
+    this.emitWorldRingPx(blastPx, blastPy, '#fef08a', 96, 0.45, 0);
+
+    let eliminated = false;
+    if (owner && !owner.isDead) {
+      owner.livesLeft = Math.max(0, (owner.livesLeft ?? 1) - 1);
+      owner.deaths = (owner.deaths ?? 0) + 1;
+      owner.hitFlashMs = 300;
+      const thrower =
+        hp.lastThrowerId && hp.lastThrowerId !== owner.id
+          ? this.players.find((pl) => pl.id === hp.lastThrowerId)
+          : undefined;
+      if (thrower) {
+        thrower.kills = (thrower.kills ?? 0) + 1;
+        this.addScoreForPlayer(thrower, 150);
+        if (thrower.id === 'p1') this.kills = thrower.kills;
+      }
+
+      if (owner.livesLeft <= 0) {
+        eliminated = true;
+        owner.isDead = true;
+        owner.health = 0;
+        owner.eliminatedAtMs = Math.round(this.elapsedMs);
+        owner.defeatTimerMs = 950;
+        owner.defeatDurationMs = 950;
+        this.spawnFloater(`¡${owner.name.toUpperCase()} ELIMINADO!`, blastPx, blastPy - 20, '#f87171', 0);
+      } else {
+        this.spawnFloater('¡BOOM! -1 VIDA', blastPx, blastPy - 20, '#fb923c', 0);
+      }
+      hp.lastBlastOwnerId = owner.id ?? null;
+      hp.lastBlastOwnerName = owner.name;
+      hp.lastBlastEliminated = eliminated;
+    }
+
+    // Survival bonus for everyone who stayed clear of the potato
+    for (const pl of this.players) {
+      if (!pl.isDead && pl !== owner) {
+        this.addScoreForPlayer(pl, 50);
+      }
+    }
+
+    const alive = this.players.filter((pl) => !pl.isDead);
+    const aliveHumans = alive.filter((pl) => pl.controlSlot !== 'ai');
+    if (alive.length <= 1 || aliveHumans.length === 0) {
+      hp.phase = 'gameover';
+      const outcome = resolveHotPotatoOutcome(this.players, this.elapsedMs, this.localP2Enabled);
+      this.pendingVictory = outcome.victory;
+      this.pendingDeathCause = outcome.causeLabel;
+      this.lastWinnerBannerLabel = outcome.bannerLabel;
+      this.deathCooldownMs = 950;
+      this.emitHud(true);
+      return;
+    }
+
+    hp.phase = 'round_break';
+    hp.roundBreakMs = HOT_POTATO_ROUND_BREAK_MS;
+    this.callbacks.onToast({
+      icon: '!',
+      name: eliminated
+        ? `¡${(owner?.name ?? 'BOMBER').toUpperCase()} QUEDÓ FUERA!`
+        : `¡EXPLOTÓ ${owner?.name?.toUpperCase() ?? 'BOMBER'}!`,
+      desc: `Quedan ${alive.length} Bomberman · Próxima ronda en breve`,
+      color: '#f97316',
+    });
+    this.emitHud(true);
+  }
+
+  private updateHotPotatoBotPlayer(bot: PlayerState, dtMs: number, dtSec: number): void {
+    const hp = this.hotPotatoState;
+    if (!hp || hp.phase !== 'playing') {
+      this.updateBomberMovement(bot, null, null, dtMs, dtSec);
+      return;
+    }
+    const bomb = this.bombs.find((b) => b.isHotPotato && b.id === hp.bombId);
+    const flyingBombPx =
+      hp.bombStatus === 'thrown' && bomb
+        ? {
+            px: bomb.px,
+            py: bomb.py,
+            targetGx: bomb.targetGx ?? bomb.gx,
+            targetGy: bomb.targetGy ?? bomb.gy,
+          }
+        : null;
+
+    const decision = decideHotPotatoBotAction({
+      bot,
+      players: this.players,
+      tiles: this.tiles,
+      state: hp,
+      flyingBombPx,
+    });
+
+    if (decision.wantDash && bot.dashEnergy >= bot.maxDashEnergy && !bot.isDashing) {
+      if (decision.moveDir) bot.dir = decision.moveDir;
+      this.triggerDashForPlayer(bot);
+    }
+    if (decision.wantThrow && decision.throwDir) {
+      bot.dir = decision.throwDir;
+      this.handleHotPotatoPrimaryAction(bot);
+    }
+    this.updateBomberMovement(bot, decision.moveDir, null, dtMs, dtSec);
   }
 
   private updateArenaMechanics(dtMs: number, dtSec: number): void {
@@ -13665,7 +14818,7 @@ export class GameSimulation {
           }
           if (carryRes.finishedExit) {
             this.renderer.spawnStepDustPx(p.x + p.width / 2, p.y + p.height + 2, '#fbbf24', 3, fxFloor);
-            this.renderer.spawnRingPx(p.x + p.width / 2, p.y + p.height, '#fbbf24', 22, 0.24, fxFloor);
+            this.emitWorldRingPx(p.x + p.width / 2, p.y + p.height, '#fbbf24', 22, 0.24, fxFloor);
           }
         }
       }
@@ -13740,13 +14893,13 @@ export class GameSimulation {
             if (!t.destroyed) {
               const fl = (t.floorLevel ?? 0) as FloorLevel;
               const spellColor = getTrapMetaSafe(t.kind)?.color ?? '#a78bfa';
-              this.renderer.spawnBurstPx(
+              this.emitWorldBurstPx(
                 (t.gx + 0.5) * TILE_SIZE,
                 (t.gy + 0.5) * TILE_SIZE,
                 spellColor,
                 8,
                 0.7,
-                fl
+                fl as 0 | 1
               );
             }
             continue;
@@ -13801,12 +14954,13 @@ export class GameSimulation {
       // Legacy 3 traps
       if (trap.kind === 'boost' || trap.kind === 'spikes' || trap.kind === 'frost') {
         const ev = stepPressureTrap(trap, hasWeight, dtMs);
-        if (ev.enteredWarning) audioController.playSfx('click');
+        if (ev.enteredWarning) this.playWorldSfx('click', tcx, tcy, floorLevel);
         if (ev.triggeredNow) {
           if (trap.kind === 'boost') {
-            audioController.playTrapBoostSfx();
-            this.renderer.spawnRingPx(tcx, tcy, '#34d399', 46, 0.28, floorLevel);
-            this.renderer.spawnBurstPx(tcx, tcy, '#34d399', 14, 1.05, floorLevel);
+            const boostFb = this.resolveWorldFeedback(tcx, tcy, floorLevel);
+            if (boostFb.visible) audioController.playTrapBoostSfx(boostFb.audio);
+            this.emitWorldRingPx(tcx, tcy, '#34d399', 46, 0.28, floorLevel);
+            this.emitWorldBurstPx(tcx, tcy, '#34d399', 14, 1.05, floorLevel);
             this.spawnFloater('¡IMPULSO!', tcx, tcy - 16, '#6ee7b7', floorLevel);
             const enemyTargets = this.enemies
               .filter((e) => !e.dying && areOnSameFloor(e.floorLevel, floorLevel))
@@ -13831,8 +14985,8 @@ export class GameSimulation {
               }
             }
           } else {
-            audioController.playSfx(trap.kind === 'frost' ? 'dash' : 'trapTrigger');
-            this.renderer.spawnBurstPx(tcx, tcy, trap.kind === 'frost' ? '#38bdf8' : '#fde047', 12, 0.95, floorLevel);
+            this.playWorldSfx(trap.kind === 'frost' ? 'dash' : 'trapTrigger', tcx, tcy, floorLevel);
+            this.emitWorldBurstPx(tcx, tcy, trap.kind === 'frost' ? '#38bdf8' : '#fde047', 12, 0.95, floorLevel);
             this.spawnFloater(trap.kind === 'frost' ? '¡ESCARCHA!' : '¡TROPIEZO!', tcx, tcy - 14, trap.kind === 'frost' ? '#7dd3fc' : '#fde047', floorLevel);
             for (const b of bombsOn) {
               if (trap.kind === 'spikes' && !b.manualTrigger) {
@@ -13867,7 +15021,7 @@ export class GameSimulation {
               if (hitSet.has(key)) continue;
               hitSet.add(key);
               this.applyTempBuffToPlayer(p, { id: 'overdrive', label: 'IMPULSO', color: '#34d399', remainingMs: TRAP_BOOST_BUFF_MS, durationMs: TRAP_BOOST_BUFF_MS });
-              this.renderer.spawnRingPx(p.x + p.width / 2, p.y + p.height + 2, '#34d399', 30, 0.24, floorLevel);
+              this.emitWorldRingPx(p.x + p.width / 2, p.y + p.height + 2, '#34d399', 30, 0.24, floorLevel);
             }
             for (const e of enemiesOn) {
               if (hitSet.has(e.id)) continue;
@@ -14082,7 +15236,7 @@ export class GameSimulation {
 
       if (enteredWarning) {
         if (trap.kind === 'turret') {
-          audioController.playSfx('click');
+          this.playWorldSfx('click', tcx, tcy, floorLevel);
         } else if (trap.kind === 'spell_mage') {
           const occupiedTrapKeys = new Set<string>();
           for (const existing of this.traps) {
@@ -14193,18 +15347,18 @@ export class GameSimulation {
                   mageAlliedToMonsters: true,
                   ...(spellKind === 'gravity_well' ? { activeState: Math.random() > 0.5 } : {}),
                 });
-                audioController.playSfx('trapCast');
-                this.renderer.spawnBurstPx(mcx, mcy - 10, spellMeta.color, 10, 0.9, floorLevel);
-                this.renderer.spawnRingPx(mcx, mcy, spellMeta.color, 44, 0.28, floorLevel);
-                this.renderer.spawnRingPx(tx, ty, spellMeta.color, 48, 0.32, floorLevel);
-                this.renderer.spawnBurstPx(tx, ty, spellMeta.color, 12, 0.95, floorLevel);
+                this.playWorldSfx('trapCast', mcx, mcy, floorLevel);
+                this.emitWorldBurstPx(mcx, mcy - 10, spellMeta.color, 10, 0.9, floorLevel);
+                this.emitWorldRingPx(mcx, mcy, spellMeta.color, 44, 0.28, floorLevel);
+                this.emitWorldRingPx(tx, ty, spellMeta.color, 48, 0.32, floorLevel);
+                this.emitWorldBurstPx(tx, ty, spellMeta.color, 12, 0.95, floorLevel);
                 this.spawnFloater(`¡${spellMeta.shortLabel.toUpperCase()}!`, tx, ty - 16, spellMeta.color, floorLevel);
               }
             }
           }
         } else if (trap.kind === 'turret') {
           if (!spawnGraceActive) {
-            audioController.playSfx('trapTrigger');
+            this.playWorldSfx('trapTrigger', tcx, tcy, floorLevel);
             const dir = trap.dir ?? 'right';
             const vec = directionToVector(dir);
             const frontGx = trap.gx + vec.dx;
@@ -14220,7 +15374,7 @@ export class GameSimulation {
                 ownerTrapId: trap.id,
                 lifeMs: 1800,
               });
-              this.renderer.spawnBurstPx(tcx + vec.dx * 14, tcy + vec.dy * 14, '#fb923c', 6, 0.7, floorLevel);
+              this.emitWorldBurstPx(tcx + vec.dx * 14, tcy + vec.dy * 14, '#fb923c', 6, 0.7, floorLevel);
             }
           }
         } else if (trap.kind === 'push_plate') {
@@ -14230,8 +15384,8 @@ export class GameSimulation {
           const floorBombs = this.bombs.filter((b) => areOnSameFloor(b.floorLevel, floorLevel));
           const edgeOpen =
             floorLevel !== 0 || this.terrainBarriers.canCrossEdge(trap.gx, trap.gy, dir);
-          audioController.playSfx('trapTrigger');
-          this.renderer.spawnBurstPx(tcx, tcy, '#22d3ee', 10, 0.85, floorLevel);
+          this.playWorldSfx('trapTrigger', tcx, tcy, floorLevel);
+          this.emitWorldBurstPx(tcx, tcy, '#22d3ee', 10, 0.85, floorLevel);
           if (edgeOpen) {
             for (const b of bombsOn) {
               b.state = 'SLIDING';
@@ -14283,8 +15437,8 @@ export class GameSimulation {
             }
           }
         } else if (trap.kind === 'turntable') {
-          audioController.playSfx('trapTrigger');
-          this.renderer.spawnRingPx(tcx, tcy, '#60a5fa', 42, 0.25, floorLevel);
+          this.playWorldSfx('trapTrigger', tcx, tcy, floorLevel);
+          this.emitWorldRingPx(tcx, tcy, '#60a5fa', 42, 0.25, floorLevel);
           for (const p of playersOn) {
             if (p.isDead || p.isDowned || p.isInvincible || spawnGraceActive) continue;
             p.dir = resolveTurntableDir(p.dir, 1);
@@ -14356,8 +15510,8 @@ export class GameSimulation {
                 this.spawnFloater('¡BLOQUEADO!', tcx, tcy - 14, '#fbbf24', floorLevel);
                 continue;
               }
-              this.renderer.spawnRingPx(tcx, tcy, '#2dd4bf', 44, 0.3, floorLevel);
-              this.renderer.spawnRingPx(destX, destY, '#2dd4bf', 44, 0.3, floorLevel);
+              this.emitWorldRingPx(tcx, tcy, '#2dd4bf', 44, 0.3, floorLevel);
+              this.emitWorldRingPx(destX, destY, '#2dd4bf', 44, 0.3, floorLevel);
               this.spawnFloater('¡PERMUTA!', destX, destY - 14, '#5eead4', floorLevel);
             }
             if (twinIsSafe) {
@@ -14382,7 +15536,7 @@ export class GameSimulation {
               }
             }
             if (swappedAny) {
-              audioController.playSfx('trapTrigger');
+              this.playWorldSfx('trapTrigger', tcx, tcy, floorLevel);
               twin.phase = 'cooldown';
               twin.timerMs = meta.cooldownMs;
             }
@@ -14420,9 +15574,9 @@ export class GameSimulation {
             p.y = dy - p.height * 0.5;
             p.trapPortalCooldownMs = 3200;
             p.trapImmunityMs = Math.max(p.trapImmunityMs ?? 0, 900);
-            audioController.playSfx('trapTrigger');
-            this.renderer.spawnRingPx(tcx, tcy, '#38bdf8', 46, 0.3, floorLevel);
-            this.renderer.spawnRingPx(dx, dy, '#38bdf8', 46, 0.3, floorLevel);
+            this.playWorldSfx('trapTrigger', dx, dy, floorLevel);
+            this.emitWorldRingPx(tcx, tcy, '#38bdf8', 46, 0.3, floorLevel);
+            this.emitWorldRingPx(dx, dy, '#38bdf8', 46, 0.3, floorLevel);
             this.spawnFloater('¡GRIETA!', dx, dy - 14, '#7dd3fc', floorLevel);
           }
           for (const e of enemiesOn) {
@@ -14472,8 +15626,8 @@ export class GameSimulation {
             hitSet.add(key);
             p.trapImmunityMs = 1400;
             p.snaredTimerMs = Math.max(p.snaredTimerMs ?? 0, 320);
-            audioController.playSfx('trapTrigger');
-            this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, '#d6b37c', 10, 0.85, floorLevel);
+            this.playWorldSfx('trapTrigger', p.x + p.width / 2, p.y + p.height / 2, floorLevel);
+            this.emitWorldBurstPx(p.x + p.width / 2, p.y + p.height / 2, '#d6b37c', 10, 0.85, floorLevel);
             this.spawnFloater('¡SUELO ROTO!', p.x + p.width / 2, p.y - 10, '#fde68a', floorLevel);
           }
           for (const e of enemiesOn) {
@@ -14495,8 +15649,8 @@ export class GameSimulation {
             p.trapImmunityMs = 1600;
             p.snaredTimerMs = Math.max(p.snaredTimerMs ?? 0, 450);
             p.silencedTimerMs = Math.max(p.silencedTimerMs ?? 0, 2000);
-            audioController.playSfx('trapTrigger');
-            this.renderer.spawnBurstPx(p.x + p.width / 2, p.y + p.height / 2, '#60a5fa', 12, 0.9, floorLevel);
+            this.playWorldSfx('trapTrigger', p.x + p.width / 2, p.y + p.height / 2, floorLevel);
+            this.emitWorldBurstPx(p.x + p.width / 2, p.y + p.height / 2, '#60a5fa', 12, 0.9, floorLevel);
             this.spawnFloater('¡EMP!', p.x + p.width / 2, p.y - 10, '#93c5fd', floorLevel);
           }
           for (const e of enemiesOn) {
@@ -14512,7 +15666,7 @@ export class GameSimulation {
             hitSet.add(key);
             p.trapImmunityMs = 2000;
             p.snaredTimerMs = Math.max(p.snaredTimerMs ?? 0, 750);
-            audioController.playSfx('trapTrigger');
+            this.playWorldSfx('trapTrigger', p.x + p.width / 2, p.y + p.height / 2, floorLevel);
             this.spawnFloater('¡ATRAPADO!', p.x + p.width / 2, p.y - 10, '#4ade80', floorLevel);
           }
           for (const e of enemiesOn) {
@@ -14704,7 +15858,7 @@ export class GameSimulation {
         });
         if (step.hitWall || step.expired) {
           if (step.hitWall) {
-            this.renderer.spawnBurstPx(proj.x, proj.y, '#fb923c', 6, 0.7, floorLevel);
+            this.emitWorldBurstPx(proj.x, proj.y, '#fb923c', 6, 0.7, floorLevel);
           }
           continue;
         }
@@ -14785,8 +15939,8 @@ export class GameSimulation {
               decoy.destroyed = true;
               decoy.phase = 'cooldown';
               decoy.timerMs = 0;
-              this.renderer.spawnBurstPx(dcx, dcy, '#c084fc', 16, 1.05, floorLevel);
-              this.renderer.spawnRingPx(dcx, dcy, '#e879f9', 48, 0.3, floorLevel);
+              this.emitWorldBurstPx(dcx, dcy, '#c084fc', 16, 1.05, floorLevel);
+              this.emitWorldRingPx(dcx, dcy, '#e879f9', 48, 0.3, floorLevel);
               this.spawnFloater('¡ERA UN CLON!', dcx, dcy - 18, '#e879f9', floorLevel);
               hit = true;
               break;
@@ -14794,7 +15948,7 @@ export class GameSimulation {
           }
         }
         if (hit) {
-          this.renderer.spawnBurstPx(step.x, step.y, '#fb923c', 10, 0.85, floorLevel);
+          this.emitWorldBurstPx(step.x, step.y, '#fb923c', 10, 0.85, floorLevel);
           continue;
         }
         proj.x = step.x;
@@ -14843,12 +15997,15 @@ export class GameSimulation {
     this.geyserLaunchCombo = this.geyserComboTimerMs > 0 ? this.geyserLaunchCombo + 1 : 1;
     this.geyserComboTimerMs = 5000;
     const combo = this.geyserLaunchCombo;
-    this.renderer.spawnVentEmbersPx(ventCx, ventCy, 16, true, floorLevel);
-    this.renderer.spawnRingPx(ventCx, ventCy, combo >= 2 ? '#fde047' : '#38bdf8', combo >= 2 ? 56 : 42, 0.3, floorLevel);
-    this.shakeTrauma = Math.max(this.shakeTrauma, combo >= 2 ? 0.44 : 0.38);
+    this.emitWorldVentEmbersPx(ventCx, ventCy, 16, true, floorLevel);
+    this.emitWorldRingPx(ventCx, ventCy, combo >= 2 ? '#fde047' : '#38bdf8', combo >= 2 ? 56 : 42, 0.3, floorLevel);
+    this.addWorldShake(combo >= 2 ? 0.44 : 0.38, ventCx, ventCy, floorLevel, 1, true);
 
     // Audio & Floater feedback
-    audioController.playGeyserLaunchSfx(combo);
+    const geyserFb = this.resolveWorldFeedback(ventCx, ventCy, floorLevel);
+    if (geyserFb.visible) {
+      audioController.playGeyserLaunchSfx(combo, geyserFb.audio);
+    }
     const label = combo >= 2 ? `¡GÉISER x${combo}!` : '¡GÉISER +1!';
     this.spawnFloater(label, ventCx, ventCy - 18, combo >= 2 ? '#fde047' : '#38bdf8', floorLevel);
     if (combo >= 2 && bomb.owner === 'player') {
@@ -14935,20 +16092,20 @@ export class GameSimulation {
           t.sparkCooldownMs = 80;
           t.activeBombId = bombOnGeyser.id;
           t.chargeTimerMs = 500;
-          this.renderer.spawnVentEmbersPx(ventCx, ventCy, 5, false, floorLevel);
+          this.emitWorldVentEmbersPx(ventCx, ventCy, 5, false, floorLevel);
         } else if (someoneOnIt) {
           t.phase = 'charging';
           t.phaseTimerMs = 620;
           t.sparkCooldownMs = 80;
           t.activeBombId = null;
-          this.renderer.spawnVentEmbersPx(ventCx, ventCy, 4, false, floorLevel);
+          this.emitWorldVentEmbersPx(ventCx, ventCy, 4, false, floorLevel);
         }
       } else if (t.phase === 'charging') {
         t.phaseTimerMs -= dtMs;
         t.sparkCooldownMs = (t.sparkCooldownMs ?? 0) - dtMs;
         if (t.sparkCooldownMs <= 0) {
           t.sparkCooldownMs = 110;
-          this.renderer.spawnVentEmbersPx(ventCx, ventCy, 3, false, floorLevel);
+          this.emitWorldVentEmbersPx(ventCx, ventCy, 3, false, floorLevel);
         }
 
         if (t.activeBombId) {
@@ -14981,7 +16138,7 @@ export class GameSimulation {
           t.phase = 'launching';
           t.phaseTimerMs = 460;
           t.sparkCooldownMs = 80;
-          this.renderer.spawnVentEmbersPx(ventCx, ventCy, 14, true, floorLevel);
+          this.emitWorldVentEmbersPx(ventCx, ventCy, 14, true, floorLevel);
 
           for (const bp of playersOnVent) {
             const dirVec = DIR_VECTOR[bp.dir];
@@ -15004,8 +16161,8 @@ export class GameSimulation {
             bp.jumpTargetPy = dest.y * TILE_SIZE + (TILE_SIZE - bp.height) / 2;
             bp.squashX = 0.82;
             bp.squashY = 1.24;
-            audioController.playSfx('reward');
-            this.shakeTrauma = Math.max(this.shakeTrauma, 0.3);
+            this.playWorldSfx('reward', ventCx, ventCy, floorLevel);
+            this.addWorldShake(0.3, ventCx, ventCy, floorLevel, 1, true);
           }
 
           for (const enemy of this.enemies) {
@@ -15045,7 +16202,7 @@ export class GameSimulation {
         t.sparkCooldownMs = (t.sparkCooldownMs ?? 0) - dtMs;
         if (t.sparkCooldownMs <= 0) {
           t.sparkCooldownMs = 95;
-          this.renderer.spawnVentEmbersPx(ventCx, ventCy - 8, 3, true, floorLevel);
+          this.emitWorldVentEmbersPx(ventCx, ventCy - 8, 3, true, floorLevel);
         }
         if (t.phaseTimerMs <= 0) {
           t.phase = 'normal';
@@ -15181,35 +16338,39 @@ export class GameSimulation {
       visionLevel: vis.level,
       maxVisionLevel: PLAYER_CAPS.maxVision,
       visionRangeTiles:
-        this.gameMode === 'infection'
-          ? this.player.isInfected
-            ? (getStealthVegetationStateAt(
-                this.propRuntimeStates,
-                Math.floor((this.player.x + this.player.width * 0.5) / TILE_SIZE),
-                Math.floor((this.player.y + this.player.height * 0.5) / TILE_SIZE)
-              )
-                ? computeInfectedVegForwardVisor({
-                    originX: this.player.x + this.player.width * 0.5,
-                    originY: this.player.y + this.player.height * 0.5,
-                    dir: this.player.dir,
-                    tiles: this.tiles,
-                    propStates: this.propRuntimeStates,
-                    tileSize: TILE_SIZE,
-                  }).forwardTiles
-                : INFECTION_INFECTED_VISION_RANGE_TILES)
-            : INFECTION_SURVIVOR_VISION_RANGE_TILES
-          : vis.rangeTiles,
+        this.gameMode === 'hotpotato'
+          ? 24
+          : this.gameMode === 'infection'
+            ? this.player.isInfected
+              ? (getStealthVegetationStateAt(
+                  this.propRuntimeStates,
+                  Math.floor((this.player.x + this.player.width * 0.5) / TILE_SIZE),
+                  Math.floor((this.player.y + this.player.height * 0.5) / TILE_SIZE)
+                )
+                  ? computeInfectedVegForwardVisor({
+                      originX: this.player.x + this.player.width * 0.5,
+                      originY: this.player.y + this.player.height * 0.5,
+                      dir: this.player.dir,
+                      tiles: this.tiles,
+                      propStates: this.propRuntimeStates,
+                      tileSize: TILE_SIZE,
+                    }).forwardTiles
+                  : INFECTION_INFECTED_VISION_RANGE_TILES)
+              : INFECTION_SURVIVOR_VISION_RANGE_TILES
+            : vis.rangeTiles,
       visionAngleDeg:
-        this.gameMode === 'infection'
-          ? (this.player.isInfected &&
-              getStealthVegetationStateAt(
-                this.propRuntimeStates,
-                Math.floor((this.player.x + this.player.width * 0.5) / TILE_SIZE),
-                Math.floor((this.player.y + this.player.height * 0.5) / TILE_SIZE)
-              )
-              ? 90
-              : 360)
-          : Math.round(vis.halfAngleDeg * 2),
+        this.gameMode === 'hotpotato'
+          ? 360
+          : this.gameMode === 'infection'
+            ? (this.player.isInfected &&
+                getStealthVegetationStateAt(
+                  this.propRuntimeStates,
+                  Math.floor((this.player.x + this.player.width * 0.5) / TILE_SIZE),
+                  Math.floor((this.player.y + this.player.height * 0.5) / TILE_SIZE)
+                )
+                ? 90
+                : 360)
+            : Math.round(vis.halfAngleDeg * 2),
       gameMode: this.gameMode,
       characterId: this.player.characterId ?? 'classic',
       skinId: this.selectedSkinId,
@@ -15457,6 +16618,36 @@ export class GameSimulation {
               };
             })()
           : null,
+      hotPotato:
+        this.gameMode === 'hotpotato' && this.hotPotatoState
+          ? (() => {
+              const hp = this.hotPotatoState;
+              const owner = this.players.find((pl) => pl.id === hp.ownerId);
+              const thrower = hp.lastThrowerId
+                ? this.players.find((pl) => pl.id === hp.lastThrowerId)
+                : null;
+              const localId = this.player.id ?? 'p1';
+              const localIsOwner = hp.ownerId === localId;
+              return {
+                round: hp.round,
+                phase: hp.phase,
+                bombStatus: hp.bombStatus,
+                ownerId: hp.ownerId,
+                ownerName: owner?.name ?? 'Bomber',
+                lastThrowerName: thrower?.name ?? null,
+                fuseMs: Math.round(hp.fuseMs),
+                fuseTotalMs: hp.fuseTotalMs,
+                fusePct: Math.max(0, Math.min(100, Math.round((hp.fuseMs / Math.max(1, hp.fuseTotalMs)) * 100))),
+                localIsOwner,
+                localIsCarrying: localIsOwner && hp.bombStatus === 'carried',
+                localMustRecover: localIsOwner && hp.bombStatus === 'dropped',
+                aliveCount: this.players.filter((pl) => !pl.isDead).length,
+                totalPlayers: this.players.length,
+                lastBlastOwnerName: hp.lastBlastOwnerName,
+                lastBlastEliminated: hp.lastBlastEliminated,
+              };
+            })()
+          : null,
     };
   }
 
@@ -15485,8 +16676,11 @@ export class GameSimulation {
     const infHash = snap.infection
       ? `${snap.infection.phase}:${snap.infection.survivorsCount}:${snap.infection.infectedCount}:${snap.infection.vegCoveragePct}:${snap.infection.localIsInfected ? 1 : 0}:${snap.infection.localIsKnockedDown ? 1 : 0}:${Math.round(snap.infection.localKnockdownPct / 10)}:${snap.infection.localStealth}:${snap.infection.totalKnockdowns}:${snap.infection.totalContagions}:${snap.infection.cureRevealed ? 1 : 0}:${snap.infection.cureCollected ? 1 : 0}`
       : 'n';
+    const hpHash = snap.hotPotato
+      ? `${snap.hotPotato.round}:${snap.hotPotato.phase}:${snap.hotPotato.bombStatus}:${snap.hotPotato.ownerId}:${Math.ceil(snap.hotPotato.fuseMs / 100)}:${snap.hotPotato.aliveCount}`
+      : 'n';
     const matchSec = Math.ceil(snap.matchTimeLeftMs / 1000);
-    const hash = `${snap.phase}|${snap.gameMode}|${snap.level}|${snap.worldIndex}|${snap.score}|${snap.health}|${snap.livesLeft}/${snap.maxLives}|${snap.hasShield}|${Math.floor(snap.dashEnergy / 10)}|${snap.bombsAvailable}/${snap.maxBombs}|${snap.bombRange}|${snap.speed}|${stockHash}|${petHash}|${cartHash}|${snap.capabilities.join(',')}|${snap.boss?.hp ?? -1}|${snap.miniBoss ? `${snap.miniBoss.name}:${snap.miniBoss.isPlayerEcho ? 1 : 0}` : 'none'}|${snap.godMode}|${snap.carryingBomb}|${snap.cameraMode}|${snap.visionLevel}|${snap.characterId}|${snap.skinId ?? 'original'}|${snap.wave}|${snap.bestSurvivalWave ?? 0}|${matchSec}|${snap.teamScores.alpha}-${snap.teamScores.beta}|${playersHash}|${buffsHash}|${brHash}|${ctfHash}|${escHash}|${infHash}`;
+    const hash = `${snap.phase}|${snap.gameMode}|${snap.level}|${snap.worldIndex}|${snap.score}|${snap.health}|${snap.livesLeft}/${snap.maxLives}|${snap.hasShield}|${Math.floor(snap.dashEnergy / 10)}|${snap.bombsAvailable}/${snap.maxBombs}|${snap.bombRange}|${snap.speed}|${stockHash}|${petHash}|${cartHash}|${snap.capabilities.join(',')}|${snap.boss?.hp ?? -1}|${snap.miniBoss ? `${snap.miniBoss.name}:${snap.miniBoss.isPlayerEcho ? 1 : 0}` : 'none'}|${snap.godMode}|${snap.carryingBomb}|${snap.cameraMode}|${snap.visionLevel}|${snap.characterId}|${snap.skinId ?? 'original'}|${snap.wave}|${snap.bestSurvivalWave ?? 0}|${matchSec}|${snap.teamScores.alpha}-${snap.teamScores.beta}|${playersHash}|${buffsHash}|${brHash}|${ctfHash}|${escHash}|${infHash}|${hpHash}`;
     if (!force && hash === this.lastHudHash) return;
     this.lastHudHash = hash;
     this.callbacks.onHudChange(snap);

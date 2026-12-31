@@ -173,6 +173,17 @@ export function shouldBotHoldForRescue(params: {
  * Dangerous tiles are excluded so objective selection cannot route through an
  * active blast or a bomb's predicted explosion.
  */
+function parseGridKeyToIndex(key: string, gridWidth: number, gridHeight: number): number {
+  const comma = key.indexOf(',');
+  if (comma <= 0) return -1;
+  const x = Number(key.slice(0, comma));
+  const y = Number(key.slice(comma + 1));
+  if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= gridWidth || y >= gridHeight) {
+    return -1;
+  }
+  return y * gridWidth + x;
+}
+
 export function getBotReachableDistanceMap(
   start: GridPoint,
   gridWidth: number,
@@ -195,26 +206,46 @@ export function getBotReachableDistanceMap(
     return distances;
   }
 
-  const keyOf = (x: number, y: number): string => `${x},${y}`;
-  const startKey = keyOf(start.x, start.y);
-  const queue: GridPoint[] = [{ x: start.x, y: start.y }];
-  distances.set(startKey, 0);
+  const total = gridWidth * gridHeight;
+  const distArr = new Int32Array(total);
+  distArr.fill(-1);
+  const blockedArr = blockedTiles.size > 0 ? new Uint8Array(total) : null;
+  if (blockedArr) {
+    for (const key of blockedTiles) {
+      const idx = parseGridKeyToIndex(key, gridWidth, gridHeight);
+      if (idx >= 0) blockedArr[idx] = 1;
+    }
+  }
 
-  for (let head = 0; head < queue.length; head++) {
-    const current = queue[head];
-    const nextDistance = (distances.get(keyOf(current.x, current.y)) ?? 0) + 1;
+  const queue = new Int32Array(total);
+  const startIdx = start.y * gridWidth + start.x;
+  let head = 0;
+  let tail = 0;
+  distArr[startIdx] = 0;
+  queue[tail++] = startIdx;
+  distances.set(`${start.x},${start.y}`, 0);
 
-    for (const step of BOT_CARDINAL_STEPS) {
-      const nx = current.x + step.dx;
-      const ny = current.y + step.dy;
+  while (head < tail) {
+    const idx = queue[head++];
+    const cx = idx % gridWidth;
+    const cy = (idx - cx) / gridWidth;
+    const nextDistance = distArr[idx] + 1;
+
+    for (let s = 0; s < BOT_CARDINAL_STEPS.length; s++) {
+      const step = BOT_CARDINAL_STEPS[s];
+      const nx = cx + step.dx;
+      const ny = cy + step.dy;
       if (nx < 0 || ny < 0 || nx >= gridWidth || ny >= gridHeight) continue;
-      if (canCrossEdge && !canCrossEdge(current.x, current.y, step.dir)) continue;
+      if (canCrossEdge && !canCrossEdge(cx, cy, step.dir)) continue;
 
-      const nextKey = keyOf(nx, ny);
-      if (distances.has(nextKey) || blockedTiles.has(nextKey) || !canStep(nx, ny)) continue;
+      const nIdx = ny * gridWidth + nx;
+      if (distArr[nIdx] !== -1) continue;
+      if (blockedArr && blockedArr[nIdx] === 1) continue;
+      if (!canStep(nx, ny)) continue;
 
-      distances.set(nextKey, nextDistance);
-      queue.push({ x: nx, y: ny });
+      distArr[nIdx] = nextDistance;
+      queue[tail++] = nIdx;
+      distances.set(`${nx},${ny}`, nextDistance);
     }
   }
 
@@ -290,16 +321,19 @@ export function findBotSearchTile(
     reservedTiles?: ReadonlySet<string>;
     visitedTiles?: readonly string[];
     canCrossEdge?: (fromX: number, fromY: number, direction: Direction) => boolean;
+    reachableDistances?: ReadonlyMap<string, number> | null;
   } = {}
 ): GridPoint | null {
-  const distances = getBotReachableDistanceMap(
-    start,
-    gridWidth,
-    gridHeight,
-    canStep,
-    options.blockedTiles,
-    options.canCrossEdge
-  );
+  const distances =
+    options.reachableDistances ??
+    getBotReachableDistanceMap(
+      start,
+      gridWidth,
+      gridHeight,
+      canStep,
+      options.blockedTiles,
+      options.canCrossEdge
+    );
   const startKey = `${start.x},${start.y}`;
   const visitedTiles = new Set(options.visitedTiles ?? []);
   const reservedTiles = options.reservedTiles ?? new Set<string>();
@@ -444,6 +478,7 @@ export function findBotSupportTile(
     reservedTiles?: ReadonlySet<string>;
     recentTiles?: readonly string[];
     canCrossEdge?: (fromX: number, fromY: number, direction: Direction) => boolean;
+    reachableDistances?: ReadonlyMap<string, number> | null;
   } = {}
 ): GridPoint | null {
   const blockedTiles = options.blockedTiles ?? new Set<string>();
@@ -453,14 +488,16 @@ export function findBotSupportTile(
     recentCounts.set(key, (recentCounts.get(key) ?? 0) + 1);
   }
 
-  const distances = getBotReachableDistanceMap(
-    start,
-    gridWidth,
-    gridHeight,
-    canStep,
-    blockedTiles,
-    options.canCrossEdge
-  );
+  const distances =
+    options.reachableDistances ??
+    getBotReachableDistanceMap(
+      start,
+      gridWidth,
+      gridHeight,
+      canStep,
+      blockedTiles,
+      options.canCrossEdge
+    );
   const offsets: readonly GridPoint[] = [
     { x: -1, y: 0 },
     { x: 1, y: 0 },
@@ -516,38 +553,115 @@ export function findBotPathDirection(
   canStep: (x: number, y: number) => boolean,
   options: BotPathOptions = {}
 ): Direction | null {
-  const dangerTiles = options.dangerTiles ?? new Set<string>();
-  const recentCounts = new Map<string, number>();
-  for (const key of options.recentTiles ?? []) {
-    recentCounts.set(key, (recentCounts.get(key) ?? 0) + 1);
+  if (
+    gridWidth <= 0 ||
+    gridHeight <= 0 ||
+    start.x < 0 ||
+    start.y < 0 ||
+    start.x >= gridWidth ||
+    start.y >= gridHeight
+  ) {
+    return null;
   }
+  const startIdx = start.y * gridWidth + start.x;
+  const targetIdx = target.y * gridWidth + target.x;
+  if (!options.seekSafeTile && startIdx === targetIdx) return null;
+
+  const total = gridWidth * gridHeight;
+  const dangerTiles = options.dangerTiles;
+  const dangerArr = dangerTiles && dangerTiles.size > 0 ? new Uint8Array(total) : null;
+  if (dangerArr && dangerTiles) {
+    for (const key of dangerTiles) {
+      const idx = parseGridKeyToIndex(key, gridWidth, gridHeight);
+      if (idx >= 0) dangerArr[idx] = 1;
+    }
+  }
+
+  const recentTiles = options.recentTiles;
+  const recentArr = recentTiles && recentTiles.length > 0 ? new Float64Array(total) : null;
+  if (recentArr && recentTiles) {
+    for (let i = 0; i < recentTiles.length; i++) {
+      const idx = parseGridKeyToIndex(recentTiles[i], gridWidth, gridHeight);
+      if (idx >= 0) recentArr[idx] += 3.25;
+    }
+  }
+
   const personality = options.personality ?? 'hunter';
   const directionOrder = BOT_DIRECTION_ORDER[personality];
-  const directionRank = new Map(directionOrder.map((direction, index) => [direction, index]));
-  const keyOf = (x: number, y: number): string => `${x},${y}`;
-  const startKey = keyOf(start.x, start.y);
-  const targetKey = keyOf(target.x, target.y);
-  if (!options.seekSafeTile && startKey === targetKey) return null;
+  const stepSpecs = directionOrder.map((direction, rank) => ({
+    direction,
+    dx: direction === 'left' ? -1 : direction === 'right' ? 1 : 0,
+    dy: direction === 'up' ? -1 : direction === 'down' ? 1 : 0,
+    tieBreak: rank * 0.012,
+    reversePenalty:
+      options.currentDirection && direction === OPPOSITE_BOT_DIRECTION[options.currentDirection]
+        ? 0.45
+        : 0,
+    forwardBonus: direction === options.currentDirection ? -0.08 : 0,
+  }));
 
-  const recentPenalty = (key: string): number => (recentCounts.get(key) ?? 0) * 3.25;
-  const queue: Array<{ x: number; y: number; key: string; cost: number; firstDir: Direction | null }> = [
-    { x: start.x, y: start.y, key: startKey, cost: 0, firstDir: null },
+  const bestCosts = new Float64Array(total);
+  bestCosts.fill(Infinity);
+  bestCosts[startIdx] = 0;
+
+  interface HeapNode {
+    x: number;
+    y: number;
+    idx: number;
+    cost: number;
+    firstDir: Direction | null;
+  }
+  const heap: HeapNode[] = [
+    { x: start.x, y: start.y, idx: startIdx, cost: 0, firstDir: null },
   ];
-  const bestCosts = new Map<string, number>([[startKey, 0]]);
+  const pushHeap = (node: HeapNode): void => {
+    let i = heap.length;
+    heap.push(node);
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (heap[parent].cost <= node.cost) break;
+      heap[i] = heap[parent];
+      i = parent;
+    }
+    heap[i] = node;
+  };
+  const popHeap = (): HeapNode => {
+    const top = heap[0];
+    const last = heap.pop()!;
+    if (heap.length > 0) {
+      let i = 0;
+      const len = heap.length;
+      while (true) {
+        const left = (i << 1) + 1;
+        const right = left + 1;
+        let smallest = i;
+        if (left < len && heap[left].cost < last.cost) smallest = left;
+        if (right < len && heap[right].cost < (smallest === i ? last.cost : heap[smallest].cost)) {
+          smallest = right;
+        }
+        if (smallest === i) break;
+        heap[i] = heap[smallest];
+        i = smallest;
+      }
+      heap[i] = last;
+    }
+    return top;
+  };
+
   let bestApproach: { score: number; firstDir: Direction | null } = {
     score: (Math.abs(start.x - target.x) + Math.abs(start.y - target.y)) * 4,
     firstDir: null,
   };
 
-  while (queue.length > 0) {
-    queue.sort((a, b) => a.cost - b.cost);
-    const current = queue.shift()!;
-    if (current.cost > (bestCosts.get(current.key) ?? Infinity)) continue;
+  while (heap.length > 0) {
+    const current = popHeap();
+    if (current.cost > bestCosts[current.idx]) continue;
 
-    if (options.seekSafeTile && current.key !== startKey && !dangerTiles.has(current.key)) {
+    const currentDangerous = Boolean(dangerArr && dangerArr[current.idx] === 1);
+    if (options.seekSafeTile && current.idx !== startIdx && !currentDangerous) {
       return current.firstDir;
     }
-    if (!options.seekSafeTile && current.key === targetKey) {
+    if (!options.seekSafeTile && current.idx === targetIdx) {
       return current.firstDir;
     }
 
@@ -557,41 +671,34 @@ export function findBotPathDirection(
       bestApproach = { score: approachScore, firstDir: current.firstDir };
     }
 
-    for (const direction of directionOrder) {
-      const vector = direction === 'up'
-        ? { dx: 0, dy: -1 }
-        : direction === 'down'
-          ? { dx: 0, dy: 1 }
-          : direction === 'left'
-            ? { dx: -1, dy: 0 }
-            : { dx: 1, dy: 0 };
-      const nx = current.x + vector.dx;
-      const ny = current.y + vector.dy;
+    const isFirstStep = current.firstDir === null;
+    for (let s = 0; s < stepSpecs.length; s++) {
+      const spec = stepSpecs[s];
+      const nx = current.x + spec.dx;
+      const ny = current.y + spec.dy;
       if (nx < 0 || ny < 0 || nx >= gridWidth || ny >= gridHeight || !canStep(nx, ny)) continue;
-      if (options.canCrossEdge && !options.canCrossEdge(current.x, current.y, direction)) continue;
+      if (options.canCrossEdge && !options.canCrossEdge(current.x, current.y, spec.direction)) continue;
 
-      const nextKey = keyOf(nx, ny);
-      const isDangerous = dangerTiles.has(nextKey);
+      const nextIdx = ny * gridWidth + nx;
+      const isDangerous = Boolean(dangerArr && dangerArr[nextIdx] === 1);
       if (isDangerous && !options.allowDanger) continue;
 
-      const isFirstStep = current.firstDir === null;
-      const reversePenalty =
-        isFirstStep && options.currentDirection && direction === OPPOSITE_BOT_DIRECTION[options.currentDirection]
-          ? 0.45
-          : 0;
-      const forwardBonus = isFirstStep && direction === options.currentDirection ? -0.08 : 0;
-      const tieBreak = (directionRank.get(direction) ?? 0) * 0.012;
-      const stepCost = 1 + (isDangerous ? 18 : 0) + recentPenalty(nextKey) + reversePenalty + forwardBonus + tieBreak;
+      const stepCost =
+        1 +
+        (isDangerous ? 18 : 0) +
+        (recentArr ? recentArr[nextIdx] : 0) +
+        (isFirstStep ? spec.reversePenalty + spec.forwardBonus : 0) +
+        spec.tieBreak;
       const nextCost = current.cost + stepCost;
-      if (nextCost >= (bestCosts.get(nextKey) ?? Infinity)) continue;
+      if (nextCost >= bestCosts[nextIdx]) continue;
 
-      bestCosts.set(nextKey, nextCost);
-      queue.push({
+      bestCosts[nextIdx] = nextCost;
+      pushHeap({
         x: nx,
         y: ny,
-        key: nextKey,
+        idx: nextIdx,
         cost: nextCost,
-        firstDir: current.firstDir ?? direction,
+        firstDir: current.firstDir ?? spec.direction,
       });
     }
   }

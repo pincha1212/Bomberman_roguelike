@@ -195,7 +195,7 @@ export type CharacterId = 'classic' | 'ignis' | 'volt' | 'titan';
 
 export type CharacterSkinId = 'original' | 'solar' | 'neon' | 'shadow' | 'emerald';
 
-export type GameModeId = 'roguelike' | 'ffa' | 'teams2v2' | 'coop' | 'survival' | 'battleroyale' | 'ctf4v4' | 'escort4v4' | 'infection';
+export type GameModeId = 'roguelike' | 'ffa' | 'teams2v2' | 'coop' | 'survival' | 'battleroyale' | 'ctf4v4' | 'escort4v4' | 'infection' | 'hotpotato';
 
 export type EscortActNumber = 1 | 2 | 3 | 4 | 5;
 export type EscortTeamId = 'alpha' | 'beta';
@@ -428,6 +428,9 @@ export interface PlayerState {
   knockdownTimerMs?: number;
   knockdownsScored?: number;
   contagionsMade?: number;
+  hotPotatoPasses?: number;
+  hotPotatoMisses?: number;
+  hotPotatoRecoveries?: number;
 }
 
 export interface BombEntity {
@@ -457,6 +460,9 @@ export interface BombEntity {
   rubberBouncesLeft?: number;
   passThroughOwners: string[];
   maxArcHeight?: number;
+  throwDir?: Direction;
+  bounceTimerMs?: number;
+  bounceDurationMs?: number;
   manualTrigger?: boolean;
   isSubMunition?: boolean;
   chainTriggered?: boolean;
@@ -465,6 +471,7 @@ export interface BombEntity {
   conveyorCarryDir?: Direction | null;
   geyserBoosted?: boolean;
   portalTeleported?: boolean;
+  isHotPotato?: boolean;
 }
 
 export interface ExplosionCell {
@@ -957,6 +964,26 @@ export interface HudSnapshot {
   ctf?: CtfHudSnapshot | null;
   escort?: EscortHudSnapshot | null;
   infection?: InfectionHudSnapshot | null;
+  hotPotato?: HotPotatoHudSnapshot | null;
+}
+
+export interface HotPotatoHudSnapshot {
+  round: number;
+  phase: 'playing' | 'round_break' | 'gameover';
+  bombStatus: 'carried' | 'thrown' | 'dropped';
+  ownerId: string;
+  ownerName: string;
+  lastThrowerName: string | null;
+  fuseMs: number;
+  fuseTotalMs: number;
+  fusePct: number;
+  localIsOwner: boolean;
+  localIsCarrying: boolean;
+  localMustRecover: boolean;
+  aliveCount: number;
+  totalPlayers: number;
+  lastBlastOwnerName: string | null;
+  lastBlastEliminated: boolean;
 }
 
 export interface InfectionHudSnapshot {
@@ -1104,9 +1131,12 @@ export interface MatchStanding {
   infectionOrder?: number;
   knockdownsScored?: number;
   contagionsMade?: number;
+  hotPotatoPasses?: number;
+  hotPotatoMisses?: number;
+  hotPotatoRecoveries?: number;
 }
 
-export type MatchSessionKind = 'adventure' | 'custom_map' | 'editor_test' | 'survival' | 'pvp' | 'battleroyale' | 'ctf' | 'escort' | 'infection';
+export type MatchSessionKind = 'adventure' | 'custom_map' | 'editor_test' | 'survival' | 'pvp' | 'battleroyale' | 'ctf' | 'escort' | 'infection' | 'hotpotato';
 
 export interface GameSummary {
   score: number;
@@ -1143,4 +1173,7 @@ export interface GameSummary {
   infectionTotalKnockdowns?: number;
   infectionVegCoveragePct?: number;
   infectionCuredByName?: string;
+  hotPotatoRounds?: number;
+  hotPotatoTotalPasses?: number;
+  hotPotatoTotalMisses?: number;
 }

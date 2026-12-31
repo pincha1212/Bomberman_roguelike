@@ -44,6 +44,7 @@ export const GAME_MODE_ORDER: readonly GameModeId[] = [
   'escort4v4',
   'battleroyale',
   'infection',
+  'hotpotato',
   'survival',
 ] as const;
 
@@ -237,6 +238,27 @@ export const GAME_MODE_DEFS: Record<GameModeId, GameModeDef> = {
     p2Allowed: false,
     p2RoleLabel: '',
   },
+  hotpotato: {
+    id: 'hotpotato',
+    name: 'Papa Caliente',
+    shortLabel: 'PAPA CALIENTE',
+    tagline: '4 Bombers · Lanzamiento directo · 2 vidas',
+    description: 'Uno recibe la papa caliente. No pasa por contacto: hay que lanzársela directo a un rival. Si fallás al vacío, seguís siendo dueño y debés recuperarla.',
+    accentColor: '#fb923c',
+    maxPlayers: 4,
+    hasTeams: false,
+    friendlyFire: true,
+    sharedVision: false,
+    sharedPowerups: false,
+    hasEnemies: false,
+    hasWaves: false,
+    usesDownedRevive: false,
+    matchDurationMs: 0,
+    suddenDeathMs: 0,
+    startingLives: 2,
+    p2Allowed: true,
+    p2RoleLabel: 'J1 vs J2 vs 2 Bots',
+  },
 };
 
 export function getGameModeDef(mode?: GameModeId | null): GameModeDef {
@@ -278,6 +300,15 @@ export function resolveModeVitality(
       maxHealth: 1,
       startingLives: 1,
       maxLives: 1,
+      usesDownedRevive: false,
+    };
+  }
+  if (mode === 'hotpotato') {
+    return {
+      health: 1,
+      maxHealth: 1,
+      startingLives: 2,
+      maxLives: 2,
       usesDownedRevive: false,
     };
   }
@@ -411,6 +442,20 @@ export function resolveMatchSessionPolicy(params: {
       endsOnObjectiveClear: false,
       endsOnTimer: false,
       endsOnElimination: false,
+      submitsToGlobalLeaderboard: false,
+    };
+  }
+
+  if (gameMode === 'hotpotato') {
+    return {
+      sessionKind: 'hotpotato',
+      canProgressLevels: false,
+      savesCampaignProgress: false,
+      updatesCampaignRecords: false,
+      spawnsDeathEcho: false,
+      endsOnObjectiveClear: false,
+      endsOnTimer: false,
+      endsOnElimination: true,
       submitsToGlobalLeaderboard: false,
     };
   }
@@ -1083,7 +1128,7 @@ export function getPlayerRosterBlueprint(params: {
     ];
   }
 
-  if (mode === 'ffa') {
+  if (mode === 'ffa' || mode === 'hotpotato') {
     return [
       { id: 'p1', controlSlot: 'local1', team: 'none', characterId: p1CharacterId, name: 'J1 (Tú)', cornerIndex: 0 },
       {

@@ -980,6 +980,7 @@ export function drawStablesLayer2D(
     accessMask?: Uint8Array | null;
     gridW?: number;
     tiles?: readonly (readonly TileType[])[];
+    visBounds?: { minX: number; minY: number; maxX: number; maxY: number } | null;
   }
 ): void {
   if (stables.length === 0) return;
@@ -993,9 +994,18 @@ export function drawStablesLayer2D(
   const tiles = options?.tiles;
   const wallThemes = options?.wallThemes ?? null;
   const floorThemes = options?.floorThemes ?? null;
+  const vb = options?.visBounds ?? null;
 
-  const isTileVisible = (gx: number, gy: number): boolean =>
-    isTileMaskAccessible(accessMask, gridW, gridH, gx, gy);
+  const isTileVisible = (gx: number, gy: number): boolean => {
+    if (vb) {
+      const wx = gx * TILE_SIZE;
+      const wy = gy * TILE_SIZE;
+      if (wx + TILE_SIZE < vb.minX || wx > vb.maxX || wy + TILE_SIZE < vb.minY || wy > vb.maxY) {
+        return false;
+      }
+    }
+    return isTileMaskAccessible(accessMask, gridW, gridH, gx, gy);
+  };
 
   ctx.save();
   ctx.imageSmoothingEnabled = false;
@@ -1059,6 +1069,7 @@ export function drawStablesLayer2D(
           wallThemes,
           floorTheme: estTheme,
           floorThemes,
+          visBounds: vb,
         };
         drawMapProps2D(ctx, bpArr, 'ground', animTimeMs, accessMask, gridW, propOpts);
       }
@@ -1098,6 +1109,7 @@ export function drawStablesLayer2D(
         wallThemes,
         floorTheme: estTheme,
         floorThemes,
+        visBounds: vb,
       };
       drawMapProps2D(ctx, bpArr, 'low', animTimeMs, accessMask, gridW, propOpts);
     }

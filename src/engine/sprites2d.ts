@@ -4026,13 +4026,25 @@ export function drawBomb2D(
       scale = 0.88 * subScale;
     }
   } else if (bomb.state === 'THROWN') {
-    const arc = bomb.arcProgress ?? 0;
+    const arc = Math.max(0, Math.min(1, bomb.arcProgress ?? 0));
     const maxLift = bomb.maxArcHeight ?? 36;
-    liftY = Math.sin(arc * Math.PI) * maxLift;
-    scale = subScale * (1 + Math.sin(arc * Math.PI) * (maxLift > 36 ? 0.34 : 0.22));
+    // True parabolic ballistic curve: crisp launch up, gentle hang at apex, snappy drop
+    const parabola = 4 * arc * (1 - arc);
+    liftY = parabola * maxLift;
+    scale = subScale * (1 + parabola * (maxLift > 40 ? 0.3 : 0.2));
+  } else if (bomb.state === 'IDLE' && (bomb.bounceTimerMs ?? 0) > 0) {
+    const bDur = Math.max(1, bomb.bounceDurationMs ?? 240);
+    const bProg = Math.max(0, Math.min(1, 1 - (bomb.bounceTimerMs ?? 0) / bDur));
+    // Two-tap damped landing hop so bombs feel weighted when they touch the ground
+    const hop = bProg < 0.65
+      ? Math.sin((bProg / 0.65) * Math.PI) * 10
+      : Math.sin(((bProg - 0.65) / 0.35) * Math.PI) * 3.5;
+    liftY = hop;
+    scale = subScale * (1 + (hop / 36) * 0.08);
   }
 
   const fuseRatio = Math.max(0, Math.min(1, bomb.timerMs / Math.max(1, bomb.fuseTotalMs)));
+  const isHotPotato = Boolean(bomb.isHotPotato);
   const isCritical = !bomb.manualTrigger && (bomb.isSubMunition || fuseRatio < 0.35);
 
   ctx.save();
@@ -4049,16 +4061,39 @@ export function drawBomb2D(
   const centerY = drawY - liftY + 1;
 
   // Variant ground aura under the bomb for instant tactical identification
-  if (variant !== 'classic' || isCritical) {
-    const auraPulse = 0.78 + 0.22 * Math.sin(timeMs * (isCritical ? 0.022 : 0.008));
-    const auraR = 21 * BOMB_VISUAL_SCALE * scale * auraPulse;
+  if (variant !== 'classic' || isCritical || isHotPotato) {
+    const auraPulse = 0.78 + 0.22 * Math.sin(timeMs * (isCritical ? 0.024 : isHotPotato ? 0.014 : 0.008));
+    const auraR = (isHotPotato ? 26 : 21) * BOMB_VISUAL_SCALE * scale * auraPulse;
     const grad = ctx.createRadialGradient(drawX, centerY + 2, 1.5, drawX, centerY + 2, auraR);
-    grad.addColorStop(0, variant === 'classic' ? 'rgba(249, 115, 22, 0.38)' : `${spec.accentColor}55`);
+    grad.addColorStop(
+      0,
+      isHotPotato
+        ? isCritical
+          ? 'rgba(239, 68, 68, 0.65)'
+          : 'rgba(249, 115, 22, 0.56)'
+        : variant === 'classic'
+          ? 'rgba(249, 115, 22, 0.38)'
+          : `${spec.accentColor}55`
+    );
     grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.arc(drawX, centerY + 2, auraR, 0, Math.PI * 2);
     ctx.fill();
+  }
+
+  if (isHotPotato) {
+    const spin = timeMs * (isCritical ? 0.018 : 0.009);
+    const ringR = 20.5 * BOMB_VISUAL_SCALE * scale + Math.sin(timeMs * (isCritical ? 0.032 : 0.015)) * 1.4;
+    ctx.strokeStyle = isCritical ? 'rgba(254, 202, 202, 0.95)' : 'rgba(253, 186, 116, 0.92)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(drawX, centerY, ringR, spin, spin + Math.PI * 0.85);
+    ctx.stroke();
+    ctx.strokeStyle = isCritical ? 'rgba(239, 68, 68, 0.95)' : 'rgba(249, 115, 22, 0.92)';
+    ctx.beginPath();
+    ctx.arc(drawX, centerY, ringR, spin + Math.PI, spin + Math.PI * 1.85);
+    ctx.stroke();
   }
 
   // Subtle lightweight energy ring for geyser-supercharged (+1 range) or chain-triggered bombs
@@ -4096,8 +4131,8 @@ export function drawBomb2D(
     ctx.stroke();
   }
 
-  const pulseSpeed = isCritical ? 0.026 : bomb.manualTrigger ? 0.007 : 0.011;
-  const pulseAmp = isCritical ? 0.085 : 0.032;
+  const pulseSpeed = isCritical ? 0.028 : isHotPotato ? 0.016 : bomb.manualTrigger ? 0.007 : 0.011;
+  const pulseAmp = isCritical ? 0.095 : isHotPotato ? 0.055 : 0.032;
   const pulse = 1 + Math.sin(timeMs * pulseSpeed) * pulseAmp;
   const scaleX = scale * BOMB_VISUAL_SCALE * pulse;
   const scaleY = scale * BOMB_VISUAL_SCALE * (2 - pulse);
@@ -4107,8 +4142,13 @@ export function drawBomb2D(
     const dirSign = bomb.vx < 0 || bomb.vy < 0 ? -1 : 1;
     rotAngle = ((timeMs * 0.012) % (Math.PI * 2)) * dirSign;
   } else if (bomb.state === 'THROWN') {
-    const arc = bomb.arcProgress ?? 0;
-    rotAngle = Math.sin(arc * Math.PI * 2) * 0.32;
+    const arc = Math.max(0, Math.min(1, bomb.arcProgress ?? 0));
+    const dirSign = bomb.throwDir === 'left' || bomb.throwDir === 'up' ? -1 : 1;
+    rotAngle = arc * Math.PI * 2 * dirSign;
+  } else if (bomb.state === 'IDLE' && (bomb.bounceTimerMs ?? 0) > 0) {
+    const bDur = Math.max(1, bomb.bounceDurationMs ?? 240);
+    const bProg = Math.max(0, Math.min(1, 1 - (bomb.bounceTimerMs ?? 0) / bDur));
+    rotAngle = Math.sin(bProg * Math.PI * 2) * (1 - bProg) * 0.18;
   }
 
   const targetRadiusPx = 15.5;
@@ -5823,19 +5863,32 @@ export function drawPlayer2D(
       : null;
 
   ctx.save();
-  const dashLeanRad =
+  const isWalkingNatural = player.isMoving && !isMounted && !player.isDead && !player.isDowned && !(player.knockdownTimerMs ?? 0);
+  const walkBobY = isWalkingNatural
+    ? Math.abs(Math.sin(player.walkCycle * 1.3)) * (player.isDashing ? 2.8 : 2.1)
+    : 0;
+  const idleBreath = !player.isMoving && !isMounted && !player.isDead && !player.isDowned && !(player.knockdownTimerMs ?? 0)
+    ? Math.sin(timeMs * 0.0045 + cx * 0.03) * 0.014
+    : 0;
+  const strideLeanRad =
     player.isDashing && !isMounted
       ? player.dir === 'right'
-        ? 0.14
+        ? 0.15
         : player.dir === 'left'
-          ? -0.14
+          ? -0.15
           : 0
-      : 0;
-  ctx.translate(cx, effectiveCy + 4);
-  if (dashLeanRad !== 0) {
-    ctx.rotate(dashLeanRad);
+      : isWalkingNatural
+        ? player.dir === 'right'
+          ? 0.055 + Math.sin(player.walkCycle * 1.3) * 0.025
+          : player.dir === 'left'
+            ? -0.055 + Math.sin(player.walkCycle * 1.3) * 0.025
+            : Math.sin(player.walkCycle * 1.3) * 0.035
+        : 0;
+  ctx.translate(cx, effectiveCy + 4 - walkBobY);
+  if (strideLeanRad !== 0) {
+    ctx.rotate(strideLeanRad);
   }
-  ctx.scale(player.squashX, player.squashY);
+  ctx.scale(player.squashX + idleBreath, player.squashY - idleBreath);
   ctx.translate(-cx, -(effectiveCy + 4));
 
   if (bumpPose) {

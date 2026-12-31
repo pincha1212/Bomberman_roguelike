@@ -599,5 +599,69 @@ test('computeAccessibleTileMask seals corridors behind blocks until blown open a
   assert.equal(diag.mask[1 * 5 + 1], 0, 'Diagonal EMPTY room behind two touching blocks must stay inaccessible (0)');
 });
 
+test('computePlayerVisibilityAlpha with occludeWalls rectBox never sees through walls, blocks, or solid props', () => {
+  const grid = makeOpenGrid(11);
+  const ox = 2.5 * TILE_SIZE;
+  const oy = 5.5 * TILE_SIZE;
+
+  const baseBox = {
+    x: 2 * TILE_SIZE,
+    y: 5 * TILE_SIZE,
+    width: 4 * TILE_SIZE,
+    height: TILE_SIZE,
+    featherPx: 6,
+    occludeWalls: true,
+  };
+
+  // Clear corridor -> target at (4,5) is fully visible
+  assert.equal(
+    computePlayerVisibilityAlpha({
+      tiles: grid,
+      observers: [{ x: ox, y: oy, fullRadiusPx: 144, fadeRadiusPx: 144, rectBox: baseBox }],
+      rx: 4 * TILE_SIZE + 8,
+      ry: 5 * TILE_SIZE + 8,
+      rw: 32,
+      rh: 32,
+    }),
+    1
+  );
+
+  // Destructible block at (3,5) -> target behind it at (4,5) is completely hidden (0)
+  grid[5][3] = TileType.BLOCK;
+  assert.equal(
+    computePlayerVisibilityAlpha({
+      tiles: grid,
+      observers: [{ x: ox, y: oy, fullRadiusPx: 144, fadeRadiusPx: 144, rectBox: baseBox }],
+      rx: 4 * TILE_SIZE + 8,
+      ry: 5 * TILE_SIZE + 8,
+      rw: 32,
+      rh: 32,
+    }),
+    0
+  );
+
+  // Solid prop at (3,5) -> target behind it at (4,5) is completely hidden (0)
+  grid[5][3] = TileType.EMPTY;
+  assert.equal(
+    computePlayerVisibilityAlpha({
+      tiles: grid,
+      observers: [
+        {
+          x: ox,
+          y: oy,
+          fullRadiusPx: 144,
+          fadeRadiusPx: 144,
+          rectBox: { ...baseBox, solidPropKeys: new Set(['3,5']) },
+        },
+      ],
+      rx: 4 * TILE_SIZE + 8,
+      ry: 5 * TILE_SIZE + 8,
+      rw: 32,
+      rh: 32,
+    }),
+    0
+  );
+});
+
 
 

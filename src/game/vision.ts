@@ -17,6 +17,8 @@ export interface VisionRectBox {
   width: number;
   height: number;
   featherPx?: number;
+  occludeWalls?: boolean;
+  solidPropKeys?: ReadonlySet<string>;
 }
 
 export interface VisionObserver {
@@ -134,12 +136,19 @@ export function getBossVisionProfile(boss: Pick<BossEntity, 'aiState' | 'phase'>
   };
 }
 
-export function isOpaqueVisionTile(tiles: TileType[][], gx: number, gy: number): boolean {
+export function isOpaqueVisionTile(
+  tiles: readonly (readonly TileType[])[],
+  gx: number,
+  gy: number,
+  solidPropKeys?: ReadonlySet<string>
+): boolean {
   const height = tiles.length;
   const width = tiles[0]?.length ?? 0;
   if (gx < 0 || gy < 0 || gx >= width || gy >= height) return true;
   const tile = tiles[gy][gx];
-  return tile === TileType.WALL || tile === TileType.BLOCK;
+  if (tile === TileType.WALL || tile === TileType.BLOCK) return true;
+  if (solidPropKeys?.has(`${gx},${gy}`)) return true;
+  return false;
 }
 
 export interface VisionRayHit {
@@ -151,15 +160,16 @@ export interface VisionRayHit {
 
 /**
  * Exact 2D grid DDA raycast from (originX, originY) along `angle`.
- * Both solid walls (TileType.WALL) and destructible blocks (TileType.BLOCK) terminate sight.
+ * Both solid walls (TileType.WALL), destructible blocks (TileType.BLOCK), and optional solid props terminate sight.
  */
 export function castVisionRay(
-  tiles: TileType[][],
+  tiles: readonly (readonly TileType[])[],
   originX: number,
   originY: number,
   angle: number,
   maxDistPx: number,
-  wallPenetrationPx = 0
+  wallPenetrationPx = 0,
+  solidPropKeys?: ReadonlySet<string>
 ): VisionRayHit {
   if (maxDistPx <= 0 || tiles.length === 0 || (tiles[0]?.length ?? 0) === 0) {
     return { x: originX, y: originY, dist: 0, hitWall: false };
@@ -171,7 +181,7 @@ export function castVisionRay(
   let gx = Math.floor(originX / TILE_SIZE);
   let gy = Math.floor(originY / TILE_SIZE);
 
-  if (isOpaqueVisionTile(tiles, gx, gy)) {
+  if (isOpaqueVisionTile(tiles, gx, gy, solidPropKeys)) {
     return { x: originX, y: originY, dist: 0, hitWall: true };
   }
 
@@ -206,8 +216,8 @@ export function castVisionRay(
       if (t >= maxDistPx) break;
 
       const cornerBlocked =
-        isOpaqueVisionTile(tiles, gx + stepX, gy) &&
-        isOpaqueVisionTile(tiles, gx, gy + stepY);
+        isOpaqueVisionTile(tiles, gx + stepX, gy, solidPropKeys) &&
+        isOpaqueVisionTile(tiles, gx, gy + stepY, solidPropKeys);
       if (cornerBlocked) {
         const hitDist = Math.min(maxDistPx, t + wallPenetrationPx);
         return {
@@ -234,7 +244,7 @@ export function castVisionRay(
       tMaxY += tDeltaY;
     }
 
-    if (isOpaqueVisionTile(tiles, gx, gy)) {
+    if (isOpaqueVisionTile(tiles, gx, gy, solidPropKeys)) {
       const hitDist = Math.min(maxDistPx, t + wallPenetrationPx);
       return {
         x: originX + dx * hitDist,
@@ -254,19 +264,52 @@ export function castVisionRay(
 }
 
 export function hasLineOfSight(
-  tiles: TileType[][],
+  tiles: readonly (readonly TileType[])[],
   x1: number,
   y1: number,
   x2: number,
-  y2: number
+  y2: number,
+  solidPropKeys?: ReadonlySet<string>
 ): boolean {
   const dx = x2 - x1;
   const dy = y2 - y1;
   const dist = Math.hypot(dx, dy);
   if (dist <= 1) return true;
   const angle = Math.atan2(dy, dx);
-  const hit = castVisionRay(tiles, x1, y1, angle, Math.max(0, dist - 1), 0);
+  const hit = castVisionRay(tiles, x1, y1, angle, Math.max(0, dist - 1), 0, solidPropKeys);
   return !hit.hitWall;
+}
+
+export function isRectLineOfSightClear(
+  tiles: readonly (readonly TileType[])[],
+  originX: number,
+  originY: number,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number,
+  solidPropKeys?: ReadonlySet<string>
+): boolean {
+  const cx = rx + rw / 2;
+  const cy = ry + rh / 2;
+  const insetX = Math.min(5, rw * 0.22);
+  const insetY = Math.min(5, rh * 0.22);
+
+  const samplePoints: Array<[number, number]> = [
+    [cx, cy],
+    [rx + insetX, ry + insetY],
+    [rx + rw - insetX, ry + insetY],
+    [rx + insetX, ry + rh - insetY],
+    [rx + rw - insetX, ry + rh - insetY],
+  ];
+
+  for (let i = 0; i < samplePoints.length; i++) {
+    const [sx, sy] = samplePoints[i];
+    if (hasLineOfSight(tiles, originX, originY, sx, sy, solidPropKeys)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function isPointInVisionCone(
@@ -462,7 +505,7 @@ export function computePlayerVisibilityAlpha(params: {
 
   for (let i = 0; i < observers.length; i++) {
     const observer = observers[i];
-    const alpha = observer.rectBox
+    let alpha = observer.rectBox
       ? computeRectBoxSightAlpha(observer.rectBox, rx, ry, rw, rh)
       : computeCircularSightAlpha(
           tiles,
@@ -477,6 +520,11 @@ export function computePlayerVisibilityAlpha(params: {
           observer.facingAngle,
           observer.halfAngleRad
         );
+    if (alpha > 0 && observer.rectBox?.occludeWalls) {
+      if (!isRectLineOfSightClear(tiles, observer.x, observer.y, rx, ry, rw, rh, observer.rectBox.solidPropKeys)) {
+        alpha = 0;
+      }
+    }
     if (alpha > bestAlpha) bestAlpha = alpha;
     if (bestAlpha >= 1) return 1;
   }
@@ -514,8 +562,8 @@ export function computeEntityPriorityAlpha(params: {
     const dist = Math.hypot(cx - obs.x, cy - obs.y);
     if (dist < nearestDist) nearestDist = dist;
 
-    // Circular, directional, or tile-box sight alpha (not occluded by walls or blocks)
-    const sight = obs.rectBox
+    // Circular, directional, or tile-box sight alpha (wall-occluded when rectBox.occludeWalls is enabled)
+    let sight = obs.rectBox
       ? computeRectBoxSightAlpha(obs.rectBox, rx, ry, rw, rh)
       : computeCircularSightAlpha(
           tiles,
@@ -530,6 +578,11 @@ export function computeEntityPriorityAlpha(params: {
           obs.facingAngle,
           obs.halfAngleRad
         );
+    if (sight > 0 && obs.rectBox?.occludeWalls) {
+      if (!isRectLineOfSightClear(tiles, obs.x, obs.y, rx, ry, rw, rh, obs.rectBox.solidPropKeys)) {
+        sight = 0;
+      }
+    }
     if (sight > bestSight) bestSight = sight;
 
     // Soft proximity awareness outside the core visor radius (only when non-directional and non-rectBox)

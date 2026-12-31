@@ -254,7 +254,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     </div>
                     <div className="px-2 py-1 rounded-lg bg-[#0b101d] border border-[#243150] text-slate-300">
                       <div className="font-bold text-rose-300">Equipo vs Zombi</div>
-                      <div>Bombers se ven en arbustos; zombi ve 3c adelante.</div>
+                      <div>Bombers se ven en arbustos; zombi ve hasta 3c adelante.</div>
                     </div>
                     <div className="px-2 py-1 rounded-lg bg-[#0b101d] border border-[#243150] text-slate-300">
                       <div className="font-bold text-emerald-300">Mecha larga</div>

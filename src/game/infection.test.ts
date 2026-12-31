@@ -3,12 +3,16 @@ import assert from 'node:assert/strict';
 import {
   buildInfectionGreenArena,
   canPlaceBombInInfection,
+  computeInfectedVegForwardVisor,
   computeInfectionStandings,
   computeVegetationCoverage,
   createInfectionState,
+  estimateApproximateRustleTarget,
   findBfsNextStepForInfection,
   findBfsToBreakableBlock,
+  findInfectedVisibleTarget,
   findNearestRustleAlert,
+  findSafeFleeDirectionForInfection,
   getInfectedVegForwardTileBox,
   getInfectionSpawnPoints,
   INFECTION_CONTACT_RADIUS_TILES,
@@ -27,17 +31,20 @@ import {
   pickVegetationSpreadTiles,
   pushRustleAlert,
   resolveInfectionPhase,
+  selectInfectedExploreGoal,
+  selectReachableInfectionGoal,
+  shouldSurvivorHoldBushStealth,
   stepRustleAlerts,
 } from './infection';
 import { TILE_SIZE, TileType } from './types';
-import { createPropRuntimeStates } from './mapProps';
+import { createPropRuntimeStates, getStealthVegetationStateAt } from './mapProps';
 
-test('infected moves noticeably faster with a shorter visor and cannot place bombs', () => {
+test('infected and survivors share equal pace with shorter visor and no bomb placement for infected', () => {
   assert.ok(INFECTION_SURVIVOR_SPEED <= 2.0, `Expected slow survivor pace, got ${INFECTION_SURVIVOR_SPEED}`);
-  assert.ok(
-    INFECTION_INFECTED_SPEED > INFECTION_SURVIVOR_SPEED * 1.1 &&
-      INFECTION_INFECTED_SPEED <= INFECTION_SURVIVOR_SPEED * 1.25,
-    `Expected moderate infected speed advantage, got ${INFECTION_INFECTED_SPEED}`
+  assert.equal(
+    INFECTION_INFECTED_SPEED,
+    INFECTION_SURVIVOR_SPEED,
+    `Expected equal speed so infected cannot effortlessly outrun survivors, got ${INFECTION_INFECTED_SPEED} vs ${INFECTION_SURVIVOR_SPEED}`
   );
   assert.ok(INFECTION_BOMB_FUSE_MS >= 4200, `Expected long fuse >= 4200ms, got ${INFECTION_BOMB_FUSE_MS}`);
   assert.ok(INFECTION_MAP_WIDTH >= 27 && INFECTION_MAP_HEIGHT >= 21);
@@ -319,3 +326,464 @@ test('findBfsToBreakableBlock navigates toward safe block spots with verified es
   assert.equal(picked.x, 4);
   assert.equal(picked.y, 1);
 });
+
+test('infected vegetation visor scales reach progressively by vegetation count (3+ -> 3, 2 -> 2, 1 -> 1)', () => {
+  const tiles = Array.from({ length: 9 }, (_, gy) =>
+    Array.from({ length: 11 }, (__, gx) =>
+      gx === 0 || gy === 0 || gx === 10 || gy === 8 ? TileType.WALL : TileType.EMPTY
+    )
+  );
+  const cx = 2.5 * TILE_SIZE;
+  const cy = 4.5 * TILE_SIZE;
+
+  // 1 vegetation tile (isolated bush at (2,4)) -> reach drops to 1 tile ahead
+  const props1 = createPropRuntimeStates([{ gx: 2, gy: 4, kind: 'bush' }]);
+  const visor1 = computeInfectedVegForwardVisor({
+    originX: cx,
+    originY: cy,
+    dir: 'right',
+    tiles,
+    propStates: props1,
+    tileSize: TILE_SIZE,
+  });
+  assert.equal(visor1.vegTilesInFov, 1);
+  assert.equal(visor1.forwardTiles, 1);
+  assert.equal(
+    isPointInInfectedForwardCone({
+      originX: cx,
+      originY: cy,
+      dir: 'right',
+      targetX: 3.5 * TILE_SIZE,
+      targetY: cy,
+      maxDistPx: INFECTION_INFECTED_VEG_FORWARD_TILES * TILE_SIZE,
+      tiles,
+      propStates: props1,
+    }),
+    true
+  );
+  assert.equal(
+    isPointInInfectedForwardCone({
+      originX: cx,
+      originY: cy,
+      dir: 'right',
+      targetX: 4.5 * TILE_SIZE,
+      targetY: cy,
+      maxDistPx: INFECTION_INFECTED_VEG_FORWARD_TILES * TILE_SIZE,
+      tiles,
+      propStates: props1,
+    }),
+    false
+  );
+
+  // 2 vegetation tiles -> reach drops to 2 tiles ahead
+  const props2 = createPropRuntimeStates([
+    { gx: 2, gy: 4, kind: 'bush' },
+    { gx: 3, gy: 4, kind: 'fern_cluster' },
+  ]);
+  const visor2 = computeInfectedVegForwardVisor({
+    originX: cx,
+    originY: cy,
+    dir: 'right',
+    tiles,
+    propStates: props2,
+    tileSize: TILE_SIZE,
+  });
+  assert.equal(visor2.vegTilesInFov, 2);
+  assert.equal(visor2.forwardTiles, 2);
+  assert.equal(
+    isPointInInfectedForwardCone({
+      originX: cx,
+      originY: cy,
+      dir: 'right',
+      targetX: 4.5 * TILE_SIZE,
+      targetY: cy,
+      maxDistPx: INFECTION_INFECTED_VEG_FORWARD_TILES * TILE_SIZE,
+      tiles,
+      propStates: props2,
+    }),
+    true
+  );
+  assert.equal(
+    isPointInInfectedForwardCone({
+      originX: cx,
+      originY: cy,
+      dir: 'right',
+      targetX: 5.5 * TILE_SIZE,
+      targetY: cy,
+      maxDistPx: INFECTION_INFECTED_VEG_FORWARD_TILES * TILE_SIZE,
+      tiles,
+      propStates: props2,
+    }),
+    false
+  );
+
+  // 3 or more vegetation tiles -> keeps full 3-tile forward reach
+  const props3 = createPropRuntimeStates([
+    { gx: 2, gy: 4, kind: 'bush' },
+    { gx: 3, gy: 4, kind: 'bush' },
+    { gx: 4, gy: 4, kind: 'reeds' },
+    { gx: 5, gy: 4, kind: 'bush' },
+  ]);
+  const visor3 = computeInfectedVegForwardVisor({
+    originX: cx,
+    originY: cy,
+    dir: 'right',
+    tiles,
+    propStates: props3,
+    tileSize: TILE_SIZE,
+  });
+  assert.equal(visor3.vegTilesInFov, 4);
+  assert.equal(visor3.forwardTiles, 3);
+  assert.equal(
+    isPointInInfectedForwardCone({
+      originX: cx,
+      originY: cy,
+      dir: 'right',
+      targetX: 5.5 * TILE_SIZE,
+      targetY: cy,
+      maxDistPx: INFECTION_INFECTED_VEG_FORWARD_TILES * TILE_SIZE,
+      tiles,
+      propStates: props3,
+    }),
+    true
+  );
+});
+
+test('infected vegetation visor never penetrates walls, destructible blocks, or solid props', () => {
+  const tiles: TileType[][] = Array.from({ length: 9 }, (_, gy) =>
+    Array.from({ length: 11 }, (__, gx) =>
+      gx === 0 || gy === 0 || gx === 10 || gy === 8 ? TileType.WALL : TileType.EMPTY
+    )
+  );
+  const props = createPropRuntimeStates([
+    { gx: 2, gy: 4, kind: 'bush' },
+    { gx: 3, gy: 4, kind: 'bush' },
+    { gx: 4, gy: 4, kind: 'bush' },
+    { gx: 5, gy: 4, kind: 'bush' },
+  ]);
+  const cx = 2.5 * TILE_SIZE;
+  const cy = 4.5 * TILE_SIZE;
+
+  // Wall at (4,4) stops forward strip at step 1 (gx=3)
+  tiles[4][4] = TileType.WALL;
+  const wallVisor = computeInfectedVegForwardVisor({
+    originX: cx,
+    originY: cy,
+    dir: 'right',
+    tiles,
+    propStates: props,
+    tileSize: TILE_SIZE,
+  });
+  assert.equal(wallVisor.blockedByObstacle, true);
+  assert.equal(wallVisor.forwardTiles, 1);
+  assert.equal(
+    isPointInInfectedForwardCone({
+      originX: cx,
+      originY: cy,
+      dir: 'right',
+      targetX: 3.5 * TILE_SIZE,
+      targetY: cy,
+      maxDistPx: INFECTION_INFECTED_VEG_FORWARD_TILES * TILE_SIZE,
+      tiles,
+      propStates: props,
+    }),
+    true
+  );
+  assert.equal(
+    isPointInInfectedForwardCone({
+      originX: cx,
+      originY: cy,
+      dir: 'right',
+      targetX: 5.5 * TILE_SIZE,
+      targetY: cy,
+      maxDistPx: INFECTION_INFECTED_VEG_FORWARD_TILES * TILE_SIZE,
+      tiles,
+      propStates: props,
+    }),
+    false
+  );
+
+  // Destructible block immediately in front at (3,4) clamps reach to 0 tiles ahead (own tile only)
+  tiles[4][4] = TileType.EMPTY;
+  tiles[4][3] = TileType.BLOCK;
+  const adjacentBlockVisor = computeInfectedVegForwardVisor({
+    originX: cx,
+    originY: cy,
+    dir: 'right',
+    tiles,
+    propStates: props,
+    tileSize: TILE_SIZE,
+  });
+  assert.equal(adjacentBlockVisor.forwardTiles, 0);
+  assert.equal(
+    isPointInInfectedForwardCone({
+      originX: cx,
+      originY: cy,
+      dir: 'right',
+      targetX: 4.5 * TILE_SIZE,
+      targetY: cy,
+      maxDistPx: INFECTION_INFECTED_VEG_FORWARD_TILES * TILE_SIZE,
+      tiles,
+      propStates: props,
+    }),
+    false
+  );
+
+  // Solid prop at (3,4) also stops sight
+  tiles[4][3] = TileType.EMPTY;
+  const solidPropKeys = new Set<string>(['3,4']);
+  const solidPropVisor = computeInfectedVegForwardVisor({
+    originX: cx,
+    originY: cy,
+    dir: 'right',
+    tiles,
+    propStates: props,
+    solidPropKeys,
+    tileSize: TILE_SIZE,
+  });
+  assert.equal(solidPropVisor.forwardTiles, 0);
+  assert.equal(
+    isPointInInfectedForwardCone({
+      originX: cx,
+      originY: cy,
+      dir: 'right',
+      targetX: 4.5 * TILE_SIZE,
+      targetY: cy,
+      maxDistPx: INFECTION_INFECTED_VEG_FORWARD_TILES * TILE_SIZE,
+      tiles,
+      propStates: props,
+      solidPropKeys,
+    }),
+    false
+  );
+});
+
+test('selectInfectedExploreGoal leads infected out of vegetation into distinct reachable sectors', () => {
+  const arena = buildInfectionGreenArena('explore-seed', 15, 13);
+  const props = createPropRuntimeStates(arena.initialProps);
+  const firstVeg = arena.initialProps[0];
+  assert.ok(firstVeg, 'Expected at least one initial vegetation prop');
+
+  const plan = selectInfectedExploreGoal({
+    tiles: arena.tiles,
+    startGx: firstVeg.gx,
+    startGy: firstVeg.gy,
+    propStates: props,
+    rng: () => 0.25,
+  });
+  assert.ok(plan.nextDir !== null, 'Infected inside vegetation should pick a valid move out');
+  assert.equal(arena.tiles[plan.goalGy]?.[plan.goalGx], TileType.EMPTY);
+  assert.equal(
+    getStealthVegetationStateAt(props, plan.goalGx, plan.goalGy),
+    null,
+    'Explore goal should prefer open non-vegetation tiles rather than camping in bushes'
+  );
+});
+
+test('findBfsToBreakableBlock never emits escapeDir as nextDir when adjacent (prevents left-right cooldown oscillation)', () => {
+  const tiles: TileType[][] = Array.from({ length: 7 }, (_, gy) =>
+    Array.from({ length: 7 }, (_, gx) =>
+      gx === 0 || gy === 0 || gx === 6 || gy === 6 ? TileType.WALL : TileType.EMPTY
+    )
+  );
+  tiles[1][4] = TileType.BLOCK;
+  const plan = findBfsToBreakableBlock({
+    tiles,
+    startGx: 3,
+    startGy: 1,
+    bombRange: 2,
+  });
+  assert.equal(plan.adjacentNow, true);
+  assert.ok(plan.escapeDir !== null);
+  assert.equal(plan.nextDir, null);
+});
+
+test('findBfsNextStepForInfection returns null instead of bouncing in a corner when goal is walled off', () => {
+  const tiles: TileType[][] = Array.from({ length: 7 }, (_, gy) =>
+    Array.from({ length: 7 }, (_, gx) =>
+      gx === 0 || gy === 0 || gx === 6 || gy === 6 ? TileType.WALL : TileType.EMPTY
+    )
+  );
+  // Pocket at (1,1), (2,1) walled off at (3,1) and (1,2),(2,2)
+  tiles[1][3] = TileType.BLOCK;
+  tiles[2][1] = TileType.BLOCK;
+  tiles[2][2] = TileType.BLOCK;
+
+  // Standing at (2,1) — already the closest reachable tile to (5,5) — must NOT bounce back to (1,1)
+  const dirFromCorner = findBfsNextStepForInfection({
+    tiles,
+    startGx: 2,
+    startGy: 1,
+    goalGx: 5,
+    goalGy: 5,
+  });
+  assert.equal(dirFromCorner, null);
+});
+
+test('selectReachableInfectionGoal only picks reachable tiles inside connected pocket', () => {
+  const tiles: TileType[][] = Array.from({ length: 7 }, (_, gy) =>
+    Array.from({ length: 7 }, (_, gx) =>
+      gx === 0 || gy === 0 || gx === 6 || gy === 6 ? TileType.WALL : TileType.EMPTY
+    )
+  );
+  tiles[1][4] = TileType.BLOCK;
+  tiles[2][1] = TileType.BLOCK;
+  tiles[2][2] = TileType.BLOCK;
+  tiles[2][3] = TileType.BLOCK;
+
+  const picked = selectReachableInfectionGoal({
+    tiles,
+    startGx: 1,
+    startGy: 1,
+    rng: () => 0.4,
+  });
+  assert.equal(picked.reachableCount, 2);
+  assert.equal(picked.goalGy, 1);
+  assert.ok(picked.goalGx >= 2 && picked.goalGx <= 3);
+});
+
+test('findInfectedVisibleTarget enforces solid wall occlusion both inside and outside vegetation', () => {
+  const tiles: TileType[][] = Array.from({ length: 9 }, (_, gy) =>
+    Array.from({ length: 9 }, (_, gx) =>
+      gx === 0 || gy === 0 || gx === 8 || gy === 8 ? TileType.WALL : TileType.EMPTY
+    )
+  );
+  // Wall/block between observer at (2,4) and survivor at (4,4)
+  tiles[4][3] = TileType.WALL;
+  const props = createPropRuntimeStates([
+    { gx: 2, gy: 4, kind: 'bush', variant: 0 },
+    { gx: 4, gy: 4, kind: 'bush', variant: 0 },
+  ]);
+
+  const observer = {
+    x: 2 * TILE_SIZE + 8,
+    y: 4 * TILE_SIZE + 8,
+    width: 32,
+    height: 32,
+    dir: 'right' as const,
+  };
+  const hiddenBehindWall = {
+    x: 4 * TILE_SIZE + 8,
+    y: 4 * TILE_SIZE + 8,
+    width: 32,
+    height: 32,
+    isInfected: false,
+    isDead: false,
+    isMoving: true,
+  };
+  const motionlessInBush = {
+    x: 4 * TILE_SIZE + 8,
+    y: 4 * TILE_SIZE + 8,
+    width: 32,
+    height: 32,
+    isInfected: false,
+    isDead: false,
+    isMoving: false,
+  };
+
+  assert.equal(
+    findInfectedVisibleTarget({
+      observer,
+      candidates: [hiddenBehindWall],
+      inBush: false,
+      tiles,
+      propStates: props,
+      tileSize: TILE_SIZE,
+    }),
+    null
+  );
+  assert.equal(
+    findInfectedVisibleTarget({
+      observer,
+      candidates: [hiddenBehindWall],
+      inBush: true,
+      tiles,
+      propStates: props,
+      tileSize: TILE_SIZE,
+    }),
+    null
+  );
+
+  // Clear wall: outside bush, motionless survivor in bush at 2 tiles remains invisible
+  tiles[4][3] = TileType.EMPTY;
+  assert.equal(
+    findInfectedVisibleTarget({
+      observer,
+      candidates: [motionlessInBush],
+      inBush: false,
+      tiles,
+      propStates: props,
+      tileSize: TILE_SIZE,
+    }),
+    null
+  );
+});
+
+test('estimateApproximateRustleTarget picks a nearby approximate search tile rather than exact survivor tile', () => {
+  const tiles: TileType[][] = Array.from({ length: 11 }, (_, gy) =>
+    Array.from({ length: 11 }, (_, gx) =>
+      gx === 0 || gy === 0 || gx === 10 || gy === 10 ? TileType.WALL : TileType.EMPTY
+    )
+  );
+  const props = createPropRuntimeStates([
+    { gx: 5, gy: 5, kind: 'bush', variant: 0 },
+    { gx: 6, gy: 5, kind: 'bush', variant: 1 },
+    { gx: 5, gy: 6, kind: 'fern_cluster', variant: 0 },
+  ]);
+  const state = createInfectionState(8);
+  const alert = pushRustleAlert(state, 5, 5, 'p2')!;
+
+  const approx = estimateApproximateRustleTarget({
+    alerts: state.rustleAlerts,
+    tiles,
+    fromGx: 2,
+    fromGy: 5,
+    maxDistTiles: 6,
+    propStates: props,
+    rng: () => 0.3,
+  });
+  assert.ok(approx !== null);
+  assert.equal(approx.sourceAlertId, alert.id);
+  const offsetDist = Math.abs(approx.gx - alert.gx) + Math.abs(approx.gy - alert.gy);
+  assert.ok(offsetDist >= 1 && offsetDist <= 2, `Expected 1-2 tile approximate zone, got offset ${offsetDist}`);
+});
+
+test('survivor bush stealth holds still unless exposed and BFS flee avoids dead-end corners', () => {
+  assert.equal(
+    shouldSurvivorHoldBushStealth({
+      inBush: true,
+      threatDistTiles: 2.8,
+      threatHasDirectViewOnMe: false,
+      isAware: true,
+    }),
+    true
+  );
+  assert.equal(
+    shouldSurvivorHoldBushStealth({
+      inBush: true,
+      threatDistTiles: 1.9,
+      threatHasDirectViewOnMe: true,
+      isAware: true,
+    }),
+    false
+  );
+
+  // Dead-end right at (2,1), open corridor going down at (1,2)->(1,3)->(2,3)->(3,3)
+  const tiles: TileType[][] = Array.from({ length: 7 }, (_, gy) =>
+    Array.from({ length: 7 }, (_, gx) =>
+      gx === 0 || gy === 0 || gx === 6 || gy === 6 ? TileType.WALL : TileType.EMPTY
+    )
+  );
+  tiles[1][3] = TileType.WALL;
+  tiles[2][2] = TileType.WALL;
+  tiles[2][3] = TileType.WALL;
+  const fleeDir = findSafeFleeDirectionForInfection({
+    tiles,
+    startGx: 1,
+    startGy: 1,
+    threatGx: 1,
+    threatGy: 0,
+  });
+  assert.equal(fleeDir, 'down');
+});
+

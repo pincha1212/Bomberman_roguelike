@@ -1091,7 +1091,9 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
               )}
               {hud.infection.localIsInfected && (
                 <span className="text-slate-400">
-                  {hud.infection.localInBush ? '· VISOR 3c ADELANTE' : '· VISOR CORTO'}
+                  {hud.infection.localInBush
+                    ? `· VISOR ${Math.round(hud.visionRangeTiles)}c ADELANTE`
+                    : '· VISOR CORTO'}
                 </span>
               )}
             </span>

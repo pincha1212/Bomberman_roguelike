@@ -26,8 +26,7 @@ import {
   type StealthObserverPoint,
 } from '../game/stealthVisibility';
 import {
-  getInfectedVegForwardTileBox,
-  INFECTION_BUSH_BUMP_REVEAL_TILES,
+  computeInfectedVegForwardVisor,
   INFECTION_INFECTED_FORWARD_HALF_ANGLE_RAD,
   INFECTION_INFECTED_VEG_FORWARD_TILES,
   INFECTION_INFECTED_VISION_RANGE_TILES,
@@ -1881,6 +1880,7 @@ export class CanvasGameRenderer {
     const fogEventMult = battleRoyale?.denseFogActive ? 0.62 : 1;
     const localFogTrapMult = (primaryViewPlayer.fogDebuffMs ?? 0) > 0 ? 0.62 : 1;
     const fogMult = Math.min(fogEventMult, localFogTrapMult);
+    const solidPropKeys = getSolidPropBlockedKeys(propRuntimeStates);
     const primaryGridX = Math.floor(px / TILE_SIZE);
     const primaryGridY = Math.floor(py / TILE_SIZE);
     const primaryInfectedInVeg = Boolean(
@@ -1890,21 +1890,34 @@ export class CanvasGameRenderer {
         propRuntimeStates &&
         getStealthVegetationStateAt(propRuntimeStates, primaryGridX, primaryGridY)
     );
+    const primaryInfectedVisor = primaryInfectedInVeg
+      ? computeInfectedVegForwardVisor({
+          originX: px,
+          originY: py,
+          dir: primaryViewPlayer.dir,
+          tiles: floorTilesFor(playerFloorLevel),
+          propStates: propRuntimeStates,
+          solidPropKeys,
+          tileSize: TILE_SIZE,
+        })
+      : null;
+    const primaryVegForwardTiles =
+      primaryInfectedVisor?.forwardTiles ?? INFECTION_INFECTED_VEG_FORWARD_TILES;
     const infectionPrimaryRangePx = primaryViewPlayer.isInfected
       ? (primaryInfectedInVeg
-          ? INFECTION_INFECTED_VEG_FORWARD_TILES * 0.78
+          ? primaryVegForwardTiles * 0.78
           : INFECTION_INFECTED_VISION_RANGE_TILES * 0.82) * TILE_SIZE
       : INFECTION_SURVIVOR_VISION_RANGE_TILES * TILE_SIZE * 0.86;
     const infectionPrimarySoftPx = primaryViewPlayer.isInfected
       ? (primaryInfectedInVeg
-          ? INFECTION_INFECTED_VEG_FORWARD_TILES * TILE_SIZE
+          ? Math.max(TILE_SIZE * 0.9, primaryVegForwardTiles * TILE_SIZE)
           : INFECTION_INFECTED_VISION_SOFT_PX)
       : INFECTION_SURVIVOR_VISION_SOFT_PX;
     const playerVis = gameMode === 'infection'
       ? {
           ...basePlayerVis,
           rangeTiles: primaryViewPlayer.isInfected
-            ? (primaryInfectedInVeg ? INFECTION_INFECTED_VEG_FORWARD_TILES : INFECTION_INFECTED_VISION_RANGE_TILES)
+            ? (primaryInfectedInVeg ? primaryVegForwardTiles : INFECTION_INFECTED_VISION_RANGE_TILES)
             : INFECTION_SURVIVOR_VISION_RANGE_TILES,
           rangePx: infectionPrimaryRangePx,
           softCircleRadiusPx: infectionPrimarySoftPx,
@@ -1944,6 +1957,22 @@ export class CanvasGameRenderer {
           getStealthVegetationStateAt(propRuntimeStates, ogx, ogy)
       );
       const pInfVegCone = Boolean(gameMode === 'infection' && p.isInfected && obsInVeg);
+      const obsX = p.x + p.width / 2 + floorOffsetXFor((p.floorLevel ?? 0) as 0 | 1);
+      const obsY = p.y + p.height / 2 + (
+        (p.floorLevel ?? 0) === 1 ? floorOffsetYFor(1) : -(p.accessVisualOffsetPx ?? 0)
+      );
+      const obsVisor = pInfVegCone
+        ? computeInfectedVegForwardVisor({
+            originX: obsX,
+            originY: obsY,
+            dir: p.dir,
+            tiles: floorTilesFor((p.floorLevel ?? 0) as 0 | 1),
+            propStates: propRuntimeStates,
+            solidPropKeys,
+            tileSize: TILE_SIZE,
+          })
+        : null;
+      const obsVegForwardTiles = obsVisor?.forwardTiles ?? INFECTION_INFECTED_VEG_FORWARD_TILES;
 
       const pPet = getPetEffectiveBonuses(p.pet);
       const pBuffBonus = (p.tempBuffs ?? []).some((b) => b.id === 'full_visor' && b.remainingMs > 0) ? 2.6 : 0;
@@ -1953,11 +1982,13 @@ export class CanvasGameRenderer {
             ...pVisRaw,
             rangePx: p.isInfected
               ? (pInfVegCone
-                  ? INFECTION_INFECTED_VEG_FORWARD_TILES * 0.78
+                  ? obsVegForwardTiles * 0.78
                   : INFECTION_INFECTED_VISION_RANGE_TILES * 0.82) * TILE_SIZE
               : INFECTION_SURVIVOR_VISION_RANGE_TILES * TILE_SIZE * 0.86,
             softCircleRadiusPx: p.isInfected
-              ? (pInfVegCone ? INFECTION_INFECTED_VEG_FORWARD_TILES * TILE_SIZE : INFECTION_INFECTED_VISION_SOFT_PX)
+              ? (pInfVegCone
+                  ? Math.max(TILE_SIZE * 0.9, obsVegForwardTiles * TILE_SIZE)
+                  : INFECTION_INFECTED_VISION_SOFT_PX)
               : INFECTION_SURVIVOR_VISION_SOFT_PX,
           }
         : battleRoyale?.denseFogActive
@@ -1968,13 +1999,7 @@ export class CanvasGameRenderer {
             }
           : pVisRaw;
       const softR = isPrimary ? this.smoothedVisorRadius : pVis.softCircleRadiusPx;
-      const obsX = p.x + p.width / 2 + floorOffsetXFor((p.floorLevel ?? 0) as 0 | 1);
-      const obsY = p.y + p.height / 2 + (
-        (p.floorLevel ?? 0) === 1 ? floorOffsetYFor(1) : -(p.accessVisualOffsetPx ?? 0)
-      );
-      const obsForwardBox = pInfVegCone
-        ? getInfectedVegForwardTileBox(obsX, obsY, p.dir, TILE_SIZE, INFECTION_INFECTED_VEG_FORWARD_TILES)
-        : null;
+      const obsForwardBox = obsVisor?.box ?? null;
       observers.push({
         x: obsX,
         y: obsY,
@@ -1987,7 +2012,9 @@ export class CanvasGameRenderer {
                 y: obsForwardBox.y,
                 width: obsForwardBox.width,
                 height: obsForwardBox.height,
-                featherPx: 10,
+                featherPx: 6,
+                occludeWalls: true,
+                solidPropKeys,
               },
             }
           : {}),
@@ -1998,9 +2025,7 @@ export class CanvasGameRenderer {
       }
     }
     if (observers.length === 0) {
-      const fallbackForwardBox = primaryInfectedInVeg
-        ? getInfectedVegForwardTileBox(px, py, primaryViewPlayer.dir, TILE_SIZE, INFECTION_INFECTED_VEG_FORWARD_TILES)
-        : null;
+      const fallbackForwardBox = primaryInfectedVisor?.box ?? null;
       observers.push({
         x: px,
         y: py,
@@ -2016,7 +2041,9 @@ export class CanvasGameRenderer {
                 y: fallbackForwardBox.y,
                 width: fallbackForwardBox.width,
                 height: fallbackForwardBox.height,
-                featherPx: 10,
+                featherPx: 6,
+                occludeWalls: true,
+                solidPropKeys,
               },
             }
           : {}),
@@ -2510,8 +2537,6 @@ export class CanvasGameRenderer {
         visibleBombsForDraw.push({ bomb, alpha, floorLevel: bombFloor });
       }
     }
-
-    const solidPropKeys = getSolidPropBlockedKeys(propRuntimeStates);
 
     // 5a. Floor danger telegraphs sit beneath bombs and entities (only shown for ally bombs, not enemy bombs)
     for (const entry of visibleBombsForDraw) {
@@ -3617,12 +3642,15 @@ export class CanvasGameRenderer {
               targetX: targetWx,
               targetY: targetWy,
               maxDistPx: INFECTION_INFECTED_VEG_FORWARD_TILES * TILE_SIZE,
+              tiles: floorTilesFor(bomberFloor),
+              propStates: propRuntimeStates,
+              solidPropKeys,
             });
-            const bumpedClose =
-              Math.hypot(targetWx - px, targetWy - py) <= INFECTION_BUSH_BUMP_REVEAL_TILES * TILE_SIZE;
-            if (inForwardCone && (stealthCover.rustleTimerMs > 0 || bumpedClose)) {
-              stealthSubject = 'ally_stealth';
-              useStrictStealth = false;
+            if (inForwardCone) {
+              if (pAlpha > 0.02) {
+                stealthOverlayDraws.push(() => renderPlayerVisuals(pAlpha));
+              }
+              continue;
             }
           }
 
@@ -3862,6 +3890,9 @@ export class CanvasGameRenderer {
             targetX: ax,
             targetY: ay,
             maxDistPx: INFECTION_INFECTED_VEG_FORWARD_TILES * TILE_SIZE,
+            tiles,
+            propStates: propRuntimeStates,
+            solidPropKeys,
           })
         ) {
           continue;

@@ -6,18 +6,21 @@ import {
   TileType,
 } from './types';
 import {
+  getStealthVegetationStateAt,
+  isSolidPropKind,
   isStealthVegetationKind,
   type MapProp,
   type MapPropKind,
   type PropRuntimeState,
 } from './mapProps';
+import { hasLineOfSight } from './vision';
 
 export const INFECTION_TOTAL_PLAYERS = 8;
 export const INFECTION_MAP_WIDTH = 29;
 export const INFECTION_MAP_HEIGHT = 23;
 
 export const INFECTION_SURVIVOR_SPEED = 1.75;
-export const INFECTION_INFECTED_SPEED_MULT = 1.16;
+export const INFECTION_INFECTED_SPEED_MULT = 1.0;
 export const INFECTION_INFECTED_SPEED = +(
   INFECTION_SURVIVOR_SPEED * INFECTION_INFECTED_SPEED_MULT
 ).toFixed(2);
@@ -108,9 +111,11 @@ export interface InfectionMatchState {
   nextAlertId: number;
   botInvestigateTargets: Map<
     string,
-    { gx: number; gy: number; remainingMs: number }
+    { gx: number; gy: number; remainingMs: number; sourceAlertId?: number; kind?: 'sight' | 'rustle' }
   >;
   botBushHoldTimers: Map<string, number>;
+  botChasedPlayerIds: Map<string, string>;
+  botChasedEnteredMs: Map<string, number>;
   botMoveState: Map<string, InfectionBotMoveMemory>;
   completeDelayMs: number;
 }
@@ -139,6 +144,8 @@ export function createInfectionState(
     nextAlertId: 1,
     botInvestigateTargets: new Map(),
     botBushHoldTimers: new Map(),
+    botChasedPlayerIds: new Map(),
+    botChasedEnteredMs: new Map(),
     botMoveState: new Map(),
     completeDelayMs: 0,
   };
@@ -668,6 +675,13 @@ export function stepDirTowardTile(
   return dy >= 0 ? 'down' : 'up';
 }
 
+const OPPOSITE_INFECTION_DIR: Record<Direction, Direction> = {
+  right: 'left',
+  left: 'right',
+  down: 'up',
+  up: 'down',
+};
+
 export function findBfsNextStepForInfection(params: {
   tiles: readonly (readonly TileType[])[];
   startGx: number;
@@ -676,6 +690,9 @@ export function findBfsNextStepForInfection(params: {
   goalGy: number;
   blockedKeys?: ReadonlySet<string>;
   maxNodes?: number;
+  currentDirection?: Direction | null;
+  recentTiles?: readonly string[];
+  softPenaltyKeys?: ReadonlySet<string>;
 }): Direction | null {
   const {
     tiles,
@@ -684,19 +701,21 @@ export function findBfsNextStepForInfection(params: {
     goalGx,
     goalGy,
     blockedKeys,
-    maxNodes = 420,
+    maxNodes = 480,
+    currentDirection = null,
+    recentTiles = [],
+    softPenaltyKeys,
   } = params;
   if (startGx === goalGx && startGy === goalGy) return null;
   const h = tiles.length;
   const w = tiles[0]?.length ?? 0;
   if (h === 0 || w === 0) return null;
 
-  const visited = new Uint8Array(w * h);
-  const startIdx = startGy * w + startGx;
-  const goalIdx = goalGy * w + goalGx;
-  visited[startIdx] = 1;
+  const recentCounts = new Map<string, number>();
+  for (const key of recentTiles) {
+    recentCounts.set(key, (recentCounts.get(key) ?? 0) + 1);
+  }
 
-  const queue: Array<{ gx: number; gy: number; firstDir: Direction }> = [];
   const dirs: ReadonlyArray<{ dx: number; dy: number; dir: Direction }> = [
     { dx: 1, dy: 0, dir: 'right' },
     { dx: -1, dy: 0, dir: 'left' },
@@ -704,41 +723,77 @@ export function findBfsNextStepForInfection(params: {
     { dx: 0, dy: -1, dir: 'up' },
   ];
 
+  const startDist = Math.abs(startGx - goalGx) + Math.abs(startGy - goalGy);
+  const goalIdx = goalGy * w + goalGx;
+  const bestCost = new Float64Array(w * h);
+  bestCost.fill(Infinity);
+  const startIdx = startGy * w + startGx;
+  bestCost[startIdx] = 0;
+
+  const queue: Array<{ gx: number; gy: number; firstDir: Direction; cost: number }> = [];
+  let bestApproach: { gx: number; gy: number; firstDir: Direction; dist: number; cost: number } | null = null;
+
   for (const d of dirs) {
     const nx = startGx + d.dx;
     const ny = startGy + d.dy;
     if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
     if (tiles[ny]?.[nx] !== TileType.EMPTY) continue;
-    if (blockedKeys?.has(`${nx},${ny}`)) continue;
+    const key = `${nx},${ny}`;
+    if (blockedKeys?.has(key)) continue;
     const idx = ny * w + nx;
-    if (idx === goalIdx) return d.dir;
-    visited[idx] = 1;
-    queue.push({ gx: nx, gy: ny, firstDir: d.dir });
+    const reversePenalty = currentDirection && d.dir === OPPOSITE_INFECTION_DIR[currentDirection] ? 0.65 : 0;
+    const momentumBonus = currentDirection && d.dir === currentDirection ? -0.12 : 0;
+    const recentPenalty = (recentCounts.get(key) ?? 0) * 2.4;
+    const softPenalty = softPenaltyKeys?.has(key) ? 2.2 : 0;
+    const stepCost = Math.max(0.2, 1 + reversePenalty + momentumBonus + recentPenalty + softPenalty);
+    bestCost[idx] = stepCost;
+    queue.push({ gx: nx, gy: ny, firstDir: d.dir, cost: stepCost });
   }
 
-  let head = 0;
-  let bestNode: { gx: number; gy: number; firstDir: Direction; dist: number } | null = null;
-  while (head < queue.length && head < maxNodes) {
-    const cur = queue[head++];
-    const dist = Math.abs(cur.gx - goalGx) + Math.abs(cur.gy - goalGy);
-    if (!bestNode || dist < bestNode.dist) {
-      bestNode = { ...cur, dist };
+  let processed = 0;
+  while (queue.length > 0 && processed < maxNodes) {
+    let minIdx = 0;
+    for (let i = 1; i < queue.length; i++) {
+      if (queue[i].cost < queue[minIdx].cost) minIdx = i;
     }
+    const cur = queue[minIdx];
+    queue[minIdx] = queue[queue.length - 1];
+    queue.pop();
+    const curIdx = cur.gy * w + cur.gx;
+    if (cur.cost > bestCost[curIdx]) continue;
+    processed += 1;
+
+    if (curIdx === goalIdx) {
+      return cur.firstDir;
+    }
+
+    const dist = Math.abs(cur.gx - goalGx) + Math.abs(cur.gy - goalGy);
+    if (
+      dist < startDist &&
+      (!bestApproach || dist < bestApproach.dist || (dist === bestApproach.dist && cur.cost < bestApproach.cost))
+    ) {
+      bestApproach = { ...cur, dist };
+    }
+
     for (const d of dirs) {
       const nx = cur.gx + d.dx;
       const ny = cur.gy + d.dy;
       if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
       if (tiles[ny]?.[nx] !== TileType.EMPTY) continue;
-      if (blockedKeys?.has(`${nx},${ny}`)) continue;
+      const key = `${nx},${ny}`;
+      if (blockedKeys?.has(key)) continue;
       const idx = ny * w + nx;
-      if (visited[idx]) continue;
-      if (idx === goalIdx) return cur.firstDir;
-      visited[idx] = 1;
-      queue.push({ gx: nx, gy: ny, firstDir: cur.firstDir });
+      const recentPenalty = (recentCounts.get(key) ?? 0) * 1.6;
+      const softPenalty = softPenaltyKeys?.has(key) ? 2.2 : 0;
+      const nextCost = cur.cost + 1 + recentPenalty + softPenalty;
+      if (nextCost < bestCost[idx]) {
+        bestCost[idx] = nextCost;
+        queue.push({ gx: nx, gy: ny, firstDir: cur.firstDir, cost: nextCost });
+      }
     }
   }
 
-  return bestNode ? bestNode.firstDir : null;
+  return bestApproach ? bestApproach.firstDir : null;
 }
 
 export interface InfectedForwardTileBox {
@@ -752,9 +807,38 @@ export interface InfectedForwardTileBox {
   maxGy: number;
 }
 
+export interface InfectedVegForwardVisor {
+  box: InfectedForwardTileBox;
+  forwardTiles: number;
+  vegTilesInFov: number;
+  blockedByObstacle: boolean;
+}
+
+function isInfectedVisionObstacleTile(
+  tiles: readonly (readonly TileType[])[] | undefined,
+  gx: number,
+  gy: number,
+  propStates?: ReadonlyMap<string, PropRuntimeState> | null,
+  solidPropKeys?: ReadonlySet<string> | null
+): boolean {
+  if (tiles && tiles.length > 0) {
+    const h = tiles.length;
+    const w = tiles[0]?.length ?? 0;
+    if (gx < 0 || gy < 0 || gx >= w || gy >= h) return true;
+    const t = tiles[gy]?.[gx];
+    if (t === TileType.WALL || t === TileType.BLOCK) return true;
+  }
+  if (solidPropKeys?.has(`${gx},${gy}`)) return true;
+  if (propStates) {
+    const st = propStates.get(`${gx},${gy}`);
+    if (st && st.damageState !== 'destroyed' && isSolidPropKind(st.kind)) return true;
+  }
+  return false;
+}
+
 /**
  * Tile-aligned forward visor strip when an Infected observer is inside vegetation:
- * reveals the observer's full current tile plus `forwardTiles` (3) complete tiles ahead
+ * reveals the observer's full current tile plus `forwardTiles` complete tiles ahead
  * at exact tile height/width — no cone or cramped self-circle.
  */
 export function getInfectedVegForwardTileBox(
@@ -766,7 +850,7 @@ export function getInfectedVegForwardTileBox(
 ): InfectedForwardTileBox {
   const gx = Math.floor(originX / tileSize);
   const gy = Math.floor(originY / tileSize);
-  const forwardCount = Math.max(1, Math.round(forwardTiles));
+  const forwardCount = Math.max(0, Math.round(forwardTiles));
   let minGx = gx;
   let maxGx = gx;
   let minGy = gy;
@@ -793,8 +877,84 @@ export function getInfectedVegForwardTileBox(
 }
 
 /**
- * Checks whether a target point falls within the Infected's tile-aligned forward strip
- * inside vegetation (own tile + 3 complete tiles ahead; never behind or sideways).
+ * Computes the Infected's unobstructed, progressive forward visor strip inside vegetation:
+ * - Stops immediately before solid walls, destructible blocks, and solid props (never penetrates them).
+ * - Scales forward reach progressively by vegetation tile count in the unobstructed FOV:
+ *   - 3+ vegetation tiles -> 3 tiles ahead
+ *   - 2 vegetation tiles  -> 2 tiles ahead
+ *   - 1 vegetation tile   -> 1 tile ahead
+ */
+export function computeInfectedVegForwardVisor(params: {
+  originX: number;
+  originY: number;
+  dir: Direction;
+  tiles?: readonly (readonly TileType[])[];
+  propStates?: ReadonlyMap<string, PropRuntimeState> | null;
+  solidPropKeys?: ReadonlySet<string> | null;
+  tileSize?: number;
+  maxForwardTiles?: number;
+}): InfectedVegForwardVisor {
+  const {
+    originX,
+    originY,
+    dir,
+    tiles,
+    propStates,
+    solidPropKeys,
+    tileSize = 48,
+    maxForwardTiles = INFECTION_INFECTED_VEG_FORWARD_TILES,
+  } = params;
+  const maxForward = Math.max(0, Math.round(maxForwardTiles));
+  const gx = Math.floor(originX / tileSize);
+  const gy = Math.floor(originY / tileSize);
+  const dx = dir === 'right' ? 1 : dir === 'left' ? -1 : 0;
+  const dy = dir === 'down' ? 1 : dir === 'up' ? -1 : 0;
+
+  let unobstructedAhead = 0;
+  let blockedByObstacle = false;
+  for (let step = 1; step <= maxForward; step++) {
+    const tx = gx + dx * step;
+    const ty = gy + dy * step;
+    if (isInfectedVisionObstacleTile(tiles, tx, ty, propStates, solidPropKeys)) {
+      blockedByObstacle = true;
+      break;
+    }
+    unobstructedAhead = step;
+  }
+
+  let vegTilesInFov = 0;
+  if (propStates) {
+    for (let step = 0; step <= unobstructedAhead; step++) {
+      const tx = gx + dx * step;
+      const ty = gy + dy * step;
+      if (getStealthVegetationStateAt(propStates, tx, ty)) {
+        vegTilesInFov += 1;
+      }
+    }
+  } else {
+    vegTilesInFov = unobstructedAhead + 1;
+  }
+
+  const progressiveReach =
+    !propStates || vegTilesInFov >= 3
+      ? maxForward
+      : vegTilesInFov === 2
+        ? Math.min(2, maxForward)
+        : Math.min(1, maxForward);
+  const forwardTiles = Math.min(progressiveReach, unobstructedAhead);
+  const box = getInfectedVegForwardTileBox(originX, originY, dir, tileSize, forwardTiles);
+
+  return {
+    box,
+    forwardTiles,
+    vegTilesInFov,
+    blockedByObstacle,
+  };
+}
+
+/**
+ * Checks whether a target point falls within the Infected's unobstructed tile-aligned forward strip
+ * inside vegetation (never behind, sideways, or past walls/solid obstacles).
  */
 export function isPointInInfectedForwardCone(params: {
   originX: number;
@@ -806,6 +966,9 @@ export function isPointInInfectedForwardCone(params: {
   halfAngleRad?: number;
   bodyOverlapPx?: number;
   tileSize?: number;
+  tiles?: readonly (readonly TileType[])[];
+  propStates?: ReadonlyMap<string, PropRuntimeState> | null;
+  solidPropKeys?: ReadonlySet<string> | null;
 }): boolean {
   const {
     originX,
@@ -815,15 +978,558 @@ export function isPointInInfectedForwardCone(params: {
     targetY,
     maxDistPx,
     tileSize = 48,
+    tiles,
+    propStates,
+    solidPropKeys,
   } = params;
-  const forwardTiles = Math.max(1, Math.round(maxDistPx / tileSize));
-  const box = getInfectedVegForwardTileBox(originX, originY, dir, tileSize, forwardTiles);
-  return (
-    targetX >= box.x &&
-    targetX <= box.x + box.width &&
-    targetY >= box.y &&
-    targetY <= box.y + box.height
+  const maxForwardTiles = Math.max(0, Math.round(maxDistPx / tileSize));
+  const box =
+    tiles || propStates || solidPropKeys
+      ? computeInfectedVegForwardVisor({
+          originX,
+          originY,
+          dir,
+          tiles,
+          propStates,
+          solidPropKeys,
+          tileSize,
+          maxForwardTiles,
+        }).box
+      : getInfectedVegForwardTileBox(originX, originY, dir, tileSize, Math.max(1, maxForwardTiles));
+  if (
+    targetX < box.x ||
+    targetX > box.x + box.width ||
+    targetY < box.y ||
+    targetY > box.y + box.height
+  ) {
+    return false;
+  }
+  if (tiles && tiles.length > 0) {
+    return hasLineOfSight(tiles, originX, originY, targetX, targetY, solidPropKeys ?? undefined);
+  }
+  return true;
+}
+
+/**
+ * Selects a reachable open-sector exploration goal for an Infected bot so it leaves
+ * vegetation and patrols distinct sectors instead of camping inside bushes.
+ */
+export function selectInfectedExploreGoal(params: {
+  tiles: readonly (readonly TileType[])[];
+  startGx: number;
+  startGy: number;
+  propStates?: ReadonlyMap<string, PropRuntimeState> | null;
+  blockedKeys?: ReadonlySet<string>;
+  prevGoalGx?: number | null;
+  prevGoalGy?: number | null;
+  rng?: () => number;
+  maxNodes?: number;
+}): { goalGx: number; goalGy: number; nextDir: Direction | null } {
+  const {
+    tiles,
+    startGx,
+    startGy,
+    propStates,
+    blockedKeys,
+    prevGoalGx = null,
+    prevGoalGy = null,
+    rng = Math.random,
+    maxNodes = 900,
+  } = params;
+  const h = tiles.length;
+  const w = tiles[0]?.length ?? 0;
+  if (h === 0 || w === 0) {
+    return { goalGx: startGx, goalGy: startGy, nextDir: null };
+  }
+
+  const dirs: ReadonlyArray<{ dx: number; dy: number; dir: Direction }> = [
+    { dx: 1, dy: 0, dir: 'right' },
+    { dx: -1, dy: 0, dir: 'left' },
+    { dx: 0, dy: 1, dir: 'down' },
+    { dx: 0, dy: -1, dir: 'up' },
+  ];
+
+  const visited = new Uint8Array(w * h);
+  if (startGx >= 0 && startGy >= 0 && startGx < w && startGy < h) {
+    visited[startGy * w + startGx] = 1;
+  }
+
+  const queue: Array<{ gx: number; gy: number; firstDir: Direction; dist: number }> = [];
+  for (const d of dirs) {
+    const nx = startGx + d.dx;
+    const ny = startGy + d.dy;
+    if (nx <= 0 || ny <= 0 || nx >= w - 1 || ny >= h - 1) continue;
+    if (tiles[ny]?.[nx] !== TileType.EMPTY) continue;
+    if (blockedKeys?.has(`${nx},${ny}`)) continue;
+    const idx = ny * w + nx;
+    visited[idx] = 1;
+    queue.push({ gx: nx, gy: ny, firstDir: d.dir, dist: 1 });
+  }
+
+  let head = 0;
+  while (head < queue.length && queue.length < maxNodes) {
+    const cur = queue[head++];
+    for (const d of dirs) {
+      const nx = cur.gx + d.dx;
+      const ny = cur.gy + d.dy;
+      if (nx <= 0 || ny <= 0 || nx >= w - 1 || ny >= h - 1) continue;
+      if (tiles[ny]?.[nx] !== TileType.EMPTY) continue;
+      if (blockedKeys?.has(`${nx},${ny}`)) continue;
+      const idx = ny * w + nx;
+      if (visited[idx]) continue;
+      visited[idx] = 1;
+      queue.push({ gx: nx, gy: ny, firstDir: cur.firstDir, dist: cur.dist + 1 });
+    }
+  }
+
+  if (queue.length === 0) {
+    return { goalGx: startGx, goalGy: startGy, nextDir: null };
+  }
+
+  const sectorOf = (gx: number, gy: number): number => {
+    const sx = Math.min(2, Math.max(0, Math.floor((gx * 3) / Math.max(1, w))));
+    const sy = Math.min(2, Math.max(0, Math.floor((gy * 3) / Math.max(1, h))));
+    return sy * 3 + sx;
+  };
+
+  const startSector = sectorOf(startGx, startGy);
+  const prevSector =
+    typeof prevGoalGx === 'number' && typeof prevGoalGy === 'number'
+      ? sectorOf(prevGoalGx, prevGoalGy)
+      : -1;
+
+  const nonVeg = queue.filter((c) => !getStealthVegetationStateAt(propStates, c.gx, c.gy));
+  const poolBase = nonVeg.length > 0 ? nonVeg : queue;
+  const distantDistinct = poolBase.filter(
+    (c) =>
+      c.dist >= 5 &&
+      sectorOf(c.gx, c.gy) !== startSector &&
+      sectorOf(c.gx, c.gy) !== prevSector
   );
+  const distantAny = poolBase.filter((c) => c.dist >= 4);
+  const pool =
+    distantDistinct.length > 0
+      ? distantDistinct
+      : distantAny.length > 0
+        ? distantAny
+        : poolBase;
+
+  const chosen = pool[Math.floor(rng() * pool.length)] ?? pool[0];
+  return {
+    goalGx: chosen.gx,
+    goalGy: chosen.gy,
+    nextDir: chosen.firstDir,
+  };
+}
+
+/**
+ * Selects a strictly REACHABLE walkable goal via BFS so bots never walk into a corner
+ * chasing disconnected tiles on the opposite side of destructible blocks.
+ */
+export function selectReachableInfectionGoal(params: {
+  tiles: readonly (readonly TileType[])[];
+  startGx: number;
+  startGy: number;
+  propStates?: ReadonlyMap<string, PropRuntimeState> | null;
+  blockedKeys?: ReadonlySet<string>;
+  preferBush?: boolean;
+  avoidBush?: boolean;
+  prevGoalGx?: number | null;
+  prevGoalGy?: number | null;
+  threatGx?: number | null;
+  threatGy?: number | null;
+  rng?: () => number;
+  maxNodes?: number;
+}): { goalGx: number; goalGy: number; nextDir: Direction | null; reachableCount: number } {
+  const {
+    tiles,
+    startGx,
+    startGy,
+    propStates,
+    blockedKeys,
+    preferBush = false,
+    avoidBush = false,
+    prevGoalGx = null,
+    prevGoalGy = null,
+    threatGx = null,
+    threatGy = null,
+    rng = Math.random,
+    maxNodes = 700,
+  } = params;
+  const h = tiles.length;
+  const w = tiles[0]?.length ?? 0;
+  if (h === 0 || w === 0) {
+    return { goalGx: startGx, goalGy: startGy, nextDir: null, reachableCount: 0 };
+  }
+
+  const dirs: ReadonlyArray<{ dx: number; dy: number; dir: Direction }> = [
+    { dx: 1, dy: 0, dir: 'right' },
+    { dx: -1, dy: 0, dir: 'left' },
+    { dx: 0, dy: 1, dir: 'down' },
+    { dx: 0, dy: -1, dir: 'up' },
+  ];
+
+  const visited = new Uint8Array(w * h);
+  if (startGx >= 0 && startGy >= 0 && startGx < w && startGy < h) {
+    visited[startGy * w + startGx] = 1;
+  }
+
+  const queue: Array<{ gx: number; gy: number; firstDir: Direction; dist: number; inBush: boolean }> = [];
+  for (const d of dirs) {
+    const nx = startGx + d.dx;
+    const ny = startGy + d.dy;
+    if (nx <= 0 || ny <= 0 || nx >= w - 1 || ny >= h - 1) continue;
+    if (tiles[ny]?.[nx] !== TileType.EMPTY) continue;
+    if (blockedKeys?.has(`${nx},${ny}`)) continue;
+    visited[ny * w + nx] = 1;
+    queue.push({
+      gx: nx,
+      gy: ny,
+      firstDir: d.dir,
+      dist: 1,
+      inBush: Boolean(getStealthVegetationStateAt(propStates, nx, ny)),
+    });
+  }
+
+  let head = 0;
+  while (head < queue.length && queue.length < maxNodes) {
+    const cur = queue[head++];
+    for (const d of dirs) {
+      const nx = cur.gx + d.dx;
+      const ny = cur.gy + d.dy;
+      if (nx <= 0 || ny <= 0 || nx >= w - 1 || ny >= h - 1) continue;
+      if (tiles[ny]?.[nx] !== TileType.EMPTY) continue;
+      if (blockedKeys?.has(`${nx},${ny}`)) continue;
+      const idx = ny * w + nx;
+      if (visited[idx]) continue;
+      visited[idx] = 1;
+      queue.push({
+        gx: nx,
+        gy: ny,
+        firstDir: cur.firstDir,
+        dist: cur.dist + 1,
+        inBush: Boolean(getStealthVegetationStateAt(propStates, nx, ny)),
+      });
+    }
+  }
+
+  if (queue.length === 0) {
+    return { goalGx: startGx, goalGy: startGy, nextDir: null, reachableCount: 0 };
+  }
+
+  const notPrev = (c: { gx: number; gy: number }) =>
+    prevGoalGx === null || prevGoalGy === null || Math.abs(c.gx - prevGoalGx) + Math.abs(c.gy - prevGoalGy) >= 2;
+  const safeFromThreat = (c: { gx: number; gy: number }) =>
+    threatGx === null || threatGy === null || Math.hypot(c.gx - threatGx, c.gy - threatGy) >= 4.2;
+
+  let pool = queue.filter((c) => c.dist >= 2 && notPrev(c) && safeFromThreat(c));
+  if (preferBush) {
+    const bushPool = pool.filter((c) => c.inBush && c.dist <= 12);
+    if (bushPool.length > 0) {
+      pool = bushPool;
+    } else {
+      const anyBush = queue.filter((c) => c.inBush && notPrev(c));
+      if (anyBush.length > 0) pool = anyBush;
+    }
+  } else if (avoidBush) {
+    const openPool = pool.filter((c) => !c.inBush && c.dist >= 3);
+    if (openPool.length > 0) pool = openPool;
+  } else {
+    const distant = pool.filter((c) => c.dist >= 4);
+    if (distant.length > 0) pool = distant;
+  }
+
+  if (pool.length === 0) {
+    pool = queue.filter((c) => c.dist >= 2);
+  }
+  if (pool.length === 0) {
+    pool = queue;
+  }
+
+  const chosen = pool[Math.floor(rng() * pool.length)] ?? pool[0];
+  return {
+    goalGx: chosen.gx,
+    goalGy: chosen.gy,
+    nextDir: chosen.firstDir,
+    reachableCount: queue.length,
+  };
+}
+
+/**
+ * Pure line-of-sight target detection for an Infected observer.
+ * - Inside vegetation: unobstructed progressive forward visor strip only (never through walls/blocks/solidProps).
+ * - Outside vegetation: circular short visor WITH strict line-of-sight occlusion,
+ *   never detecting motionless survivors hidden in bushes beyond bump range.
+ */
+export function findInfectedVisibleTarget<
+  T extends Pick<PlayerState, 'x' | 'y' | 'width' | 'height' | 'isInfected' | 'isDead' | 'isMoving'>
+>(params: {
+  observer: Pick<PlayerState, 'x' | 'y' | 'width' | 'height' | 'dir'>;
+  candidates: readonly T[];
+  inBush: boolean;
+  tiles: readonly (readonly TileType[])[];
+  propStates?: ReadonlyMap<string, PropRuntimeState> | null;
+  solidPropKeys?: ReadonlySet<string> | null;
+  tileSize?: number;
+}): { target: T; distTiles: number; gx: number; gy: number } | null {
+  const {
+    observer,
+    candidates,
+    inBush,
+    tiles,
+    propStates,
+    solidPropKeys,
+    tileSize = 48,
+  } = params;
+  const botCx = observer.x + observer.width * 0.5;
+  const botCy = observer.y + observer.height * 0.5;
+  let bestTarget: T | null = null;
+  let bestDist = inBush ? Infinity : INFECTION_INFECTED_VISION_RANGE_TILES;
+  let bestGx = 0;
+  let bestGy = 0;
+
+  for (const other of candidates) {
+    if (other.isInfected || other.isDead) continue;
+    const otherCx = other.x + other.width * 0.5;
+    const otherCy = other.y + other.height * 0.5;
+    const ox = Math.floor(otherCx / tileSize);
+    const oy = Math.floor(otherCy / tileSize);
+    const d = Math.hypot(otherCx - botCx, otherCy - botCy) / tileSize;
+
+    if (inBush) {
+      if (
+        !isPointInInfectedForwardCone({
+          originX: botCx,
+          originY: botCy,
+          dir: observer.dir,
+          targetX: otherCx,
+          targetY: otherCy,
+          maxDistPx: INFECTION_INFECTED_VEG_FORWARD_TILES * tileSize,
+          tiles,
+          propStates,
+          solidPropKeys,
+          tileSize,
+        })
+      ) {
+        continue;
+      }
+      if (d < bestDist) {
+        bestDist = d;
+        bestTarget = other;
+        bestGx = ox;
+        bestGy = oy;
+      }
+      continue;
+    }
+
+    const otherInBush = Boolean(getStealthVegetationStateAt(propStates, ox, oy));
+    if (otherInBush && !other.isMoving && d > INFECTION_BUSH_BUMP_REVEAL_TILES) {
+      continue;
+    }
+    if (d > bestDist) continue;
+    if (!hasLineOfSight(tiles, botCx, botCy, otherCx, otherCy, solidPropKeys ?? undefined)) {
+      continue;
+    }
+    bestDist = d;
+    bestTarget = other;
+    bestGx = ox;
+    bestGy = oy;
+  }
+
+  return bestTarget ? { target: bestTarget, distTiles: bestDist, gx: bestGx, gy: bestGy } : null;
+}
+
+/**
+ * Estimates an approximate search tile from vegetation rustle alerts without exposing
+ * the survivor's exact tile coordinate—the infected measures a rough zone / movement
+ * direction around swaying vegetation and sweeps from there using actual FOV.
+ */
+export function estimateApproximateRustleTarget(params: {
+  alerts: readonly InfectionRustleAlert[];
+  tiles: readonly (readonly TileType[])[];
+  fromGx: number;
+  fromGy: number;
+  maxDistTiles: number;
+  propStates?: ReadonlyMap<string, PropRuntimeState> | null;
+  blockedKeys?: ReadonlySet<string>;
+  rng?: () => number;
+}): { gx: number; gy: number; sourceAlertId: number } | null {
+  const {
+    alerts,
+    tiles,
+    fromGx,
+    fromGy,
+    maxDistTiles,
+    propStates,
+    blockedKeys,
+    rng = Math.random,
+  } = params;
+  const heard = findNearestRustleAlert(alerts, fromGx, fromGy, maxDistTiles);
+  if (!heard) return null;
+
+  const h = tiles.length;
+  const w = tiles[0]?.length ?? 0;
+  if (h === 0 || w === 0) {
+    return { gx: heard.gx, gy: heard.gy, sourceAlertId: heard.id };
+  }
+
+  // Bias roughly toward the general sector/approach vector between observer and disturbance
+  // with 1–2 tile spatial uncertainty rather than pinpointing the exact hiding tile.
+  const driftX = Math.sign(heard.gx - fromGx);
+  const driftY = Math.sign(heard.gy - fromGy);
+  const candidates: Array<{ gx: number; gy: number; weight: number }> = [];
+
+  for (let dy = -2; dy <= 2; dy++) {
+    for (let dx = -2; dx <= 2; dx++) {
+      const manhattan = Math.abs(dx) + Math.abs(dy);
+      if (manhattan < 1 || manhattan > 2) continue;
+      const nx = heard.gx + dx;
+      const ny = heard.gy + dy;
+      if (nx <= 0 || ny <= 0 || nx >= w - 1 || ny >= h - 1) continue;
+      if (tiles[ny]?.[nx] !== TileType.EMPTY) continue;
+      if (blockedKeys?.has(`${nx},${ny}`)) continue;
+      const isVeg = Boolean(getStealthVegetationStateAt(propStates, nx, ny));
+      const sameGeneralSide = dx === driftX || dy === driftY;
+      const weight = (isVeg ? 2.2 : 1.0) + (sameGeneralSide ? 0.6 : 0);
+      candidates.push({ gx: nx, gy: ny, weight });
+    }
+  }
+
+  if (candidates.length === 0) {
+    return { gx: heard.gx, gy: heard.gy, sourceAlertId: heard.id };
+  }
+
+  let totalWeight = 0;
+  for (const c of candidates) totalWeight += c.weight;
+  let roll = rng() * totalWeight;
+  for (const c of candidates) {
+    roll -= c.weight;
+    if (roll <= 0) {
+      return { gx: c.gx, gy: c.gy, sourceAlertId: heard.id };
+    }
+  }
+  const last = candidates[candidates.length - 1];
+  return { gx: last.gx, gy: last.gy, sourceAlertId: heard.id };
+}
+
+/**
+ * Decides whether a survivor hiding in vegetation should stay frozen and silent
+ * rather than moving, rustling bushes, or dropping a bomb that gives them away.
+ */
+export function shouldSurvivorHoldBushStealth(params: {
+  inBush: boolean;
+  threatDistTiles: number | null;
+  threatHasDirectViewOnMe: boolean;
+  isAware: boolean;
+}): boolean {
+  const { inBush, threatDistTiles, threatHasDirectViewOnMe, isAware } = params;
+  if (!inBush) return false;
+  if (threatDistTiles !== null) {
+    if (threatDistTiles <= 1.35) return false;
+    if (threatHasDirectViewOnMe && threatDistTiles <= 2.4) return false;
+    return true;
+  }
+  return isAware;
+}
+
+/**
+ * BFS flee planner for survivors so they escape into open corridors instead of
+ * running greedily into 1-tile dead-end corners.
+ */
+export function findSafeFleeDirectionForInfection(params: {
+  tiles: readonly (readonly TileType[])[];
+  startGx: number;
+  startGy: number;
+  threatGx: number;
+  threatGy: number;
+  blockedKeys?: ReadonlySet<string>;
+  dangerKeys?: ReadonlySet<string>;
+  propStates?: ReadonlyMap<string, PropRuntimeState> | null;
+  currentDirection?: Direction | null;
+  maxDepth?: number;
+}): Direction | null {
+  const {
+    tiles,
+    startGx,
+    startGy,
+    threatGx,
+    threatGy,
+    blockedKeys,
+    dangerKeys,
+    propStates,
+    currentDirection = null,
+    maxDepth = 9,
+  } = params;
+  const h = tiles.length;
+  const w = tiles[0]?.length ?? 0;
+  if (h === 0 || w === 0) return null;
+
+  const dirs: ReadonlyArray<{ dx: number; dy: number; dir: Direction }> = [
+    { dx: 1, dy: 0, dir: 'right' },
+    { dx: -1, dy: 0, dir: 'left' },
+    { dx: 0, dy: 1, dir: 'down' },
+    { dx: 0, dy: -1, dir: 'up' },
+  ];
+
+  const isPassable = (tx: number, ty: number): boolean => {
+    if (tx <= 0 || ty <= 0 || tx >= w - 1 || ty >= h - 1) return false;
+    if (tiles[ty]?.[tx] !== TileType.EMPTY) return false;
+    const key = `${tx},${ty}`;
+    if (blockedKeys?.has(key) || dangerKeys?.has(key)) return false;
+    return true;
+  };
+
+  const countOpenExits = (tx: number, ty: number): number => {
+    let exits = 0;
+    for (const d of dirs) {
+      if (isPassable(tx + d.dx, ty + d.dy)) exits += 1;
+    }
+    return exits;
+  };
+
+  const visited = new Uint8Array(w * h);
+  visited[startGy * w + startGx] = 1;
+  const queue: Array<{ gx: number; gy: number; firstDir: Direction; dist: number }> = [];
+
+  for (const d of dirs) {
+    const nx = startGx + d.dx;
+    const ny = startGy + d.dy;
+    if (!isPassable(nx, ny)) continue;
+    visited[ny * w + nx] = 1;
+    queue.push({ gx: nx, gy: ny, firstDir: d.dir, dist: 1 });
+  }
+
+  let head = 0;
+  let bestDir: Direction | null = queue[0]?.firstDir ?? null;
+  let bestScore = -Infinity;
+
+  while (head < queue.length) {
+    const cur = queue[head++];
+    const threatDist = Math.hypot(cur.gx - threatGx, cur.gy - threatGy);
+    const exits = countOpenExits(cur.gx, cur.gy);
+    const deadEndPenalty = exits <= 1 ? -4.5 : exits >= 3 ? 1.4 : 0.4;
+    // Slight preference to finish around cover only if far enough from the zombie
+    const bushBonus =
+      threatDist >= 3.2 && getStealthVegetationStateAt(propStates, cur.gx, cur.gy) ? 0.8 : 0;
+    const momentumBonus = currentDirection && cur.firstDir === currentDirection ? 0.2 : 0;
+    const score = threatDist * 2.2 + cur.dist * 0.25 + deadEndPenalty + bushBonus + momentumBonus;
+    if (score > bestScore) {
+      bestScore = score;
+      bestDir = cur.firstDir;
+    }
+    if (cur.dist >= maxDepth) continue;
+    for (const d of dirs) {
+      const nx = cur.gx + d.dx;
+      const ny = cur.gy + d.dy;
+      if (!isPassable(nx, ny)) continue;
+      const idx = ny * w + nx;
+      if (visited[idx]) continue;
+      visited[idx] = 1;
+      queue.push({ gx: nx, gy: ny, firstDir: cur.firstDir, dist: cur.dist + 1 });
+    }
+  }
+
+  return bestDir;
 }
 
 export function hasSafeBombEscapeFromTile(params: {
@@ -901,6 +1607,8 @@ export function findBfsToBreakableBlock(params: {
   biasGx?: number;
   biasGy?: number;
   maxNodes?: number;
+  currentDirection?: Direction | null;
+  recentTiles?: readonly string[];
 }): {
   nextDir: Direction | null;
   targetGx: number | null;
@@ -918,6 +1626,8 @@ export function findBfsToBreakableBlock(params: {
     biasGx,
     biasGy,
     maxNodes = 260,
+    currentDirection = null,
+    recentTiles = [],
   } = params;
   const h = tiles.length;
   const w = tiles[0]?.length ?? 0;
@@ -935,7 +1645,9 @@ export function findBfsToBreakableBlock(params: {
   const isNextToBlock = (gx: number, gy: number): boolean =>
     dirs.some((d) => tiles[gy + d.dy]?.[gx + d.dx] === TileType.BLOCK);
 
-  // Check if standing right next to a destructible block AND we have a safe escape
+  // Check if standing right next to a destructible block AND we have a safe escape.
+  // Never emit `escapeDir` as `nextDir` here: otherwise when bomb placement is on cooldown
+  // the bot steps 1 tile away and immediately 1 tile back (left-right oscillation).
   if (isNextToBlock(startGx, startGy)) {
     const esc = hasSafeBombEscapeFromTile({
       tiles,
@@ -947,7 +1659,7 @@ export function findBfsToBreakableBlock(params: {
     });
     if (esc) {
       return {
-        nextDir: esc,
+        nextDir: null,
         targetGx: startGx,
         targetGy: startGy,
         adjacentNow: true,
@@ -956,9 +1668,14 @@ export function findBfsToBreakableBlock(params: {
     }
   }
 
+  const recentCounts = new Map<string, number>();
+  for (const key of recentTiles) {
+    recentCounts.set(key, (recentCounts.get(key) ?? 0) + 1);
+  }
+
   const visited = new Uint8Array(w * h);
   visited[startGy * w + startGx] = 1;
-  const queue: Array<{ gx: number; gy: number; firstDir: Direction; dist: number }> = [];
+  const queue: Array<{ gx: number; gy: number; firstDir: Direction; dist: number; cost: number }> = [];
 
   for (const d of dirs) {
     const nx = startGx + d.dx;
@@ -968,7 +1685,9 @@ export function findBfsToBreakableBlock(params: {
     if (tiles[ny]?.[nx] !== TileType.EMPTY) continue;
     if (blockedKeys?.has(key) || dangerKeys?.has(key)) continue;
     visited[ny * w + nx] = 1;
-    queue.push({ gx: nx, gy: ny, firstDir: d.dir, dist: 1 });
+    const reversePenalty = currentDirection && d.dir === OPPOSITE_INFECTION_DIR[currentDirection] ? 0.65 : 0;
+    const recentPenalty = (recentCounts.get(key) ?? 0) * 1.8;
+    queue.push({ gx: nx, gy: ny, firstDir: d.dir, dist: 1, cost: 1 + reversePenalty + recentPenalty });
   }
 
   let best: {
@@ -993,14 +1712,13 @@ export function findBfsToBreakableBlock(params: {
       if (esc) {
         const biasDist =
           typeof biasGx === 'number' && typeof biasGy === 'number'
-            ? Math.hypot(cur.gx - biasGx, cur.gy - biasGy) * 0.25
+            ? Math.hypot(cur.gx - biasGx, cur.gy - biasGy) * 0.2
             : 0;
-        const score = cur.dist + biasDist;
+        const score = cur.cost + biasDist;
         if (!best || score < best.score) {
           best = { nextDir: cur.firstDir, gx: cur.gx, gy: cur.gy, score };
         }
-        // Stop early once we have inspected nearby candidates
-        if (cur.dist >= 3 && best) break;
+        if (cur.dist >= 4 && best) break;
       }
     }
 
@@ -1014,7 +1732,14 @@ export function findBfsToBreakableBlock(params: {
       const idx = ny * w + nx;
       if (visited[idx]) continue;
       visited[idx] = 1;
-      queue.push({ gx: nx, gy: ny, firstDir: cur.firstDir, dist: cur.dist + 1 });
+      const recentPenalty = (recentCounts.get(key) ?? 0) * 1.4;
+      queue.push({
+        gx: nx,
+        gy: ny,
+        firstDir: cur.firstDir,
+        dist: cur.dist + 1,
+        cost: cur.cost + 1 + recentPenalty,
+      });
     }
   }
 

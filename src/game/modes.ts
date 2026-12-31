@@ -221,7 +221,7 @@ export const GAME_MODE_DEFS: Record<GameModeId, GameModeDef> = {
     name: 'Infección FFA 8P',
     shortLabel: 'INFECCIÓN',
     tagline: '8 Bombers · 1 Caja Infectada · Ritmo lento',
-    description: 'Mapa verde amplio con solo tu visor y ritmo pausado. Una caja al azar desata la infección: al surgir el primer zombi, los Bomberman hacen equipo, se ven entre arbustos y el zombi en vegetación solo ve 3 casillas adelante.',
+    description: 'Mapa verde amplio con solo tu visor y ritmo pausado. Una caja al azar desata la infección: al surgir el primer zombi, los Bomberman hacen equipo, se ven entre arbustos y el zombi en vegetación solo ve hasta 3 casillas adelante.',
     accentColor: '#a3e635',
     maxPlayers: 8,
     hasTeams: false,

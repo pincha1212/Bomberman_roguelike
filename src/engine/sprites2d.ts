@@ -3715,18 +3715,18 @@ if (typeof Image !== 'undefined') {
   }
 }
 
-function drawPickupGlyph2D(
+export function drawPickupGlyph2D(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
   powerupId: PowerupId,
-  color: string
+  color: string,
+  size = 30
 ): void {
   ctx.save();
   const bakedAtlasCanvas = missingPickupCanvases[powerupId];
   if (bakedAtlasCanvas) {
     ctx.imageSmoothingEnabled = false;
-    const size = 30;
     ctx.drawImage(bakedAtlasCanvas, Math.round(cx - size / 2), Math.round(cy - size / 2), size, size);
     ctx.restore();
     return;
@@ -3734,7 +3734,6 @@ function drawPickupGlyph2D(
   const spriteImg = powerupImages[powerupId];
   if (spriteImg && spriteImg.complete && spriteImg.naturalWidth > 0) {
     ctx.imageSmoothingEnabled = false;
-    const size = 30;
     ctx.drawImage(spriteImg, Math.round(cx - size / 2), Math.round(cy - size / 2), size, size);
     ctx.restore();
     return;

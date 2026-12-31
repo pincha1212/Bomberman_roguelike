@@ -2,20 +2,26 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   BR_BOT_FOG_VISION_TILES,
+  BR_CLASSIC_HEIGHT,
+  BR_CLASSIC_WIDTH,
   BR_EVENT_ROTATION,
   BR_KILL_FEED_MAX,
   BR_KILL_FEED_TTL_MS,
   BR_STORM_PHASES,
   BR_TOTAL_PLAYERS,
+  buildClassicBattleRoyaleArena,
   buildEliminationLoot,
   buildSupplyDropRewards,
   carveBattleRoyaleSpawns,
   computeBattleRoyaleStandings,
   computeSafeZoneCompass,
   getBattleRoyaleSpawnPoints,
+  getBattleRoyaleStormDisplayPhase,
   getBrEventMeta,
   getNextSpectatorTargetId,
   getStormEscapeDirection,
+  getStormPhaseProgressPct,
+  getUpcomingSafeZoneRadius,
   initBattleRoyaleStorm,
   isBotSpottedInStealthBush,
   isPointOutsideSafeCircle,
@@ -23,6 +29,7 @@ import {
   isTileOutsideSafeCircle,
   pickBotFlankTiles,
   pickNearbyAmbushBushTile,
+  pickSafeArenaTile,
   pushKillFeedEntry,
   resolveBattleRoyaleSpawnPoints,
   resolveBattleRoyaleWinner,
@@ -216,25 +223,60 @@ test('getNextSpectatorTargetId wraps across alive players and skips dead ones', 
   assert.equal(getNextSpectatorTargetId([{ id: 'p1', isDead: true }], 'p1', 1), null);
 });
 
-test('battleroyale arena presets only allow room-based layouts (no classic open rectangle)', () => {
+test('battleroyale arena presets resolve strictly to classic Bomberman layout', () => {
   const presets = getArenaPresetsForMode('battleroyale').map((p) => p.id);
-  assert.deepEqual(presets, ['auto', 'river_crossing', 'central_hub', 'branching_loop', 'grand_wings', 'terraced']);
-  assert.equal(isArenaPresetAllowedForMode('classic', 'battleroyale'), false);
+  assert.deepEqual(presets, ['classic']);
+  assert.equal(isArenaPresetAllowedForMode('classic', 'battleroyale'), true);
+  assert.equal(isArenaPresetAllowedForMode('grand_wings', 'battleroyale'), false);
   assert.equal(isArenaPresetAllowedForMode('saved_custom', 'battleroyale'), false);
-  assert.equal(isArenaPresetAllowedForMode('grand_wings', 'battleroyale'), true);
-  assert.equal(isArenaPresetAllowedForMode('central_hub', 'battleroyale'), true);
-  assert.equal(isArenaPresetAllowedForMode('river_crossing', 'battleroyale'), true);
-  assert.equal(isArenaPresetAllowedForMode('branching_loop', 'battleroyale'), true);
-  assert.equal(isArenaPresetAllowedForMode('terraced', 'battleroyale'), true);
 
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 6; i++) {
     const resolved = resolveArenaPresetGeneration('auto', `br-seed-${i}`, 'battleroyale');
-    assert.equal(resolved.connectedRooms, true, `Expected connectedRooms=true for ${resolved.resolvedPresetId}`);
-    assert.notEqual(resolved.resolvedPresetId, 'classic');
+    assert.equal(resolved.connectedRooms, false);
+    assert.equal(resolved.resolvedPresetId, 'classic');
   }
-  const coerced = resolveArenaPresetGeneration('classic', 'br-force-seed', 'battleroyale');
-  assert.equal(coerced.connectedRooms, true);
-  assert.notEqual(coerced.resolvedPresetId, 'classic');
+  const coerced = resolveArenaPresetGeneration('grand_wings', 'br-force-seed', 'battleroyale');
+  assert.equal(coerced.connectedRooms, false);
+  assert.equal(coerced.resolvedPresetId, 'classic');
+});
+
+test('buildClassicBattleRoyaleArena creates a 23x19 pure checkerboard map with 8 safe corridor spawns', () => {
+  const arena = buildClassicBattleRoyaleArena({ seed: 'classic-br-test' });
+  assert.equal(arena.width, BR_CLASSIC_WIDTH);
+  assert.equal(arena.height, BR_CLASSIC_HEIGHT);
+  assert.equal(arena.tiles.length, BR_CLASSIC_HEIGHT);
+  assert.equal(arena.spawnPoints.length, BR_TOTAL_PLAYERS);
+
+  let blockCount = 0;
+  for (let y = 0; y < arena.height; y++) {
+    for (let x = 0; x < arena.width; x++) {
+      const t = arena.tiles[y][x];
+      const onBorder = x === 0 || y === 0 || x === arena.width - 1 || y === arena.height - 1;
+      const onPillar = x % 2 === 0 && y % 2 === 0;
+      if (onBorder || onPillar) {
+        assert.equal(t, TileType.WALL, `Expected WALL at (${x},${y})`);
+      } else {
+        assert.notEqual(t, TileType.WALL, `Unexpected interior WALL at (${x},${y})`);
+        if (t === TileType.BLOCK) blockCount++;
+      }
+    }
+  }
+  assert.ok(blockCount > 60, `Expected substantial destructible blocks, got ${blockCount}`);
+
+  const uniqueKeys = new Set<string>();
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
+  for (const sp of arena.spawnPoints) {
+    assert.equal(sp.x % 2, 1, `Spawn x should be odd corridor: ${sp.x}`);
+    assert.equal(sp.y % 2, 1, `Spawn y should be odd corridor: ${sp.y}`);
+    assert.equal(arena.tiles[sp.y][sp.x], TileType.EMPTY, `Spawn (${sp.x},${sp.y}) must be EMPTY`);
+    uniqueKeys.add(`${sp.x},${sp.y}`);
+
+    const clearNeighbors = dirs
+      .map(([dx, dy]) => ({ x: sp.x + dx, y: sp.y + dy }))
+      .filter((pt) => arena.tiles[pt.y]?.[pt.x] === TileType.EMPTY);
+    assert.ok(clearNeighbors.length >= 2, `Spawn (${sp.x},${sp.y}) needs at least 2 empty escape tiles`);
+  }
+  assert.equal(uniqueKeys.size, BR_TOTAL_PLAYERS);
 });
 
 test('resolveBattleRoyaleSpawnPoints finds 8 distinct walkable spaced spawns even when midpoints are blocked', () => {
@@ -545,6 +587,82 @@ test('BR event rotation includes dense_fog and supply_rain, and tactical_crate e
       assert.equal(banned.has(pid), false, `Forbidden tactical_crate powerup: ${pid}`);
     }
   }
+});
+
+test('BR storm preview radius, display phase numbering, and progress pct stay exact across all phases', () => {
+  const storm = initBattleRoyaleStorm(33, 33, { x: 16, y: 16 });
+  const initialPreview = getUpcomingSafeZoneRadius(storm);
+  assert.ok(initialPreview !== null && initialPreview < storm.currentRadiusTiles);
+  assert.deepEqual(getBattleRoyaleStormDisplayPhase(storm), {
+    displayPhase: 1,
+    maxPhases: 3,
+    isWaitingNext: true,
+  });
+  assert.equal(getStormPhaseProgressPct(storm), 0);
+
+  // Advance halfway through phase 0 wait
+  stepBattleRoyaleStorm(storm, BR_STORM_PHASES[0].waitMs / 2, 8);
+  assert.equal(getStormPhaseProgressPct(storm), 50);
+
+  // Enter phase 1 shrinking
+  stepBattleRoyaleStorm(storm, BR_STORM_PHASES[0].waitMs / 2 + 10, 8);
+  assert.equal(storm.phase, 1);
+  assert.equal(storm.state, 'shrinking');
+  assert.deepEqual(getBattleRoyaleStormDisplayPhase(storm), {
+    displayPhase: 1,
+    maxPhases: 3,
+    isWaitingNext: false,
+  });
+  assert.equal(getUpcomingSafeZoneRadius(storm), storm.targetRadiusTiles);
+
+  // Finish phase 1 shrink -> waiting for phase 2
+  stepBattleRoyaleStorm(storm, BR_STORM_PHASES[1].shrinkMs + 10, 8);
+  assert.equal(storm.state, 'waiting');
+  assert.deepEqual(getBattleRoyaleStormDisplayPhase(storm), {
+    displayPhase: 2,
+    maxPhases: 3,
+    isWaitingNext: true,
+  });
+  const p2Preview = getUpcomingSafeZoneRadius(storm);
+  assert.ok(p2Preview !== null && p2Preview < storm.currentRadiusTiles);
+
+  // Enter phase 2 shrinking, finish, wait for 3, shrink 3, collapse
+  stepBattleRoyaleStorm(storm, BR_STORM_PHASES[1].waitMs + 10, 8);
+  assert.deepEqual(getBattleRoyaleStormDisplayPhase(storm), {
+    displayPhase: 2,
+    maxPhases: 3,
+    isWaitingNext: false,
+  });
+  stepBattleRoyaleStorm(storm, BR_STORM_PHASES[2].shrinkMs + 10, 8);
+  assert.deepEqual(getBattleRoyaleStormDisplayPhase(storm), {
+    displayPhase: 3,
+    maxPhases: 3,
+    isWaitingNext: true,
+  });
+  stepBattleRoyaleStorm(storm, BR_STORM_PHASES[2].waitMs + 10, 8);
+  assert.deepEqual(getBattleRoyaleStormDisplayPhase(storm), {
+    displayPhase: 3,
+    maxPhases: 3,
+    isWaitingNext: false,
+  });
+  stepBattleRoyaleStorm(storm, BR_STORM_PHASES[3].shrinkMs + 10, 8);
+  assert.equal(storm.state, 'collapsed');
+  assert.equal(getUpcomingSafeZoneRadius(storm), null);
+  assert.equal(getStormPhaseProgressPct(storm), 100);
+});
+
+test('pickSafeArenaTile excludes voidMask tiles for BR drops and meteors', () => {
+  const tiles: TileType[][] = Array.from({ length: 7 }, (_, y) =>
+    Array.from({ length: 7 }, (_, x) =>
+      x === 0 || y === 0 || x === 6 || y === 6 ? TileType.WALL : TileType.EMPTY
+    )
+  );
+  const voidMask: boolean[][] = Array.from({ length: 7 }, (_, y) =>
+    Array.from({ length: 7 }, (_, x) => !(x === 3 && y === 3))
+  );
+  const storm = initBattleRoyaleStorm(7, 7, { x: 3, y: 3 });
+  const picked = pickSafeArenaTile({ tiles, storm, voidMask, preferCenterBias: 0.9, rng: () => 0 });
+  assert.deepEqual(picked, { x: 3, y: 3 });
 });
 
 

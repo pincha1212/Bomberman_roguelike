@@ -14,6 +14,8 @@ import {
 } from './types';
 
 export const BR_TOTAL_PLAYERS = 8;
+export const BR_CLASSIC_WIDTH = 23;
+export const BR_CLASSIC_HEIGHT = 19;
 export const BR_START_COUNTDOWN_MS = 3000;
 export const BR_STORM_TICK_INTERVAL_MS = 1400;
 export const BR_KILL_FEED_TTL_MS = 4600;
@@ -74,6 +76,13 @@ export interface BrSupplyDropEntity {
   fallDurationMs: number;
   lifeMs: number;
   pulsePhase: number;
+  symbolPowerupId?: PowerupId;
+  rewards?: {
+    powerups: PowerupId[];
+    bonusBombVariant: BombVariantId;
+    bonusAmmo: number;
+    grantsShield: boolean;
+  };
 }
 
 export interface BrMeteorTelegraph {
@@ -143,16 +152,20 @@ export function pickRandomSafeZoneCenter(
   const fallback = { x: Math.floor((w - 1) / 2), y: Math.floor((h - 1) / 2) };
   if (w < 8 || h < 8) return fallback;
 
-  const minX = Math.max(4, Math.floor(w * 0.22));
-  const maxX = Math.min(w - 5, Math.ceil(w * 0.78));
-  const minY = Math.max(4, Math.floor(h * 0.22));
-  const maxY = Math.min(h - 5, Math.ceil(h * 0.78));
+  const minX = Math.max(3, Math.floor(w * 0.24));
+  const maxX = Math.min(w - 4, Math.ceil(w * 0.76));
+  const minY = Math.max(3, Math.floor(h * 0.24));
+  const maxY = Math.min(h - 4, Math.ceil(h * 0.76));
 
-  const candidates: GridPoint[] = [];
+  const openCandidates: GridPoint[] = [];
+  const corridorCandidates: GridPoint[] = [];
   for (let y = minY; y <= maxY; y++) {
     for (let x = minX; x <= maxX; x++) {
+      if (tiles[y]?.[x] === TileType.WALL) continue;
+      if (x % 2 === 1 && y % 2 === 1) {
+        corridorCandidates.push({ x, y });
+      }
       if (tiles[y]?.[x] !== TileType.EMPTY) continue;
-      // Prefer open room interiors with multiple walkable neighbors
       let openNeighbors = 0;
       for (let dy = -1; dy <= 1; dy++) {
         for (let dx = -1; dx <= 1; dx++) {
@@ -160,12 +173,118 @@ export function pickRandomSafeZoneCenter(
         }
       }
       if (openNeighbors >= 5) {
-        candidates.push({ x, y });
+        openCandidates.push({ x, y });
       }
     }
   }
-  if (candidates.length === 0) return fallback;
-  return candidates[Math.floor(rng() * candidates.length) % candidates.length];
+  const pool = openCandidates.length > 0 ? openCandidates : corridorCandidates;
+  if (pool.length === 0) return fallback;
+  return pool[Math.floor(rng() * pool.length) % pool.length];
+}
+
+function hashClassicSeed(seed: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0 || 0x9e3779b9;
+}
+
+function createClassicSeededRng(seed: string): () => number {
+  let state = hashClassicSeed(seed);
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), state | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Generates a pure classic Bomberman rectangular arena for Battle Royale:
+ * - Solid outer perimeter WALL border
+ * - Indestructible (even, even) pillar checkerboard inside
+ * - 8 symmetric open corridor spawns (4 corners + 4 odd mid-edges)
+ * - Destructible BLOCK crates filling corridors with safe L-shaped spawn exits
+ */
+export function buildClassicBattleRoyaleArena(params?: {
+  width?: number;
+  height?: number;
+  seed?: string;
+  blockDensity?: number;
+}): {
+  width: number;
+  height: number;
+  tiles: TileType[][];
+  spawnPoints: GridPoint[];
+} {
+  const rawW = Math.max(15, Math.floor(params?.width ?? BR_CLASSIC_WIDTH));
+  const rawH = Math.max(13, Math.floor(params?.height ?? BR_CLASSIC_HEIGHT));
+  const width = rawW % 2 === 1 ? rawW : rawW + 1;
+  const height = rawH % 2 === 1 ? rawH : rawH + 1;
+  const blockDensity = Math.max(0.4, Math.min(0.82, params?.blockDensity ?? 0.68));
+  const rng = createClassicSeededRng(params?.seed ?? 'br-classic');
+
+  const tiles: TileType[][] = Array.from({ length: height }, (_, y) =>
+    Array.from({ length: width }, (_, x) => {
+      if (x === 0 || y === 0 || x === width - 1 || y === height - 1) return TileType.WALL;
+      if (x % 2 === 0 && y % 2 === 0) return TileType.WALL;
+      return TileType.EMPTY;
+    })
+  );
+
+  // Choose odd mid-edge coordinates so all 8 symmetric spawns sit on clear corridor lanes
+  const oddMid = (dim: number): number => {
+    const m = Math.floor(dim / 2);
+    return m % 2 === 1 ? m : Math.max(1, m - 1);
+  };
+  const midX = oddMid(width);
+  const midY = oddMid(height);
+  const right = width - 2;
+  const bottom = height - 2;
+
+  const spawnPoints: GridPoint[] = [
+    { x: 1, y: 1 },
+    { x: midX, y: 1 },
+    { x: right, y: 1 },
+    { x: right, y: midY },
+    { x: right, y: bottom },
+    { x: midX, y: bottom },
+    { x: 1, y: bottom },
+    { x: 1, y: midY },
+  ];
+
+  const safeKeys = new Set<string>();
+  const markSafe = (x: number, y: number): void => {
+    if (x > 0 && y > 0 && x < width - 1 && y < height - 1 && tiles[y][x] !== TileType.WALL) {
+      safeKeys.add(`${x},${y}`);
+    }
+  };
+  for (const sp of spawnPoints) {
+    markSafe(sp.x, sp.y);
+    markSafe(sp.x + 1, sp.y);
+    markSafe(sp.x - 1, sp.y);
+    markSafe(sp.x, sp.y + 1);
+    markSafe(sp.x, sp.y - 1);
+    // Guarantee an L-turn escape cell on corners so players can always step out of their first bomb blast
+    const dx = sp.x === 1 ? 2 : sp.x === right ? -2 : 0;
+    const dy = sp.y === 1 ? 2 : sp.y === bottom ? -2 : 0;
+    if (dx !== 0) markSafe(sp.x + dx, sp.y);
+    if (dy !== 0) markSafe(sp.x, sp.y + dy);
+  }
+
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      if (tiles[y][x] !== TileType.EMPTY) continue;
+      if (safeKeys.has(`${x},${y}`)) continue;
+      if (rng() < blockDensity) {
+        tiles[y][x] = TileType.BLOCK;
+      }
+    }
+  }
+
+  return { width, height, tiles, spawnPoints };
 }
 
 export function initBattleRoyaleStorm(
@@ -335,6 +454,65 @@ export function stepBattleRoyaleStorm(
   storm.phaseDurationMs = waitSpec.waitMs;
   storm.timerMs = waitSpec.waitMs;
   return result;
+}
+
+/**
+ * Returns the upcoming safe-zone radius in tiles so the canvas can preview the
+ * next storm circle even during waiting phases (including phase 0).
+ */
+export function getUpcomingSafeZoneRadius(
+  storm: Pick<
+    BattleRoyaleStormState,
+    'state' | 'phase' | 'initialRadiusTiles' | 'currentRadiusTiles' | 'targetRadiusTiles'
+  >
+): number | null {
+  if (storm.state === 'collapsed') return null;
+  if (storm.state === 'shrinking') {
+    return storm.targetRadiusTiles < storm.currentRadiusTiles - 0.15 && storm.targetRadiusTiles > 0
+      ? storm.targetRadiusTiles
+      : null;
+  }
+  const nextIndex = storm.phase + 1;
+  if (nextIndex >= BR_STORM_PHASES.length) return null;
+  const nextRadius = +(storm.initialRadiusTiles * BR_STORM_PHASES[nextIndex].radiusRatio).toFixed(2);
+  return nextRadius < storm.currentRadiusTiles - 0.15 && nextRadius > 0 ? nextRadius : null;
+}
+
+/**
+ * Returns the 1-based storm phase index (1..maxPhases) matching the actual
+ * storm spec without off-by-one shifts or repeated final phase numbers.
+ */
+export function getBattleRoyaleStormDisplayPhase(
+  storm: Pick<BattleRoyaleStormState, 'phase' | 'state'>
+): { displayPhase: number; maxPhases: number; isWaitingNext: boolean } {
+  const maxPhases = BR_STORM_PHASES.length - 1;
+  if (storm.state === 'collapsed') {
+    return { displayPhase: maxPhases, maxPhases, isWaitingNext: false };
+  }
+  if (storm.state === 'waiting') {
+    return {
+      displayPhase: Math.min(storm.phase + 1, maxPhases),
+      maxPhases,
+      isWaitingNext: true,
+    };
+  }
+  return {
+    displayPhase: Math.max(1, Math.min(storm.phase, maxPhases)),
+    maxPhases,
+    isWaitingNext: false,
+  };
+}
+
+/**
+ * Returns 0..100 elapsed progress inside the current storm wait or shrink phase.
+ */
+export function getStormPhaseProgressPct(
+  storm: Pick<BattleRoyaleStormState, 'state' | 'timerMs' | 'phaseDurationMs'>
+): number {
+  if (storm.state === 'collapsed') return 100;
+  const dur = Math.max(1, storm.phaseDurationMs);
+  const ratio = 1 - storm.timerMs / dur;
+  return Math.max(0, Math.min(100, Math.round(ratio * 100)));
 }
 
 export function isPointOutsideSafeCircle(
@@ -626,10 +804,11 @@ export function pickSafeArenaTile(params: {
   tiles: TileType[][];
   storm: BattleRoyaleStormState;
   avoidKeys?: ReadonlySet<string>;
+  voidMask?: readonly (readonly boolean[])[];
   preferCenterBias?: number; // 0..1
   rng?: () => number;
 }): GridPoint | null {
-  const { tiles, storm, avoidKeys, preferCenterBias = 0.65, rng = Math.random } = params;
+  const { tiles, storm, avoidKeys, voidMask, preferCenterBias = 0.65, rng = Math.random } = params;
   const h = tiles.length;
   const w = tiles[0]?.length ?? 0;
   const maxR = Math.max(2.2, storm.currentRadiusTiles * preferCenterBias);
@@ -638,6 +817,7 @@ export function pickSafeArenaTile(params: {
   for (let y = 1; y < h - 1; y++) {
     for (let x = 1; x < w - 1; x++) {
       if (tiles[y][x] !== TileType.EMPTY) continue;
+      if (voidMask?.[y]?.[x]) continue;
       if (avoidKeys?.has(`${x},${y}`)) continue;
       const dist = Math.hypot(x - storm.centerGx, y - storm.centerGy);
       if (dist <= maxR) {
@@ -649,7 +829,7 @@ export function pickSafeArenaTile(params: {
   if (candidates.length === 0) {
     for (let y = 1; y < h - 1; y++) {
       for (let x = 1; x < w - 1; x++) {
-        if (tiles[y][x] === TileType.EMPTY && !avoidKeys?.has(`${x},${y}`)) {
+        if (tiles[y][x] === TileType.EMPTY && !voidMask?.[y]?.[x] && !avoidKeys?.has(`${x},${y}`)) {
           candidates.push({ x, y });
         }
       }

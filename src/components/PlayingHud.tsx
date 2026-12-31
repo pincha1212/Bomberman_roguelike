@@ -178,6 +178,8 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
             <>
               <div className="flex items-center gap-1.5 font-mono-tabular text-[10.5px] font-bold leading-none whitespace-nowrap">
                 <span className="text-fuchsia-300">VIVOS {hud.battleRoyale.aliveCount}/{hud.battleRoyale.totalCount}</span>
+                <span className="text-slate-600">·</span>
+                <span className="text-amber-300">{hud.kills} KO</span>
                 <span className="text-slate-500">·</span>
                 {hud.battleRoyale.startCountdownSec > 0 ? (
                   <span className="text-amber-300">INICIA EN {hud.battleRoyale.startCountdownSec}s</span>
@@ -185,14 +187,30 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
                   <span className="text-rose-400">COLAPSO FINAL</span>
                 ) : (
                   <span className={hud.battleRoyale.stormState === 'shrinking' ? 'text-fuchsia-300' : 'text-sky-300'}>
-                    FASE {Math.min(hud.battleRoyale.stormPhase + 1, hud.battleRoyale.maxStormPhases)}/{hud.battleRoyale.maxStormPhases}
+                    {hud.battleRoyale.stormState === 'shrinking' ? 'FASE' : 'CIERRE'} {hud.battleRoyale.stormPhase}/{hud.battleRoyale.maxStormPhases}
                     {' · '}
-                    <span className="text-amber-300">
+                    <span className={hud.battleRoyale.stormState === 'waiting' && hud.battleRoyale.stormTimerSec <= 10 ? 'text-rose-300' : 'text-amber-300'}>
                       {Math.floor(hud.battleRoyale.stormTimerSec / 60)}:{String(hud.battleRoyale.stormTimerSec % 60).padStart(2, '0')}
                     </span>
                   </span>
                 )}
               </div>
+              {hud.battleRoyale.startCountdownSec === 0 && (
+                <div className="w-full max-w-[220px] h-1.5 rounded-full bg-slate-900 border border-slate-700 overflow-hidden mt-1">
+                  <div
+                    className={`h-full transition-[width] duration-150 ${
+                      hud.battleRoyale.collapseActive
+                        ? 'bg-rose-500 animate-pulse'
+                        : hud.battleRoyale.stormState === 'shrinking'
+                          ? 'bg-fuchsia-400'
+                          : hud.battleRoyale.stormTimerSec <= 10
+                            ? 'bg-amber-400'
+                            : 'bg-sky-400'
+                    }`}
+                    style={{ width: `${hud.battleRoyale.collapseActive ? 100 : (hud.battleRoyale.stormProgressPct ?? 0)}%` }}
+                  />
+                </div>
+              )}
               {hud.battleRoyale.inStorm && !hud.battleRoyale.spectator?.active && (
                 <div className="font-mono-tabular text-[9.5px] font-bold text-rose-300 mt-0.5 leading-none">
                   ¡FUERA DE ZONA! Volvé al círculo seguro
@@ -200,7 +218,11 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
               )}
               {!hud.battleRoyale.inStorm && hud.battleRoyale.startCountdownSec === 0 && (
                 <div className="font-mono-tabular text-[9.5px] text-slate-400 mt-0.5 leading-none">
-                  {hud.battleRoyale.stormState === 'shrinking' ? 'Tormenta cerrándose' : 'Zona segura'}
+                  {hud.battleRoyale.collapseActive
+                    ? 'Espiral final hacia el centro'
+                    : hud.battleRoyale.stormState === 'shrinking'
+                      ? 'Tormenta cerrándose'
+                      : 'Zona segura'}
                   {hud.battleRoyale.nextAirdropSec > 0 ? ` · Drop ${hud.battleRoyale.nextAirdropSec}s` : ''}
                 </div>
               )}
@@ -756,15 +778,20 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
       {/* Battle Royale 3-2-1 Start Countdown */}
       {br && br.startCountdownSec > 0 && (
         <div
-          className="fixed inset-0 z-20 pointer-events-none flex flex-col items-center justify-center gap-2"
+          className="fixed inset-0 z-20 pointer-events-none flex flex-col items-center justify-center p-4"
           aria-live="assertive"
         >
-          <span className="font-mono-tabular text-[11px] font-bold tracking-[0.22em] uppercase text-fuchsia-200 drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)]">
-            BATTLE ROYALE · 8 BOMBERS
-          </span>
-          <span className="font-display text-5xl sm:text-6xl text-amber-300 drop-shadow-[0_6px_0_#78350f]">
-            {br.startCountdownSec}
-          </span>
+          <div className="px-7 py-4 rounded-2xl bg-[#0b101d]/88 border-2 border-fuchsia-400/75 shadow-[0_18px_45px_rgba(0,0,0,0.8)] flex flex-col items-center gap-1.5">
+            <span className="font-mono-tabular text-[11px] font-bold tracking-[0.22em] uppercase text-fuchsia-200">
+              BATTLE ROYALE · {br.totalCount} BOMBERS
+            </span>
+            <span className="font-display text-5xl sm:text-6xl text-amber-300 drop-shadow-[0_5px_0_#78350f]">
+              {br.startCountdownSec}
+            </span>
+            <span className="font-mono-tabular text-[10px] text-slate-300">
+              Seguí el círculo azul antes del cierre
+            </span>
+          </div>
         </div>
       )}
 
@@ -894,9 +921,10 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
                 e.currentTarget.blur();
                 onSpectateStep?.(-1);
               }}
+              title="Anterior [A / ←]"
               className="px-2.5 h-8 rounded-lg bg-[#1b243d] hover:bg-[#253154] border border-[#32436e] font-mono-tabular text-[10px] font-bold text-slate-100 cursor-pointer"
             >
-              ◀ Anterior
+              ◀ Anterior <span className="hidden sm:inline text-slate-400">[A]</span>
             </button>
             <button
               type="button"
@@ -904,9 +932,10 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
                 e.currentTarget.blur();
                 onSpectateStep?.(1);
               }}
+              title="Siguiente [D / →]"
               className="px-2.5 h-8 rounded-lg bg-[#1b243d] hover:bg-[#253154] border border-[#32436e] font-mono-tabular text-[10px] font-bold text-slate-100 cursor-pointer"
             >
-              Siguiente ▶
+              Siguiente <span className="hidden sm:inline text-slate-400">[D]</span> ▶
             </button>
             <button
               type="button"

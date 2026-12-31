@@ -20,7 +20,9 @@ import {
   findSafeEntitySpawnTile,
   findBotBreachBlockTarget,
   findBotPathDirection,
+  findBotSmartExpansionBlock,
   findNearestReachableBlockTarget,
+  scoreBotBlockBlastValue,
   isBossOverWall,
   moveBossSmoothly,
   movePlayerWithCornerAssist,
@@ -615,6 +617,75 @@ test('bot search returns no destination when every reachable tile has already be
   );
 
   assert.equal(target, null);
+});
+
+test('bot search honors blockedTiles even when precomputed reachableDistances includes them', () => {
+  const grid = makeOpenGrid(7);
+  const precomputed = getBotReachableDistanceMap(
+    { x: 1, y: 1 },
+    7,
+    7,
+    (x, y) => grid[y]?.[x] === TileType.EMPTY
+  );
+  const target = findBotSearchTile(
+    { x: 1, y: 1 },
+    7,
+    7,
+    (x, y) => grid[y]?.[x] === TileType.EMPTY,
+    {
+      reachableDistances: precomputed,
+      blockedTiles: new Set(['5,5']),
+      preferredCenter: { x: 3, y: 3 },
+      seedOffset: 2,
+    }
+  );
+  assert.ok(target);
+  assert.notDeepEqual(target, { x: 5, y: 5 });
+});
+
+test('scoreBotBlockBlastValue favors multi-crate inward blasts over isolated corner blocks', () => {
+  const grid = makeOpenGrid(11);
+  // Single outer crate at (2,1) reachable from (1,1)
+  grid[1][2] = TileType.BLOCK;
+  // Cluster of 3 crates around (4,4) reachable from (3,4) with bombRange=2
+  grid[3][3] = TileType.BLOCK;
+  grid[4][4] = TileType.BLOCK;
+  grid[5][3] = TileType.BLOCK;
+
+  const canStep = (x: number, y: number) => grid[y]?.[x] === TileType.EMPTY;
+  const cornerScore = scoreBotBlockBlastValue({
+    approachX: 1,
+    approachY: 1,
+    botGx: 1,
+    botGy: 1,
+    tiles: grid,
+    bombRange: 2,
+    preferredCenter: { x: 5, y: 5 },
+    powerNeed: 0.7,
+    canStep,
+  });
+  const clusterScore = scoreBotBlockBlastValue({
+    approachX: 3,
+    approachY: 4,
+    botGx: 1,
+    botGy: 1,
+    tiles: grid,
+    bombRange: 2,
+    preferredCenter: { x: 5, y: 5 },
+    powerNeed: 0.7,
+    canStep,
+  });
+  assert.ok(clusterScore > cornerScore + 8, `Expected clusterScore (${clusterScore}) >> cornerScore (${cornerScore})`);
+
+  const distances = getBotReachableDistanceMap({ x: 1, y: 1 }, 11, 11, canStep);
+  const chosen = findBotSmartExpansionBlock(distances, grid, { x: 1, y: 1 }, {
+    canStep,
+    preferredCenter: { x: 5, y: 5 },
+    bombRange: 2,
+    powerNeed: 0.7,
+  });
+  assert.ok(chosen);
+  assert.deepEqual(chosen!.approach, { x: 3, y: 4 });
 });
 
 

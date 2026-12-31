@@ -360,6 +360,10 @@ export interface PlayerState {
     objectiveGx: number;
     objectiveGy: number;
   };
+  botMemoryGx?: number;
+  botMemoryGy?: number;
+  botMemoryTtlMs?: number;
+  botMemoryKind?: 'hostile' | 'blast';
   x: number;
   y: number;
   width: number;
@@ -1080,6 +1084,7 @@ export interface BattleRoyaleHudSnapshot {
   maxStormPhases: number;
   stormState: 'waiting' | 'shrinking' | 'collapsed';
   stormTimerSec: number;
+  stormProgressPct?: number;
   inStorm: boolean;
   collapseActive: boolean;
   activeEvent: {

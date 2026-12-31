@@ -1362,17 +1362,6 @@ export function drawModernWallTile2D(
   const seed = tileHash(gx, gy, 71);
   const pal = BIOME_BOARD_THEMES[wallTheme];
 
-  const gridH = tiles?.length ?? 15;
-  const gridW = tiles?.[0]?.length ?? 15;
-  const isPerimeter = Boolean(tiles && (gx === 0 || gy === 0 || gx === gridW - 1 || gy === gridH - 1));
-  const isCornerBastion = Boolean(
-    tiles &&
-      ((gx === 0 && gy === 0) ||
-        (gx === gridW - 1 && gy === 0) ||
-        (gx === 0 && gy === gridH - 1) ||
-        (gx === gridW - 1 && gy === gridH - 1))
-  );
-
   const hasN = tiles ? tiles[gy - 1]?.[gx] === TileType.WALL : false;
   const hasE = tiles ? tiles[gy]?.[gx + 1] === TileType.WALL : false;
   const hasS = tiles ? tiles[gy + 1]?.[gx] === TileType.WALL : false;
@@ -1525,153 +1514,54 @@ export function drawModernWallTile2D(
     }
   }
 
-  // Perimeter parapet accent trim
-  if (isPerimeter && !isCornerBastion) {
-    ctx.fillStyle = pal.wallTopMortar;
-    if (gy === 0 || gy === gridH - 1) {
-      ctx.fillRect(x0 + 6, y0 + 8, s - 12, 3);
-      ctx.fillStyle = pal.wallTopBevel;
-      ctx.globalAlpha = 0.5;
-      ctx.fillRect(x0 + 6, y0 + 6, s - 12, 2);
-      ctx.globalAlpha = 1;
-    } else {
-      ctx.fillRect(x0 + 8, y0 + 6, 3, capH - 10);
-      ctx.fillStyle = pal.wallTopBevel;
-      ctx.globalAlpha = 0.5;
-      ctx.fillRect(x0 + 6, y0 + 6, 2, capH - 10);
-      ctx.globalAlpha = 1;
-    }
-  }
-
-  // Corner Bastion pedestal plate (live animated sconce beacon is drawn over it in renderer)
-  if (isCornerBastion) {
-    ctx.fillStyle = pal.wallFrontB;
-    drawRoundedRectPath(ctx, x0 + 8, y0 + 6, s - 16, capH - 10, 6);
-    ctx.fill();
-    ctx.strokeStyle = OUTLINE;
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    ctx.fillStyle = pal.wallTopBevel;
-    drawRoundedRectPath(ctx, x0 + 12, y0 + 10, s - 24, capH - 18, 4);
-    ctx.fill();
-    ctx.fillStyle = pal.wallAccent;
-    ctx.beginPath();
-    ctx.arc(x0 + s / 2, y0 + capH / 2 + 1, 6, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (!hasRealAtlas) {
+  if (!hasRealAtlas) {
     drawBiomeWallOrnament(ctx, wallTheme, x0, y0, s, capH, hasS, seed);
-  }
 
-  // Outer silhouettes & directional 2.5D bevels strictly on exposed edges
-  const b = hasRealAtlas ? 1 : 2;
-  const edgeOutline = hasRealAtlas ? 'rgba(11, 16, 32, 0.72)' : OUTLINE;
-  if (!connN) {
-    const lx = connW ? 0 : b;
-    const rx = connE ? 0 : b;
-    ctx.fillStyle = pal.wallTopBevel;
-    ctx.globalAlpha = hasRealAtlas ? 0.24 : 1;
-    ctx.fillRect(x0 + lx, y0 + b, s - lx - rx, hasRealAtlas ? 1.5 : 2.5);
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = edgeOutline;
-    ctx.fillRect(x0, y0, s, b);
-  }
-  if (!connS) {
-    ctx.fillStyle = edgeOutline;
-    ctx.fillRect(x0, y0 + s - b, s, b);
-  }
-  if (!connW) {
-    const ty = connN ? 0 : b;
-    ctx.fillStyle = pal.wallTopBevel;
-    ctx.globalAlpha = hasRealAtlas ? 0.22 : 0.65;
-    ctx.fillRect(x0 + b, y0 + ty, hasRealAtlas ? 1.5 : 2, capH - ty - (connS ? 0 : 1));
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = edgeOutline;
-    ctx.fillRect(x0, y0, b, s);
-  }
-  if (!connE) {
-    ctx.fillStyle = pal.wallFrontB;
-    ctx.globalAlpha = hasRealAtlas ? 0.28 : 0.55;
-    ctx.fillRect(x0 + s - b - 1.5, y0 + (connN ? 0 : b), 1.5, s - (connN ? 0 : b) - (connS ? 0 : b));
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = edgeOutline;
-    ctx.fillRect(x0 + s - b, y0, b, s);
-  }
-
-  // Mitered inner diagonal corners where two connected wall arms meet open floor
-  if (hasN && hasW && !hasNW) {
-    ctx.fillStyle = OUTLINE;
-    ctx.fillRect(x0, y0, 3, 3);
-    ctx.fillStyle = pal.wallTopBevel;
-    ctx.fillRect(x0 + 3, y0, 1.5, 3);
-    ctx.fillRect(x0, y0 + 3, 4, 1.5);
-  }
-  if (hasN && hasE && !hasNE) {
-    ctx.fillStyle = OUTLINE;
-    ctx.fillRect(x0 + s - 3, y0, 3, 3);
-    ctx.fillStyle = pal.wallFrontB;
-    ctx.fillRect(x0 + s - 4.5, y0, 1.5, 4);
-  }
-  if (hasS && hasW && !hasSW) {
-    ctx.fillStyle = OUTLINE;
-    ctx.fillRect(x0, y0 + s - 3, 3, 3);
-    ctx.fillStyle = pal.wallTopBevel;
-    ctx.globalAlpha = 0.65;
-    ctx.fillRect(x0 + 3, y0 + s - 3, 1.5, 3);
-    ctx.globalAlpha = 1;
-  }
-  if (hasS && hasE && !hasSE) {
-    ctx.fillStyle = OUTLINE;
-    ctx.fillRect(x0 + s - 3, y0 + s - 3, 3, 3);
-    ctx.fillStyle = pal.wallFrontB;
-    ctx.fillRect(x0 + s - 4.5, y0 + s - 4, 4.5, 1.5);
+    // Outer silhouettes & directional 2.5D bevels strictly for procedural fallback tiles
+    const b = 2;
+    if (!connN) {
+      const lx = connW ? 0 : b;
+      const rx = connE ? 0 : b;
+      ctx.fillStyle = pal.wallTopBevel;
+      ctx.fillRect(x0 + lx, y0 + b, s - lx - rx, 2.5);
+      ctx.fillStyle = OUTLINE;
+      ctx.fillRect(x0, y0, s, b);
+    }
+    if (!connS) {
+      ctx.fillStyle = OUTLINE;
+      ctx.fillRect(x0, y0 + s - b, s, b);
+    }
+    if (!connW) {
+      const ty = connN ? 0 : b;
+      ctx.fillStyle = pal.wallTopBevel;
+      ctx.globalAlpha = 0.65;
+      ctx.fillRect(x0 + b, y0 + ty, 2, capH - ty - (connS ? 0 : 1));
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = OUTLINE;
+      ctx.fillRect(x0, y0, b, s);
+    }
+    if (!connE) {
+      ctx.fillStyle = pal.wallFrontB;
+      ctx.globalAlpha = 0.55;
+      ctx.fillRect(x0 + s - b - 1.5, y0 + (connN ? 0 : b), 1.5, s - (connN ? 0 : b) - (connS ? 0 : b));
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = OUTLINE;
+      ctx.fillRect(x0 + s - b, y0, b, s);
+    }
   }
 }
 
 /**
- * Renders animated glowing corner sconces on the 4 corner bastions (called in live render loop).
+ * Disabled: corner beacon glows were removed so arena borders stay clean and sprite-faithful.
  */
 export function drawCornerBeaconGlows2D(
-  ctx: CanvasRenderingContext2D,
-  gridW: number,
-  gridH: number,
-  wallTheme: WallThemeId,
-  animTimeMs: number
+  _ctx: CanvasRenderingContext2D,
+  _gridW: number,
+  _gridH: number,
+  _wallTheme: WallThemeId,
+  _animTimeMs: number
 ): void {
-  const pal = BIOME_BOARD_THEMES[wallTheme];
-  const corners = [
-    { gx: 0, gy: 0 },
-    { gx: gridW - 1, gy: 0 },
-    { gx: 0, gy: gridH - 1 },
-    { gx: gridW - 1, gy: gridH - 1 },
-  ];
-
-  ctx.save();
-  for (let i = 0; i < corners.length; i++) {
-    const c = corners[i];
-    const cx = c.gx * TILE_SIZE + TILE_SIZE / 2;
-    const cy = c.gy * TILE_SIZE + (TILE_SIZE - 14) / 2 + 1;
-    const pulse = 0.78 + 0.22 * Math.sin(animTimeMs * 0.005 + i * 1.4);
-
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    const r = 18 * pulse;
-    const grad = ctx.createRadialGradient(cx, cy, 1, cx, cy, r);
-    grad.addColorStop(0, pal.wallBeaconGlow);
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-
-    ctx.fillStyle = pal.wallBeaconCore;
-    ctx.globalAlpha = 0.85 * pulse;
-    ctx.beginPath();
-    ctx.arc(cx, cy, 3.2, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
+  // Intentionally empty.
 }
 
 // ---------------------------------------------------------------------------

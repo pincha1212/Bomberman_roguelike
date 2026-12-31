@@ -91,12 +91,7 @@ export const ARENA_MAP_PRESETS: readonly ArenaMapPresetDef[] = [
 ] as const;
 
 export const BATTLEROYALE_ALLOWED_PRESET_IDS: readonly ArenaMapPresetId[] = [
-  'auto',
-  'river_crossing',
-  'central_hub',
-  'branching_loop',
-  'grand_wings',
-  'terraced',
+  'classic',
 ] as const;
 
 export function isArenaPresetAllowedForMode(

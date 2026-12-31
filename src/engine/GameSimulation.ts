@@ -164,7 +164,9 @@ import {
   findBotBreachBlockTarget,
   findBotPathDirection,
   findBotSearchTile,
+  findBotSmartExpansionBlock,
   findNearestReachableBlockTarget,
+  scoreBotBlockBlastValue,
   shouldBotRetreat,
   BotTargetKind,
   getBotPersonalityForPlayerIndex,
@@ -200,6 +202,8 @@ import {
   BR_BOT_DEFAULT_VISION_TILES,
   BR_BOT_FOG_VISION_TILES,
   BR_BOT_MINECART_COOLDOWN_MS,
+  BR_CLASSIC_HEIGHT,
+  BR_CLASSIC_WIDTH,
   BR_EVENT_INTERVAL_MS,
   BR_EVENT_ROTATION,
   BR_FRENZY_DURATION_MS,
@@ -208,7 +212,7 @@ import {
   BR_MOUNT_FLEE_LIFE_MS,
   BR_MOUNT_MAX_HP,
   BR_MOUNT_MAX_RIDE_MS,
-  BR_STORM_PHASES,
+  buildClassicBattleRoyaleArena,
   buildEliminationLoot,
   buildSupplyDropRewards,
   carveBattleRoyaleSpawns,
@@ -216,15 +220,16 @@ import {
   computeSafeZoneCompass,
   createBattleRoyaleState,
   getBattleRoyaleSpawnPoints,
+  getBattleRoyaleStormDisplayPhase,
   getBrEventMeta,
   getNextSpectatorTargetId,
   getStormEscapeDirection,
+  getStormPhaseProgressPct,
   isBotSpottedInStealthBush,
   isPointOutsideSafeCircle,
   isTileInBotStormRisk,
   isTileOutsideSafeCircle,
   pickBotFlankTiles,
-  pickNearbyAmbushBushTile,
   pickRandomSafeZoneCenter,
   pickSafeArenaTile,
   pushKillFeedEntry,
@@ -709,6 +714,7 @@ export class GameSimulation {
   private brState: BrRuntimeState | null = null;
   private brCollapse: MapCollapseState = initMapCollapse(false);
   private brLooseMounts: PetState[] = [];
+  private lastBrCountdownSec = -1;
   private ctfClassId: CtfClassId = 'tactician';
   private ctfMapId: CtfMapLayoutId = 'auto';
   private ctfTargetCaptures: number = CTF_DEFAULT_TARGET_CAPTURES;
@@ -3197,13 +3203,11 @@ export class GameSimulation {
     let generatedEscortLayout: EscortActLayout | null = null;
     let infectionArenaData: ReturnType<typeof buildInfectionGreenArena> | null = null;
     let hotPotatoArenaData: ReturnType<typeof buildHotPotatoArena> | null = null;
-    const usingConnectedRooms = isInfectionMode || isHotPotatoMode
+    const usingConnectedRooms = isInfectionMode || isHotPotatoMode || isBattleRoyale
       ? false
-      : isBattleRoyale
-        ? true
-        : arenaGen
-          ? !this.currentIsBoss && arenaGen.connectedRooms
-          : !isPvpMode && !isSurvival && !this.currentIsBoss && (level % 4 === 2 || level % 4 === 3);
+      : arenaGen
+        ? !this.currentIsBoss && arenaGen.connectedRooms
+        : !isPvpMode && !isSurvival && !this.currentIsBoss && (level % 4 === 2 || level % 4 === 3);
 
     const generated = isHotPotatoMode
       ? (() => {
@@ -3287,6 +3291,39 @@ export class GameSimulation {
               generatedCtfBases = ctfGen.ctfBases;
               generatedCtfLayout = ctfGen.ctfLayout;
               return ctfGen;
+            })()
+        : isBattleRoyale
+          ? (() => {
+              const classicBr = buildClassicBattleRoyaleArena({
+                width: BR_CLASSIC_WIDTH,
+                height: BR_CLASSIC_HEIGHT,
+                seed: `${stageSeed}|br-classic`,
+              });
+              return {
+                width: classicBr.width,
+                height: classicBr.height,
+                tiles: classicBr.tiles,
+                platform: null,
+                castleLayout: null,
+                trampolines: [],
+                voidMask: [],
+                floorTiles: [],
+                floorRotations: [],
+                platformOverlays: [],
+                edgeStairs: [],
+                wallTheme: biome.wallTheme,
+                wallThemes: undefined as (WallThemeId | null)[][] | undefined,
+                floorTheme: biome.wallTheme,
+                floorThemes: undefined as (WallThemeId | null)[][] | undefined,
+                destructibleVariant: 1,
+                spawnPoints: classicBr.spawnPoints,
+                playerSpawn: classicBr.spawnPoints[0] ?? { x: 1, y: 1 },
+                enemySpawns: [],
+                itemSpawns: [],
+                stables: [],
+                rails: [],
+                shape: 'rect' as const,
+              };
             })()
           : generateArcadeStage({
               seed: stageSeed,
@@ -3525,9 +3562,11 @@ export class GameSimulation {
       this.brCollapse.timeToCollapseMs = 0;
       this.brCollapse.ringIntervalMs = 8500;
       this.brLooseMounts = [];
+      this.lastBrCountdownSec = Math.ceil(this.brState.startCountdownMs / 1000);
     } else {
       this.brState = null;
       this.brLooseMounts = [];
+      this.lastBrCountdownSec = -1;
     }
 
     if (isCtfMode && generatedCtfBases) {
@@ -3855,7 +3894,7 @@ export class GameSimulation {
     this.playerMinecartDesiredDir.clear();
     this.cartRamCooldownMs.clear();
     const hasVoidCutouts = this.voidMask.some((row) => row.some(Boolean));
-    const trackNet = isCtfMode || isInfectionMode || isHotPotatoMode
+    const trackNet = isCtfMode || isInfectionMode || isHotPotatoMode || isBattleRoyale
       ? { rails: [], spawnRails: [] }
       : isEscortMode
         ? generated.rails && generated.rails.length > 0
@@ -3879,7 +3918,7 @@ export class GameSimulation {
     // Detect real wall-integrated doorways after rails and mechanics are finalized so doors only
     // sit inside continuous room walls (never between isolated 1x1 checkerboard pillars),
     // and keep frequency strictly minimal so doors stay rare and well separated.
-    if (!isCtfMode && !isInfectionMode && !isHotPotatoMode && (isBr || usingConnectedRooms || generated.width >= 21)) {
+    if (!isCtfMode && !isInfectionMode && !isHotPotatoMode && !isBr && (usingConnectedRooms || generated.width >= 21)) {
       const doorBanKeys = new Set<string>(this.hazardBlockedKeys);
       for (const sz of this.levelPlayerSpawnZones) doorBanKeys.add(`${sz.x},${sz.y}`);
       for (const spPt of spawns) doorBanKeys.add(`${spPt.x},${spPt.y}`);
@@ -4006,7 +4045,7 @@ export class GameSimulation {
           const brBushes = generateStealthVegetationPatchProps(mapDecoInput, seedNum + 1337, {
             existingUsed: usedKeys,
             blockedCells: decoBlockedCells,
-            targetRatio: 0.9,
+            targetRatio: 0.45,
             maxCount: generated.width * generated.height,
             denseFill: true,
             allowCorridorsAndAllSurfaces: true,
@@ -4680,6 +4719,11 @@ export class GameSimulation {
     // Battle Royale pre-match 3-2-1 drop countdown
     if (this.gameMode === 'battleroyale' && this.brState && this.brState.startCountdownMs > 0) {
       this.brState.startCountdownMs = Math.max(0, this.brState.startCountdownMs - dtMs);
+      const secNow = Math.ceil(this.brState.startCountdownMs / 1000);
+      if (secNow > 0 && secNow !== this.lastBrCountdownSec) {
+        this.lastBrCountdownSec = secNow;
+        audioController.playSfx('click');
+      }
       this.updateFloaters(dtMs);
       this.hudThrottleMs += dtMs;
       if (this.hudThrottleMs >= 100 || this.brState.startCountdownMs <= 0) {
@@ -4687,6 +4731,7 @@ export class GameSimulation {
         this.emitHud(this.brState.startCountdownMs <= 0);
       }
       if (this.brState.startCountdownMs <= 0) {
+        this.lastBrCountdownSec = 0;
         audioController.playSfx('exit');
         this.callbacks.onToast({
           icon: '★',
@@ -6608,6 +6653,14 @@ export class GameSimulation {
     bot.botDangerDelayMs = Math.max(0, (bot.botDangerDelayMs ?? 0) - dtMs);
     bot.botMountSwitchCooldownMs = Math.max(0, (bot.botMountSwitchCooldownMs ?? 0) - dtMs);
     bot.botMountAbilityCooldownMs = Math.max(0, (bot.botMountAbilityCooldownMs ?? 0) - dtMs);
+    if ((bot.botMemoryTtlMs ?? 0) > 0) {
+      bot.botMemoryTtlMs = Math.max(0, (bot.botMemoryTtlMs ?? 0) - dtMs);
+      if (bot.botMemoryTtlMs <= 0) {
+        bot.botMemoryGx = undefined;
+        bot.botMemoryGy = undefined;
+        bot.botMemoryKind = undefined;
+      }
+    }
 
     const botFloorLevel = (bot.floorLevel ?? 0) as FloorLevel;
     const botTiles = this.getTilesForFloorLevel(botFloorLevel);
@@ -6784,6 +6837,28 @@ export class GameSimulation {
       searchHistory.unshift(currentKey);
       bot.botSearchVisitedTiles = searchHistory.slice(0, gridWidth * gridHeight);
     }
+    // If we just arrived near our active search waypoint, mark a small local neighborhood
+    // explored so the bot immediately advances toward the next unexplored quadrant.
+    if (
+      bot.botObjective?.kind === 'search' &&
+      Math.abs(bot.botObjective.gx - gx) + Math.abs(bot.botObjective.gy - gy) <= 1
+    ) {
+      const visitedList = bot.botSearchVisitedTiles ?? [];
+      const visitedSet = new Set(visitedList);
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = gx + dx;
+          const ny = gy + dy;
+          if (nx <= 0 || ny <= 0 || nx >= gridWidth - 1 || ny >= gridHeight - 1) continue;
+          const nKey = `${nx},${ny}`;
+          if (!visitedSet.has(nKey)) {
+            visitedSet.add(nKey);
+            visitedList.unshift(nKey);
+          }
+        }
+      }
+      bot.botSearchVisitedTiles = visitedList.slice(0, gridWidth * gridHeight);
+    }
 
     const enemyBlockedTiles = new Set<string>();
     const markEnemyOccupiedTiles = (x: number, y: number, width: number, height: number): void => {
@@ -6930,6 +7005,30 @@ export class GameSimulation {
     const shouldPlanObjectives = !inDanger && mustReplan;
     const activeBombVariant = bot.activeBombVariant ?? 'classic';
     const effectiveStats = this.getPlayerEffectiveMoveStats(bot);
+    const botPreferredCenter: GridPoint = brStormActive
+      ? {
+          x: Math.max(1, Math.min(gridWidth - 2, Math.round(brStormActive.centerGx))),
+          y: Math.max(1, Math.min(gridHeight - 2, Math.round(brStormActive.centerGy))),
+        }
+      : {
+          x: Math.max(1, Math.min(gridWidth - 2, Math.floor(gridWidth / 2))),
+          y: Math.max(1, Math.min(gridHeight - 2, Math.floor(gridHeight / 2))),
+        };
+    const missingBombs = Math.max(0, 3 - effectiveStats.maxBombs) / 2;
+    const missingRange = Math.max(0, 3 - effectiveStats.bombRange) / 2;
+    const missingSpeed = Math.max(0, 3.4 - effectiveStats.speed) / 1.2;
+    const missingShield = bot.hasShield ? 0 : 0.25;
+    const botPowerNeed = Math.max(
+      0,
+      Math.min(1, missingBombs * 0.36 + missingRange * 0.34 + missingSpeed * 0.2 + missingShield * 0.1)
+    );
+    const isOpenExplorationMode =
+      this.gameMode === 'battleroyale' ||
+      this.gameMode === 'ffa' ||
+      this.gameMode === 'teams2v2' ||
+      this.gameMode === 'survival' ||
+      this.gameMode === 'roguelike' ||
+      this.gameMode === 'coop';
     const reachableDistances = shouldPlanObjectives
       ? getBotReachableDistanceMap(
           { x: gx, y: gy },
@@ -7140,23 +7239,55 @@ export class GameSimulation {
       }
     }
 
-    const itemRange = personality === 'opportunist' ? 16 : personality === 'guardian' ? 13 : 12;
+    const itemRange = personality === 'opportunist' ? 24 : personality === 'guardian' ? 20 : 21;
     for (const item of botItems) {
       if (botTiles[item.gy]?.[item.gx] !== TileType.EMPTY) continue;
       if (dangerSet.has(`${item.gx},${item.gy}`)) continue;
       const distance = routeDistance(item.gx, item.gy);
       if (!Number.isFinite(distance)) {
-        unreachableObjectives.push({ x: item.gx, y: item.gy });
+        if (Math.abs(item.gx - gx) + Math.abs(item.gy - gy) <= itemRange) {
+          unreachableObjectives.push({ x: item.gx, y: item.gy });
+        }
         continue;
       }
-      if (distance > itemRange) continue;
+      if (distance > itemRange && !(item.powerupId === 'HEALTH_UP' && healthRatio < 0.7)) continue;
 
       const isHealingItem = item.powerupId === 'HEALTH_UP';
       const healingBonus = isHealingItem && healthRatio < 1
-        ? 18 + (1 - healthRatio) * 42
+        ? 22 + (1 - healthRatio) * 48
         : 0;
-      const proximityBonus = distance <= 8 ? Math.max(8, 34 - distance * 3.5) : 0;
-      addTarget(item.gx, item.gy, 'item', healingBonus + proximityBonus);
+      const upgradeBonus =
+        item.powerupId === 'VISION_UP'
+          ? 20
+          : item.powerupId === 'SHIELD_UP' && !bot.hasShield
+            ? 24
+            : item.powerupId === 'BOMB_UP' && effectiveStats.maxBombs < 3
+              ? 18
+              : item.powerupId === 'FIRE_UP' && effectiveStats.bombRange < 3
+                ? 18
+                : item.powerupId === 'SPEED_UP' && effectiveStats.speed < 3.4
+                  ? 18
+                  : 0;
+      const proximityBonus = distance <= 10 ? Math.max(8, 38 - distance * 3.1) : Math.max(0, 14 - (distance - 10) * 0.8);
+      addTarget(item.gx, item.gy, 'item', healingBonus + upgradeBonus + proximityBonus);
+    }
+
+    // In Battle Royale, bots target landed sky-dropped symbol blocks by breaching them with bombs
+    // (since they are real destructible TileType.BLOCK crates containing powerups).
+    if (
+      shouldPlanObjectives &&
+      this.gameMode === 'battleroyale' &&
+      this.brState &&
+      this.brState.supplyDrops.length > 0 &&
+      !botInStormRisk
+    ) {
+      for (const drop of this.brState.supplyDrops) {
+        if (drop.state !== 'landed') continue;
+        if (isStormRiskTile(drop.gx, drop.gy) || dangerSet.has(`${drop.gx},${drop.gy}`)) continue;
+        if (Math.abs(drop.gx - gx) + Math.abs(drop.gy - gy) <= 18) {
+          unreachableObjectives.push({ x: drop.gx, y: drop.gy });
+        }
+      }
     }
 
     // Bots evaluate free/stable mounts to claim or upgrade to a preferred companion
@@ -7354,6 +7485,12 @@ export class GameSimulation {
           }
         }
       }
+      if (shouldPlanObjectives || hostiles.length === 0) {
+        bot.botMemoryGx = ox;
+        bot.botMemoryGy = oy;
+        bot.botMemoryTtlMs = 5200;
+        bot.botMemoryKind = 'hostile';
+      }
       addHostileObjective(ox, oy);
     }
 
@@ -7502,16 +7639,92 @@ export class GameSimulation {
         }
       }
 
-      if (!ctfDirective && (!escortDirective || escortDirective.preferBombBlocks)) {
-        for (let ty = Math.max(1, gy - 5); ty <= Math.min(gridHeight - 2, gy + 5); ty++) {
-          for (let tx = Math.max(1, gx - 5); tx <= Math.min(gridWidth - 2, gx + 5); tx++) {
+      // Fair acoustic awareness: if no hostile is currently spotted, notice nearby rival bombs/explosions
+      // within hearing range (9 tiles) and remember that sector to investigate.
+      if (hostiles.length === 0 && !ctfDirective && !escortDirective && isOpenExplorationMode) {
+        const hearingRadius = 9;
+        let closestBlastDist = Infinity;
+        let heardGx = -1;
+        let heardGy = -1;
+        for (const bomb of botBombs) {
+          if (bomb.owner !== 'player' || (bomb.ownerPlayerId ?? 'p1') === ownerTag) continue;
+          if (!shouldHarmTargetInMode({
+            mode: this.gameMode,
+            attackerPlayerId: bomb.ownerPlayerId,
+            attackerTeam: bomb.ownerTeam,
+            targetPlayer: bot,
+            friendlyFireOverride: this.activeRuleset?.friendlyFire,
+          })) continue;
+          const d = Math.abs(bomb.gx - gx) + Math.abs(bomb.gy - gy);
+          if (d >= 2 && d <= hearingRadius && d < closestBlastDist && !(brStormActive && isStormRiskTile(bomb.gx, bomb.gy))) {
+            closestBlastDist = d;
+            heardGx = bomb.gx;
+            heardGy = bomb.gy;
+          }
+        }
+        if (heardGx < 0) {
+          for (const exp of this.explosions) {
+            if (!areOnSameFloor(exp.floorLevel, botFloorLevel)) continue;
+            if (exp.owner !== 'player' || (exp.ownerPlayerId ?? 'p1') === ownerTag) continue;
+            if (!shouldHarmTargetInMode({
+              mode: this.gameMode,
+              attackerPlayerId: exp.ownerPlayerId,
+              attackerTeam: exp.ownerTeam,
+              targetPlayer: bot,
+              friendlyFireOverride: this.activeRuleset?.friendlyFire,
+            })) continue;
+            const origin = exp.cells[0];
+            if (!origin) continue;
+            const d = Math.abs(origin.gx - gx) + Math.abs(origin.gy - gy);
+            if (d >= 2 && d <= hearingRadius && d < closestBlastDist && !(brStormActive && isStormRiskTile(origin.gx, origin.gy))) {
+              closestBlastDist = d;
+              heardGx = origin.gx;
+              heardGy = origin.gy;
+            }
+          }
+        }
+        if (heardGx >= 0 && (bot.botMemoryKind !== 'hostile' || (bot.botMemoryTtlMs ?? 0) <= 0)) {
+          bot.botMemoryGx = heardGx;
+          bot.botMemoryGy = heardGy;
+          bot.botMemoryTtlMs = 4200;
+          bot.botMemoryKind = 'blast';
+        }
+      }
+
+      // Evaluate local destructible blocks using real multi-crate blast value & inward progress,
+      // instead of treating an isolated corner crate identically to a central cluster.
+      // When the bot is already well-geared and has ample open corridors, skip trivial outer crates
+      // so it actively roams toward rivals, memory leads, and unexplored zones.
+      const hasOpenCorridors = Boolean(reachableDistances && reachableDistances.size > 14);
+      const shouldPreferRoamingOverLocalCrates =
+        isOpenExplorationMode &&
+        !ctfDirective &&
+        !escortDirective &&
+        hasOpenCorridors &&
+        (botPowerNeed < 0.4 || (bot.botMemoryTtlMs ?? 0) > 0);
+      if (!ctfDirective && (!escortDirective || escortDirective.preferBombBlocks) && !shouldPreferRoamingOverLocalCrates) {
+        const blockScanRadius = 5;
+        for (let ty = Math.max(1, gy - blockScanRadius); ty <= Math.min(gridHeight - 2, gy + blockScanRadius); ty++) {
+          for (let tx = Math.max(1, gx - blockScanRadius); tx <= Math.min(gridWidth - 2, gx + blockScanRadius); tx++) {
             if (botTiles[ty]?.[tx] !== TileType.BLOCK) continue;
+            if (brStormActive && isStormRiskTile(tx, ty)) continue;
             for (const direction of dirs) {
               const vector = DIR_VECTOR[direction];
               const approachX = tx + vector.dx;
               const approachY = ty + vector.dy;
               if (!canStep(approachX, approachY) || dangerSet.has(`${approachX},${approachY}`)) continue;
-              addTarget(approachX, approachY, 'block', 0, { x: tx, y: ty });
+              const blockBonus = scoreBotBlockBlastValue({
+                approachX,
+                approachY,
+                botGx: gx,
+                botGy: gy,
+                tiles: botTiles,
+                bombRange: effectiveStats.bombRange,
+                preferredCenter: botPreferredCenter,
+                powerNeed: botPowerNeed,
+                canStep,
+              });
+              addTarget(approachX, approachY, 'block', blockBonus, { x: tx, y: ty });
             }
           }
         }
@@ -7524,6 +7737,17 @@ export class GameSimulation {
         if (!Number.isFinite(routeDistance(humanGx, humanGy))) {
           unreachableObjectives.push({ x: humanGx, y: humanGy });
         }
+      }
+      if (
+        !ctfDirective &&
+        !escortDirective &&
+        (bot.botMemoryTtlMs ?? 0) > 0 &&
+        bot.botMemoryGx !== undefined &&
+        bot.botMemoryGy !== undefined &&
+        !(brStormActive && isStormRiskTile(bot.botMemoryGx, bot.botMemoryGy)) &&
+        !Number.isFinite(routeDistance(bot.botMemoryGx, bot.botMemoryGy))
+      ) {
+        unreachableObjectives.push({ x: bot.botMemoryGx, y: bot.botMemoryGy });
       }
 
       // If a downed teammate is blocked off behind destructible blocks, breach toward them
@@ -7573,40 +7797,47 @@ export class GameSimulation {
         }
       }
 
-      // If the bot cleared its local +/-5 zone (or no unreachable objective was queued yet),
-      // keep opening paths by advancing to the nearest reachable destructible block on the board.
-      if (!target && reachableDistances && (hostiles.length > 0 || unreachableObjectives.length > 0)) {
-        const reservedBlockApproaches = new Set<string>();
-        for (const ally of alliedTeammates) {
-          if (ally.botObjective?.kind === 'block') {
-            reservedBlockApproaches.add(`${ally.botObjective.gx},${ally.botObjective.gy}`);
-          }
-        }
-        const nearestBlock = findNearestReachableBlockTarget(
-          reachableDistances,
-          botTiles,
-          {
-            blockedTiles: dangerSet,
-            reservedTiles: reservedBlockApproaches,
-            canCrossEdge: canCrossBotEdge,
-          }
-        );
-        if (nearestBlock) {
+      // Investigate a remembered rival location or heard rival blast before sweeping randomly.
+      if (
+        !target &&
+        !ctfDirective &&
+        !escortDirective &&
+        (bot.botMemoryTtlMs ?? 0) > 0 &&
+        bot.botMemoryGx !== undefined &&
+        bot.botMemoryGy !== undefined &&
+        !(brStormActive && isStormRiskTile(bot.botMemoryGx, bot.botMemoryGy))
+      ) {
+        const memGx = bot.botMemoryGx;
+        const memGy = bot.botMemoryGy;
+        const memDist = Math.abs(memGx - gx) + Math.abs(memGy - gy);
+        if (memDist <= 1) {
+          bot.botMemoryTtlMs = 0;
+          bot.botMemoryGx = undefined;
+          bot.botMemoryGy = undefined;
+          bot.botMemoryKind = undefined;
+        } else if (Number.isFinite(routeDistance(memGx, memGy)) && !dangerSet.has(`${memGx},${memGy}`)) {
           target = {
-            gx: nearestBlock.approach.x,
-            gy: nearestBlock.approach.y,
-            kind: 'block',
-            objectiveGx: nearestBlock.block.x,
-            objectiveGy: nearestBlock.block.y,
+            gx: memGx,
+            gy: memGy,
+            kind: 'search',
+            objectiveGx: memGx,
+            objectiveGy: memGy,
           };
+        } else {
+          unreachableObjectives.push({ x: memGx, y: memGy });
         }
       }
 
-      // If living hostiles exist but none can currently be reached, enter a
-      // dedicated search state and sweep unexplored reachable parts of the arena.
-      // Keep a waypoint until it is reached so the bot does not reconsider it
-      // on every decision tick.
-      if (!target && hostiles.length > 0) {
+      // If no direct objective is reachable, enter a dedicated search state and sweep
+      // unexplored reachable parts of the arena across all combat/exploration modes.
+      // When exploring across an open board, prefer fanning out via search BEFORE chewing
+      // random crates unless still boxed inside a tiny pocket (< 15 reachable tiles).
+      const preferSearchBeforeExpansion =
+        isOpenExplorationMode &&
+        Boolean(reachableDistances && reachableDistances.size > 14) &&
+        unreachableObjectives.length === 0;
+
+      const trySmartSearchTarget = (): void => {
         const reservedSearchTiles = new Set<string>();
         for (const ally of alliedTeammates) {
           const allyX = Math.floor((ally.x + ally.width / 2) / TILE_SIZE);
@@ -7617,19 +7848,29 @@ export class GameSimulation {
           }
         }
 
+        const searchCanStep =
+          this.gameMode === 'battleroyale' && brStormActive
+            ? (nx: number, ny: number) => canStep(nx, ny) && !isStormRiskTile(nx, ny)
+            : canStep;
+
         const previousSearch = bot.botObjective;
         const previousSearchKey = previousSearch
           ? `${previousSearch.gx},${previousSearch.gy}`
           : '';
+        const reachedPrevious =
+          Boolean(previousSearch) &&
+          Math.abs(previousSearch!.gx - gx) + Math.abs(previousSearch!.gy - gy) <= 1;
         const canContinueSearch =
           previousSearch?.kind === 'search' &&
+          !reachedPrevious &&
           previousSearchKey !== currentKey &&
           !reservedSearchTiles.has(previousSearchKey) &&
           !dangerSet.has(previousSearchKey) &&
+          !(brStormActive && isStormRiskTile(previousSearch.gx, previousSearch.gy)) &&
           Number.isFinite(routeDistance(previousSearch.gx, previousSearch.gy));
 
         if (canContinueSearch) {
-          target = { ...previousSearch };
+          target = { ...previousSearch! };
         } else {
           const searchOptions = {
             blockedTiles: dangerSet,
@@ -7637,12 +7878,14 @@ export class GameSimulation {
             visitedTiles: bot.botSearchVisitedTiles ?? [],
             canCrossEdge: canCrossBotEdge,
             reachableDistances: reachableDistances ?? undefined,
+            preferredCenter: botPreferredCenter,
+            seedOffset: bot.spawnCornerIndex ?? 0,
           };
           let searchTile = findBotSearchTile(
             { x: gx, y: gy },
             gridWidth,
             gridHeight,
-            canStep,
+            searchCanStep,
             searchOptions
           );
 
@@ -7654,7 +7897,7 @@ export class GameSimulation {
               { x: gx, y: gy },
               gridWidth,
               gridHeight,
-              canStep,
+              searchCanStep,
               { ...searchOptions, visitedTiles: [currentKey] }
             );
           }
@@ -7669,6 +7912,60 @@ export class GameSimulation {
             };
           }
         }
+      };
+
+      if (!target && preferSearchBeforeExpansion && (hostiles.length > 0 || isOpenExplorationMode)) {
+        trySmartSearchTarget();
+      }
+
+      // If still no target (boxed in or finished sweeping reachable tiles), expand into the
+      // highest-value destructible block facing preferredCenter / multi-crate clusters.
+      if (!target && reachableDistances && (hostiles.length > 0 || unreachableObjectives.length > 0 || isOpenExplorationMode)) {
+        const reservedBlockApproaches = new Set<string>();
+        for (const ally of alliedTeammates) {
+          if (ally.botObjective?.kind === 'block') {
+            reservedBlockApproaches.add(`${ally.botObjective.gx},${ally.botObjective.gy}`);
+          }
+        }
+        const blockCanStep =
+          this.gameMode === 'battleroyale' && brStormActive
+            ? (nx: number, ny: number) => canStep(nx, ny) && !isStormRiskTile(nx, ny)
+            : canStep;
+        const expansionBlock = findBotSmartExpansionBlock(
+          reachableDistances,
+          botTiles,
+          { x: gx, y: gy },
+          {
+            blockedTiles: dangerSet,
+            reservedTiles: reservedBlockApproaches,
+            canCrossEdge: canCrossBotEdge,
+            canStep: blockCanStep,
+            preferredCenter: botPreferredCenter,
+            bombRange: effectiveStats.bombRange,
+            powerNeed: botPowerNeed,
+          }
+        ) ?? findNearestReachableBlockTarget(
+          reachableDistances,
+          botTiles,
+          {
+            blockedTiles: dangerSet,
+            reservedTiles: reservedBlockApproaches,
+            canCrossEdge: canCrossBotEdge,
+          }
+        );
+        if (expansionBlock) {
+          target = {
+            gx: expansionBlock.approach.x,
+            gy: expansionBlock.approach.y,
+            kind: 'block',
+            objectiveGx: expansionBlock.block.x,
+            objectiveGy: expansionBlock.block.y,
+          };
+        }
+      }
+
+      if (!target && (hostiles.length > 0 || isOpenExplorationMode)) {
+        trySmartSearchTarget();
       }
 
       // If no enemy remains to search for, keep a concrete support position beside the human player.
@@ -7826,64 +8123,12 @@ export class GameSimulation {
               ? 'engaging'
               : 'searching';
 
-      const botBushNow =
-        this.gameMode === 'battleroyale' && botFloorLevel === 0
-          ? getStealthVegetationStateAt(this.propRuntimeStates, gx, gy)
-          : null;
-      const rivalCloseForAmbush =
-        this.gameMode === 'battleroyale' &&
-        hostiles.some((h) => Math.abs(h.x - gx) + Math.abs(h.y - gy) <= 2);
-
       if (holdForRescue && !shouldRetreat) {
         // Stay parked smoothly inside the revive circle until the teammate stands up.
         chosenDir = null;
         bot.botNoProgressMs = 0;
         bot.botTurnCommitMs = 150;
-      } else if (
-        this.gameMode === 'battleroyale' &&
-        botBushNow &&
-        !inDanger &&
-        !botInStormRisk &&
-        !shouldRetreat &&
-        !rivalCloseForAmbush &&
-        (bot.botAmbushHoldMs ?? 0) > 0
-      ) {
-        // Hold silently inside the bush to ambush passing bombers
-        chosenDir = null;
-        bot.botNoProgressMs = 0;
-        bot.botTurnCommitMs = 180;
-        bot.botState = 'searching';
       } else if (mustReplan) {
-        // Tactical BR ambush entry: when safe with no urgent target, occasionally duck into nearby foliage
-        if (
-          this.gameMode === 'battleroyale' &&
-          !inDanger &&
-          !botInStormRisk &&
-          !shouldRetreat &&
-          (!target || target.kind === 'search') &&
-          (bot.botAmbushCooldownMs ?? 0) <= 0
-        ) {
-          if (botBushNow) {
-            bot.botAmbushHoldMs = 2000 + Math.floor(Math.random() * 1400);
-            bot.botAmbushCooldownMs = 9500;
-            chosenDir = null;
-          } else {
-            const ambushPt = pickNearbyAmbushBushTile({
-              botGx: gx,
-              botGy: gy,
-              radius: 4,
-              isWalkable: (tx, ty) => canStep(tx, ty) && !dangerSet.has(`${tx},${ty}`) && !isStormRiskTile(tx, ty),
-              isBushAt: (tx, ty) => Boolean(getStealthVegetationStateAt(this.propRuntimeStates, tx, ty)),
-              preferNear: hostiles[0] ?? null,
-            });
-            if (ambushPt && Number.isFinite(routeDistance(ambushPt.x, ambushPt.y))) {
-              target = { gx: ambushPt.x, gy: ambushPt.y, kind: 'search', objectiveGx: ambushPt.x, objectiveGy: ambushPt.y };
-              targetGx = ambushPt.x;
-              targetGy = ambushPt.y;
-              bot.botAmbushCooldownMs = 7000;
-            }
-          }
-        }
         if (shouldRetreat) {
           const retreatOptions = dirs.filter((direction) => {
             const vector = DIR_VECTOR[direction];
@@ -9373,7 +9618,9 @@ export class GameSimulation {
             0.95,
             floorLevel
           );
-          this.maybeSpawnDropFromBlock(cell.gx, cell.gy, floorLevel);
+          if (!(floorLevel === 0 && this.openBrSupplyDropBlock(cell.gx, cell.gy, blockScorer))) {
+            this.maybeSpawnDropFromBlock(cell.gx, cell.gy, floorLevel);
+          }
 
           if (
             this.gameMode === 'infection' &&
@@ -13323,6 +13570,75 @@ export class GameSimulation {
     this.updateBomberMovement(bot, null, null, dtMs, dtSec);
   }
 
+  private openBrSupplyDropBlock(gx: number, gy: number, opener?: PlayerState | null): boolean {
+    const br = this.brState;
+    if (!br) return false;
+    const idx = br.supplyDrops.findIndex(
+      (d) => d.state === 'landed' && d.gx === gx && d.gy === gy
+    );
+    if (idx < 0) return false;
+    const drop = br.supplyDrops[idx];
+    br.supplyDrops.splice(idx, 1);
+
+    const rewards = drop.rewards ?? buildSupplyDropRewards(drop.kind);
+    if (opener) {
+      const stock = normalizeBombStock(opener.bombStock);
+      stock[rewards.bonusBombVariant] = (stock[rewards.bonusBombVariant] ?? 0) + rewards.bonusAmmo;
+      opener.bombStock = stock;
+      if (rewards.grantsShield) opener.hasShield = true;
+      this.addScoreForPlayer(
+        opener,
+        drop.kind === 'golden_chest' ? 150 : drop.kind === 'tactical_crate' ? 100 : 75
+      );
+      if (opener === this.player) {
+        br.supplyDropsOpened += 1;
+        this.callbacks.onToast({
+          icon: drop.kind === 'golden_chest' ? '👑' : drop.kind === 'tactical_crate' ? '🧭' : '📦',
+          name:
+            drop.kind === 'golden_chest'
+              ? 'BLOQUE DORADO ABIERTO'
+              : drop.kind === 'tactical_crate'
+                ? 'BLOQUE TÁCTICO ABIERTO'
+                : 'BLOQUE DE SUMINISTRO ABIERTO',
+          desc: `+${rewards.bonusAmmo} ${BOMB_VARIANTS[rewards.bonusBombVariant].shortName}${rewards.grantsShield ? ' · Escudo' : ''}`,
+          color: drop.kind === 'golden_chest' ? '#fbbf24' : drop.kind === 'tactical_crate' ? '#2dd4bf' : '#34d399',
+        });
+      }
+    }
+
+    const lootSpots: GridPoint[] = [
+      { x: gx, y: gy },
+      { x: gx + 1, y: gy },
+      { x: gx - 1, y: gy },
+      { x: gx, y: gy + 1 },
+      { x: gx, y: gy - 1 },
+    ];
+    let placed = 0;
+    for (const pid of rewards.powerups) {
+      const spot =
+        lootSpots.find((s, sIdx) => sIdx >= placed && this.tiles[s.y]?.[s.x] === TileType.EMPTY) ??
+        { x: gx, y: gy };
+      placed++;
+      this.items.push({
+        id: `br_drop_item_${this.nextIdCounter++}`,
+        floorLevel: 0,
+        gx: spot.x,
+        gy: spot.y,
+        powerupId: pid,
+        bobPhase: Math.random() * Math.PI * 2,
+        burnImmuneMs: ITEM_BURN_IMMUNE_MS + 1200,
+      });
+    }
+
+    const cx = gx * TILE_SIZE + TILE_SIZE / 2;
+    const cy = gy * TILE_SIZE + TILE_SIZE / 2;
+    const dropColor =
+      drop.kind === 'golden_chest' ? '#fde047' : drop.kind === 'tactical_crate' ? '#2dd4bf' : '#34d399';
+    this.emitWorldBurstPx(cx, cy, dropColor, 18, 1.15);
+    this.playWorldSfx('reward', cx, cy, 0);
+    return true;
+  }
+
   private updateBattleRoyale(dtMs: number): void {
     const br = this.brState;
     if (!br || !br.active) return;
@@ -13342,6 +13658,23 @@ export class GameSimulation {
 
     // 1. Storm progression & damage ticks
     const stormStep = stepBattleRoyaleStorm(br.storm, dtMs, alivePlayers.length);
+    if (br.storm.state === 'waiting') {
+      const waitSec = Math.ceil(br.storm.timerMs / 1000);
+      if ((waitSec === 10 || (waitSec >= 1 && waitSec <= 3)) && waitSec !== br.lastStormAlertedSecond) {
+        br.lastStormAlertedSecond = waitSec;
+        audioController.playSfx('click');
+        if (waitSec === 10) {
+          this.callbacks.onToast({
+            icon: '⚠',
+            name: 'TORMENTA EN 10s',
+            desc: '¡Entrá al círculo azul antes del cierre!',
+            color: '#38bdf8',
+          });
+        }
+      }
+    } else {
+      br.lastStormAlertedSecond = -1;
+    }
     if (stormStep.startedShrinking && stormStep.enteredPhase !== null) {
       audioController.playSfx('bossRoar');
       this.callbacks.onToast({
@@ -13446,46 +13779,59 @@ export class GameSimulation {
     // 3. Periodic Airdrops (mixes standard Airdrop & Tactical Crate)
     br.nextAirdropMs -= dtMs;
     if (br.nextAirdropMs <= 0 && br.supplyDrops.filter((d) => d.kind !== 'golden_chest' && d.state !== 'opened').length < 3) {
-      const avoid = this.getBlockedKeysWithSolidProps(
-        new Set<string>(br.supplyDrops.map((d) => `${d.gx},${d.gy}`)),
-        0
-      );
-      const spot = pickSafeArenaTile({ tiles: this.tiles, storm: br.storm, avoidKeys: avoid, preferCenterBias: 0.72 });
+      const avoid = new Set<string>(this.getBlockedKeysWithSolidProps(this.hazardBlockedKeys, 0));
+      for (const d of br.supplyDrops) {
+        if (d.state !== 'opened') avoid.add(`${d.gx},${d.gy}`);
+      }
+      const spot = pickSafeArenaTile({
+        tiles: this.tiles,
+        storm: br.storm,
+        avoidKeys: avoid,
+        voidMask: this.voidMask,
+        preferCenterBias: 0.72,
+      });
       if (spot) {
         const isTactical = Math.random() < 0.35;
+        const dropKind = isTactical ? 'tactical_crate' : 'airdrop';
+        const rewards = buildSupplyDropRewards(dropKind);
         br.supplyDrops.push({
           id: `airdrop_${br.nextDropId++}`,
           gx: spot.x,
           gy: spot.y,
-          kind: isTactical ? 'tactical_crate' : 'airdrop',
+          kind: dropKind,
           state: 'falling',
           fallProgress: 0,
           fallDurationMs: BR_AIRDROP_FALL_MS,
-          lifeMs: 28_000,
+          lifeMs: 36_000,
           pulsePhase: 0,
+          symbolPowerupId: rewards.powerups[0] ?? 'FIRE_UP',
+          rewards,
         });
         audioController.playSfx('pickup');
         this.callbacks.onToast({
           icon: isTactical ? '🧭' : '📦',
-          name: isTactical ? 'CAJA TÁCTICA EN CAMINO' : 'AIRDROP EN CAMINO',
-          desc: isTactical ? 'Visión, velocidad y munición especial en zona segura.' : 'Cae un suministro en la zona segura.',
+          name: isTactical ? 'BLOQUE TÁCTICO CAYENDO' : 'BLOQUE DE SUMINISTRO',
+          desc: 'Explótalo con una bomba para liberar su recompensa.',
           color: isTactical ? '#2dd4bf' : '#34d399',
         });
       }
       br.nextAirdropMs = BR_AIRDROP_INTERVAL_MS;
     }
 
-    // 4. Dynamic Events rotation (Meteor Shower, Golden Chest, Bomb Frenzy)
+    // 4. Dynamic Events rotation (Meteor Shower, Golden Chest, Dense Fog, Supply Rain, Bomb Frenzy)
     if (br.activeEvent) {
       br.activeEvent.remainingMs -= dtMs;
       if (br.activeEvent.kind === 'meteor_shower') {
         br.activeEvent.meteorCooldownMs -= dtMs;
         if (br.activeEvent.meteorCooldownMs <= 0) {
           br.activeEvent.meteorCooldownMs = BR_METEOR_INTERVAL_MS;
+          const avoid = new Set<string>(this.getBlockedKeysWithSolidProps(this.hazardBlockedKeys, 0));
+          for (const existing of br.meteors) avoid.add(`${existing.gx},${existing.gy}`);
           const spot = pickSafeArenaTile({
             tiles: this.tiles,
             storm: br.storm,
-            avoidKeys: this.getFloor0SolidPropKeys(0),
+            avoidKeys: avoid,
+            voidMask: this.voidMask,
             preferCenterBias: 0.9,
           });
           if (spot) {
@@ -13539,12 +13885,19 @@ export class GameSimulation {
         });
 
         if (nextKind === 'golden_chest') {
-          const avoid = this.getBlockedKeysWithSolidProps(
-            new Set<string>(br.supplyDrops.map((d) => `${d.gx},${d.gy}`)),
-            0
-          );
-          const spot = pickSafeArenaTile({ tiles: this.tiles, storm: br.storm, avoidKeys: avoid, preferCenterBias: 0.55 });
+          const avoid = new Set<string>(this.getBlockedKeysWithSolidProps(this.hazardBlockedKeys, 0));
+          for (const d of br.supplyDrops) {
+            if (d.state !== 'opened') avoid.add(`${d.gx},${d.gy}`);
+          }
+          const spot = pickSafeArenaTile({
+            tiles: this.tiles,
+            storm: br.storm,
+            avoidKeys: avoid,
+            voidMask: this.voidMask,
+            preferCenterBias: 0.55,
+          });
           if (spot) {
+            const rewards = buildSupplyDropRewards('golden_chest');
             br.supplyDrops.push({
               id: `chest_${br.nextDropId++}`,
               gx: spot.x,
@@ -13553,27 +13906,41 @@ export class GameSimulation {
               state: 'falling',
               fallProgress: 0,
               fallDurationMs: 1800,
-              lifeMs: 22_000,
+              lifeMs: 32_000,
               pulsePhase: 0,
+              symbolPowerupId: rewards.powerups[0] ?? 'FIRE_UP',
+              rewards,
             });
           }
         } else if (nextKind === 'supply_rain') {
-          const avoid = new Set<string>(br.supplyDrops.map((d) => `${d.gx},${d.gy}`));
-          for (const k of this.solidPropBlockedKeys) avoid.add(k);
+          const avoid = new Set<string>(this.getBlockedKeysWithSolidProps(this.hazardBlockedKeys, 0));
+          for (const d of br.supplyDrops) {
+            if (d.state !== 'opened') avoid.add(`${d.gx},${d.gy}`);
+          }
           for (let k = 0; k < 3; k++) {
-            const spot = pickSafeArenaTile({ tiles: this.tiles, storm: br.storm, avoidKeys: avoid, preferCenterBias: 0.8 });
+            const spot = pickSafeArenaTile({
+              tiles: this.tiles,
+              storm: br.storm,
+              avoidKeys: avoid,
+              voidMask: this.voidMask,
+              preferCenterBias: 0.8,
+            });
             if (!spot) break;
             avoid.add(`${spot.x},${spot.y}`);
+            const dropKind = k === 1 ? 'tactical_crate' : 'airdrop';
+            const rewards = buildSupplyDropRewards(dropKind);
             br.supplyDrops.push({
               id: `rain_${br.nextDropId++}`,
               gx: spot.x,
               gy: spot.y,
-              kind: k === 1 ? 'tactical_crate' : 'airdrop',
+              kind: dropKind,
               state: 'falling',
               fallProgress: 0,
               fallDurationMs: BR_AIRDROP_FALL_MS + k * 450,
-              lifeMs: 28_000,
+              lifeMs: 36_000,
               pulsePhase: k * 1.1,
+              symbolPowerupId: rewards.powerups[0] ?? 'FIRE_UP',
+              rewards,
             });
           }
         } else if (nextKind === 'bomb_frenzy') {
@@ -13597,87 +13964,89 @@ export class GameSimulation {
       }
     }
 
-    // 5. Update Falling / Landed Supply Drops & Golden Chests
+    // 5. Update Falling / Landed Destructible Symbol Blocks (opened only when exploded by bombs or meteors)
     for (let i = br.supplyDrops.length - 1; i >= 0; i--) {
       const drop = br.supplyDrops[i];
-      drop.pulsePhase += dtMs * 0.006;
       if (drop.state === 'falling') {
         drop.fallProgress += dtMs / Math.max(1, drop.fallDurationMs);
         if (drop.fallProgress >= 1) {
           drop.fallProgress = 1;
+          if (this.tiles[drop.gy]?.[drop.gx] !== TileType.EMPTY) {
+            br.supplyDrops.splice(i, 1);
+            continue;
+          }
           drop.state = 'landed';
+          this.tiles[drop.gy][drop.gx] = TileType.BLOCK;
+          this.gridRevision += 1;
+          this.renderer.updateTerrainTile(
+            drop.gx,
+            drop.gy,
+            this.tiles,
+            this.mapVisualSalt,
+            this.dirtTiles,
+            this.wallTheme,
+            this.castleLayout,
+            this.tileRotations,
+            this.floorSprites,
+            this.floorRotations,
+            this.voidMask,
+            this.platformOverlays,
+            this.wallThemes,
+            this.edgeStairs,
+            this.floorTheme,
+            this.floorThemes,
+            this.roomDoors
+          );
+          // Push any bomber standing on the exact landing tile cleanly onto an adjacent empty cell.
+          for (const bp of alivePlayers) {
+            const pgx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
+            const pgy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
+            if (pgx === drop.gx && pgy === drop.gy) {
+              const neighbor = [
+                { x: drop.gx + 1, y: drop.gy },
+                { x: drop.gx - 1, y: drop.gy },
+                { x: drop.gx, y: drop.gy + 1 },
+                { x: drop.gx, y: drop.gy - 1 },
+              ].find((pt) => this.tiles[pt.y]?.[pt.x] === TileType.EMPTY);
+              if (neighbor) {
+                bp.x = neighbor.x * TILE_SIZE + (TILE_SIZE - bp.width) / 2;
+                bp.y = neighbor.y * TILE_SIZE + (TILE_SIZE - bp.height) / 2;
+              }
+            }
+          }
           const cx = drop.gx * TILE_SIZE + TILE_SIZE / 2;
           const cy = drop.gy * TILE_SIZE + TILE_SIZE / 2;
-          this.addWorldShake(0.18, cx, cy, 0);
-          this.emitWorldBurstPx(cx, cy, drop.kind === 'golden_chest' ? '#fbbf24' : '#34d399', 18, 1.15);
-          this.emitWorldRingPx(cx, cy, drop.kind === 'golden_chest' ? '#fbbf24' : '#34d399', 56, 0.36);
+          this.addWorldShake(0.16, cx, cy, 0);
           this.playWorldSfx('minecartLand', cx, cy, 0);
         }
       } else if (drop.state === 'landed') {
-        drop.lifeMs -= dtMs;
-        if (drop.lifeMs <= 0) {
+        if (this.tiles[drop.gy]?.[drop.gx] !== TileType.BLOCK) {
           br.supplyDrops.splice(i, 1);
           continue;
         }
-        // Check if any alive Bomber touches the landed crate/chest
-        const opener = alivePlayers.find((bp) => {
-          const pgx = Math.floor((bp.x + bp.width / 2) / TILE_SIZE);
-          const pgy = Math.floor((bp.y + bp.height / 2) / TILE_SIZE);
-          return Math.abs(pgx - drop.gx) === 0 && Math.abs(pgy - drop.gy) === 0;
-        });
-        if (opener) {
-          drop.state = 'opened';
-          const rewards = buildSupplyDropRewards(drop.kind);
-          const stock = normalizeBombStock(opener.bombStock);
-          stock[rewards.bonusBombVariant] = (stock[rewards.bonusBombVariant] ?? 0) + rewards.bonusAmmo;
-          opener.bombStock = stock;
-          if (rewards.grantsShield) opener.hasShield = true;
-          this.addScoreForPlayer(opener, drop.kind === 'golden_chest' ? 150 : drop.kind === 'tactical_crate' ? 100 : 75);
-          if (opener === this.player) {
-            br.supplyDropsOpened += 1;
-            this.callbacks.onToast({
-              icon: drop.kind === 'golden_chest' ? '👑' : drop.kind === 'tactical_crate' ? '🧭' : '📦',
-              name:
-                drop.kind === 'golden_chest'
-                  ? 'COFRE DORADO ABIERTO'
-                  : drop.kind === 'tactical_crate'
-                    ? 'CAJA TÁCTICA ABIERTA'
-                    : 'AIRDROP RECOGIDO',
-              desc: `+${rewards.bonusAmmo} ${BOMB_VARIANTS[rewards.bonusBombVariant].shortName}${rewards.grantsShield ? ' · Escudo' : ''}`,
-              color: drop.kind === 'golden_chest' ? '#fbbf24' : drop.kind === 'tactical_crate' ? '#2dd4bf' : '#34d399',
-            });
-          }
-          const lootSpots: GridPoint[] = [
-            { x: drop.gx + 1, y: drop.gy },
-            { x: drop.gx - 1, y: drop.gy },
-            { x: drop.gx, y: drop.gy + 1 },
-            { x: drop.gx, y: drop.gy - 1 },
-          ];
-          let placed = 0;
-          for (const pid of rewards.powerups) {
-            const spot = lootSpots.find((s, idx) => idx >= placed && this.tiles[s.y]?.[s.x] === TileType.EMPTY) ?? { x: drop.gx, y: drop.gy };
-            placed++;
-            this.items.push({
-              id: `br_drop_item_${this.nextIdCounter++}`,
-              floorLevel: 0,
-              gx: spot.x,
-              gy: spot.y,
-              powerupId: pid,
-              bobPhase: Math.random() * Math.PI * 2,
-              burnImmuneMs: ITEM_BURN_IMMUNE_MS + 1000,
-            });
-          }
-          const cx = drop.gx * TILE_SIZE + TILE_SIZE / 2;
-          const cy = drop.gy * TILE_SIZE + TILE_SIZE / 2;
-          const dropColor = drop.kind === 'golden_chest' ? '#fde047' : drop.kind === 'tactical_crate' ? '#2dd4bf' : '#34d399';
-          this.emitWorldBurstPx(cx, cy, dropColor, 24, 1.3);
-          this.spawnFloater(
-            drop.kind === 'golden_chest' ? '¡COFRE ÉPICO!' : drop.kind === 'tactical_crate' ? '+TÁCTICO' : '+SUMINISTRO',
-            cx,
-            drop.gy * TILE_SIZE,
-            dropColor
+        drop.lifeMs -= dtMs;
+        if (drop.lifeMs <= 0) {
+          this.tiles[drop.gy][drop.gx] = TileType.EMPTY;
+          this.gridRevision += 1;
+          this.renderer.updateTerrainTile(
+            drop.gx,
+            drop.gy,
+            this.tiles,
+            this.mapVisualSalt,
+            this.dirtTiles,
+            this.wallTheme,
+            this.castleLayout,
+            this.tileRotations,
+            this.floorSprites,
+            this.floorRotations,
+            this.voidMask,
+            this.platformOverlays,
+            this.wallThemes,
+            this.edgeStairs,
+            this.floorTheme,
+            this.floorThemes,
+            this.roomDoors
           );
-          this.playWorldSfx('reward', cx, cy, 0);
           br.supplyDrops.splice(i, 1);
         }
       }
@@ -13720,6 +14089,9 @@ export class GameSimulation {
           if (this.tiles[c.gy]?.[c.gx] === TileType.BLOCK) {
             this.tiles[c.gy][c.gx] = TileType.EMPTY;
             this.gridRevision += 1;
+            if (!this.openBrSupplyDropBlock(c.gx, c.gy, null)) {
+              this.maybeSpawnDropFromBlock(c.gx, c.gy, 0);
+            }
             this.renderer.updateTerrainTile(
               c.gx,
               c.gy,
@@ -16536,13 +16908,15 @@ export class GameSimulation {
               compassSource.x + compassSource.width / 2,
               compassSource.y + compassSource.height / 2
             );
+            const stormDisplay = getBattleRoyaleStormDisplayPhase(br.storm);
             return {
               aliveCount: alivePlayers.length,
               totalCount: this.players.length,
-              stormPhase: br.storm.phase,
-              maxStormPhases: BR_STORM_PHASES.length - 1,
+              stormPhase: stormDisplay.displayPhase,
+              maxStormPhases: stormDisplay.maxPhases,
               stormState: br.storm.state,
               stormTimerSec: Math.max(0, Math.ceil(br.storm.timerMs / 1000)),
+              stormProgressPct: getStormPhaseProgressPct(br.storm),
               inStorm,
               collapseActive: this.brCollapse.active,
               activeEvent: br.activeEvent
@@ -16758,7 +17132,7 @@ export class GameSimulation {
       ? `${snap.minecart.speedKmh}:${snap.minecart.hp}:${snap.minecart.isAirborne ? 1 : 0}:${snap.minecart.isBraking ? 1 : 0}:${snap.minecart.elevation}`
       : `none:${snap.onRailForMinecartMount ? 1 : 0}`;
     const brHash = snap.battleRoyale
-      ? `${snap.battleRoyale.aliveCount}:${snap.battleRoyale.stormPhase}:${snap.battleRoyale.stormState}:${snap.battleRoyale.stormTimerSec}:${snap.battleRoyale.inStorm ? 1 : 0}:${snap.battleRoyale.collapseActive ? 1 : 0}:${snap.battleRoyale.activeEvent?.kind ?? 'n'}:${snap.battleRoyale.activeEvent?.remainingSec ?? 0}:${snap.battleRoyale.startCountdownSec}:${snap.battleRoyale.spectator?.targetId ?? 'n'}:${snap.battleRoyale.localStealth ?? 'e'}:${Math.round((snap.battleRoyale.compass?.angleDeg ?? 0) / 10)}:${snap.battleRoyale.compass?.distanceTiles ?? 0}:${snap.battleRoyale.compass?.insideSafe ? 1 : 0}:${snap.battleRoyale.killFeed.map((k) => k.id).join(',')}`
+      ? `${snap.battleRoyale.aliveCount}:${snap.battleRoyale.stormPhase}:${snap.battleRoyale.stormState}:${snap.battleRoyale.stormTimerSec}:${Math.round((snap.battleRoyale.stormProgressPct ?? 0) / 2)}:${snap.battleRoyale.nextAirdropSec}:${snap.battleRoyale.inStorm ? 1 : 0}:${snap.battleRoyale.collapseActive ? 1 : 0}:${snap.battleRoyale.activeEvent?.kind ?? 'n'}:${snap.battleRoyale.activeEvent?.remainingSec ?? 0}:${snap.battleRoyale.startCountdownSec}:${snap.battleRoyale.spectator?.targetId ?? 'n'}:${snap.battleRoyale.spectator?.targetHealth ?? 0}:${snap.battleRoyale.spectator?.targetKills ?? 0}:${snap.battleRoyale.localStealth ?? 'e'}:${Math.round((snap.battleRoyale.compass?.angleDeg ?? 0) / 10)}:${snap.battleRoyale.compass?.distanceTiles ?? 0}:${snap.battleRoyale.compass?.insideSafe ? 1 : 0}:${snap.battleRoyale.killFeed.map((k) => k.id).join(',')}`
       : 'n';
     const ctfHash = snap.ctf
       ? `${snap.ctf.captures.alpha}-${snap.ctf.captures.beta}/${snap.ctf.targetCaptures}:${snap.ctf.flags.alpha.status}:${snap.ctf.flags.alpha.carrierName ?? ''}:${snap.ctf.flags.alpha.autoReturnSec}:${snap.ctf.flags.beta.status}:${snap.ctf.flags.beta.carrierName ?? ''}:${snap.ctf.flags.beta.autoReturnSec}:${Math.ceil(snap.ctf.respawnTimerMs / 250)}:${snap.ctf.playerCarryingFlag ? 1 : 0}`

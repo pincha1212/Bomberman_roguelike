@@ -15,9 +15,11 @@ import {
   BattleRoyaleStormState,
   BrMeteorTelegraph,
   BrSupplyDropEntity,
+  getUpcomingSafeZoneRadius,
+  isPointOutsideSafeCircle,
 } from '../game/battleRoyale';
 import { getPetEffectiveBonuses } from '../game/pets';
-import { CLASSIC_ARENA_PALETTE, getWorldBiomeByTheme } from '../game/powerups';
+import { CLASSIC_ARENA_PALETTE, POWERUP_META, getWorldBiomeByTheme } from '../game/powerups';
 import { resolveEffectiveFloorTheme } from '../game/floorBiomePalette';
 import { resolveRoomDoorOrientation } from '../game/roomDoors';
 import {
@@ -112,6 +114,7 @@ import {
   drawFloaters2D,
   drawFloorTile2D,
   drawPickup2D,
+  drawPickupGlyph2D,
   drawPlayer2D,
   drawPressureTrap2D,
   drawRagdollDecoy2D,
@@ -124,7 +127,6 @@ import {
 } from './sprites2d';
 import {
   drawBossArenaCenterMedallion2D,
-  drawCornerBeaconGlows2D,
   drawFloorContactOcclusion2D,
 } from './boardSprites';
 import {
@@ -1885,6 +1887,7 @@ export class CanvasGameRenderer {
 
     // 1. World biome deep arena backdrop (pure #000000 during tactical vision gameplay; crisp full-arena visibility in hotpotato)
     const isPlayingVision = (phase === 'playing' || phase === 'paused') && gameMode !== 'hotpotato';
+    const strictFog = isPlayingVision;
     const biome = getWorldBiomeByTheme(wallTheme);
     ctx.fillStyle = isPlayingVision
       ? '#000000'
@@ -2112,7 +2115,9 @@ export class CanvasGameRenderer {
         x: obsX,
         y: obsY,
         fullRadiusPx: pVis.rangePx,
-        fadeRadiusPx: gameMode === 'infection' ? (pInfVegCone ? softR + 4 : softR + 10) : (pInfVegCone ? softR + 6 : softR + 72),
+        fadeRadiusPx: strictFog
+          ? (gameMode === 'infection' ? (pInfVegCone ? softR + 4 : softR + 10) : (pInfVegCone ? softR + 6 : softR + 12))
+          : (pInfVegCone ? softR + 6 : softR + 72),
         ...(obsForwardBox
           ? {
               rectBox: {
@@ -2271,9 +2276,6 @@ export class CanvasGameRenderer {
     // 3a. The authored courtyard's cliffs, staircases, ladders, bridges, tunnel portal, and flickering torches.
     if (castleLayout) {
       drawCastleCourtyardDetails2D(ctx, castleLayout, animTimeMs);
-    } else {
-      // 3b. Animated glowing sconces on the 4 corner bastions
-      drawCornerBeaconGlows2D(ctx, gridW, gridH, wallTheme, animTimeMs);
     }
 
     // 3a.15 Persistent combat decals (scorch marks, ash, wood splinters, frost puddles, slag cracks, splashes)
@@ -3166,18 +3168,13 @@ export class CanvasGameRenderer {
       }
       const fpx = fb.gx * TILE_SIZE;
       const fpy = fb.gy * TILE_SIZE;
-      const dropOffset = (1 - fb.progress) * 90;
-      ctx.fillStyle = 'rgba(239, 68, 68, 0.35)';
-      ctx.fillRect(fpx + 2, fpy + 2, TILE_SIZE - 4, TILE_SIZE - 4);
-      ctx.save();
-      ctx.globalAlpha = Math.min(1, 0.35 + fb.progress * 0.65);
+      const dropOffset = (1 - Math.max(0, Math.min(1, fb.progress))) * 140;
       const fbTheme = wallThemes?.[fb.gy]?.[fb.gx] ?? wallTheme;
       if (castleLayout) {
         drawCastleWallTile2D(ctx, fb.gx, fb.gy, fpx, fpy - dropOffset, tiles, castleLayout);
       } else {
         drawWallTile2D(ctx, fb.gx, fb.gy, fpx, fpy - dropOffset, CLASSIC_ARENA_PALETTE, tiles, fbTheme);
       }
-      ctx.restore();
     }
 
     // 10. Particle bursts (zero-GC ring buffer, culled by viewport & sealed zones)
@@ -3291,9 +3288,9 @@ export class CanvasGameRenderer {
     ctx.restore();
 
     // 11. Diffused Multi-Observer Visor + Local Bomb & Explosion Dynamic Lighting Mask (accessible areas)
-    // Note: in Infection (strictFog), the full opaque darkness mask renders at Step 12b.9 AFTER canopy,
-    // rustle alerts, and characters so NOTHING outside the visor can show through.
-    const strictFog = gameMode === 'infection';
+    // Note: in all visor-enabled modes (strictFog), the full opaque #000000 darkness mask renders at Step 12b.9
+    // AFTER vegetation canopy, rustle alerts, props, viaducts, doors, BR overlays, and characters so NOTHING
+    // outside the visor can show through.
     if (isPlayingVision) {
       const visibleLights = strictFog
         ? dynamicLights.filter(
@@ -4098,18 +4095,6 @@ export class CanvasGameRenderer {
     const elevatedCarts = minecarts.filter((cart) => cart.hp > 0 && (cart.elevation > 0 || cart.isAirborne));
     for (const cart of elevatedCarts) drawCartOnItsBoard(cart);
 
-    // 12b.1 Escolta Act V directional pointer toward the King (hidden from attackers until discovered!)
-    if (escort && phase !== 'title' && escort.act === 5 && escort.king?.alive && !player.isDead) {
-      const kingPlayer = (players ?? [player]).find((pl) => pl.id === escort.king?.playerId && !pl.isDead);
-      const canPointToKing =
-        kingPlayer &&
-        kingPlayer.id !== player.id &&
-        (kingPlayer.team === player.team || Boolean(escort.kingDiscovered));
-      if (canPointToKing && kingPlayer) {
-        drawEscortKingPointer2D(ctx, player, kingPlayer, kingPlayer.team === player.team, animTimeMs);
-      }
-    }
-
     // 12b.2 Overhead stone arch lintel caps for blasted-open room doors so players pass cleanly under the arch
     if (roomDoors && roomDoors.size > 0) {
       roomDoors.forEach((key) => {
@@ -4132,8 +4117,172 @@ export class CanvasGameRenderer {
       });
     }
 
-    // 12b.9 Strict Infection visor fog drawn OVER vegetation canopy, rustles, props, bombs & players
-    // so literally nothing outside the player's own visor leaks through.
+    // 12b.5 Battle Royale world-space overlays (storm safe circle, airdrops, golden chests, meteor telegraphs, spectator ring)
+    // Drawn BEFORE the strict opaque darkness mask so nothing outside the player's visor leaks through.
+    if (battleRoyale && phase !== 'title') {
+      const { storm, supplyDrops, meteors } = battleRoyale;
+
+      // Spectator targeting ring under the currently followed bomber
+      if (spectatedPlayer && !spectatedPlayer.isDead) {
+        const scx = spectatedPlayer.x + spectatedPlayer.width * 0.5;
+        const scy = spectatedPlayer.y + spectatedPlayer.height * 0.55;
+        const ringPulse = 1 + Math.sin(animTimeMs * 0.008) * 0.08;
+        ctx.save();
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.arc(scx, scy, 24 * ringPulse, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Meteor telegraphs (cross reticle + fill progress + falling rock)
+      if (meteors.length > 0) {
+        for (const m of meteors) {
+          const progress = Math.max(0, Math.min(1, 1 - m.timerMs / Math.max(1, m.durationMs)));
+          const cx = (m.gx + 0.5) * TILE_SIZE;
+          const cy = (m.gy + 0.5) * TILE_SIZE;
+
+          ctx.save();
+          // Cross arms blast warning (stopped at walls & solid props to match real explosion geometry)
+          const crossTiles: Array<[number, number]> = [[m.gx, m.gy]];
+          const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+          for (const [dx, dy] of dirs) {
+            for (let step = 1; step <= m.blastRange; step++) {
+              const tx = m.gx + dx * step;
+              const ty = m.gy + dy * step;
+              if (tx < 0 || ty < 0 || tx >= gridW || ty >= gridH) break;
+              const tile = tiles[ty]?.[tx];
+              if (tile === TileType.WALL) break;
+              if (solidPropKeys.has(`${tx},${ty}`)) break;
+              crossTiles.push([tx, ty]);
+              if (tile === TileType.BLOCK) break;
+            }
+          }
+          for (const [tx, ty] of crossTiles) {
+            ctx.fillStyle = `rgba(239, 68, 68, ${(0.14 + progress * 0.32).toFixed(3)})`;
+            ctx.fillRect(tx * TILE_SIZE + 2, ty * TILE_SIZE + 2, TILE_SIZE - 4, TILE_SIZE - 4);
+            ctx.strokeStyle = `rgba(251, 146, 60, ${(0.45 + progress * 0.5).toFixed(3)})`;
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(tx * TILE_SIZE + 3, ty * TILE_SIZE + 3, TILE_SIZE - 6, TILE_SIZE - 6);
+          }
+
+          // Center ground impact shadow growing as meteor approaches
+          ctx.fillStyle = `rgba(15, 23, 42, ${(0.2 + progress * 0.38).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.ellipse(cx, cy + 4, 5 + progress * 12, 3 + progress * 7, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Center shrinking target ring
+          const ringR = TILE_SIZE * (0.48 - progress * 0.24);
+          ctx.strokeStyle = '#fef08a';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.arc(cx, cy, Math.max(6, ringR), 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Descending flaming meteor body
+          const dropY = cy - (1 - progress) * 210;
+          const meteorR = 9 + progress * 6;
+          ctx.fillStyle = 'rgba(251, 146, 60, 0.35)';
+          ctx.beginPath();
+          ctx.ellipse(cx, dropY - 12, meteorR * 0.9, meteorR * 1.9, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#ea580c';
+          ctx.beginPath();
+          ctx.arc(cx, dropY, meteorR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#fef08a';
+          ctx.beginPath();
+          ctx.arc(cx - meteorR * 0.2, dropY - meteorR * 0.2, meteorR * 0.45, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      // Destructible symbol blocks falling from above & resting on the board (static sprites, zero code animations)
+      if (supplyDrops.length > 0) {
+        for (const drop of supplyDrops) {
+          if (drop.state === 'opened') continue;
+          const fpx = drop.gx * TILE_SIZE;
+          const fpy = drop.gy * TILE_SIZE;
+          const symbolId = drop.symbolPowerupId ?? 'FIRE_UP';
+          const symbolColor = POWERUP_META[symbolId].color;
+
+          if (drop.state === 'falling') {
+            const p = Math.max(0, Math.min(1, drop.fallProgress));
+            const dropOffset = (1 - p) * 140;
+            const dTheme = wallThemes?.[drop.gy]?.[drop.gx] ?? wallTheme;
+            drawBlockTile2D(ctx, fpx, fpy - dropOffset, CLASSIC_ARENA_PALETTE, drop.gx, drop.gy, mapSalt, dTheme);
+            drawPickupGlyph2D(
+              ctx,
+              fpx + TILE_SIZE / 2,
+              fpy - dropOffset + (TILE_SIZE - 12) / 2,
+              symbolId,
+              symbolColor,
+              26
+            );
+          } else if (tiles[drop.gy]?.[drop.gx] === TileType.BLOCK) {
+            drawPickupGlyph2D(
+              ctx,
+              fpx + TILE_SIZE / 2,
+              fpy + (TILE_SIZE - 12) / 2,
+              symbolId,
+              symbolColor,
+              26
+            );
+          }
+        }
+      }
+
+      // Circular Storm Safe Zone Overlay (even-odd mask outside safe radius)
+      const stormCx = (storm.centerGx + 0.5) * TILE_SIZE;
+      const stormCy = (storm.centerGy + 0.5) * TILE_SIZE;
+      const stormR = Math.max(0, storm.currentRadiusTiles * TILE_SIZE);
+      const pad = TERRAIN_PADDING_PX + 240;
+      const stormPulse = 0.5 + 0.5 * Math.sin(animTimeMs * 0.005);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(-pad, -pad, worldW + pad * 2, worldH + pad * 2);
+      if (stormR > 0.5) {
+        ctx.arc(stormCx, stormCy, stormR, 0, Math.PI * 2, true);
+      }
+      ctx.fillStyle = `rgba(112, 26, 117, ${(0.28 + stormPulse * 0.09).toFixed(3)})`;
+      ctx.fill('evenodd');
+
+      // Glowing magenta storm wall stroke
+      if (stormR > 1) {
+        ctx.strokeStyle = 'rgba(232, 121, 249, 0.92)';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.arc(stormCx, stormCy, stormR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.45)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(stormCx, stormCy, Math.max(1, stormR - 4), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Next safe circle guide shown during BOTH waiting (including phase 0) and shrinking phases
+      const upcomingRadiusTiles = getUpcomingSafeZoneRadius(storm);
+      if (upcomingRadiusTiles !== null) {
+        const nextR = upcomingRadiusTiles * TILE_SIZE;
+        ctx.strokeStyle = storm.state === 'waiting' ? 'rgba(125, 211, 252, 0.82)' : 'rgba(56, 189, 248, 0.72)';
+        ctx.lineWidth = storm.state === 'waiting' ? 2.2 : 1.8;
+        ctx.setLineDash([8, 6]);
+        ctx.beginPath();
+        ctx.arc(stormCx, stormCy, nextR, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 12b.9 Strict opaque #000000 visor fog drawn OVER vegetation canopy, rustles, props, viaducts,
+    // doors, BR world overlays, bombs & players in ALL visor-enabled modes so nothing outside the visor leaks.
     if (isPlayingVision && strictFog) {
       this.renderDarknessMask(ctx, worldW, worldH, observers, [], true, visBounds);
     }
@@ -4142,6 +4291,18 @@ export class CanvasGameRenderer {
     // Drawn AFTER all terrain, radial darkness gradients, dynamic light bounce, and entities so zero difuminado or glow leaks.
     if (isPlayingVision && accessMask) {
       this.renderUnreachableBlackMask(ctx, accessMask, gridW, gridH, worldW, worldH, visBounds);
+    }
+
+    // 12c.1 Escolta Act V directional pointer toward the King (HUD arrow only, hidden from attackers until discovered!)
+    if (escort && phase !== 'title' && escort.act === 5 && escort.king?.alive && !player.isDead) {
+      const kingPlayer = (players ?? [player]).find((pl) => pl.id === escort.king?.playerId && !pl.isDead);
+      const canPointToKing =
+        kingPlayer &&
+        kingPlayer.id !== player.id &&
+        (kingPlayer.team === player.team || Boolean(escort.kingDiscovered));
+      if (canPointToKing && kingPlayer) {
+        drawEscortKingPointer2D(ctx, player, kingPlayer, kingPlayer.team === player.team, animTimeMs);
+      }
     }
 
     // 12c.2 Infected 3-second vegetation movement alert pings rendered OVER darkness mask
@@ -4278,218 +4439,6 @@ export class CanvasGameRenderer {
       this.canvas.dataset.culledEntities = String(culledEntitiesCount);
     }
 
-    // 12d. Battle Royale overlays (storm safe circle, airdrops, golden chests, meteor telegraphs, spectator ring)
-    if (battleRoyale && phase !== 'title') {
-      const { storm, supplyDrops, meteors } = battleRoyale;
-
-      // Spectator targeting ring under the currently followed bomber
-      if (spectatedPlayer && !spectatedPlayer.isDead) {
-        const scx = spectatedPlayer.x + spectatedPlayer.width * 0.5;
-        const scy = spectatedPlayer.y + spectatedPlayer.height * 0.55;
-        const ringPulse = 1 + Math.sin(animTimeMs * 0.008) * 0.08;
-        ctx.save();
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 2.5;
-        ctx.setLineDash([6, 4]);
-        ctx.beginPath();
-        ctx.arc(scx, scy, 24 * ringPulse, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // Meteor telegraphs (cross reticle + fill progress + falling rock)
-      if (meteors.length > 0) {
-        for (const m of meteors) {
-          const progress = Math.max(0, Math.min(1, 1 - m.timerMs / Math.max(1, m.durationMs)));
-          const cx = (m.gx + 0.5) * TILE_SIZE;
-          const cy = (m.gy + 0.5) * TILE_SIZE;
-
-          ctx.save();
-          // Cross arms blast warning
-          const crossTiles: Array<[number, number]> = [[m.gx, m.gy]];
-          const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-          for (const [dx, dy] of dirs) {
-            for (let step = 1; step <= m.blastRange; step++) {
-              const tx = m.gx + dx * step;
-              const ty = m.gy + dy * step;
-              if (tx < 0 || ty < 0 || tx >= gridW || ty >= gridH) break;
-              crossTiles.push([tx, ty]);
-            }
-          }
-          for (const [tx, ty] of crossTiles) {
-            ctx.fillStyle = `rgba(239, 68, 68, ${(0.14 + progress * 0.32).toFixed(3)})`;
-            ctx.fillRect(tx * TILE_SIZE + 2, ty * TILE_SIZE + 2, TILE_SIZE - 4, TILE_SIZE - 4);
-            ctx.strokeStyle = `rgba(251, 146, 60, ${(0.45 + progress * 0.5).toFixed(3)})`;
-            ctx.lineWidth = 1.5;
-            ctx.strokeRect(tx * TILE_SIZE + 3, ty * TILE_SIZE + 3, TILE_SIZE - 6, TILE_SIZE - 6);
-          }
-
-          // Center shrinking target ring
-          const ringR = TILE_SIZE * (0.48 - progress * 0.24);
-          ctx.strokeStyle = '#fef08a';
-          ctx.lineWidth = 2.2;
-          ctx.beginPath();
-          ctx.arc(cx, cy, Math.max(6, ringR), 0, Math.PI * 2);
-          ctx.stroke();
-
-          // Descending flaming meteor body
-          const dropY = cy - (1 - progress) * 210;
-          const meteorR = 9 + progress * 6;
-          ctx.fillStyle = 'rgba(251, 146, 60, 0.35)';
-          ctx.beginPath();
-          ctx.ellipse(cx, dropY - 12, meteorR * 0.9, meteorR * 1.9, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = '#ea580c';
-          ctx.beginPath();
-          ctx.arc(cx, dropY, meteorR, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = '#fef08a';
-          ctx.beginPath();
-          ctx.arc(cx - meteorR * 0.2, dropY - meteorR * 0.2, meteorR * 0.45, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.restore();
-        }
-      }
-
-      // Supply drops & Golden chests
-      if (supplyDrops.length > 0) {
-        for (const drop of supplyDrops) {
-          if (drop.state === 'opened') continue;
-          const cx = (drop.gx + 0.5) * TILE_SIZE;
-          const cy = (drop.gy + 0.5) * TILE_SIZE;
-          const isGolden = drop.kind === 'golden_chest';
-          const isTactical = drop.kind === 'tactical_crate';
-          const mainColor = isGolden ? '#fbbf24' : isTactical ? '#2dd4bf' : '#38bdf8';
-          const glowFill = isGolden
-            ? 'rgba(251, 191, 36, 0.22)'
-            : isTactical
-              ? 'rgba(45, 212, 191, 0.22)'
-              : 'rgba(56, 189, 248, 0.2)';
-          const pulse = 0.5 + 0.5 * Math.sin(animTimeMs * 0.009 + drop.pulsePhase);
-
-          ctx.save();
-          // Ground landing pad circle
-          ctx.fillStyle = glowFill;
-          ctx.beginPath();
-          ctx.arc(cx, cy, 18 + pulse * 4, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = mainColor;
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(cx, cy, 15 + pulse * 3, 0, Math.PI * 2);
-          ctx.stroke();
-
-          if (drop.state === 'falling') {
-            const p = Math.max(0, Math.min(1, drop.fallProgress));
-            // Vertical light beacon
-            const beamGrad = ctx.createLinearGradient(cx, cy - 220, cx, cy);
-            beamGrad.addColorStop(0, 'rgba(255,255,255,0)');
-            beamGrad.addColorStop(
-              1,
-              isGolden ? 'rgba(251,191,36,0.38)' : isTactical ? 'rgba(45,212,191,0.34)' : 'rgba(56,189,248,0.34)'
-            );
-            ctx.fillStyle = beamGrad;
-            ctx.fillRect(cx - 12, cy - 220, 24, 220);
-
-            // Descending crate/chest
-            const yOffset = (1 - p) * 200;
-            const cyBox = cy - yOffset;
-            ctx.fillStyle = isGolden ? '#d97706' : isTactical ? '#0f766e' : '#0284c7';
-            drawRoundedRect(ctx, cx - 14, cyBox - 14, 28, 26, 4);
-            ctx.fill();
-            ctx.strokeStyle = '#ffffff';
-            ctx.lineWidth = 2;
-            ctx.stroke();
-            ctx.fillStyle = isGolden ? '#fef08a' : isTactical ? '#99f6e4' : '#e0f2fe';
-            ctx.fillRect(cx - 14, cyBox - 3, 28, 5);
-            ctx.fillRect(cx - 3, cyBox - 14, 6, 26);
-
-            // Parachute canopy while high
-            if (p < 0.85) {
-              ctx.fillStyle = isGolden ? '#fde68a' : isTactical ? '#5eead4' : '#bae6fd';
-              ctx.beginPath();
-              ctx.arc(cx, cyBox - 24, 15, Math.PI, 0);
-              ctx.closePath();
-              ctx.fill();
-              ctx.strokeStyle = 'rgba(255,255,255,0.65)';
-              ctx.lineWidth = 1;
-              ctx.beginPath();
-              ctx.moveTo(cx - 13, cyBox - 24);
-              ctx.lineTo(cx - 8, cyBox - 12);
-              ctx.moveTo(cx + 13, cyBox - 24);
-              ctx.lineTo(cx + 8, cyBox - 12);
-              ctx.stroke();
-            }
-          } else {
-            // Landed interactive crate / golden chest
-            const bob = Math.sin(animTimeMs * 0.006 + drop.pulsePhase) * 2;
-            ctx.fillStyle = isGolden ? '#b45309' : '#0369a1';
-            drawRoundedRect(ctx, cx - 15, cy - 15 + bob, 30, 26, 4);
-            ctx.fill();
-            ctx.strokeStyle = mainColor;
-            ctx.lineWidth = 2.4;
-            ctx.stroke();
-            ctx.fillStyle = isGolden ? '#fef08a' : '#e0f2fe';
-            ctx.fillRect(cx - 15, cy - 4 + bob, 30, 5);
-            ctx.fillStyle = isGolden ? '#fde047' : '#ffffff';
-            ctx.fillRect(cx - 4, cy - 8 + bob, 8, 8);
-
-            // Crisp micro-tag
-            ctx.font = 'bold 8px "JetBrains Mono", monospace';
-            ctx.textAlign = 'center';
-            ctx.fillStyle = '#0f172a';
-            ctx.fillText(isGolden ? 'COFRE' : 'DROP', cx + 1, cy - 19 + bob + 1);
-            ctx.fillStyle = mainColor;
-            ctx.fillText(isGolden ? 'COFRE' : 'DROP', cx, cy - 19 + bob);
-          }
-          ctx.restore();
-        }
-      }
-
-      // Circular Storm Safe Zone Overlay (even-odd mask outside safe radius)
-      const stormCx = (storm.centerGx + 0.5) * TILE_SIZE;
-      const stormCy = (storm.centerGy + 0.5) * TILE_SIZE;
-      const stormR = Math.max(0, storm.currentRadiusTiles * TILE_SIZE);
-      const pad = TERRAIN_PADDING_PX + 240;
-      const stormPulse = 0.5 + 0.5 * Math.sin(animTimeMs * 0.005);
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(-pad, -pad, worldW + pad * 2, worldH + pad * 2);
-      if (stormR > 0.5) {
-        ctx.arc(stormCx, stormCy, stormR, 0, Math.PI * 2, true);
-      }
-      ctx.fillStyle = `rgba(112, 26, 117, ${(0.28 + stormPulse * 0.09).toFixed(3)})`;
-      ctx.fill('evenodd');
-
-      // Glowing magenta storm wall stroke
-      if (stormR > 1) {
-        ctx.strokeStyle = 'rgba(232, 121, 249, 0.92)';
-        ctx.lineWidth = 3.5;
-        ctx.beginPath();
-        ctx.arc(stormCx, stormCy, stormR, 0, Math.PI * 2);
-        ctx.stroke();
-
-        ctx.strokeStyle = 'rgba(250, 204, 21, 0.45)';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.arc(stormCx, stormCy, Math.max(1, stormR - 4), 0, Math.PI * 2);
-        ctx.stroke();
-      }
-
-      // Next safe circle guide when waiting/shrinking
-      if (storm.targetRadiusTiles < storm.currentRadiusTiles - 0.15 && storm.targetRadiusTiles > 0) {
-        const nextR = storm.targetRadiusTiles * TILE_SIZE;
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
-        ctx.lineWidth = 1.8;
-        ctx.setLineDash([8, 6]);
-        ctx.beginPath();
-        ctx.arc(stormCx, stormCy, nextR, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-
     // 13. Floating combat/pickup text (only in accessible tiles near an observer or active light)
     const worldFloaters = floaters.map((fl) => ({
       ...fl,
@@ -4583,14 +4532,32 @@ export class CanvasGameRenderer {
       ctx.restore();
     }
 
-    // 15. Subtle magenta border glow during Battle Royale Bomb Frenzy event
-    if (battleRoyale?.frenzyActive && phase === 'playing') {
-      const pulse = 0.22 + 0.14 * Math.sin(animTimeMs * 0.008);
+    // 15. Battle Royale storm-damage screen-edge vignette when the active observer is outside the safe circle
+    if (
+      battleRoyale &&
+      phase === 'playing' &&
+      !primaryViewPlayer.isDead &&
+      isPointOutsideSafeCircle(battleRoyale.storm, px, py) &&
+      this.viewportW > 0 &&
+      this.viewportH > 0
+    ) {
+      const stormPulse = 0.24 + 0.14 * Math.sin(animTimeMs * 0.0075);
+      const outerR = Math.hypot(this.viewportW, this.viewportH) * 0.56;
+      const innerR = Math.min(this.viewportW, this.viewportH) * 0.34;
       ctx.save();
       ctx.scale(this.dpr, this.dpr);
-      ctx.strokeStyle = `rgba(232, 121, 249, ${pulse.toFixed(3)})`;
-      ctx.lineWidth = 8;
-      ctx.strokeRect(4, 4, this.viewportW - 8, this.viewportH - 8);
+      const vig = ctx.createRadialGradient(
+        this.viewportW * 0.5,
+        this.viewportH * 0.5,
+        innerR,
+        this.viewportW * 0.5,
+        this.viewportH * 0.5,
+        outerR
+      );
+      vig.addColorStop(0, 'rgba(134, 25, 143, 0)');
+      vig.addColorStop(1, `rgba(192, 38, 211, ${stormPulse.toFixed(3)})`);
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, this.viewportW, this.viewportH);
       ctx.restore();
     }
   }

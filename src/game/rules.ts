@@ -322,8 +322,11 @@ export function findBotSearchTile(
     visitedTiles?: readonly string[];
     canCrossEdge?: (fromX: number, fromY: number, direction: Direction) => boolean;
     reachableDistances?: ReadonlyMap<string, number> | null;
+    preferredCenter?: GridPoint;
+    seedOffset?: number;
   } = {}
 ): GridPoint | null {
+  const blockedTiles = options.blockedTiles ?? new Set<string>();
   const distances =
     options.reachableDistances ??
     getBotReachableDistanceMap(
@@ -331,33 +334,208 @@ export function findBotSearchTile(
       gridWidth,
       gridHeight,
       canStep,
-      options.blockedTiles,
+      blockedTiles,
       options.canCrossEdge
     );
   const startKey = `${start.x},${start.y}`;
   const visitedTiles = new Set(options.visitedTiles ?? []);
   const reservedTiles = options.reservedTiles ?? new Set<string>();
+  const center = options.preferredCenter;
+  const seedOffset = options.seedOffset ?? 0;
   let bestTile: GridPoint | null = null;
-  let bestDistance = -1;
+  let bestScore = -Infinity;
+  let bestHash = Infinity;
 
   for (const [key, distance] of distances) {
-    if (key === startKey || visitedTiles.has(key) || reservedTiles.has(key)) continue;
+    if (
+      key === startKey ||
+      visitedTiles.has(key) ||
+      reservedTiles.has(key) ||
+      blockedTiles.has(key)
+    ) {
+      continue;
+    }
     const [x, y] = key.split(',').map(Number);
     if (!canStep(x, y)) continue;
 
-    // Prefer the farthest unexplored destination so the bot crosses the arena.
-    // Stable coordinate tie-breaking prevents frame-to-frame target oscillation.
+    // Prefer distant unexplored tiles so bots sweep the whole arena instead of orbiting spawn.
+    // When a preferred center is supplied, lightly reward tiles nearer open center lanes,
+    // and break ties deterministically per bot seed so bots naturally fan out across quadrants.
+    let score = distance;
+    if (center) {
+      const distToCenter = Math.abs(x - center.x) + Math.abs(y - center.y);
+      const startDistToCenter = Math.abs(start.x - center.x) + Math.abs(start.y - center.y);
+      if (distToCenter < startDistToCenter) {
+        score += Math.min(2.2, (startDistToCenter - distToCenter) * 0.22);
+      }
+      // Slight bonus for intersection/corridor tiles with 2+ open neighbors (avoid hugging dead ends)
+      let openNeighbors = 0;
+      for (const step of BOT_CARDINAL_STEPS) {
+        const nx = x + step.dx;
+        const ny = y + step.dy;
+        if (nx > 0 && ny > 0 && nx < gridWidth - 1 && ny < gridHeight - 1 && canStep(nx, ny)) {
+          openNeighbors++;
+        }
+      }
+      if (openNeighbors >= 3) score += 0.9;
+    }
+    const tileHash = seedOffset
+      ? ((Math.imul(x + 17, 374761393) ^ Math.imul(y + 31, 668265263) ^ Math.imul(seedOffset + 1, 1442695041)) >>> 0)
+      : y * gridWidth + x;
+
     if (
-      distance > bestDistance ||
-      (distance === bestDistance &&
-        (!bestTile || y < bestTile.y || (y === bestTile.y && x < bestTile.x)))
+      score > bestScore + 1e-6 ||
+      (Math.abs(score - bestScore) <= 1e-6 && tileHash < bestHash)
     ) {
-      bestDistance = distance;
+      bestScore = score;
+      bestHash = tileHash;
       bestTile = { x, y };
     }
   }
 
   return bestTile;
+}
+
+/**
+ * Scores the tactical value of placing a bomb at (approachX, approachY) to clear destructible blocks.
+ * Rewards multi-crate hits in one blast, carving inward toward preferredCenter, and gear need;
+ * mildly penalizes cramped 1-exit placements.
+ */
+export function scoreBotBlockBlastValue(params: {
+  approachX: number;
+  approachY: number;
+  botGx: number;
+  botGy: number;
+  tiles: readonly (readonly TileType[])[];
+  bombRange: number;
+  preferredCenter?: GridPoint;
+  powerNeed?: number;
+  canStep?: (x: number, y: number) => boolean;
+}): number {
+  const { approachX, approachY, botGx, botGy, tiles, bombRange, preferredCenter, canStep } = params;
+  const height = tiles.length;
+  const width = tiles[0]?.length ?? 0;
+  const powerNeed = Math.max(0, Math.min(1, params.powerNeed ?? 0.5));
+
+  let blocksHit = 0;
+  const maxStep = Math.max(1, Math.min(4, bombRange));
+  for (const step of BOT_CARDINAL_STEPS) {
+    for (let dist = 1; dist <= maxStep; dist++) {
+      const tx = approachX + step.dx * dist;
+      const ty = approachY + step.dy * dist;
+      if (tx <= 0 || ty <= 0 || tx >= width - 1 || ty >= height - 1) break;
+      const tile = tiles[ty]?.[tx];
+      if (tile === TileType.WALL) break;
+      if (tile === TileType.BLOCK) {
+        blocksHit++;
+        break;
+      }
+    }
+  }
+  if (blocksHit === 0) return -12;
+
+  let bonus = (blocksHit - 1) * 7 + blocksHit * (2 + powerNeed * 4.5);
+
+  if (preferredCenter) {
+    const botDist = Math.abs(botGx - preferredCenter.x) + Math.abs(botGy - preferredCenter.y);
+    const appDist = Math.abs(approachX - preferredCenter.x) + Math.abs(approachY - preferredCenter.y);
+    if (appDist < botDist) {
+      bonus += Math.min(9, (botDist - appDist) * 1.45);
+    } else if (appDist > botDist + 1) {
+      bonus -= Math.min(6, (appDist - botDist) * 0.9);
+    }
+  }
+
+  if (canStep) {
+    let exits = 0;
+    for (const step of BOT_CARDINAL_STEPS) {
+      const nx = approachX + step.dx;
+      const ny = approachY + step.dy;
+      if (nx > 0 && ny > 0 && nx < width - 1 && ny < height - 1 && canStep(nx, ny)) {
+        exits++;
+      }
+    }
+    if (exits <= 1) bonus -= 4.5;
+  }
+
+  // Well-geared bots prefer exploring for rivals/objectives over chewing isolated outer crates.
+  if (powerNeed < 0.2 && blocksHit === 1) {
+    bonus -= 6;
+  }
+
+  return bonus;
+}
+
+/**
+ * Selects the highest-value reachable destructible block approach to expand outward across the arena,
+ * prioritizing multi-crate blasts and inward progress toward preferredCenter instead of only nearest block.
+ */
+export function findBotSmartExpansionBlock(
+  reachableDistances: ReadonlyMap<string, number>,
+  tiles: readonly (readonly TileType[])[],
+  botPos: GridPoint,
+  options: {
+    blockedTiles?: ReadonlySet<string>;
+    reservedTiles?: ReadonlySet<string>;
+    canCrossEdge?: (fromX: number, fromY: number, direction: Direction) => boolean;
+    canStep?: (x: number, y: number) => boolean;
+    preferredCenter?: GridPoint;
+    bombRange?: number;
+    powerNeed?: number;
+  } = {}
+): { approach: GridPoint; block: GridPoint } | null {
+  if (reachableDistances.size === 0) return null;
+  const height = tiles.length;
+  const width = tiles[0]?.length ?? 0;
+  const blockedTiles = options.blockedTiles ?? new Set<string>();
+  const reservedTiles = options.reservedTiles ?? new Set<string>();
+  const bombRange = options.bombRange ?? 1;
+
+  let best: { approach: GridPoint; block: GridPoint } | null = null;
+  let bestScore = Infinity;
+
+  for (const [key, routeDist] of reachableDistances) {
+    if (blockedTiles.has(key)) continue;
+    const [ax, ay] = key.split(',').map(Number);
+    const reservedPenalty = reservedTiles.has(key) ? 8 : 0;
+
+    let adjacentBlock: GridPoint | null = null;
+    for (const step of BOT_CARDINAL_STEPS) {
+      const bx = ax + step.dx;
+      const by = ay + step.dy;
+      if (bx <= 0 || by <= 0 || bx >= width - 1 || by >= height - 1) continue;
+      if (tiles[by]?.[bx] !== TileType.BLOCK) continue;
+      if (options.canCrossEdge && !options.canCrossEdge(ax, ay, step.dir)) continue;
+      adjacentBlock = { x: bx, y: by };
+      break;
+    }
+    if (!adjacentBlock) continue;
+
+    const valueBonus = scoreBotBlockBlastValue({
+      approachX: ax,
+      approachY: ay,
+      botGx: botPos.x,
+      botGy: botPos.y,
+      tiles,
+      bombRange,
+      preferredCenter: options.preferredCenter,
+      powerNeed: options.powerNeed,
+      canStep: options.canStep,
+    });
+    const score = routeDist + reservedPenalty - valueBonus * 0.75;
+    if (
+      score < bestScore ||
+      (score === bestScore &&
+        best &&
+        (adjacentBlock.y < best.block.y ||
+          (adjacentBlock.y === best.block.y && adjacentBlock.x < best.block.x)))
+    ) {
+      bestScore = score;
+      best = { approach: { x: ax, y: ay }, block: adjacentBlock };
+    }
+  }
+
+  return best;
 }
 
 /**

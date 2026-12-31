@@ -288,6 +288,7 @@ import {
   INFECTION_INFECTED_VEG_FORWARD_TILES,
   INFECTION_INFECTED_VISION_RANGE_TILES,
   INFECTION_INVESTIGATE_HOLD_MS,
+  INFECTION_RUSTLE_ALERT_INTERVAL_MS,
   INFECTION_KNOCKDOWN_DURATION_MS,
   INFECTION_KNOCKDOWN_IMMUNE_MS,
   INFECTION_MAP_HEIGHT,
@@ -314,6 +315,7 @@ import {
   hasSafeBombEscapeFromTile,
   isInfectionContactValid,
   isPointInInfectedForwardCone,
+  pickCureBlockFromTiles,
   pickVegetationSpreadTiles,
   pushRustleAlert,
   resolveInfectionPhase,
@@ -5834,7 +5836,15 @@ export class GameSimulation {
             !p.isInfected &&
             getStealthVegetationStateAt(this.propRuntimeStates, stepGx, stepGy)
           ) {
-            pushRustleAlert(this.infectionState, stepGx, stepGy, p.id ?? 'p1');
+            const infection = this.infectionState;
+            const rustleId = p.id ?? 'p1';
+            const hasEnteredBush = infection.rustleAlertBushKeys.has(rustleId);
+            const rustleCooldown = infection.rustleAlertCooldownMs.get(rustleId) ?? 0;
+            if (!hasEnteredBush || rustleCooldown <= 0) {
+              pushRustleAlert(infection, stepGx, stepGy, rustleId);
+              infection.rustleAlertCooldownMs.set(rustleId, INFECTION_RUSTLE_ALERT_INTERVAL_MS);
+            }
+            infection.rustleAlertBushKeys.set(rustleId, `${stepGx},${stepGy}`);
           }
         }
       }
@@ -8744,6 +8754,14 @@ export class GameSimulation {
             cell.gx === this.infectionState.infectedBoxGx &&
             cell.gy === this.infectionState.infectedBoxGy
           ) {
+            // Pick the cure from a different destructible block, outside this same explosion.
+            const blastKeys = new Set(cells.map((blastCell) => `${blastCell.gx},${blastCell.gy}`));
+            const cureBlock = pickCureBlockFromTiles(this.tiles, blastKeys);
+            if (cureBlock) {
+              this.infectionState.cureBlockGx = cureBlock.x;
+              this.infectionState.cureBlockGy = cureBlock.y;
+              this.infectionState.cureAvailable = true;
+            }
             const patientZeroTarget =
               blockScorer && !blockScorer.isDead && !blockScorer.isInfected
                 ? blockScorer
@@ -8758,6 +8776,20 @@ export class GameSimulation {
               this.spawnFloater('¡CAJA INFECTADA!', cx, cy - 20, '#a3e635', floorLevel);
               this.transformPlayerIntoInfected(patientZeroTarget, null, true);
             }
+          }
+
+          if (
+            this.gameMode === 'infection' && floorLevel === 0 &&
+            this.infectionState?.cureAvailable && !blockScorer.isInfected &&
+            cell.gx === this.infectionState.cureBlockGx && cell.gy === this.infectionState.cureBlockGy
+          ) {
+            this.infectionState.cureAvailable = false;
+            this.renderer.spawnBurstPx(cx, cy, '#a3e635', 24, 1.35, floorLevel);
+            this.spawnFloater('¡CURA ENCONTRADA!', cx, cy - 22, '#bef264', floorLevel);
+            this.pendingVictory = true;
+            this.pendingDeathCause = 'Los Bomberman encontraron la cura';
+            this.lastWinnerBannerLabel = 'BOMBERMAN SOBREVIVEN';
+            this.deathCooldownMs = 450;
           }
         }
       }
@@ -11505,6 +11537,8 @@ export class GameSimulation {
       for (const pl of this.players) {
         if (pl !== victim && !pl.isInfected) {
           pl.team = 'alpha';
+          // Every survivor knows the cure objective, but not its hidden block location.
+          inf.awareOfInfectionIds.add(pl.id ?? 'p1');
         }
       }
     } else {
@@ -11543,7 +11577,7 @@ export class GameSimulation {
       this.callbacks.onToast({
         icon: '☠',
         name: `${victim.name} ES PACIENTE CERO`,
-        desc: '¡Se abrió la caja infectada! Hacé equipo o escondete entre la vegetación.',
+        desc: 'La cura está oculta en otro bloque. ¡Encontrala y destruila antes de que todos se infecten!',
         color: '#84cc16',
       });
     } else if (survivorsLeft === 1) {
@@ -11568,8 +11602,21 @@ export class GameSimulation {
     const inf = this.infectionState;
     if (!inf) return;
 
-    // 1. Decay rustle alerts
+    // 1. Decay rustle alerts and count the 3-second interval only while survivors move inside vegetation.
     stepRustleAlerts(inf.rustleAlerts, dtMs);
+    for (const pl of this.players) {
+      if (pl.isDead || pl.isInfected) continue;
+      const id = pl.id ?? 'p1';
+      const pgx = Math.floor((pl.x + pl.width * 0.5) / TILE_SIZE);
+      const pgy = Math.floor((pl.y + pl.height * 0.5) / TILE_SIZE);
+      const inBush = Boolean(getStealthVegetationStateAt(this.propRuntimeStates, pgx, pgy));
+      if (!inBush) {
+        inf.rustleAlertBushKeys.delete(id);
+        inf.rustleAlertCooldownMs.delete(id);
+      } else if (pl.isMoving) {
+        inf.rustleAlertCooldownMs.set(id, Math.max(0, (inf.rustleAlertCooldownMs.get(id) ?? 0) - dtMs));
+      }
+    }
     for (const [id, tgt] of inf.botInvestigateTargets) {
       tgt.remainingMs -= dtMs;
       if (tgt.remainingMs <= 0) inf.botInvestigateTargets.delete(id);

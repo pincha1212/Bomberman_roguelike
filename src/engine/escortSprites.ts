@@ -3,9 +3,18 @@ import escortCaravanVertUrl from '../assets/images/escort_caravan_vert_179865907
 import escortPropsSheetUrl from '../assets/images/escort_props_sheet_1798659073032.jpg';
 import escortRailGateUrl from '../assets/images/escort_rail_gate_1798659073535.jpg';
 import escortKingCapeDirsUrl from '../assets/images/king_cape_fit_1798659084552.jpg';
-import { ESCORT_CARAVAN_RADIUS_TILES, getEscortCaravanWearStage } from '../game/escort';
+import haystackStatesUrl from '../assets/images/haystack_states_sheet_1798740046722.jpg';
+import haystackFireAnimUrl from '../assets/images/haystack_fire_anim_sheet_1798740048215.jpg';
+import haystackCollapseAnimUrl from '../assets/images/haystack_collapse_anim_sheet_1798740048209.jpg';
+import haystackSmokeEmbersUrl from '../assets/images/haystack_smoke_embers_sheet_1798740050128.jpg';
+import {
+  ESCORT_CARAVAN_RADIUS_TILES,
+  ESCORT_HAYSTACK_DESTROY_ANIM_MS,
+  getEscortCaravanWearStage,
+} from '../game/escort';
 import {
   EscortCaravanState,
+  EscortHaystackState,
   EscortSwitchState,
   GridPoint,
   PlayerState,
@@ -30,6 +39,13 @@ interface EscortSpriteCache {
   kingCapeSideBlue: HTMLCanvasElement | null;
   kingCapeSideRed: HTMLCanvasElement | null;
   kingPauldrons: HTMLCanvasElement | null;
+  haystackIntact: HTMLCanvasElement | null;
+  haystackIgnited: HTMLCanvasElement | null;
+  haystackBlazing: HTMLCanvasElement | null;
+  haystackAsh: HTMLCanvasElement | null;
+  haystackFireFrames: Array<HTMLCanvasElement | null>;
+  haystackCollapseFrames: Array<HTMLCanvasElement | null>;
+  haystackSmokeFrames: Array<HTMLCanvasElement | null>;
 }
 
 const spriteCache: EscortSpriteCache = {
@@ -50,6 +66,13 @@ const spriteCache: EscortSpriteCache = {
   kingCapeSideBlue: null,
   kingCapeSideRed: null,
   kingPauldrons: null,
+  haystackIntact: null,
+  haystackIgnited: null,
+  haystackBlazing: null,
+  haystackAsh: null,
+  haystackFireFrames: [null, null, null, null],
+  haystackCollapseFrames: [null, null, null, null],
+  haystackSmokeFrames: [null, null, null, null],
 };
 
 let spritesInitialized = false;
@@ -208,11 +231,20 @@ function keyMagentaRegion(
 function keyMagentaQuadrant(
   srcImg: HTMLImageElement,
   col: 0 | 1,
-  row: 0 | 1
+  row: 0 | 1,
+  insetRatio = 0
 ): HTMLCanvasElement | null {
   const halfW = Math.floor(srcImg.naturalWidth / 2);
   const halfH = Math.floor(srcImg.naturalHeight / 2);
-  return keyMagentaRegion(srcImg, col * halfW, row * halfH, halfW, halfH);
+  const padX = Math.floor(halfW * insetRatio);
+  const padY = Math.floor(halfH * insetRatio);
+  return keyMagentaRegion(
+    srcImg,
+    col * halfW + padX,
+    row * halfH + padY,
+    Math.max(1, halfW - padX * 2),
+    Math.max(1, halfH - padY * 2)
+  );
 }
 
 function loadEscortSprites(): void {
@@ -264,6 +296,43 @@ function loadEscortSprites(): void {
     spriteCache.kingCapeSideRed = backRed;
   };
   kingCapeImg.src = escortKingCapeDirsUrl;
+
+  const hayStatesImg = new Image();
+  hayStatesImg.onload = () => {
+    spriteCache.haystackIntact = keyMagentaQuadrant(hayStatesImg, 0, 0);
+    spriteCache.haystackIgnited = keyMagentaQuadrant(hayStatesImg, 1, 0);
+    spriteCache.haystackBlazing = keyMagentaQuadrant(hayStatesImg, 0, 1);
+    spriteCache.haystackAsh = keyMagentaQuadrant(hayStatesImg, 1, 1);
+  };
+  hayStatesImg.src = haystackStatesUrl;
+
+  const hayFireImg = new Image();
+  hayFireImg.onload = () => {
+    // 3% quadrant inset cleanly strips the thin black divider lines in the 2x2 flame sheet
+    spriteCache.haystackFireFrames[0] = keyMagentaQuadrant(hayFireImg, 0, 0, 0.03);
+    spriteCache.haystackFireFrames[1] = keyMagentaQuadrant(hayFireImg, 1, 0, 0.03);
+    spriteCache.haystackFireFrames[2] = keyMagentaQuadrant(hayFireImg, 0, 1, 0.03);
+    spriteCache.haystackFireFrames[3] = keyMagentaQuadrant(hayFireImg, 1, 1, 0.03);
+  };
+  hayFireImg.src = haystackFireAnimUrl;
+
+  const hayCollapseImg = new Image();
+  hayCollapseImg.onload = () => {
+    spriteCache.haystackCollapseFrames[0] = keyMagentaQuadrant(hayCollapseImg, 0, 0);
+    spriteCache.haystackCollapseFrames[1] = keyMagentaQuadrant(hayCollapseImg, 1, 0);
+    spriteCache.haystackCollapseFrames[2] = keyMagentaQuadrant(hayCollapseImg, 0, 1);
+    spriteCache.haystackCollapseFrames[3] = keyMagentaQuadrant(hayCollapseImg, 1, 1);
+  };
+  hayCollapseImg.src = haystackCollapseAnimUrl;
+
+  const haySmokeImg = new Image();
+  haySmokeImg.onload = () => {
+    spriteCache.haystackSmokeFrames[0] = keyMagentaQuadrant(haySmokeImg, 0, 0);
+    spriteCache.haystackSmokeFrames[1] = keyMagentaQuadrant(haySmokeImg, 1, 0);
+    spriteCache.haystackSmokeFrames[2] = keyMagentaQuadrant(haySmokeImg, 0, 1);
+    spriteCache.haystackSmokeFrames[3] = keyMagentaQuadrant(haySmokeImg, 1, 1);
+  };
+  haySmokeImg.src = haystackSmokeEmbersUrl;
 }
 
 function drawFittedSprite(
@@ -996,5 +1065,237 @@ export function drawEscortKingPointer2D(
   ctx.strokeText('♛', gx, gy);
   ctx.fillStyle = isAllyKing ? '#fde047' : '#fda4af';
   ctx.fillText('♛', gx, gy);
+  ctx.restore();
+}
+
+/**
+ * Draws the defender-protected perimeter ring beneath an Act III haystack sector.
+ */
+export function drawEscortHaystackSectorAura2D(
+  ctx: CanvasRenderingContext2D,
+  haystack: EscortHaystackState,
+  animTimeMs: number
+): void {
+  const cx = (haystack.gx + 0.5) * TILE_SIZE;
+  const cy = (haystack.gy + 0.5) * TILE_SIZE;
+  const radiusPx = haystack.radiusTiles * TILE_SIZE;
+  const isDestroyed = haystack.status === 'destroyed';
+  const isBurning = haystack.status === 'burning' || haystack.status === 'destroying';
+  const pulse = 0.72 + 0.28 * Math.sin(animTimeMs * (isBurning ? 0.01 : 0.005));
+
+  const ringColor = isDestroyed
+    ? '#34d399'
+    : haystack.contestedByDefender
+      ? '#60a5fa'
+      : isBurning
+        ? '#f97316'
+        : '#fb7185';
+  const fillColor = isDestroyed
+    ? 'rgba(52, 211, 153, 0.05)'
+    : haystack.contestedByDefender
+      ? 'rgba(96, 165, 250, 0.11)'
+      : isBurning
+        ? 'rgba(249, 115, 22, 0.12)'
+        : 'rgba(251, 113, 133, 0.09)';
+
+  ctx.save();
+  ctx.fillStyle = fillColor;
+  ctx.beginPath();
+  ctx.arc(cx, cy, radiusPx, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = ringColor;
+  ctx.lineWidth = isBurning ? 2.4 : 1.7;
+  ctx.globalAlpha = (isDestroyed ? 0.25 : 0.58) * pulse;
+  ctx.setLineDash([7, 6]);
+  ctx.beginPath();
+  ctx.arc(cx, cy, radiusPx, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+}
+
+/**
+ * Draws a giant Act III straw haystack pile blocking the railway using ONLY
+ * real generated pixel-art sprite sheets for intact, ignited, blazing,
+ * animated flame tongues, billowing smoke/embers, 4-frame collapse destruction,
+ * and final passable ash remnants. Zero code-drawn fire/smoke/straw geometry.
+ */
+export function drawEscortHaystack2D(
+  ctx: CanvasRenderingContext2D,
+  haystack: EscortHaystackState,
+  animTimeMs: number,
+  layer: 'ground_ash' | 'blocking'
+): void {
+  loadEscortSprites();
+  const cx = (haystack.gx + 0.5) * TILE_SIZE;
+  const cy = (haystack.gy + 0.5) * TILE_SIZE;
+  const bottomY = (haystack.gy + 1.85) * TILE_SIZE;
+  const seedShift = haystack.id === 'straw_east' ? 2 : 0;
+
+  if (haystack.status === 'destroyed') {
+    if (layer !== 'ground_ash') return;
+    const ashSprite = spriteCache.haystackAsh;
+    const smokeIdx = (Math.floor(animTimeMs / 240) + seedShift) % 4;
+    const smokeSprite = spriteCache.haystackSmokeFrames[smokeIdx];
+    ctx.save();
+    if (ashSprite) {
+      drawFittedSprite(ctx, ashSprite, cx, cy, TILE_SIZE * 2.15, TILE_SIZE * 2.1);
+    }
+    if (smokeSprite) {
+      ctx.globalAlpha = 0.34;
+      drawBottomAnchoredSprite(ctx, smokeSprite, cx - 4, cy + 6, TILE_SIZE * 1.15, TILE_SIZE * 1.25);
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (layer !== 'blocking') return;
+
+  ctx.save();
+
+  // Subtle grounded contact shadow beneath the massive pile
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.44)';
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + TILE_SIZE * 0.92, TILE_SIZE * 1.08, TILE_SIZE * 0.42, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (haystack.status === 'destroying') {
+    const progress = Math.min(0.999, Math.max(0, haystack.destroyAnimMs / ESCORT_HAYSTACK_DESTROY_ANIM_MS));
+    const frameIdx = Math.min(3, Math.floor(progress * 4));
+    const collapseSprite =
+      spriteCache.haystackCollapseFrames[frameIdx] ?? spriteCache.haystackAsh;
+    if (collapseSprite) {
+      const scalePop = frameIdx === 0 ? 1.12 : frameIdx === 1 ? 1.08 : 1.04;
+      drawBottomAnchoredSprite(
+        ctx,
+        collapseSprite,
+        cx,
+        bottomY,
+        TILE_SIZE * 2.45 * scalePop,
+        TILE_SIZE * 2.95 * scalePop
+      );
+    }
+    ctx.restore();
+    return;
+  }
+
+  // Intact / Ignited / Blazing real state sprite
+  const isBurning = haystack.status === 'burning';
+  const isBlazing = isBurning && haystack.burnProgress >= 0.52;
+  const baseSprite = isBlazing
+    ? (spriteCache.haystackBlazing ?? spriteCache.haystackIgnited ?? spriteCache.haystackIntact)
+    : isBurning
+      ? (spriteCache.haystackIgnited ?? spriteCache.haystackIntact)
+      : spriteCache.haystackIntact;
+
+  if (baseSprite) {
+    ctx.save();
+    if (haystack.hitFlashMs > 0) {
+      ctx.filter = 'brightness(1.65) saturate(1.15)';
+    }
+    // Slight heat tremor while blazing intensely
+    const shakeX = isBlazing ? Math.sin(animTimeMs * 0.045 + seedShift) * 1.3 : 0;
+    drawBottomAnchoredSprite(
+      ctx,
+      baseSprite,
+      cx + shakeX,
+      bottomY,
+      TILE_SIZE * 2.38,
+      TILE_SIZE * 2.85
+    );
+    ctx.restore();
+  }
+
+  // Layer real 4-frame animated fire & smoke/ember sprite overlays during combustion
+  if (isBurning) {
+    const fireFrameA = (Math.floor(animTimeMs / 95) + seedShift) % 4;
+    const fireFrameB = (fireFrameA + 2) % 4;
+    const fireSpriteA = spriteCache.haystackFireFrames[fireFrameA];
+    const fireSpriteB = spriteCache.haystackFireFrames[fireFrameB];
+    const smokeFrame = (Math.floor(animTimeMs / 170) + seedShift) % 4;
+    const smokeSprite = spriteCache.haystackSmokeFrames[smokeFrame];
+
+    if (smokeSprite) {
+      ctx.save();
+      ctx.globalAlpha = isBlazing ? 0.86 : 0.62;
+      drawBottomAnchoredSprite(
+        ctx,
+        smokeSprite,
+        cx + 8,
+        cy - TILE_SIZE * 0.28,
+        TILE_SIZE * (isBlazing ? 1.8 : 1.35),
+        TILE_SIZE * (isBlazing ? 2.25 : 1.65)
+      );
+      ctx.restore();
+    }
+
+    if (fireSpriteA) {
+      ctx.save();
+      ctx.globalAlpha = isBlazing ? 0.96 : 0.82;
+      drawBottomAnchoredSprite(
+        ctx,
+        fireSpriteA,
+        cx + (isBlazing ? 0 : -14),
+        cy + (isBlazing ? 24 : 18),
+        TILE_SIZE * (isBlazing ? 1.65 : 1.05),
+        TILE_SIZE * (isBlazing ? 1.75 : 1.1)
+      );
+      ctx.restore();
+    }
+
+    if (isBlazing && fireSpriteB) {
+      ctx.save();
+      ctx.globalAlpha = 0.9;
+      drawBottomAnchoredSprite(
+        ctx,
+        fireSpriteB,
+        cx - 18,
+        cy + 34,
+        TILE_SIZE * 1.18,
+        TILE_SIZE * 1.24,
+        true
+      );
+      drawBottomAnchoredSprite(
+        ctx,
+        fireSpriteB,
+        cx + 20,
+        cy + 28,
+        TILE_SIZE * 1.1,
+        TILE_SIZE * 1.16
+      );
+      ctx.restore();
+    }
+  }
+
+  // Crisp compact sector badge & burn meter directly beneath the pile
+  const barW = 66;
+  const barH = 5;
+  const barX = cx - barW / 2;
+  const barY = bottomY + 3;
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.86)';
+  ctx.fillRect(barX - 2, barY - 2, barW + 4, barH + 15);
+  ctx.fillStyle = 'rgba(51, 65, 85, 0.9)';
+  ctx.fillRect(barX, barY, barW, barH);
+  const pct = Math.max(0, Math.min(1, haystack.burnProgress));
+  if (pct > 0) {
+    ctx.fillStyle = haystack.contestedByDefender ? '#60a5fa' : pct >= 0.55 ? '#ef4444' : '#f59e0b';
+    ctx.fillRect(barX, barY, barW * pct, barH);
+  }
+  ctx.font = '800 8.5px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = haystack.contestedByDefender
+    ? '#93c5fd'
+    : isBurning
+      ? '#fde047'
+      : '#fda4af';
+  const shortText = haystack.contestedByDefender
+    ? `DEF ${Math.round(pct * 100)}%`
+    : isBurning
+      ? `ARDIENDO ${Math.round(pct * 100)}%`
+      : haystack.label.toUpperCase();
+  ctx.fillText(shortText, cx, barY + barH + 1.5);
+
   ctx.restore();
 }

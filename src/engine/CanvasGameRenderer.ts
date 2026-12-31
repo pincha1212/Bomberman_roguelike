@@ -88,6 +88,8 @@ import {
   drawEscortCaravan2D,
   drawEscortCaravanAura2D,
   drawEscortExitPortal2D,
+  drawEscortHaystack2D,
+  drawEscortHaystackSectorAura2D,
   drawEscortKingBack2D,
   drawEscortKingOverlay2D,
   drawEscortKingPointer2D,
@@ -1885,8 +1887,11 @@ export class CanvasGameRenderer {
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
 
-    // 1. World biome deep arena backdrop (pure #000000 during tactical vision gameplay; crisp full-arena visibility in hotpotato)
-    const isPlayingVision = (phase === 'playing' || phase === 'paused') && gameMode !== 'hotpotato';
+    // 1. World biome deep arena backdrop (pure #000000 during tactical vision gameplay; crisp full-arena visibility in hotpotato and Escort Act III haystack siege)
+    const isPlayingVision =
+      (phase === 'playing' || phase === 'paused') &&
+      gameMode !== 'hotpotato' &&
+      !(gameMode === 'escort4v4' && escort?.act === 3);
     const strictFog = isPlayingVision;
     const biome = getWorldBiomeByTheme(wallTheme);
     ctx.fillStyle = isPlayingVision
@@ -2410,10 +2415,18 @@ export class CanvasGameRenderer {
       drawBasePad(ctf.bases.beta.x, ctf.bases.beta.y, 'beta');
     }
 
-    // 3a.5 Escolta 4v4 ground objectives (Act II switch pad, caravan aura)
+    // 3a.5 Escolta 4v4 ground objectives (Act II switch pad, Act III haystacks ground/ash, caravan aura)
     if (escort && phase !== 'title') {
       if (escort.checkpointSwitch) {
         drawEscortSwitchPad2D(ctx, escort.checkpointSwitch, escort.route, animTimeMs);
+      }
+      if (escort.haystacks && escort.haystacks.length > 0) {
+        for (const hs of escort.haystacks) {
+          drawEscortHaystackSectorAura2D(ctx, hs, animTimeMs);
+        }
+        for (const hs of escort.haystacks) {
+          drawEscortHaystack2D(ctx, hs, animTimeMs, 'ground_ash');
+        }
       }
       if (escort.caravan) {
         drawEscortCaravanAura2D(ctx, escort.caravan, animTimeMs);
@@ -3457,6 +3470,11 @@ export class CanvasGameRenderer {
     if (escort && phase !== 'title' && escort.caravan) {
       drawEscortCaravan2D(ctx, escort.caravan, animTimeMs);
     }
+    if (escort && phase !== 'title' && escort.haystacks && escort.haystacks.length > 0) {
+      for (const hs of escort.haystacks) {
+        drawEscortHaystack2D(ctx, hs, animTimeMs, 'blocking');
+      }
+    }
     if (escort && phase !== 'title' && escort.exitTile && escort.act <= 3) {
       drawEscortExitPortal2D(ctx, escort.exitTile, animTimeMs);
     }
@@ -3585,8 +3603,18 @@ export class CanvasGameRenderer {
         ? [...combinedPlayers].sort((a, b) => a.y - b.y)
         : combinedPlayers;
 
+      const playerById = new Map<string, PlayerState>();
+      for (const p of allPlayers) {
+        if (p.id) playerById.set(p.id, p);
+      }
+
       for (const bp of sortedPlayers) {
         if (bp.isDead && !bp.isDowned && (bp.defeatTimerMs ?? 0) <= 0) continue;
+        // Skip ground draw for players currently held overhead by a carrier (they render above the carrier).
+        if (bp.carriedByPlayerId) {
+          const holder = playerById.get(bp.carriedByPlayerId);
+          if (holder && !holder.isDead && !holder.isDowned) continue;
+        }
         const friendlyDecoy = bp.id ? friendlyDecoyMap.get(bp.id) ?? null : null;
         const spellMageTrap = bp.id ? spellMageMap.get(bp.id) ?? null : null;
         const bomberFloor = (bp.floorLevel ?? 0) as 0 | 1;
@@ -3749,6 +3777,24 @@ export class CanvasGameRenderer {
             );
           }
 
+          const thrown = bp.thrownPlayerState;
+          let thrownArcLift = 0;
+          if (thrown) {
+            const pNorm = Math.max(0, Math.min(1, thrown.progress));
+            thrownArcLift = Math.sin(pNorm * Math.PI) * Math.max(18, thrown.maxArcHeight);
+            const shCx = bp.x + bp.width * 0.5;
+            const shCy = bp.y + bp.height + 2;
+            const shScale = Math.max(0.55, 1 - Math.sin(pNorm * Math.PI) * 0.42);
+            ctx.save();
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+            ctx.beginPath();
+            ctx.ellipse(shCx, shCy, 14 * shScale, 6 * shScale, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+            ctx.save();
+            ctx.translate(0, -thrownArcLift);
+          }
+
           if (showLoosePet && bp.pet && bp.pet.y < bp.y) {
             drawCompanionPet2D(ctx, bp.pet, animTimeMs, bpReleaseHoldPct);
             drawPlayer2D(ctx, bp, animTimeMs, isMultiMode, 0);
@@ -3757,6 +3803,10 @@ export class CanvasGameRenderer {
             if (showLoosePet && bp.pet) {
               drawCompanionPet2D(ctx, bp.pet, animTimeMs, bpReleaseHoldPct);
             }
+          }
+
+          if (thrown) {
+            ctx.restore();
           }
 
           if (kingVisibleAsRoyal && escort?.king) {
@@ -3778,6 +3828,48 @@ export class CanvasGameRenderer {
               visibleBombCount += 1;
               drawBomb2D(ctx, carriedBomb, bp, animTimeMs);
             }
+          }
+
+          if (bp.carryingPlayerId && !bp.isDead && !bp.isDowned) {
+            const carriedRival = playerById.get(bp.carryingPlayerId);
+            if (carriedRival && !carriedRival.isDead && !carriedRival.isDowned) {
+              const wobbleX = Math.sin(animTimeMs * 0.022) * 2.2;
+              const wobbleY = -Math.abs(Math.sin(animTimeMs * 0.015)) * 2.5 - 30;
+              ctx.save();
+              ctx.translate(wobbleX, wobbleY);
+              drawPlayer2D(ctx, carriedRival, animTimeMs, isMultiMode, 0);
+              ctx.restore();
+              // Subtle grab highlight ring beneath carrier feet
+              ctx.save();
+              ctx.strokeStyle = bp.team === 'alpha' ? '#38bdf8' : '#fb7185';
+              ctx.lineWidth = 2;
+              ctx.globalAlpha = 0.72;
+              ctx.beginPath();
+              ctx.ellipse(bp.x + bp.width * 0.5, bp.y + bp.height + 4, 18, 7, 0, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.restore();
+            }
+          }
+
+          if ((bp.stunnedTimerMs ?? 0) > 0 && !bp.isDead && !bp.isDowned) {
+            const scx = bp.x + bp.width * 0.5;
+            const scy = bp.y - 12 - thrownArcLift;
+            ctx.save();
+            ctx.strokeStyle = 'rgba(250, 204, 21, 0.75)';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.ellipse(scx, scy, 13, 4.5, 0, 0, Math.PI * 2);
+            ctx.stroke();
+            for (let si = 0; si < 3; si++) {
+              const ang = animTimeMs * 0.012 + (si * Math.PI * 2) / 3;
+              const sx = scx + Math.cos(ang) * 13;
+              const sy = scy + Math.sin(ang) * 4.5;
+              ctx.fillStyle = si % 2 === 0 ? '#fde047' : '#ffffff';
+              ctx.beginPath();
+              ctx.arc(sx, sy, 2.7, 0, Math.PI * 2);
+              ctx.fill();
+            }
+            ctx.restore();
           }
 
           if (ctf && bp.id) {

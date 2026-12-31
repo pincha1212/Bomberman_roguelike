@@ -266,20 +266,26 @@ import {
   ESCORT_KING_SPEED,
   ESCORT_RESPAWN_DELAY_MS,
   ESCORT_RESPAWN_INVULN_MS,
+  ESCORT_RIVAL_HOLD_MAX_MS,
+  ESCORT_RIVAL_THROW_STUN_MS,
+  ESCORT_RIVAL_THROW_TILES,
   ESCORT_TRANSITION_MS,
   applyDamageToEscortCaravan,
+  applyEscortBombHitToHaystack,
   computeEscortWarScore,
   createEmptyEscortWarStat,
   createEscortCaravan,
   generateEscortActMap,
   getEscortActDef,
   getEscortCaravanSolidRect,
+  getEscortHaystackBlockedKeySet,
   pickEscortRespawnTile,
   resolveEscortAct4Outcome,
   resolveEscortSquadDirectives,
   selectEscortKing,
   stepEscortCaravan,
   stepEscortCheckpointSwitch,
+  stepEscortHaystacks,
   type EscortActLayout,
   type EscortBotDirective,
   type EscortWarStatEntry,
@@ -672,6 +678,11 @@ export class GameSimulation {
     const merged = getSolidPropBlockedKeys(this.propRuntimeStates);
     for (const k of getSolidStablePropKeys(this.stablePropStates)) {
       merged.add(k);
+    }
+    if (this.gameMode === 'escort4v4' && this.escortLayout?.haystacks?.length) {
+      for (const k of getEscortHaystackBlockedKeySet(this.escortLayout.haystacks)) {
+        merged.add(k);
+      }
     }
     this.solidPropBlockedKeys = merged;
     this.solidPropRevision += 1;
@@ -1456,6 +1467,7 @@ export class GameSimulation {
           ctfMapId?: CtfMapLayoutId;
           ctfTargetCaptures?: number;
           escortPlayerTeam?: EscortTeamId;
+          initialEscortAct?: EscortActNumber;
           hotPotatoConfig?: Partial<HotPotatoConfig>;
         }
   ): void {
@@ -1587,9 +1599,13 @@ export class GameSimulation {
     this.infectionState = null;
     this.hotPotatoState = null;
     this.hotPotatoSpawns = [];
-    this.escortAct = 1;
+    const startEscortAct: EscortActNumber =
+      isEscortMode && opts.initialEscortAct && opts.initialEscortAct >= 1 && opts.initialEscortAct <= 5
+        ? opts.initialEscortAct
+        : 1;
+    this.escortAct = startEscortAct;
     this.escortPhase = 'playing';
-    this.escortActTimerMs = getEscortActDef(1).durationMs;
+    this.escortActTimerMs = getEscortActDef(startEscortAct).durationMs;
     this.escortActElapsedMs = 0;
     this.escortTransitionTimerMs = 0;
     this.escortTransitionTitle = '';
@@ -2030,8 +2046,206 @@ export class GameSimulation {
     return true;
   }
 
+  private isEscortAct3GrabThrowEnabled(): boolean {
+    return this.gameMode === 'escort4v4' && this.escortAct === 3 && this.escortPhase === 'playing';
+  }
+
+  private ensureEscortAct3Capabilities(p: PlayerState): void {
+    if (!this.isEscortAct3GrabThrowEnabled()) return;
+    if (!p.capabilities.includes('GRAB')) p.capabilities.push('GRAB');
+    if (!p.capabilities.includes('THROW')) p.capabilities.push('THROW');
+  }
+
+  private releaseCarriedPlayerSafely(carrier: PlayerState, emitFx = false): void {
+    const victimId = carrier.carryingPlayerId;
+    if (!victimId) return;
+    carrier.carryingPlayerId = null;
+    carrier.carryPlayerHoldMs = 0;
+    const victim = this.players.find((pl) => pl.id === victimId);
+    if (!victim) return;
+    victim.carriedByPlayerId = null;
+    if (!victim.isDead && !victim.isDowned) {
+      victim.x = carrier.x;
+      victim.y = carrier.y;
+      const vx = victim.x + victim.width / 2;
+      const vy = victim.y + victim.height / 2;
+      if (emitFx) {
+        this.emitWorldBurstPx(vx, vy, '#cbd5e1', 6, 0.55, (victim.floorLevel ?? 0) as 0 | 1);
+      }
+    }
+  }
+
+  private findGrabbableRivalForPlayer(p: PlayerState): PlayerState | null {
+    if (!this.isEscortAct3GrabThrowEnabled()) return null;
+    if (!p.capabilities.includes('GRAB')) return null;
+    const floorLevel = (p.floorLevel ?? 0) as FloorLevel;
+    const px = p.x + p.width / 2;
+    const py = p.y + p.height / 2;
+    const vec = DIR_VECTOR[p.dir];
+    let best: PlayerState | null = null;
+    let bestDist = Infinity;
+
+    for (const other of this.players) {
+      if (other === p || other.isDead || other.isDowned || other.isJumping) continue;
+      if (other.carriedByPlayerId || other.thrownPlayerState) continue;
+      if ((other.floorLevel ?? 0) !== floorLevel) continue;
+      if (other.team === p.team) continue;
+      const ox = other.x + other.width / 2;
+      const oy = other.y + other.height / 2;
+      const dx = ox - px;
+      const dy = oy - py;
+      const dist = Math.hypot(dx, dy);
+      if (dist > TILE_SIZE * 1.45) continue;
+      const dot = dist > 0.001 ? (dx * vec.dx + dy * vec.dy) / dist : 1;
+      if (dist <= TILE_SIZE * 0.92 || dot >= 0.35) {
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = other;
+        }
+      }
+    }
+    return best;
+  }
+
+  private grabRivalPlayer(carrier: PlayerState, victim: PlayerState): boolean {
+    if (!this.isEscortAct3GrabThrowEnabled()) return false;
+    const floorLevel = (carrier.floorLevel ?? 0) as FloorLevel;
+    // Interrupt victim's active actions immediately!
+    if (victim.carryingBombId) {
+      const dropBomb = this.bombs.find((b) => b.id === victim.carryingBombId);
+      victim.carryingBombId = null;
+      if (dropBomb && dropBomb.state === 'CARRIED') {
+        const dgx = Math.floor((victim.x + victim.width / 2) / TILE_SIZE);
+        const dgy = Math.floor((victim.y + victim.height / 2) / TILE_SIZE);
+        dropBomb.state = 'IDLE';
+        dropBomb.gx = dgx;
+        dropBomb.gy = dgy;
+        dropBomb.px = (dgx + 0.5) * TILE_SIZE;
+        dropBomb.py = (dgy + 0.5) * TILE_SIZE;
+        dropBomb.passThroughOwners = this.collectOverlappingBombPassThroughIds(dgx, dgy, floorLevel);
+      }
+    }
+    if (victim.carryingPlayerId) {
+      this.releaseCarriedPlayerSafely(victim, true);
+    }
+    victim.isDashing = false;
+    victim.dashTimerMs = 0;
+    victim.isMoving = false;
+    victim.actionAnim = null;
+    victim.carriedByPlayerId = carrier.id || 'p1';
+    victim.thrownPlayerState = null;
+
+    carrier.carryingPlayerId = victim.id || null;
+    carrier.carryPlayerHoldMs = 0;
+    carrier.actionAnim = createPlayerActionAnim('grab', carrier.dir);
+    carrier.squashX = 1.12;
+    carrier.squashY = 0.88;
+
+    const vx = victim.x + victim.width / 2;
+    const vy = victim.y + victim.height / 2;
+    this.playWorldSfx('pickup', vx, vy, floorLevel);
+    this.emitWorldBurstPx(vx, vy, '#fde047', 10, 0.8, floorLevel as 0 | 1);
+    this.spawnFloater('¡AGARRADO!', vx, victim.y - 16, '#fde047', floorLevel);
+    this.emitHud(true);
+    return true;
+  }
+
+  private throwCarriedRival(carrier: PlayerState): boolean {
+    const victimId = carrier.carryingPlayerId;
+    if (!victimId) return false;
+    const victim = this.players.find((pl) => pl.id === victimId);
+    carrier.carryingPlayerId = null;
+    carrier.carryPlayerHoldMs = 0;
+    if (!victim || victim.isDead || victim.isDowned) return false;
+
+    const floorLevel = (carrier.floorLevel ?? 0) as FloorLevel;
+    const floorTiles = this.getTilesForFloorLevel(floorLevel);
+    const floorBombs = this.bombs.filter((bomb) => (bomb.floorLevel ?? 0) === floorLevel);
+    const originGx = Math.floor((carrier.x + carrier.width / 2) / TILE_SIZE);
+    const originGy = Math.floor((carrier.y + carrier.height / 2) / TILE_SIZE);
+    const vec = DIR_VECTOR[carrier.dir];
+    const dest = findThrowLandingTile(
+      floorTiles,
+      floorBombs,
+      originGx,
+      originGy,
+      vec.dx,
+      vec.dy,
+      ESCORT_RIVAL_THROW_TILES,
+      this.getBlockedKeysWithSolidProps(this.hazardBlockedKeys, floorLevel)
+    );
+    const distTiles = Math.max(1, Math.abs(dest.x - originGx) + Math.abs(dest.y - originGy));
+    const startPx = carrier.x + carrier.width / 2;
+    const startPy = carrier.y + carrier.height / 2;
+
+    victim.carriedByPlayerId = null;
+    victim.thrownPlayerState = {
+      startPx,
+      startPy,
+      targetGx: dest.x,
+      targetGy: dest.y,
+      dir: carrier.dir,
+      progress: 0,
+      durationMs: Math.max(185, Math.min(390, 145 + distTiles * 68)),
+      maxArcHeight: 28 + distTiles * 11,
+      throwerId: carrier.id || 'p1',
+    };
+    carrier.squashX = 0.86;
+    carrier.squashY = 1.16;
+    carrier.actionAnim = createPlayerActionAnim('throw', carrier.dir);
+    this.playWorldSfx('dash', startPx, startPy, floorLevel);
+    this.emitWorldBurstPx(startPx, startPy, carrier.team === 'alpha' ? '#38bdf8' : '#fb7185', 10, 0.9, floorLevel as 0 | 1);
+    this.spawnFloater('¡LANZADO!', startPx, carrier.y - 18, carrier.team === 'alpha' ? '#38bdf8' : '#fb7185', floorLevel);
+    this.emitHud(true);
+    return true;
+  }
+
+  private tryDedicatedGrabOrThrowForPlayer(p: PlayerState): boolean {
+    if (!this.isEscortAct3GrabThrowEnabled()) return false;
+    if (this.phase !== 'playing' || this.deathCooldownMs > 0 || p.isDead || p.isDowned || p.isJumping) return false;
+    if (p.carriedByPlayerId || p.thrownPlayerState || (p.stunnedTimerMs ?? 0) > 0) return false;
+
+    if (p.carryingPlayerId) {
+      return this.throwCarriedRival(p);
+    }
+    if (p.carryingBombId) {
+      this.triggerActionForPlayer(p);
+      return true;
+    }
+    const floorLevel = (p.floorLevel ?? 0) as FloorLevel;
+    const pgx = Math.floor((p.x + p.width / 2) / TILE_SIZE);
+    const pgy = Math.floor((p.y + p.height / 2) / TILE_SIZE);
+    const facing = DIR_VECTOR[p.dir];
+    const targetBomb = this.bombs.find(
+      (b) =>
+        b.state === 'IDLE' &&
+        (b.floorLevel ?? 0) === floorLevel &&
+        ((b.gx === pgx && b.gy === pgy) || (b.gx === pgx + facing.dx && b.gy === pgy + facing.dy))
+    );
+    if (targetBomb) {
+      targetBomb.state = 'CARRIED';
+      targetBomb.conveyorCarryDir = null;
+      targetBomb.floorLevel = floorLevel;
+      targetBomb.px = p.x + p.width / 2;
+      targetBomb.py = p.y + p.height / 2;
+      targetBomb.gx = Math.floor(targetBomb.px / TILE_SIZE);
+      targetBomb.gy = Math.floor(targetBomb.py / TILE_SIZE);
+      p.carryingBombId = targetBomb.id;
+      p.actionAnim = createPlayerActionAnim('grab', p.dir);
+      this.playWorldSfx('pickup', targetBomb.px, targetBomb.py, floorLevel);
+      this.emitHud(true);
+      return true;
+    }
+    const rival = this.findGrabbableRivalForPlayer(p);
+    if (rival) {
+      return this.grabRivalPlayer(p, rival);
+    }
+    return false;
+  }
+
   private triggerActionForPlayer(p: PlayerState): void {
     if (this.phase !== 'playing' || this.deathCooldownMs > 0 || p.isJumping || p.isDead || p.isDowned) return;
+    if (p.carriedByPlayerId || p.thrownPlayerState || (p.stunnedTimerMs ?? 0) > 0) return;
     if (this.gameMode === 'hotpotato') {
       this.handleHotPotatoPrimaryAction(p);
       return;
@@ -2086,6 +2300,12 @@ export class GameSimulation {
         }
         return;
       }
+    }
+
+    // 0. Throw carried rival if carrying one (Escort Act III)
+    if (p.carryingPlayerId) {
+      this.throwCarriedRival(p);
+      return;
     }
 
     // 1. Throw carried bomb if carrying one (disabled in Battle Royale and Infection for fairness)
@@ -2176,6 +2396,12 @@ export class GameSimulation {
         p.actionAnim = createPlayerActionAnim('grab', p.dir);
         this.playWorldSfx('pickup', targetBomb.px, targetBomb.py, floorLevel);
         this.emitHud(true);
+        return;
+      }
+      // 2b. Grab adjacent rival player in Escort Act III to displace & interrupt them!
+      const grabbableRival = this.findGrabbableRivalForPlayer(p);
+      if (grabbableRival) {
+        this.grabRivalPlayer(p, grabbableRival);
         return;
       }
     }
@@ -3602,6 +3828,7 @@ export class GameSimulation {
         this.escortKingDiscovered = false;
       }
       this.escortBotDirectives.clear();
+      this.rebuildSolidPropBlockedKeys();
     } else {
       this.escortLayout = null;
       this.escortCaravan = null;
@@ -3634,6 +3861,9 @@ export class GameSimulation {
           bp.hasShield = saved.hasShield;
           bp.visionLevel = Math.max(bp.visionLevel ?? 0, saved.visionLevel);
           bp.capabilities = [...saved.capabilities];
+        }
+        if (this.escortAct === 3) {
+          this.ensureEscortAct3Capabilities(bp);
         }
         const isKing = this.escortAct === 5 && this.escortKing && bp.id === this.escortKing.playerId;
         bp.isEscortKing = Boolean(isKing);
@@ -3694,6 +3924,11 @@ export class GameSimulation {
       bp.jumpProgress = 0;
       bp.dashEnergy = bp.maxDashEnergy;
       bp.carryingBombId = null;
+      bp.carryingPlayerId = null;
+      bp.carriedByPlayerId = null;
+      bp.carryPlayerHoldMs = 0;
+      bp.thrownPlayerState = null;
+      bp.stunnedTimerMs = 0;
       bp.ridingMinecartId = null;
       bp.actionAnim = null;
       bp.wallBump = null;
@@ -3982,6 +4217,15 @@ export class GameSimulation {
     for (const sk of getAllStableReservedKeys(this.activeStables)) {
       const [sx, sy] = sk.split(',').map(Number);
       if (Number.isFinite(sx) && Number.isFinite(sy)) decoBlockedCells.push({ x: sx, y: sy });
+    }
+    if (this.escortLayout?.haystacks && this.escortLayout.haystacks.length > 0) {
+      for (const hs of this.escortLayout.haystacks) {
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            decoBlockedCells.push({ x: hs.gx + dx, y: hs.gy + dy });
+          }
+        }
+      }
     }
 
     if (isHotPotatoMode && hotPotatoArenaData) {
@@ -4543,7 +4787,11 @@ export class GameSimulation {
       } else if (code === 'Digit5' && !isInputTarget) {
         this.selectBombVariant('remote');
       } else if (code === 'KeyE' && !isInputTarget) {
-        this.startMountActionPress();
+        if (this.isEscortAct3GrabThrowEnabled() && !this.player.pet) {
+          this.tryDedicatedGrabOrThrowForPlayer(this.player);
+        } else {
+          this.startMountActionPress();
+        }
       } else if (code === 'KeyC' && !isInputTarget) {
         this.toggleCameraMode();
       }
@@ -5061,6 +5309,7 @@ export class GameSimulation {
       caravan: this.escortCaravan,
       route: layout.route,
       checkpointSwitch: layout.checkpointSwitch,
+      haystacks: layout.haystacks,
       king: this.escortKing,
       kingDiscovered: this.escortKingDiscovered,
       warStats: this.escortWarStats,
@@ -5073,6 +5322,38 @@ export class GameSimulation {
       if (!bp.id) continue;
       bp.escortBotRoleLabel = this.escortBotDirectives.get(bp.id)?.roleLabel;
       bp.escortWarScore = computeEscortWarScore(this.escortWarStats[bp.id]);
+    }
+
+    // Update Act III fortified haystack sectors (passive fire combustion, defender smothering, collapse animation)
+    if (layout.haystacks && layout.haystacks.length > 0) {
+      const hayStep = stepEscortHaystacks({
+        haystacks: layout.haystacks,
+        players: this.players,
+        dtMs,
+      });
+      if (hayStep.newlyDestroyedIds.length > 0) {
+        this.rebuildSolidPropBlockedKeys();
+        for (const hid of hayStep.newlyDestroyedIds) {
+          const hs = layout.haystacks.find((h) => h.id === hid);
+          if (!hs) continue;
+          const hx = (hs.gx + 0.5) * TILE_SIZE;
+          const hy = (hs.gy + 0.5) * TILE_SIZE;
+          this.playWorldSfx('boom', hx, hy, 0);
+          this.addWorldShake(0.42, hx, hy, 0);
+          this.spawnFloater(`¡${hs.label.toUpperCase()} DESPEJADO!`, hx, hy - 28, '#34d399', 0);
+          const remaining = layout.haystacks.filter((h) => h.status !== 'destroyed').length;
+          this.callbacks.onToast({
+            icon: '🔥',
+            name: `${hs.label.toUpperCase()} DESTRUIDO`,
+            desc:
+              remaining > 0
+                ? `Queda ${remaining} pila de paja bloqueando el recorrido`
+                : '¡Camino despejado! Escoltá la caravana hasta la salida',
+            color: '#f59e0b',
+          });
+        }
+        this.emitHud(true);
+      }
     }
 
     // Update Act II checkpoint switch
@@ -5112,6 +5393,7 @@ export class GameSimulation {
         players: this.players,
         checkpointSwitch: layout.checkpointSwitch,
         switchRailGateTile: layout.switchRailGateTile,
+        haystacks: layout.haystacks,
         dtMs,
       });
       const dtSec = dtMs / 1000;
@@ -5909,6 +6191,14 @@ export class GameSimulation {
               bp.jumpProgress = 0;
               bp.dashEnergy = bp.maxDashEnergy;
               bp.carryingBombId = null;
+              bp.carryingPlayerId = null;
+              bp.carriedByPlayerId = null;
+              bp.carryPlayerHoldMs = 0;
+              bp.thrownPlayerState = null;
+              bp.stunnedTimerMs = 0;
+              if (this.gameMode === 'escort4v4' && this.escortAct === 3) {
+                this.ensureEscortAct3Capabilities(bp);
+              }
               bp.actionAnim = null;
               bp.wallBump = null;
               bp.wallBumpLockedDir = null;
@@ -5932,6 +6222,61 @@ export class GameSimulation {
             }
           }
         }
+        continue;
+      }
+
+      // Escort Act III: thrown rival ballistic arc flight
+      if (bp.thrownPlayerState) {
+        const ts = bp.thrownPlayerState;
+        ts.progress = Math.min(1, ts.progress + dtMs / Math.max(120, ts.durationMs));
+        const endPx = (ts.targetGx + 0.5) * TILE_SIZE;
+        const endPy = (ts.targetGy + 0.5) * TILE_SIZE;
+        const easeT = 1 - Math.pow(1 - ts.progress, 1.3);
+        const curPx = ts.startPx + (endPx - ts.startPx) * easeT;
+        const curPy = ts.startPy + (endPy - ts.startPy) * easeT;
+        bp.x = curPx - bp.width / 2;
+        bp.y = curPy - bp.height / 2;
+        bp.isMoving = false;
+        bp.hitFlashMs = Math.max(0, bp.hitFlashMs - dtMs);
+        if (ts.progress >= 1) {
+          bp.thrownPlayerState = null;
+          bp.stunnedTimerMs = ESCORT_RIVAL_THROW_STUN_MS;
+          bp.squashX = 1.24;
+          bp.squashY = 0.78;
+          this.playWorldSfx('wallBump', curPx, curPy, (bp.floorLevel ?? 0) as FloorLevel);
+          this.emitWorldBurstPx(curPx, curPy + 6, '#e2e8f0', 8, 0.65, (bp.floorLevel ?? 0) as 0 | 1);
+          this.spawnFloater('¡ATURDIDO!', curPx, bp.y - 14, '#fbbf24', (bp.floorLevel ?? 0) as FloorLevel);
+        }
+        continue;
+      }
+
+      // Escort Act III: carried rival locked overhead of carrier
+      if (bp.carriedByPlayerId) {
+        const carrier = this.players.find((pl) => pl.id === bp.carriedByPlayerId && !pl.isDead && !pl.isDowned);
+        if (!carrier || carrier.carryingPlayerId !== bp.id) {
+          bp.carriedByPlayerId = null;
+        } else {
+          bp.x = carrier.x;
+          bp.y = carrier.y;
+          bp.isMoving = false;
+          bp.hitFlashMs = Math.max(0, bp.hitFlashMs - dtMs);
+          continue;
+        }
+      }
+
+      // Escort Act III: auto-throw / auto-release if carrier holds rival past max duration
+      if (bp.carryingPlayerId) {
+        bp.carryPlayerHoldMs = (bp.carryPlayerHoldMs ?? 0) + dtMs;
+        if (bp.carryPlayerHoldMs >= ESCORT_RIVAL_HOLD_MAX_MS) {
+          this.throwCarriedRival(bp);
+        }
+      }
+
+      // Escort Act III: brief landing stun interrupts movement/actions
+      if ((bp.stunnedTimerMs ?? 0) > 0) {
+        bp.stunnedTimerMs = Math.max(0, (bp.stunnedTimerMs ?? 0) - dtMs);
+        bp.isMoving = false;
+        bp.hitFlashMs = Math.max(0, bp.hitFlashMs - dtMs);
         continue;
       }
 
@@ -8296,6 +8641,70 @@ export class GameSimulation {
             }
             return predictedBlast.some((cell) => cell.gx === trap.gx && cell.gy === trap.gy);
           });
+        // Act III strategic bot Grab & Throw (both teams!)
+        if (this.isEscortAct3GrabThrowEnabled() && !isReactionDelayed) {
+          // If carrying a rival, immediately turn toward threat/away from objective and THROW!
+          if (bot.carryingPlayerId) {
+            bot.dir = bot.team === 'beta' ? 'left' : 'right';
+            this.throwCarriedRival(bot);
+            return;
+          }
+          // If carrying a bomb, throw it toward the haystack (alpha) or away from haystacks (beta)!
+          if (bot.carryingBombId) {
+            if (bot.team === 'alpha') {
+              const targetHay = this.escortLayout?.haystacks?.find((h) => h.status !== 'destroyed');
+              if (targetHay) {
+                const dx = targetHay.gx - gx;
+                const dy = targetHay.gy - gy;
+                bot.dir = Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 'right' : 'left') : (dy >= 0 ? 'down' : 'up');
+              }
+            } else {
+              bot.dir = 'left';
+            }
+            this.triggerActionForPlayer(bot);
+            return;
+          }
+          // Defenders near a haystack sector actively GRAB & THROW away nearby Escort bombs!
+          if (bot.team === 'beta' && this.escortLayout?.haystacks?.length) {
+            const nearHay = this.escortLayout.haystacks.find(
+              (h) => h.status !== 'destroyed' && Math.hypot(h.gx - gx, h.gy - gy) <= 3.2
+            );
+            if (nearHay) {
+              const threatBomb = this.bombs.find((b) => {
+                if (b.state !== 'IDLE' || (b.floorLevel ?? 0) !== botFloorLevel) return false;
+                if (b.ownerTeam !== 'alpha') return false;
+                return (Math.abs(b.gx - gx) + Math.abs(b.gy - gy)) <= 1 && (Math.abs(b.gx - nearHay.gx) <= 2);
+              });
+              if (threatBomb) {
+                if (threatBomb.gx !== gx || threatBomb.gy !== gy) {
+                  bot.dir =
+                    Math.abs(threatBomb.gx - gx) >= Math.abs(threatBomb.gy - gy)
+                      ? threatBomb.gx > gx
+                        ? 'right'
+                        : 'left'
+                      : threatBomb.gy > gy
+                        ? 'down'
+                        : 'up';
+                }
+                this.tryDedicatedGrabOrThrowForPlayer(bot);
+                return;
+              }
+            }
+          }
+          // Both teams opportunistically GRAB & THROW an adjacent rival to interrupt & displace them!
+          if (Math.random() < 0.08) {
+            const rivalToGrab = this.findGrabbableRivalForPlayer(bot);
+            if (rivalToGrab && (rivalToGrab.carryingBombId || Math.abs(rivalToGrab.x - bot.x) + Math.abs(rivalToGrab.y - bot.y) < TILE_SIZE * 1.15)) {
+              const rdx = rivalToGrab.x - bot.x;
+              const rdy = rivalToGrab.y - bot.y;
+              bot.dir = Math.abs(rdx) >= Math.abs(rdy) ? (rdx >= 0 ? 'right' : 'left') : (rdy >= 0 ? 'down' : 'up');
+              if (this.grabRivalPlayer(bot, rivalToGrab)) {
+                return;
+              }
+            }
+          }
+        }
+
         const shouldPlaceBomb =
           !isReactionDelayed &&
           activeTarget?.kind !== 'rescue' &&
@@ -10267,6 +10676,69 @@ export class GameSimulation {
         }
       }
     }
+
+    // Escolta 4v4 Act III giant haystack combustion hit (ONLY Escort bombs ignite & destroy haystacks!)
+    if (
+      this.gameMode === 'escort4v4' &&
+      this.escortAct === 3 &&
+      this.escortPhase === 'playing' &&
+      this.escortLayout?.haystacks &&
+      floorLevel === 0
+    ) {
+      for (const hs of this.escortLayout.haystacks) {
+        if (hs.status === 'destroyed' || hs.status === 'destroying') continue;
+        const hayHitKey = `escort:haystack:${hs.id}`;
+        if (hits.has(hayHitKey)) continue;
+        const touched = hs.blockedTiles.some((bt) => {
+          if (cellKeys.has(`${bt.x},${bt.y}`)) return true;
+          return (
+            cellKeys.has(`${bt.x - 1},${bt.y}`) ||
+            cellKeys.has(`${bt.x + 1},${bt.y}`) ||
+            cellKeys.has(`${bt.x},${bt.y - 1}`) ||
+            cellKeys.has(`${bt.x},${bt.y + 1}`)
+          );
+        });
+        if (!touched) continue;
+        hits.add(hayHitKey);
+        const attackerEscortTeam =
+          exp.ownerTeam === 'alpha' || exp.ownerTeam === 'beta' ? exp.ownerTeam : undefined;
+        const res = applyEscortBombHitToHaystack(hs, attackerEscortTeam, exp.ownerPlayerId);
+        if (res.hit) {
+          const hx = (hs.gx + 0.5) * TILE_SIZE;
+          const hy = (hs.gy + 0.5) * TILE_SIZE;
+          this.playWorldSfx('boom', hx, hy, 0);
+          this.addWorldShake(res.startedDestroying ? 0.5 : 0.28, hx, hy, 0);
+          if (exp.ownerPlayerId) {
+            const attacker = this.players.find((pl) => pl.id === exp.ownerPlayerId);
+            if (attacker) {
+              this.addScoreForPlayer(attacker, res.startedDestroying ? 200 : 75);
+            }
+            const stat =
+              this.escortWarStats[exp.ownerPlayerId] ??
+              (this.escortWarStats[exp.ownerPlayerId] = createEmptyEscortWarStat());
+            stat.caravanDamageDealt += res.startedDestroying ? 2 : 1;
+          }
+          if (res.startedDestroying) {
+            this.spawnFloater(`¡${hs.label.toUpperCase()} EN LLAMAS!`, hx, hy - 34, '#fb923c', 0);
+          } else if (res.ignited) {
+            this.spawnFloater('¡INCENDIADA!', hx, hy - 30, '#fbbf24', 0);
+            this.callbacks.onToast({
+              icon: '🔥',
+              name: `${hs.label.toUpperCase()} INCENDIADO`,
+              desc: '¡Seguí lanzando bombas para derribarla!',
+              color: '#fb923c',
+            });
+          } else {
+            this.spawnFloater(`${Math.round(hs.burnProgress * 100)}% 🔥`, hx, hy - 28, '#fde047', 0);
+          }
+          this.emitHud(true);
+        } else if (res.ignoredDefender) {
+          const hx = (hs.gx + 0.5) * TILE_SIZE;
+          const hy = (hs.gy + 0.5) * TILE_SIZE;
+          this.spawnFloater('¡INMUNE!', hx, hy - 28, '#93c5fd', 0);
+        }
+      }
+    }
   }
 
   private isRectTouchingCells(x: number, y: number, w: number, h: number, cellKeys: Set<string>): boolean {
@@ -12002,6 +12474,18 @@ export class GameSimulation {
         this.bombs = this.bombs.filter((bomb) => bomb.id !== p.carryingBombId);
         p.carryingBombId = null;
       }
+      if (p.carryingPlayerId) {
+        this.releaseCarriedPlayerSafely(p, true);
+      }
+      if (p.carriedByPlayerId) {
+        const holder = this.players.find((pl) => pl.id === p.carriedByPlayerId);
+        if (holder && holder.carryingPlayerId === p.id) {
+          holder.carryingPlayerId = null;
+          holder.carryPlayerHoldMs = 0;
+        }
+        p.carriedByPlayerId = null;
+      }
+      p.thrownPlayerState = null;
       this.pendingDeathCause = cause;
       const attacker = attackerPlayerId ? this.players.find((x) => x.id === attackerPlayerId) : undefined;
 
@@ -14578,6 +15062,7 @@ export class GameSimulation {
               route: this.escortLayout.route,
               exitTile: this.escortLayout.exitTile,
               checkpointSwitch: this.escortLayout.checkpointSwitch,
+              haystacks: this.escortLayout.haystacks,
               king: this.escortKing,
               transitionTitle: this.escortTransitionTitle,
               transitionSubtitle: this.escortTransitionSubtitle,
@@ -17004,20 +17489,23 @@ export class GameSimulation {
                       escortCount: c.escortCount,
                       defenderCount: c.defenderCount,
                       blockedByBlock: c.blockedByBlock,
+                      blockedByHaystack: Boolean(c.blockedByHaystack),
                       stalled: (c.stallTimerMs ?? 0) > 0,
-                      statusLabel: c.blockedByBlock
-                        ? 'Bloqueada por barricada'
-                        : sw && sw.status !== 'active' && c.gx >= (this.escortLayout.switchRailGateTile?.x ?? 99) - 1
-                          ? 'Detenida · Puesto cerrado'
-                          : (c.stallTimerMs ?? 0) > 0
-                            ? 'Frenada'
-                            : c.speedRatio > 0.6
-                              ? 'Avanzando'
-                              : c.defenderCount > 0 && c.escortCount > 0
-                                ? 'Disputada'
-                                : c.escortCount === 0
-                                  ? 'Detenida'
-                                  : 'Avanzando lento',
+                      statusLabel: c.blockedByHaystack
+                        ? 'Bloqueada por pila de paja'
+                        : c.blockedByBlock
+                          ? 'Bloqueada por barricada'
+                          : sw && sw.status !== 'active' && c.gx >= (this.escortLayout.switchRailGateTile?.x ?? 99) - 1
+                            ? 'Detenida · Puesto cerrado'
+                            : (c.stallTimerMs ?? 0) > 0
+                              ? 'Frenada'
+                              : c.speedRatio > 0.6
+                                ? 'Avanzando'
+                                : c.defenderCount > 0 && c.escortCount > 0
+                                  ? 'Disputada'
+                                  : c.escortCount === 0
+                                    ? 'Detenida'
+                                    : 'Avanzando lento',
                     }
                   : null,
                 checkpointSwitch: sw
@@ -17026,6 +17514,18 @@ export class GameSimulation {
                       progressPct: Math.round(sw.progress * 100),
                     }
                   : null,
+                haystacks:
+                  this.escortLayout.haystacks && this.escortLayout.haystacks.length > 0
+                    ? this.escortLayout.haystacks.map((h) => ({
+                        id: h.id,
+                        label: h.label,
+                        status: h.status,
+                        burnPct: Math.round(h.burnProgress * 100),
+                        defendersNear: h.defendersNear,
+                        contested: h.contestedByDefender,
+                      }))
+                    : undefined,
+                grabThrowEnabled: this.isEscortAct3GrabThrowEnabled(),
                 act4Scores: this.escortAct === 4 ? { ...this.escortAct4Scores } : undefined,
                 king: k
                   ? {

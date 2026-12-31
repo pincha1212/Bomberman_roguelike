@@ -3,6 +3,7 @@ import {
   Direction,
   EscortActNumber,
   EscortCaravanState,
+  EscortHaystackState,
   EscortKingState,
   EscortPhase,
   EscortSwitchState,
@@ -35,9 +36,18 @@ export const ESCORT_CARAVAN_RADIUS_TILES = 2.6;
 export const ESCORT_CARAVAN_BASE_SPEED_PX = 28;
 export const ESCORT_SWITCH_ACTIVATE_MS = 4500;
 export const ESCORT_SWITCH_RADIUS_TILES = 1.6;
+export const ESCORT_HAYSTACK_MAX_HP = 3;
+export const ESCORT_HAYSTACK_HIT_BURN_DELTA = 0.34;
+export const ESCORT_HAYSTACK_BURN_RATE_PER_SEC = 0.048;
+export const ESCORT_HAYSTACK_SECTOR_RADIUS_TILES = 2.65;
+export const ESCORT_HAYSTACK_DESTROY_ANIM_MS = 1050;
+export const ESCORT_RIVAL_THROW_TILES = 3;
+export const ESCORT_RIVAL_THROW_STUN_MS = 550;
+export const ESCORT_RIVAL_HOLD_MAX_MS = 2200;
 export const ESCORT_KING_MAX_HP = 4;
 export const ESCORT_KING_SPEED = 2.35;
 export const ESCORT_RAIL_ACT_TIME_MS = 145_000;
+export const ESCORT_ACT3_TIME_MS = 175_000;
 export const ESCORT_ACT4_TIME_MS = 65_000;
 export const ESCORT_ACT5_TIME_MS = 90_000;
 
@@ -86,9 +96,9 @@ export const ESCORT_ACT_DEFS: Record<EscortActNumber, EscortActDef> = {
     act: 3,
     roman: 'III',
     title: 'Territorio enemigo',
-    escortObjective: 'Cruzá el puente fortificado cubriendo el frente y la espalda.',
-    defenderObjective: 'Defendé el puente e infiltrá la retaguardia de la caravana.',
-    durationMs: ESCORT_RAIL_ACT_TIME_MS,
+    escortObjective: 'Incendiá las dos pilas de paja con bombas y escoltá la caravana. Agarre y lanzamiento activos.',
+    defenderObjective: 'Protegé ambas pilas de paja e impedí que las incendien. Usá agarre y lanzamiento para frenar rivales.',
+    durationMs: ESCORT_ACT3_TIME_MS,
     width: 29,
     height: 15,
     wallTheme: 'moss',
@@ -264,6 +274,7 @@ export interface EscortActLayout {
   exitTile: GridPoint | null;
   checkpointSwitch: EscortSwitchState | null;
   switchRailGateTile: GridPoint | null;
+  haystacks: EscortHaystackState[];
   alphaSpawns: GridPoint[];
   betaSpawns: GridPoint[];
   supplyCratePoints: GridPoint[];
@@ -384,6 +395,7 @@ export function generateEscortActMap(params: {
   let exitTile: GridPoint | null = null;
   let checkpointSwitch: EscortSwitchState | null = null;
   let switchRailGateTile: GridPoint | null = null;
+  const haystacks: EscortHaystackState[] = [];
   let bridgeCenterX: number | undefined;
   const supplyCratePoints: GridPoint[] = [];
   const mageSpawnPoints: GridPoint[] = [];
@@ -538,7 +550,8 @@ export function generateEscortActMap(params: {
       { x: 17, y: height - 4 }
     );
   } else if (act === 3) {
-    // Act III: Territorio enemigo — fortified railway bridge flanked by rear-infiltration corridors
+    // Act III: Territorio enemigo — two defender-protected sectors flanking the bridge,
+    // each blocked by a giant straw haystack that only Escort bombs can ignite & destroy.
     for (let x = 2; x <= width - 2; x++) {
       route.push({ x, y: midY });
       reserve(x, midY);
@@ -546,19 +559,76 @@ export function generateEscortActMap(params: {
     exitTile = { x: width - 2, y: midY };
     bridgeCenterX = Math.floor(width / 2);
 
-    // Defensive bunkers lining both sides of the central bridge
+    const westHayX = bridgeCenterX - 5; // x=9 — western fortified gate sector
+    const eastHayX = bridgeCenterX + 5; // x=19 — eastern fortified gate sector
+    haystacks.push(
+      {
+        id: 'straw_west',
+        label: 'Sector Oeste',
+        gx: westHayX,
+        gy: midY,
+        radiusTiles: ESCORT_HAYSTACK_SECTOR_RADIUS_TILES,
+        blockedTiles: [
+          { x: westHayX, y: midY - 1 },
+          { x: westHayX, y: midY },
+          { x: westHayX, y: midY + 1 },
+        ],
+        burnProgress: 0,
+        hp: ESCORT_HAYSTACK_MAX_HP,
+        maxHp: ESCORT_HAYSTACK_MAX_HP,
+        status: 'intact',
+        destroyAnimMs: 0,
+        hitFlashMs: 0,
+        contestedByDefender: false,
+        escortsNear: 0,
+        defendersNear: 0,
+      },
+      {
+        id: 'straw_east',
+        label: 'Sector Este',
+        gx: eastHayX,
+        gy: midY,
+        radiusTiles: ESCORT_HAYSTACK_SECTOR_RADIUS_TILES,
+        blockedTiles: [
+          { x: eastHayX, y: midY - 1 },
+          { x: eastHayX, y: midY },
+          { x: eastHayX, y: midY + 1 },
+        ],
+        burnProgress: 0,
+        hp: ESCORT_HAYSTACK_MAX_HP,
+        maxHp: ESCORT_HAYSTACK_MAX_HP,
+        status: 'intact',
+        destroyAnimMs: 0,
+        hitFlashMs: 0,
+        contestedByDefender: false,
+        escortsNear: 0,
+        defendersNear: 0,
+      }
+    );
+
+    // Defensive bunkers framing BOTH protected haystack sectors & the central bridge
     const defenseWalls: Array<[number, number]> = [
-      [bridgeCenterX - 5, 3], [bridgeCenterX - 5, 4], [bridgeCenterX - 5, 10], [bridgeCenterX - 5, 11],
+      [westHayX, 3], [westHayX, 4], [westHayX, 10], [westHayX, 11],
       [bridgeCenterX - 1, 5], [bridgeCenterX + 1, 5], [bridgeCenterX - 1, 9], [bridgeCenterX + 1, 9],
-      [bridgeCenterX + 5, 3], [bridgeCenterX + 5, 4], [bridgeCenterX + 5, 10], [bridgeCenterX + 5, 11],
+      [eastHayX, 3], [eastHayX, 4], [eastHayX, 10], [eastHayX, 11],
       [bridgeCenterX + 8, 5], [bridgeCenterX + 8, 9],
     ];
     for (const [wx, wy] of defenseWalls) setWall(wx, wy);
 
-    // Keep upper (y=2) and lower (y=height-3) infiltration tunnels open for Act III rear infiltrator!
+    // Keep upper (y=2) and lower (y=height-3) infiltration & flanking corridors open
     for (let x = 2; x <= width - 3; x++) {
       reserve(x, 2);
       reserve(x, height - 3);
+    }
+
+    // Reserve clean tactical skirmish pockets around BOTH giant haystacks so bombs & grabs work smoothly
+    for (const hs of haystacks) {
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          if (Math.abs(dx) === 2 && Math.abs(dy) === 2) continue;
+          reserve(hs.gx + dx, hs.gy + dy);
+        }
+      }
     }
 
     for (const sp of [...alphaSpawns, ...betaSpawns]) {
@@ -566,20 +636,16 @@ export function generateEscortActMap(params: {
         reserve(sp.x + dx, sp.y + dy);
       }
     }
-    // Bridge barricades
-    setBlock(bridgeCenterX - 3, midY);
-    setBlock(bridgeCenterX + 2, midY);
-    setBlock(bridgeCenterX + 6, midY);
 
-    // Breachable defensive walls & flanking cover
+    // Breachable defensive cover outside the two haystack sectors
     for (let y = 3; y <= height - 4; y++) {
       for (let x = 5; x <= width - 5; x++) {
         if (tiles[y][x] !== TileType.EMPTY || reservedOpen.has(`${x},${y}`)) continue;
         if (Math.abs(y - midY) === 1 && Math.abs(x - bridgeCenterX) <= 3) {
-          if (rng() < 0.45) setBlock(x, y);
+          if (rng() < 0.35) setBlock(x, y);
           continue;
         }
-        if (rng() < 0.36) {
+        if (rng() < 0.34) {
           setBlock(x, y);
           if (rng() < 0.35) supplyCratePoints.push({ x, y });
         }
@@ -797,6 +863,7 @@ export function generateEscortActMap(params: {
       exitTile,
       checkpointSwitch,
       switchRailGateTile,
+      haystacks,
       alphaSpawns,
       betaSpawns,
       supplyCratePoints,
@@ -818,6 +885,154 @@ export function getEscortCaravanSolidRect(
     width,
     height,
   };
+}
+
+export function getEscortHaystackSolidRect(
+  haystack: Pick<EscortHaystackState, 'blockedTiles'>
+): { x: number; y: number; width: number; height: number } {
+  if (haystack.blockedTiles.length === 0) {
+    return { x: 0, y: 0, width: 0, height: 0 };
+  }
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const t of haystack.blockedTiles) {
+    if (t.x < minX) minX = t.x;
+    if (t.x > maxX) maxX = t.x;
+    if (t.y < minY) minY = t.y;
+    if (t.y > maxY) maxY = t.y;
+  }
+  return {
+    x: minX * TILE_SIZE,
+    y: minY * TILE_SIZE,
+    width: (maxX - minX + 1) * TILE_SIZE,
+    height: (maxY - minY + 1) * TILE_SIZE,
+  };
+}
+
+export function isTileBlockedByEscortHaystack(
+  haystacks: readonly EscortHaystackState[] | undefined,
+  gx: number,
+  gy: number
+): boolean {
+  if (!haystacks || haystacks.length === 0) return false;
+  for (const h of haystacks) {
+    if (h.status === 'destroyed') continue;
+    for (const t of h.blockedTiles) {
+      if (t.x === gx && t.y === gy) return true;
+    }
+  }
+  return false;
+}
+
+export function getEscortHaystackBlockedKeySet(
+  haystacks: readonly EscortHaystackState[] | undefined
+): Set<string> {
+  const keys = new Set<string>();
+  if (!haystacks) return keys;
+  for (const h of haystacks) {
+    if (h.status === 'destroyed') continue;
+    for (const t of h.blockedTiles) {
+      keys.add(`${t.x},${t.y}`);
+    }
+  }
+  return keys;
+}
+
+export function applyEscortBombHitToHaystack(
+  haystack: EscortHaystackState,
+  attackerTeam: EscortTeamId | undefined,
+  attackerPlayerId?: string | null
+): { hit: boolean; ignited: boolean; startedDestroying: boolean; ignoredDefender: boolean } {
+  if (haystack.status === 'destroyed' || haystack.status === 'destroying') {
+    return { hit: false, ignited: false, startedDestroying: false, ignoredDefender: false };
+  }
+  if (attackerTeam !== 'alpha') {
+    // Only Escort bombs ignite & damage the haystacks; Defenders protect them.
+    return { hit: false, ignited: false, startedDestroying: false, ignoredDefender: attackerTeam === 'beta' };
+  }
+  const wasIntact = haystack.status === 'intact';
+  haystack.burnProgress = Math.min(1, haystack.burnProgress + ESCORT_HAYSTACK_HIT_BURN_DELTA);
+  haystack.hp = Math.max(0, haystack.maxHp * (1 - haystack.burnProgress));
+  haystack.hitFlashMs = 280;
+  haystack.lastHitByPlayerId = attackerPlayerId ?? haystack.lastHitByPlayerId ?? null;
+
+  if (haystack.burnProgress >= 1) {
+    haystack.status = 'destroying';
+    haystack.destroyAnimMs = 0;
+    return { hit: true, ignited: wasIntact, startedDestroying: true, ignoredDefender: false };
+  }
+  haystack.status = 'burning';
+  return { hit: true, ignited: wasIntact, startedDestroying: false, ignoredDefender: false };
+}
+
+export function stepEscortHaystacks(params: {
+  haystacks: EscortHaystackState[];
+  players: ReadonlyArray<Pick<PlayerState, 'id' | 'team' | 'isDead' | 'isDowned' | 'x' | 'y' | 'width' | 'height'>>;
+  dtMs: number;
+}): {
+  newlyDestroyedIds: string[];
+  burningTickIds: string[];
+} {
+  const { haystacks, players, dtMs } = params;
+  const newlyDestroyedIds: string[] = [];
+  const burningTickIds: string[] = [];
+  if (dtMs <= 0) return { newlyDestroyedIds, burningTickIds };
+  const dtSec = dtMs / 1000;
+
+  for (const h of haystacks) {
+    h.hitFlashMs = Math.max(0, h.hitFlashMs - dtMs);
+    if (h.status === 'destroyed') {
+      h.escortsNear = 0;
+      h.defendersNear = 0;
+      h.contestedByDefender = false;
+      continue;
+    }
+
+    const cx = (h.gx + 0.5) * TILE_SIZE;
+    const cy = (h.gy + 0.5) * TILE_SIZE;
+    const radPx = h.radiusTiles * TILE_SIZE;
+    let escortsNear = 0;
+    let defendersNear = 0;
+    for (const p of players) {
+      if (p.isDead || p.isDowned || !p.id) continue;
+      const px = p.x + p.width / 2;
+      const py = p.y + p.height / 2;
+      if (Math.hypot(px - cx, py - cy) <= radPx) {
+        if (p.team === 'alpha') escortsNear += 1;
+        else if (p.team === 'beta') defendersNear += 1;
+      }
+    }
+    h.escortsNear = escortsNear;
+    h.defendersNear = defendersNear;
+    h.contestedByDefender = defendersNear > 0 && h.status === 'burning';
+
+    if (h.status === 'destroying') {
+      h.destroyAnimMs = Math.min(ESCORT_HAYSTACK_DESTROY_ANIM_MS, h.destroyAnimMs + dtMs);
+      if (h.destroyAnimMs >= ESCORT_HAYSTACK_DESTROY_ANIM_MS) {
+        h.status = 'destroyed';
+        h.burnProgress = 1;
+        h.hp = 0;
+        newlyDestroyedIds.push(h.id);
+      }
+      continue;
+    }
+
+    if (h.status === 'burning') {
+      burningTickIds.push(h.id);
+      // Defender standing inside the sector smothers/slows passive fire spread drastically
+      const rateMult = defendersNear > escortsNear ? 0.15 : defendersNear > 0 ? 0.45 : 1.0;
+      h.burnProgress = Math.min(1, h.burnProgress + ESCORT_HAYSTACK_BURN_RATE_PER_SEC * rateMult * dtSec);
+      h.hp = Math.max(0, h.maxHp * (1 - h.burnProgress));
+      if (h.burnProgress >= 1) {
+        h.status = 'destroying';
+        h.destroyAnimMs = 0;
+      }
+    }
+  }
+
+  return { newlyDestroyedIds, burningTickIds };
 }
 
 export function createEscortCaravan(
@@ -873,13 +1088,14 @@ export function stepEscortCaravan(params: {
   players: ReadonlyArray<Pick<PlayerState, 'id' | 'team' | 'isDead' | 'isDowned' | 'x' | 'y' | 'width' | 'height'>>;
   checkpointSwitch: EscortSwitchState | null;
   switchRailGateTile: GridPoint | null;
+  haystacks?: readonly EscortHaystackState[];
   dtMs: number;
 }): {
   reachedExit: boolean;
   escortIdsInZone: string[];
   defenderIdsInZone: string[];
 } {
-  const { caravan, route, tiles, players, checkpointSwitch, switchRailGateTile, dtMs } = params;
+  const { caravan, route, tiles, players, checkpointSwitch, switchRailGateTile, haystacks, dtMs } = params;
   caravan.hitFlashMs = Math.max(0, caravan.hitFlashMs - dtMs);
   caravan.invulnMs = Math.max(0, caravan.invulnMs - dtMs);
   caravan.stallTimerMs = Math.max(0, (caravan.stallTimerMs ?? 0) - dtMs);
@@ -910,12 +1126,32 @@ export function stepEscortCaravan(params: {
   if (switchLocked && switchRailGateTile && caravan.gx >= switchRailGateTile.x - 1) {
     caravan.speedRatio = 0;
     caravan.blockedByBlock = false;
+    caravan.blockedByHaystack = false;
     return { reachedExit: false, escortIdsInZone, defenderIdsInZone };
   }
 
-  // Check if a destructible barricade block sits directly ahead on the track
+  // Check if an unburned Act III haystack blocks the rail path directly ahead
   const nextRouteIdx = Math.min(route.length - 1, Math.floor(caravan.routeIndex) + 1);
   const aheadTile = route[nextRouteIdx];
+  const haystackAhead = Boolean(
+    haystacks &&
+      haystacks.some(
+        (h) =>
+          h.status !== 'destroyed' &&
+          h.gx >= caravan.gx &&
+          (h.gx - caravan.gx <= 1.25 || (aheadTile && h.gx === aheadTile.x)) &&
+          Math.abs((h.gx + 0.5) * TILE_SIZE - caravan.x) < TILE_SIZE * 1.45
+      )
+  );
+  if (haystackAhead) {
+    caravan.blockedByBlock = true;
+    caravan.blockedByHaystack = true;
+    caravan.speedRatio = 0;
+    return { reachedExit: false, escortIdsInZone, defenderIdsInZone };
+  }
+  caravan.blockedByHaystack = false;
+
+  // Check if a destructible barricade block sits directly ahead on the track
   const blockAhead =
     aheadTile &&
     tiles[aheadTile.y]?.[aheadTile.x] === TileType.BLOCK &&
@@ -1132,6 +1368,7 @@ export interface EscortBotPlannerInput {
   caravan: EscortCaravanState | null;
   route: readonly GridPoint[];
   checkpointSwitch: EscortSwitchState | null;
+  haystacks?: readonly EscortHaystackState[];
   king: EscortKingState | null;
   warStats?: Readonly<Record<string, EscortWarStatEntry | undefined>>;
   tiles: readonly (readonly TileType[])[];
@@ -1436,9 +1673,13 @@ export function resolveEscortSquadDirectives(input: EscortBotPlannerInput): Map<
     }
 
     // ------------------------------------------------------------------
-    // ACT III — TERRITORIO ENEMIGO (Bridge front line + Rear infiltrator)
+    // ACT III — TERRITORIO ENEMIGO (Two Haystack Sectors + Rear infiltrator)
     // ------------------------------------------------------------------
     if (act === 3) {
+      const activeHaystacks = (input.haystacks ?? []).filter((h) => h.status !== 'destroyed');
+      const primaryHay = activeHaystacks[0] ?? null;
+      const secondaryHay = activeHaystacks[1] ?? activeHaystacks[0] ?? null;
+
       if (team === 'alpha') {
         const pool = [...aliveBots];
         // Detect any enemy infiltrating BEHIND the caravan
@@ -1460,31 +1701,38 @@ export function resolveEscortSquadDirectives(input: EscortBotPlannerInput): Map<
           });
         }
 
-        // 1 Breacher opens side walls/flanks around the fortified bridge
+        // 1 Breacher actively flanks & bombs the next surviving haystack sector
         const breacher = pool.shift();
         if (breacher?.id) {
+          const flankTarget = primaryHay
+            ? clampGrid(primaryHay.gx - 1, primaryHay.gy - 1, mapWidth, mapHeight)
+            : clampGrid(cGx + 4, cGy - 4, mapWidth, mapHeight);
           setDir(breacher.id, {
             role: 'breacher',
-            targetTile: clampGrid(cGx + 4, cGy - 4, mapWidth, mapHeight),
-            engageRadiusTiles: 5,
+            targetTile: flankTarget,
+            engageRadiusTiles: 4,
             preferBombBlocks: true,
+            objectiveBombTile: primaryHay ? { x: primaryHay.gx, y: primaryHay.gy } : null,
           });
         }
 
-        // Remaining push straight ahead clearing bridge line
+        // Remaining push straight ahead to burn the primary haystack (or advance the caravan once clear!)
         for (let i = 0; i < pool.length; i++) {
           const assaulter = pool[i];
           if (!assaulter.id) continue;
+          const hayApproach = primaryHay
+            ? clampGrid(primaryHay.gx - 1, primaryHay.gy + (i === 0 ? 0 : 1), mapWidth, mapHeight)
+            : clampGrid(blockAhead?.x ?? cGx + 3, cGy + (i === 0 ? 0 : 1), mapWidth, mapHeight);
           setDir(assaulter.id, {
             role: 'bridge_assaulter',
-            targetTile: clampGrid(blockAhead?.x ?? cGx + 3, cGy + (i === 0 ? 0 : 1), mapWidth, mapHeight),
-            engageRadiusTiles: 4,
+            targetTile: hayApproach,
+            engageRadiusTiles: primaryHay ? 3 : 4,
             preferBombBlocks: true,
-            objectiveBombTile: blockAhead,
+            objectiveBombTile: primaryHay ? { x: primaryHay.gx, y: primaryHay.gy } : blockAhead,
           });
         }
       } else {
-        // Beta (Defenders): 1 Rear Infiltrator + 1 Artillery Support + 2 Bridge Line
+        // Beta (Defenders): 1 Rear Infiltrator + 1 Artillery Support + 2 Bridge Line guarding BOTH haystacks!
         const pool = [...aliveBots];
         const infiltrator = pool.shift();
         if (infiltrator?.id) {
@@ -1506,11 +1754,14 @@ export function resolveEscortSquadDirectives(input: EscortBotPlannerInput): Map<
 
         const artillery = pool.shift();
         if (artillery?.id) {
+          const guardHay = secondaryHay ?? primaryHay;
           setDir(artillery.id, {
             role: 'artillery_support',
-            targetTile: clampGrid(cGx + 4, cGy + 2, mapWidth, mapHeight),
-            engageRadiusTiles: 6,
-            preferBombBlocks: true,
+            targetTile: guardHay
+              ? clampGrid(guardHay.gx + 1, guardHay.gy + 1, mapWidth, mapHeight)
+              : clampGrid(cGx + 4, cGy + 2, mapWidth, mapHeight),
+            engageRadiusTiles: 5,
+            preferBombBlocks: false,
             objectiveBombTile: { x: cGx, y: cGy },
           });
         }
@@ -1518,12 +1769,16 @@ export function resolveEscortSquadDirectives(input: EscortBotPlannerInput): Map<
         for (let i = 0; i < pool.length; i++) {
           const bl = pool[i];
           if (!bl.id) continue;
+          // Prioritize protecting both surviving haystacks (West & East sectors)
+          const defendHay = activeHaystacks[i % Math.max(1, activeHaystacks.length)] ?? null;
           setDir(bl.id, {
             role: 'bridge_line',
-            targetTile: clampGrid(cGx + 3 + i, cGy + (i === 0 ? 0 : -1), mapWidth, mapHeight),
-            engageRadiusTiles: 5,
+            targetTile: defendHay
+              ? clampGrid(defendHay.gx + (i === 0 ? -1 : 1), defendHay.gy + (i === 0 ? 0 : -1), mapWidth, mapHeight)
+              : clampGrid(cGx + 3 + i, cGy + (i === 0 ? 0 : -1), mapWidth, mapHeight),
+            engageRadiusTiles: 4,
             preferBombBlocks: false,
-            trapTile: clampGrid(cGx + 2, cGy, mapWidth, mapHeight),
+            trapTile: defendHay ? clampGrid(defendHay.gx - 2, defendHay.gy, mapWidth, mapHeight) : clampGrid(cGx + 2, cGy, mapWidth, mapHeight),
           });
         }
       }

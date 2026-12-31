@@ -108,11 +108,11 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
     <header
       ref={headerRef}
       aria-label="Marcador de partida"
-      className="fixed top-2.5 left-1/2 -translate-x-1/2 z-20 w-[calc(100vw-20px)] max-w-[960px] rounded-xl bg-[#11182c]/94 border-2 border-[#2b3b64] shadow-[0_8px_24px_rgba(0,0,0,0.65)] px-2.5 sm:px-3.5 py-1.5 sm:py-2 flex flex-col gap-1.5"
+      className="fixed top-2.5 left-1/2 -translate-x-1/2 z-20 w-[calc(100vw-20px)] max-w-[1060px] rounded-xl bg-[#11182c]/94 border-2 border-[#2b3b64] shadow-[0_8px_24px_rgba(0,0,0,0.65)] px-2.5 sm:px-3.5 py-1.5 sm:py-2 flex flex-col gap-1.5"
     >
       <div className="flex items-center justify-between gap-2 sm:gap-3">
         {/* Left: Bomber Face + Vitality + Score */}
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
           <CharacterAvatar characterId={hud.characterId} className="w-8 h-8 sm:w-9 sm:h-9 shrink-0" />
           <div className="flex flex-col gap-0.5 min-w-0">
             <div className="flex items-center gap-1">
@@ -173,7 +173,7 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
         </div>
 
         {/* Center: Mode-Specific Clock / Wave / Team Score / Battle Royale Banner */}
-        <div className="flex flex-col items-center justify-center px-3 py-1 rounded-lg bg-[#0b101d] border border-[#243150] min-w-[200px]">
+        <div className="flex flex-col items-center justify-center px-3 py-1 rounded-lg bg-[#0b101d] border border-[#243150] min-w-0 flex-1 max-w-[540px]">
           {hud.gameMode === 'battleroyale' && hud.battleRoyale ? (
             <>
               <div className="flex items-center gap-1.5 font-mono-tabular text-[10.5px] font-bold leading-none whitespace-nowrap">
@@ -430,6 +430,38 @@ export const ArcadeScoreboardBar: React.FC<ArcadeScoreboardBarProps> = ({
                   <span>{hud.escort.actObjectiveLabel}</span>
                 )}
               </div>
+              {hud.escort.haystacks && hud.escort.haystacks.length > 0 && (
+                <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 font-mono-tabular text-[9px] mt-0.5 leading-none">
+                  {hud.escort.haystacks.map((hs, idx) => (
+                    <span
+                      key={hs.id}
+                      className={
+                        hs.status === 'destroyed'
+                          ? 'text-emerald-300 font-bold'
+                          : hs.contested
+                            ? 'text-sky-300 font-bold'
+                            : hs.status === 'burning' || hs.status === 'destroying'
+                              ? 'text-orange-300 font-bold'
+                              : 'text-amber-200 font-bold'
+                      }
+                    >
+                      Pila {idx + 1}:{' '}
+                      {hs.status === 'destroyed'
+                        ? 'OK'
+                        : hs.status === 'destroying'
+                          ? 'Cae!'
+                          : hs.status === 'burning'
+                            ? `${hs.burnPct}%`
+                            : 'Intacta'}
+                    </span>
+                  ))}
+                  {hud.escort.grabThrowEnabled && (
+                    <span className="text-cyan-300 font-bold">
+                      · [E/Espacio] Agarrar/Lanzar
+                    </span>
+                  )}
+                </div>
+              )}
             </>
           ) : hud.gameMode === 'teams2v2' ? (
             <div className="flex items-center gap-2 font-mono-tabular text-[11px] font-bold leading-none">

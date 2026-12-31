@@ -201,6 +201,26 @@ export type EscortActNumber = 1 | 2 | 3 | 4 | 5;
 export type EscortTeamId = 'alpha' | 'beta';
 export type EscortPhase = 'playing' | 'act_transition';
 export type EscortSwitchStatus = 'locked' | 'activating' | 'active';
+export type EscortHaystackStatus = 'intact' | 'burning' | 'destroying' | 'destroyed';
+
+export interface EscortHaystackState {
+  id: string;
+  label: string;
+  gx: number;
+  gy: number;
+  radiusTiles: number;
+  blockedTiles: GridPoint[];
+  burnProgress: number; // 0..1
+  hp: number;
+  maxHp: number;
+  status: EscortHaystackStatus;
+  destroyAnimMs: number;
+  hitFlashMs: number;
+  contestedByDefender: boolean;
+  escortsNear: number;
+  defendersNear: number;
+  lastHitByPlayerId?: string | null;
+}
 
 export interface EscortCaravanState {
   x: number;
@@ -220,6 +240,7 @@ export interface EscortCaravanState {
   escortCount: number;
   defenderCount: number;
   blockedByBlock: boolean;
+  blockedByHaystack?: boolean;
 }
 
 export interface EscortSwitchState {
@@ -247,6 +268,7 @@ export interface EscortRenderState {
   route: GridPoint[];
   exitTile: GridPoint | null;
   checkpointSwitch: EscortSwitchState | null;
+  haystacks?: EscortHaystackState[];
   king: EscortKingState | null;
   transitionTitle: string;
   transitionSubtitle: string;
@@ -401,6 +423,21 @@ export interface PlayerState {
   squashX: number;
   squashY: number;
   carryingBombId: string | null;
+  carryingPlayerId?: string | null;
+  carriedByPlayerId?: string | null;
+  carryPlayerHoldMs?: number;
+  thrownPlayerState?: {
+    startPx: number;
+    startPy: number;
+    targetGx: number;
+    targetGy: number;
+    dir: Direction;
+    progress: number;
+    durationMs: number;
+    maxArcHeight: number;
+    throwerId?: string | null;
+  } | null;
+  stunnedTimerMs?: number;
   actionAnim?: PlayerActionAnimState | null;
   mountTransition?: import('./entityAnims').MountTransitionState | null;
   wallBump?: import('./entityAnims').WallBumpState | null;
@@ -1027,12 +1064,22 @@ export interface EscortHudSnapshot {
     defenderCount: number;
     statusLabel: string;
     blockedByBlock: boolean;
+    blockedByHaystack?: boolean;
     stalled?: boolean;
   } | null;
   checkpointSwitch: {
     status: EscortSwitchStatus;
     progressPct: number;
   } | null;
+  haystacks?: Array<{
+    id: string;
+    label: string;
+    status: EscortHaystackStatus;
+    burnPct: number;
+    defendersNear: number;
+    contested: boolean;
+  }>;
+  grabThrowEnabled?: boolean;
   act4Scores?: { alpha: number; beta: number };
   king: {
     playerId: string;

@@ -292,6 +292,16 @@ export const App: React.FC = () => {
           if (Number.isFinite(reqCtfTarget) && reqCtfTarget >= 1) {
             setCtfTargetCaptures(Math.round(reqCtfTarget));
           }
+          const rawEscortTeam = params.get('escortTeam');
+          const reqEscortTeam: EscortTeamId = rawEscortTeam === 'beta' ? 'beta' : 'alpha';
+          const rawEscortAct = Number(params.get('escortAct') || 0);
+          const reqEscortAct =
+            Number.isInteger(rawEscortAct) && rawEscortAct >= 1 && rawEscortAct <= 5
+              ? (rawEscortAct as 1 | 2 | 3 | 4 | 5)
+              : undefined;
+          if (reqMode === 'escort4v4') {
+            setEscortPlayerTeam(reqEscortTeam);
+          }
           sim.startNewGame({
             initialLevel: Number.isFinite(requestedLevel) && requestedLevel >= 1 ? Math.floor(requestedLevel) : 1,
             gameMode: reqMode,
@@ -300,6 +310,8 @@ export const App: React.FC = () => {
             ctfClassId: reqCtfClass,
             ctfMapId: reqCtfMap,
             ctfTargetCaptures: Number.isFinite(reqCtfTarget) && reqCtfTarget >= 1 ? Math.round(reqCtfTarget) : CTF_DEFAULT_TARGET_CAPTURES,
+            escortPlayerTeam: reqMode === 'escort4v4' ? reqEscortTeam : undefined,
+            initialEscortAct: reqMode === 'escort4v4' ? reqEscortAct : undefined,
           });
         }
       });

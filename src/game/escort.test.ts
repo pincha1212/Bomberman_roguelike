@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   applyDamageToEscortCaravan,
+  applyEscortBombHitToHaystack,
   computeEscortWarScore,
   createEmptyEscortWarStat,
   createEscortCaravan,
   ESCORT_CARAVAN_MAX_HP,
   ESCORT_CARAVAN_STALL_MS,
+  ESCORT_HAYSTACK_DESTROY_ANIM_MS,
   ESCORT_KING_MAX_HP,
   ESCORT_KING_SPEED,
   ESCORT_RAIL_ACT_TIME_MS,
@@ -15,12 +17,16 @@ import {
   getEscortCaravanDamageStage,
   getEscortCaravanSolidRect,
   getEscortCaravanWearStage,
+  getEscortHaystackBlockedKeySet,
+  getEscortHaystackSolidRect,
+  isTileBlockedByEscortHaystack,
   pickEscortRespawnTile,
   resolveEscortAct4Outcome,
   resolveEscortSquadDirectives,
   selectEscortKing,
   stepEscortCaravan,
   stepEscortCheckpointSwitch,
+  stepEscortHaystacks,
   type EscortBotPlannerInput,
   type EscortWarStatEntry,
 } from './escort';
@@ -734,4 +740,157 @@ test('Act V arena is larger than Act IV and King speed matches Sentinels', () =>
   assert.equal(ESCORT_KING_SPEED, CTF_CLASSES.sentinel.speed);
 });
 
+test('Act III generates two defender-protected straw haystack sectors blocking the rail route', () => {
+  const map = generateEscortActMap({ act: 3, seed: 'haystack-layout' });
+  const haystacks = map.escortLayout.haystacks;
+  assert.equal(haystacks.length, 2, 'Act III must include exactly 2 haystack sectors');
 
+  const [west, east] = haystacks;
+  assert.equal(west.id, 'straw_west');
+  assert.equal(east.id, 'straw_east');
+  assert.ok(west.gx < east.gx, 'west haystack must sit before east haystack along the route');
+
+  for (const hs of haystacks) {
+    assert.equal(hs.status, 'intact');
+    assert.equal(hs.blockedTiles.length, 3, `${hs.id} should block 3 vertical tiles across the gate`);
+    const routeMatch = map.escortLayout.route.some((pt) => pt.x === hs.gx && pt.y === hs.gy);
+    assert.equal(routeMatch, true, `${hs.id} center must sit directly on the rail route`);
+    // Blocked tiles remain TileType.EMPTY in map.tiles and are enforced via solid prop keys
+    for (const bt of hs.blockedTiles) {
+      assert.equal(map.tiles[bt.y]?.[bt.x], TileType.EMPTY, `${hs.id} tile (${bt.x},${bt.y}) should stay EMPTY`);
+      assert.equal(isTileBlockedByEscortHaystack(haystacks, bt.x, bt.y), true);
+    }
+    const solidRect = getEscortHaystackSolidRect(hs);
+    assert.equal(solidRect.width, TILE_SIZE);
+    assert.equal(solidRect.height, TILE_SIZE * 3);
+  }
+  assert.equal(getEscortHaystackBlockedKeySet(haystacks).size, 6);
+});
+
+test('Act III haystacks ignore defender bombs, ignite on escort hits, burn slower when defended, and collapse cleanly', () => {
+  const map = generateEscortActMap({ act: 3, seed: 'haystack-combat' });
+  const haystacks = map.escortLayout.haystacks;
+  const west = haystacks[0];
+
+  // Defender bomb cannot ignite or damage its own haystack
+  const betaHit = applyEscortBombHitToHaystack(west, 'beta', 'b0');
+  assert.equal(betaHit.hit, false);
+  assert.equal(betaHit.ignoredDefender, true);
+  assert.equal(west.status, 'intact');
+  assert.equal(west.burnProgress, 0);
+
+  // First escort bomb ignites haystack
+  const alphaHit1 = applyEscortBombHitToHaystack(west, 'alpha', 'a0');
+  assert.equal(alphaHit1.hit, true);
+  assert.equal(alphaHit1.ignited, true);
+  assert.equal(alphaHit1.startedDestroying, false);
+  assert.equal(west.status, 'burning');
+  assert.ok(west.burnProgress > 0.3 && west.burnProgress < 0.4);
+
+  // Passive burn with NO defender near vs WITH defender standing in sector
+  const burnBeforeClear = west.burnProgress;
+  stepEscortHaystacks({ haystacks, players: [], dtMs: 1000 });
+  const clearDelta = west.burnProgress - burnBeforeClear;
+  assert.ok(clearDelta > 0.04, `expected uncontested burn delta > 0.04, got ${clearDelta}`);
+
+  const defenderInside = makeActor({ id: 'b0', team: 'beta', gx: west.gx, gy: west.gy });
+  const burnBeforeDefended = west.burnProgress;
+  stepEscortHaystacks({ haystacks, players: [defenderInside], dtMs: 1000 });
+  const defendedDelta = west.burnProgress - burnBeforeDefended;
+  assert.equal(west.contestedByDefender, true);
+  assert.ok(defendedDelta < clearDelta * 0.3, `expected defender to smother fire: ${defendedDelta} vs ${clearDelta}`);
+
+  // Two more escort hits push burnProgress to 100% -> destroying
+  applyEscortBombHitToHaystack(west, 'alpha', 'a0');
+  const finalHit = applyEscortBombHitToHaystack(west, 'alpha', 'a0');
+  assert.equal(finalHit.startedDestroying, true);
+  assert.equal(west.status, 'destroying');
+
+  // Partial collapse stays blocking
+  stepEscortHaystacks({ haystacks, players: [], dtMs: ESCORT_HAYSTACK_DESTROY_ANIM_MS * 0.5 });
+  assert.equal(west.status, 'destroying');
+  assert.equal(isTileBlockedByEscortHaystack(haystacks, west.gx, west.gy), true);
+
+  // Completing collapse destroys haystack & frees the route tiles
+  const finish = stepEscortHaystacks({ haystacks, players: [], dtMs: ESCORT_HAYSTACK_DESTROY_ANIM_MS });
+  assert.deepEqual(finish.newlyDestroyedIds, [west.id]);
+  assert.equal(west.status, 'destroyed');
+  assert.equal(isTileBlockedByEscortHaystack(haystacks, west.gx, west.gy), false);
+});
+
+test('Act III caravan halts at intact haystack, resumes when destroyed, and bots target surviving haystacks', () => {
+  const map = generateEscortActMap({ act: 3, seed: 'haystack-caravan' });
+  const haystacks = map.escortLayout.haystacks;
+  const west = haystacks[0];
+  const caravan = createEscortCaravan(map.escortLayout.route, ESCORT_CARAVAN_MAX_HP, ESCORT_CARAVAN_MAX_HP);
+
+  // Position caravan directly before the west haystack
+  const approachIdx = map.escortLayout.route.findIndex((pt) => pt.x === west.gx - 1 && pt.y === west.gy);
+  assert.ok(approachIdx >= 0, 'route must include tile right before west haystack');
+  caravan.routeIndex = approachIdx;
+  caravan.gx = west.gx - 1;
+  caravan.gy = west.gy;
+  caravan.x = (caravan.gx + 0.5) * TILE_SIZE;
+  caravan.y = (caravan.gy + 0.5) * TILE_SIZE;
+
+  const escortPush = makeActor({ id: 'a0', team: 'alpha', gx: caravan.gx, gy: caravan.gy });
+  const beforeProgress = caravan.progress;
+  stepEscortCaravan({
+    caravan,
+    route: map.escortLayout.route,
+    tiles: map.tiles,
+    players: [escortPush],
+    checkpointSwitch: null,
+    switchRailGateTile: null,
+    haystacks,
+    dtMs: 400,
+  });
+  assert.equal(caravan.blockedByHaystack, true, 'caravan must halt at non-destroyed haystack');
+  assert.equal(caravan.speedRatio, 0);
+  assert.equal(caravan.progress, beforeProgress);
+
+  // Destroy west haystack -> caravan can advance again
+  west.status = 'destroyed';
+  west.burnProgress = 1;
+  west.hp = 0;
+  stepEscortCaravan({
+    caravan,
+    route: map.escortLayout.route,
+    tiles: map.tiles,
+    players: [escortPush],
+    checkpointSwitch: null,
+    switchRailGateTile: null,
+    haystacks,
+    dtMs: 400,
+  });
+  assert.equal(Boolean(caravan.blockedByHaystack), false);
+  assert.ok(caravan.speedRatio > 0.7, 'caravan should resume moving once haystack is cleared');
+
+  // Bot directives should now focus on the remaining east haystack
+  const east = haystacks[1];
+  const players = makeFullSquad(map.escortLayout, 'alpha');
+  const dirs = resolveEscortSquadDirectives({
+    act: 3,
+    phase: 'playing',
+    players,
+    caravan,
+    route: map.escortLayout.route,
+    checkpointSwitch: null,
+    haystacks,
+    king: null,
+    tiles: map.tiles,
+    mapWidth: map.tiles[0].length,
+    mapHeight: map.tiles.length,
+    actElapsedMs: 12000,
+  });
+  const alphaDirs = ['a1', 'a2', 'a3'].map((id) => dirs.get(id)).filter(Boolean);
+  assert.ok(
+    alphaDirs.some((d) => d?.objectiveBombTile?.x === east.gx && d?.objectiveBombTile?.y === east.gy),
+    'alpha bots should target surviving east haystack with bombs'
+  );
+  const betaDirs = ['b0', 'b1', 'b2', 'b3'].map((id) => dirs.get(id)).filter(Boolean);
+  assert.ok(
+    betaDirs.some((d) => d?.role === 'bridge_line' || d?.role === 'artillery_support'),
+    'beta defenders should assign sector protection roles'
+  );
+});

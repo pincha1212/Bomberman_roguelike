@@ -54,7 +54,6 @@ export const INFECTION_VEG_LATE_SPREAD_INTERVAL_MS = 7500;
 export const INFECTION_VEG_SPREAD_BATCH_BASE = 2;
 
 export const INFECTION_RUSTLE_ALERT_TTL_MS = 3800;
-export const INFECTION_RUSTLE_ALERT_INTERVAL_MS = 3000;
 
 export type InfectionPhaseId =
   | 'searching_box'
@@ -100,11 +99,6 @@ export interface InfectionMatchState {
   infectionStarted: boolean;
   infectedBoxGx: number;
   infectedBoxGy: number;
-  cureBlockGx: number;
-  cureBlockGy: number;
-  cureAvailable: boolean;
-  rustleAlertCooldownMs: Map<string, number>;
-  rustleAlertBushKeys: Map<string, string>;
   awareOfInfectionIds: Set<string>;
   vegSpreadTimerMs: number;
   vegCoverageRatio: number;
@@ -138,11 +132,6 @@ export function createInfectionState(
     infectionStarted: false,
     infectedBoxGx: -1,
     infectedBoxGy: -1,
-    cureBlockGx: -1,
-    cureBlockGy: -1,
-    cureAvailable: false,
-    rustleAlertCooldownMs: new Map(),
-    rustleAlertBushKeys: new Map(),
     awareOfInfectionIds: new Set<string>(),
     vegSpreadTimerMs: INFECTION_VEG_SPREAD_INTERVAL_MS,
     vegCoverageRatio: 0,
@@ -446,26 +435,6 @@ function mulberry32(seed: number): () => number {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-}
-
-export function pickCureBlockFromTiles(
-  tiles: readonly (readonly TileType[])[],
-  excludedKeys: ReadonlySet<string> = new Set<string>(),
-  rng: () => number = Math.random
-): GridPoint | null {
-  const candidates: GridPoint[] = [];
-  const h = tiles.length;
-  const w = tiles[0]?.length ?? 0;
-  const dirs: ReadonlyArray<[number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-  for (let gy = 1; gy < h - 1; gy++) {
-    for (let gx = 1; gx < w - 1; gx++) {
-      if (tiles[gy]?.[gx] !== TileType.BLOCK || excludedKeys.has(`${gx},${gy}`)) continue;
-      if (!dirs.some(([dx, dy]) => tiles[gy + dy]?.[gx + dx] === TileType.EMPTY)) continue;
-      candidates.push({ x: gx, y: gy });
-    }
-  }
-  if (candidates.length === 0) return null;
-  return candidates[Math.floor(rng() * candidates.length)] ?? candidates[0];
 }
 
 export function pickInfectedBoxFromTiles(
@@ -1133,11 +1102,11 @@ export function selectInfectedExploreGoal(params: {
   const poolBase = nonVeg.length > 0 ? nonVeg : queue;
   const distantDistinct = poolBase.filter(
     (c) =>
-      c.dist >= 6 &&
+      c.dist >= 5 &&
       sectorOf(c.gx, c.gy) !== startSector &&
       sectorOf(c.gx, c.gy) !== prevSector
   );
-  const distantAny = poolBase.filter((c) => c.dist >= 5);
+  const distantAny = poolBase.filter((c) => c.dist >= 4);
   const pool =
     distantDistinct.length > 0
       ? distantDistinct
@@ -1637,8 +1606,6 @@ export function findBfsToBreakableBlock(params: {
   dangerKeys?: ReadonlySet<string>;
   biasGx?: number;
   biasGy?: number;
-  targetBlockGx?: number;
-  targetBlockGy?: number;
   maxNodes?: number;
   currentDirection?: Direction | null;
   recentTiles?: readonly string[];
@@ -1658,8 +1625,6 @@ export function findBfsToBreakableBlock(params: {
     dangerKeys,
     biasGx,
     biasGy,
-    targetBlockGx,
-    targetBlockGy,
     maxNodes = 260,
     currentDirection = null,
     recentTiles = [],
@@ -1678,16 +1643,7 @@ export function findBfsToBreakableBlock(params: {
   ];
 
   const isNextToBlock = (gx: number, gy: number): boolean =>
-    dirs.some((d) => {
-      const blockGx = gx + d.dx;
-      const blockGy = gy + d.dy;
-      if (tiles[blockGy]?.[blockGx] !== TileType.BLOCK) return false;
-      return (
-        typeof targetBlockGx !== 'number' ||
-        typeof targetBlockGy !== 'number' ||
-        (blockGx === targetBlockGx && blockGy === targetBlockGy)
-      );
-    });
+    dirs.some((d) => tiles[gy + d.dy]?.[gx + d.dx] === TileType.BLOCK);
 
   // Check if standing right next to a destructible block AND we have a safe escape.
   // Never emit `escapeDir` as `nextDir` here: otherwise when bomb placement is on cooldown
